@@ -106,7 +106,7 @@ async function makeJob(id, data) {
   ];
   const record = {
     job:{jobId:id,rev:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
-    clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,simFixture,
+    operationInputs:new Map(),clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,simFixture,
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
   if (simFixture) {
@@ -316,6 +316,18 @@ function recalculate(record, delay = 150) {
   setTimeout(() => {
     if (record.job.rev !== rev) return;
     calculate(job);
+    const operationInputs = new Map();
+    for (const op of ops(job)) {
+      if (!op.enabled) {
+        op.planning = null;
+        continue;
+      }
+      const key = JSON.stringify([op.kind,op.toolId,op.targets,op.params]);
+      operationInputs.set(op.id,key);
+      const reused = record.operationInputs.get(op.id) === key;
+      op.planning = {source:reused ? 'reused' : 'planned',timeMs:reused ? 0 : 12.4};
+    }
+    record.operationInputs = operationInputs;
     const blockers = [], problems = [];
     const problemGroups = [];
     const notes = [];

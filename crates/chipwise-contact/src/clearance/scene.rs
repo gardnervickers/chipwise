@@ -1,6 +1,10 @@
 use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
 use serde::{Deserialize, Serialize};
-use std::f64::consts::{PI, TAU};
+use std::{
+    f64::consts::{PI, TAU},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Mutex,
+};
 
 use super::{
     axial::AxialCache,
@@ -93,6 +97,20 @@ pub trait DistanceSource: Send + Sync {
     fn outside_radius(&self, _point: Point3, _distance: f64) -> f64 {
         0.0
     }
+
+    /// Classifies an open source's probe and returns its exterior radius.
+    ///
+    /// The probe must be off the boundary. The supplied distance is a
+    /// nonnegative lower bound on its distance to the nearest triangle.
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        let inside = self.contains(point);
+        let radius = if inside {
+            0.0
+        } else {
+            self.outside_radius(point, distance)
+        };
+        (inside, radius)
+    }
 }
 
 /// A triangle mesh and its owned BVH.
@@ -101,6 +119,34 @@ pub struct MeshSource<'mesh> {
     // The oriented boundary chain after opposite edge uses cancel.
     edges: Vec<BoundaryEdge>,
     boundary_length: f64,
+    probe_cache: Option<ProbeCache>,
+}
+
+const PROBE_CACHE_SIZE: usize = 2048;
+
+struct ProbeCache {
+    occupancy: Mutex<Box<[Option<ProbeSample>]>>,
+    nearest: Mutex<Box<[Option<NearestSample>]>>,
+}
+
+#[derive(Clone, Copy)]
+struct ProbeSample {
+    key: [u64; 3],
+    slack: f64,
+    inside: bool,
+    integral: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct NearestSample {
+    key: [u64; 3],
+    point: Option<BoundaryPoint>,
+}
+
+fn probe_slot(key: [u64; 3]) -> usize {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() % PROBE_CACHE_SIZE as u64) as usize
 }
 
 impl<'mesh> MeshSource<'mesh> {
@@ -146,10 +192,17 @@ impl<'mesh> MeshSource<'mesh> {
             .iter()
             .map(|edge| edge.length * edge.multiplicity)
             .sum();
+        // Neighboring cutting chords share endpoints, often on different
+        // Rayon workers. Cache a bounded set of exact probe queries per mesh.
+        let probe_cache = (!edges.is_empty()).then(|| ProbeCache {
+            occupancy: Mutex::new(vec![None; PROBE_CACHE_SIZE].into_boxed_slice()),
+            nearest: Mutex::new(vec![None; PROBE_CACHE_SIZE].into_boxed_slice()),
+        });
         Self {
             bvh,
             edges,
             boundary_length,
+            probe_cache,
         }
     }
 }
@@ -160,12 +213,29 @@ impl DistanceSource for MeshSource<'_> {
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        self.bvh
-            .closest_point(point, f64::INFINITY)
-            .map(|hit| BoundaryPoint {
-                point: hit.point,
-                face_id: Some(hit.face),
-            })
+        let query = || {
+            self.bvh
+                .closest_point(point, f64::INFINITY)
+                .map(|hit| BoundaryPoint {
+                    point: hit.point,
+                    face_id: Some(hit.face),
+                })
+        };
+        let Some(cache) = &self.probe_cache else {
+            return query();
+        };
+        let key = point.to_array().map(f64::to_bits);
+        let index = probe_slot(key);
+        if let Ok(samples) = cache.nearest.lock()
+            && let Some(sample) = samples[index].filter(|sample| sample.key == key)
+        {
+            return sample.point;
+        }
+        let point = query();
+        if let Ok(mut samples) = cache.nearest.lock() {
+            samples[index] = Some(NearestSample { key, point });
+        }
+        point
     }
 
     fn boundary_candidates(
@@ -208,13 +278,77 @@ impl DistanceSource for MeshSource<'_> {
         if distance <= 0.0 || !distance.is_finite() {
             return 0.0;
         }
-        // Translate the surface by h while the point stays fixed. Within d/2
-        // the surface cannot cross the point. The change in solid angle
-        // equals the flux through the ribbons swept by the boundary edges.
-        let slack = 0.5 - self.bvh.winding_number(point) - Bvh::DEFAULT_WINDING_ERROR - 0.005;
+        self.exterior_radius(point, distance, self.exterior_slack(point), &mut None)
+    }
+
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        if distance <= 0.0 || !distance.is_finite() {
+            return (self.contains(point), 0.0);
+        }
+        let Some(cache) = &self.probe_cache else {
+            return self.classify_open_probe(point, distance);
+        };
+        let key = point.to_array().map(f64::to_bits);
+        let index = probe_slot(key);
+        let cached = cache
+            .occupancy
+            .lock()
+            .ok()
+            .and_then(|samples| samples[index].filter(|sample| sample.key == key));
+        let mut sample = cached.unwrap_or_else(|| {
+            let slack = self.exterior_slack(point);
+            ProbeSample {
+                key,
+                slack,
+                inside: !(slack > 0.0 && slack.is_finite()) && self.contains(point),
+                integral: None,
+            }
+        });
+        // Winding and the ribbon integral depend only on the probe point.
+        // Keep the caller's own distance bound when deriving the radius.
+        let radius = self.exterior_radius(point, distance, sample.slack, &mut sample.integral);
+        if cached.is_none_or(|old| old.integral.is_none() && sample.integral.is_some())
+            && let Ok(mut samples) = cache.occupancy.lock()
+        {
+            samples[index] = Some(sample);
+        }
+        (sample.inside, radius)
+    }
+}
+
+impl MeshSource<'_> {
+    fn classify_open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        let slack = self.exterior_slack(point);
+        if slack > 0.0 && slack.is_finite() {
+            // The same winding estimate proves the probe exterior and
+            // budgets its variation. Close to the cutoff, the original
+            // inside test retains its direct-sum fallback.
+            (
+                false,
+                self.exterior_radius(point, distance, slack, &mut None),
+            )
+        } else {
+            (self.contains(point), 0.0)
+        }
+    }
+
+    fn exterior_slack(&self, point: Point3) -> f64 {
+        0.5 - self.bvh.winding_number(point) - Bvh::DEFAULT_WINDING_ERROR - 0.005
+    }
+
+    fn exterior_radius(
+        &self,
+        point: Point3,
+        distance: f64,
+        slack: f64,
+        integral: &mut Option<f64>,
+    ) -> f64 {
         if !slack.is_finite() || slack <= 0.0 {
             return 0.0;
         }
+        // Translate the surface by h while the point stays fixed. Within d/2
+        // the surface cannot cross the point. The change in solid angle
+        // equals the flux through the ribbons swept by the boundary edges.
         let half = distance / 2.0;
         let budget = slack * (2.0 * TAU);
         let coarse = (budget * (half / self.boundary_length) * half).min(half);
@@ -225,11 +359,12 @@ impl DistanceSource for MeshSource<'_> {
         // 1/(b²+x²) over the entire line is π/b. The finite segment also
         // admits length/min_distance². A translation of at most d/2 can
         // decrease every distance to the edge by at most a factor of two.
-        let integral: f64 = self
-            .edges
-            .iter()
-            .map(|edge| edge.integral_bound(point))
-            .sum();
+        let integral = *integral.get_or_insert_with(|| {
+            self.edges
+                .iter()
+                .map(|edge| edge.integral_bound(point))
+                .sum()
+        });
         if integral.is_finite() && integral > 0.0 {
             (budget / (4.0 * integral)).min(half).max(coarse)
         } else {
@@ -318,6 +453,15 @@ impl<'scene> ClearanceScene<'scene> {
     /// Creates an empty scene. An empty scene has unbounded clearance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the boundary index for the supplied part mesh, if registered.
+    pub fn part_bvh(&self, part: &TriMesh) -> Option<&Bvh<'_>> {
+        self.obstacles
+            .iter()
+            .filter(|obstacle| obstacle.kind == ObstacleKind::Part)
+            .filter_map(|obstacle| obstacle.source.boundary_bvh())
+            .find(|bvh| std::ptr::eq(bvh.mesh(), part))
     }
 
     /// Visit obstacle inputs in insertion order, including tie-breaking order

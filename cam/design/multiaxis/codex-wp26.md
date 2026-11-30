@@ -245,35 +245,75 @@ optimized CI profile on Linux and the coupon tests run serially.
 | Planar coupon | Parallel, LeadLean | 0.011 |
 | Planar coupon | Waterline flat cleanup, LeadLean | 0.063 |
 
-The mold measurements use the same build and time a production app
-preview with one operation enabled, after STEP import. The runs used
-eight Rayon threads and the default vise fixtures. Other checks and
-builds shared the machine. Pass 1 recorded 138.37 s for Parallel in a
-separate run. The default floor is −13.0402 mm. At the shallow
-−1.25 mm floor, Waterline planned 2,489.47 mm of validated cutting.
+### Mold preview performance
 
-| Mold operation | Floor (mm) | Seconds | Result |
-| --- | ---: | ---: | --- |
-| Parallel | −13.0402 | 433.464 | Entry refusal at [−2.995, −18.360, 25.000] mm |
-| Waterline | −13.0402 | 145.567 | Entry refusal at [42.407, −27.047, 34.000] mm |
-| Waterline | −1.25 | 2.606 | Validated toolpath |
+Pass 3 targeted at most 5 s per mold preview. The ignored app tests use
+the finishing strategy and shared planner with one operation enabled, timing
+preview after STEP import. These are serial cases on a Ryzen 9 5950X with
+eight Rayon threads and the optimized CI profile. The baseline uses the
+checker at `52f1461` and the candidate uses `6911682`. Other work shared
+the host during some runs. Preview includes app overhead beyond the stages
+shown.
 
-The default mold Parallel operation has no slope filter. The perf sample
-of the pass-1 mold operation attributed 98.1% of sampled CPU cycles to
-the clearance checker and its math, with `Edge::closest` and
-`Solid::distance` the largest individual costs. A staged reproduction
-on the rebased branch with both vise jaws spent under 0.004 s in pattern,
-chart and axis setup combined, 3.847 s in contact, 282.099 s in clearance
-certification, and 100.277 s in linking. It ended at the same entry refusal.
+| Mold operation | Fixtures | Floor (mm) | Checker | Pattern (s) | Contact (s) | Clearance (s) | Linking (s) | Preview (s) |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Parallel | Default vise | −13.0402 | Baseline | <0.001 | 2.107 | 209.463 | 83.102 | 295.029 |
+| Parallel | Default vise | −13.0402 | Pass 3 | <0.001 | 0.869 | 1.001 | 1.905 | 4.916 |
+| Parallel | Part and blank | −13.0402 | Baseline | 0.001 | 1.133 | 2.842 | 4.065 | 8.459 |
+| Parallel | Part and blank | −13.0402 | Pass 3 | <0.001 | 0.939 | 2.173 | 1.079 | 4.478 |
+| Waterline | Default vise | −13.0402 | Baseline | 1.471 | <0.001 | 92.254 | 2.652 | 96.852 |
+| Waterline | Default vise | −13.0402 | Pass 3 | 1.035 | <0.001 | 1.482 | 0.756 | 3.558 |
+| Waterline | Default vise | −1.25 | Baseline | 0.028 | <0.001 | 0.141 | 0.512 | 1.018 |
+| Waterline | Default vise | −1.25 | Pass 3 | 0.163 | <0.001 | 0.322 | 0.560 | 1.508 |
 
-With the part and blank alone, the staged probe spent 1.676 s in
-contact, 5.825 s in clearance certification, and 5.220 s in linking.
-It reproduced the app's entry refusal at approximately
-`[-2.995, -18.360, 25.000]` mm. The shared clearance checker refines a
-near-minimum distance for Boolean clearance decisions. A threshold-only
-check could skip that refinement when a conservative pose or sweep
-lower bound exceeds the required clearance. Exact witness reporting
-and unresolved bounds would still use the narrow phase.
+A repeat on the same candidate took 3.309 s for default-vise Parallel,
+4.494 s for default Waterline, and 0.829 s for shallow Waterline.
+
+Both default-floor previews reached the same camcore entry refusal.
+Parallel stopped at `[-2.9951171875, -18.36, 25]` mm and Waterline at
+`[42.40651784740563, -27.047394026993025, 34]` mm. Shallow Waterline
+produced 2,489.469629 mm of validated cutting in both runs. Entry
+selection and the remaining ordered link search belong to camcore.
+
+The old checker spent about 33 ms per detailed pose query on the two
+production vise jaws at the Parallel entry with a 0.025 mm query
+tolerance. The tool was axially separated from the jaws by 20 mm and
+the sampled jaw gaps were 29.15 and 61.02 mm. The old scan subdivided
+large triangles to refine those diagonal distances within tolerance.
+In the isolated positive-gap profile, `Edge::closest`, `Solid::distance`,
+and `Scan::cell` accounted for 75.8% of sampled cycles.
+
+The checker now certifies Boolean queries with per-body separation
+bounds and stops on a certified violation. Detailed Cartesian queries
+can pair the box distance bound with a witness on the mesh. When the
+tighter distance could change a swept or path interval decision, the
+checker uses the original refinement and work limits. An open mesh still
+requires its occupancy certificate. Its exterior test reuses the winding
+estimate for the radius calculation and caches repeated probe samples
+per mesh. The scene already reuses each mesh BVH and the tilted-axis
+support tree. Camcore already schedules independent cutting passes with
+Rayon.
+
+The differential suite compares the original refinement and the new
+pose, swept and path checks for 256 seeded poses and 128 translational
+or rotating sweeps near the mold and jaws. It also covers tight hits and
+misses, an interior hit, and a loose travel bound that must remain
+unresolved under the original work budget.
+
+The full `scripts/check.sh` passed once on `6911682` in the requested
+Nix shell. It passed 976 Rust tests, 2,072 Python tests, 170 dashboard
+tests, and the fixtures and packaging checks. All five fast CAM
+acceptance cases passed with zero failing baseline changes.
+
+Reproduce the preview timings from the worktree in the project shell.
+[Timing harness](../../../crates/chipwise-cam/src/engine/tests/timing.rs)
+
+```sh
+env RAYON_NUM_THREADS=8 CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR="$PWD/target" \
+  nix develop "$HOME/src/github.com/gardnervickers/chipwise" -c \
+  cargo test --profile ci -p chipwise-cam --lib mold_timing_ -- \
+  --ignored --nocapture --test-threads=1
+```
 
 For slope-limited rasters, ops-surface still evaluates the same batched
 slope probes and emits only the endpoints of each kept chart interval.

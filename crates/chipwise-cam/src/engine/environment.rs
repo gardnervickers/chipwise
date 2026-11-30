@@ -14,6 +14,8 @@ use crate::{Bounds, Job, Operation, Part, chain::FixtureMesh, plan};
 
 pub struct ProgramGeometry {
     pub part: TriMesh,
+    /// Authored blank for independent lowering and replay. The planner
+    /// supplies its per-operation stock separately.
     pub stock: AnalyticStock,
     pub machine: MachineModel,
     pub tolerance: ToleranceBudget,
@@ -25,8 +27,6 @@ impl ProgramGeometry {
             .scaled_to(job.finish_tolerance_mm)
             .map_err(|e| e.to_string())?;
         let Bounds { min, max } = job.stock.bounds(part.bbox)?;
-        // Every operation starts from the authored blank. Material removed by
-        // earlier operations is currently available only in simulator replay.
         let stock = AnalyticStock::new(
             StockBlank::Box(Aabb3 {
                 min: Point3::from_array(min),

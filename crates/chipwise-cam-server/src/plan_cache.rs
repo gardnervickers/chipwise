@@ -8,6 +8,7 @@ use std::{
 };
 
 use chipwise_cam::Planned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -18,8 +19,14 @@ const MAX_ENTRY: usize = 64 * 1024 * 1024;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 16;
 
+mod operation_paths;
+pub(crate) use operation_paths::OperationPaths;
+
 #[derive(Clone)]
-pub(crate) struct PlanCache(PathBuf);
+pub(crate) struct PlanCache {
+    directory: PathBuf,
+    max_entries: usize,
+}
 
 pub(crate) struct PlanKeys {
     pub input: String,
@@ -29,7 +36,10 @@ pub(crate) struct PlanKeys {
 
 impl PlanCache {
     pub fn new(workspace: &Path) -> Self {
-        Self(workspace.join(DIRECTORY))
+        Self {
+            directory: workspace.join(DIRECTORY),
+            max_entries: MAX_ENTRIES,
+        }
     }
 
     pub fn key(step_sha: &str, job: &Value) -> String {
@@ -56,7 +66,10 @@ impl PlanCache {
         Ok(matches)
     }
 
-    fn read(path: &Path) -> Option<Planned> {
+    fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+        if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
+            return None;
+        }
         let file = fs::File::open(path).ok()?;
         let size = file.metadata().ok()?.len();
         if !(DIGEST_LEN as u64..=MAX_ENTRY as u64).contains(&size) {
@@ -79,7 +92,7 @@ impl PlanCache {
         Some(plan)
     }
 
-    pub fn store(&self, keys: PlanKeys, plan: &Planned) -> io::Result<bool> {
+    pub fn store(&self, keys: PlanKeys, payload: &impl Serialize) -> io::Result<bool> {
         // Concurrent same-process imports may share an unchecked plan. Let any
         // of them fill the disk cache if it is the first to finish verification.
         if !keys.overwrite
@@ -93,24 +106,24 @@ impl PlanCache {
         }
         let name = format!("{}-{}.plan", keys.input, keys.reconciled);
         let mut encoded = BoundedPayload::default();
-        if let Err(error) = serde_json::to_writer(&mut encoded, plan) {
+        if let Err(error) = serde_json::to_writer(&mut encoded, payload) {
             if encoded.full {
                 return Ok(false);
             }
             return Err(io::Error::other(error));
         }
-        fs::create_dir_all(&self.0)?;
+        fs::create_dir_all(&self.directory)?;
         // Serialize writes and pruning across server processes sharing the workspace.
         // Readers can use fully published files while the next entry is written.
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.0.join("write.lock"))?;
+            .open(self.directory.join("write.lock"))?;
         if lock.try_lock().is_err() {
             return Ok(false);
         }
-        for entry in fs::read_dir(&self.0)?.filter_map(Result::ok) {
+        for entry in fs::read_dir(&self.directory)?.filter_map(Result::ok) {
             if entry.file_name().to_string_lossy().starts_with(".pending-")
                 && entry.file_type().is_ok_and(|kind| kind.is_file())
             {
@@ -119,18 +132,18 @@ impl PlanCache {
         }
         let mut file = tempfile::Builder::new()
             .prefix(".pending-")
-            .tempfile_in(&self.0)?;
+            .tempfile_in(&self.directory)?;
         file.write_all(&checksum(&name, &encoded.bytes))?;
         file.write_all(&encoded.bytes)?;
         file.as_file().sync_all()?;
-        file.persist(self.0.join(name))
+        file.persist(self.directory.join(name))
             .map_err(|error| error.error)?;
         self.prune()?;
         Ok(true)
     }
 
     fn entries(&self) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
-        Ok(fs::read_dir(&self.0)?
+        Ok(fs::read_dir(&self.directory)?
             .filter_map(Result::ok)
             .filter(|entry| {
                 entry.file_name().to_str().and_then(entry_keys).is_some()
@@ -154,7 +167,7 @@ impl PlanCache {
         let mut total = 0_u64;
         let mut kept = 0;
         for (_, size, path) in entries {
-            if kept < MAX_ENTRIES && size <= MAX_ENTRY as u64 && size <= MAX_BYTES - total {
+            if kept < self.max_entries && size <= MAX_ENTRY as u64 && size <= MAX_BYTES - total {
                 total += size;
                 kept += 1;
             } else {
@@ -290,8 +303,8 @@ mod tests {
         assert!(cache.load(&foreign).is_none());
         // The fingerprint cannot be bypassed by renaming the entry.
         fs::rename(
-            cache.0.join(format!("{key}-{key}.plan")),
-            cache.0.join(format!("{foreign}-{foreign}.plan")),
+            cache.directory.join(format!("{key}-{key}.plan")),
+            cache.directory.join(format!("{foreign}-{foreign}.plan")),
         )
         .unwrap();
         assert!(cache.load(&foreign).is_none());
@@ -313,9 +326,11 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let cache = PlanCache::new(workspace.path());
         fs::create_dir(&workspace.path().join(".chipwise-cache")).unwrap();
-        fs::create_dir(&cache.0).unwrap();
+        fs::create_dir(&cache.directory).unwrap();
         let create = |index: usize, size| {
-            let path = cache.0.join(format!("{index:064x}-{index:064x}.plan"));
+            let path = cache
+                .directory
+                .join(format!("{index:064x}-{index:064x}.plan"));
             let file = fs::File::create(&path).unwrap();
             file.set_len(size).unwrap();
             file.set_modified(

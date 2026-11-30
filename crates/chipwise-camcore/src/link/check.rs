@@ -11,7 +11,10 @@ use chipwise_contact::{
     swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
+use chipwise_geom::{
+    Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
+};
+use chipwise_stockview::{Grid2, StockView};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -149,6 +152,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
+    pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
@@ -156,6 +160,40 @@ pub(super) struct Checks<'a, 'job, 'env> {
 impl<'a> Checks<'a, '_, '_> {
     pub(super) fn error(&self, at: Point3, kind: PlanErrorKind, message: &str) -> PlanError {
         PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message)
+    }
+
+    pub(super) fn no_entry(&self, pose: ToolPose) -> PlanError {
+        let mut error = self.error(
+            pose.tip,
+            PlanErrorKind::NoAdmissibleEntry,
+            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+        );
+        if let Some(height) = self
+            .incoming_height_above(pose)
+            .filter(|&height| height >= 0.05)
+        {
+            error.message.push_str(&format!(
+                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+            ));
+        }
+        error
+    }
+
+    fn incoming_height_above(&self, pose: ToolPose) -> Option<f64> {
+        let stock = self.incoming_stock?;
+        let (u, v) = pose.axis.any_orthonormal_pair();
+        let frame = Rigid::from_axes(pose.tip, u, v, 1e-9).ok()?;
+        let cell = Grid2::new(
+            Aabb2 {
+                min: -Point2::ONE,
+                max: Point2::ONE,
+            },
+            [1, 1],
+        )
+        .ok()?;
+        // Only the stock column through the failing tip. This is an aid to
+        // choosing a roughing approach, and is never used to certify links.
+        stock.heightfield(&frame, cell).ok()?.heights_mm[0]
     }
 
     pub(super) fn contact(&self, at: Point3, error: chipwise_contact::ContactError) -> PlanError {
@@ -417,12 +455,15 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(matches!(result.status, SweepStatus::Clear))
     }
 
-    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+    pub(super) fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
         let bounds = Aabb3::from_points([pose.tip]);
         let z_min = self.bands.iter().map(|band| band.z_low).fold(0.0, f64::min);
-        if z_min >= self.stock_top(pose) + margin
+        z_min >= self.stock_top(pose) + margin
             || self.bands_disjoint(bounds, pose.axis, margin, false)
-        {
+    }
+
+    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+        if self.station_outside_bound(pose, margin) {
             return Ok(true);
         }
         if self.virtual_stock
@@ -492,16 +533,24 @@ impl<'a> Checks<'a, '_, '_> {
         from: ToolPose,
         to: ToolPose,
         cut_here: bool,
-    ) -> Result<bool, PlanError> {
-        let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Retract) else {
-            return Ok(true);
+        kind: MoveKind,
+    ) -> Result<Option<Vec<Motion>>, PlanError> {
+        let Some(motion) = Motion::line(from.tip, to.tip, from.axis, kind) else {
+            return Ok(Some(Vec::new()));
         };
-        // A standard end mill or drill widens monotonically up to its
-        // flute end. Below that height an axial withdrawal only occupies
-        // points already within the cutting solid at 'from'. Above the
-        // stock support plane there is no material to hit.
+        let margin = self.options.stock_margin;
+        if self.above_stock(motion, margin, false)
+            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, false)
+        {
+            return Ok(self.line_clear(motion)?.then(|| vec![motion]));
+        }
+
+        // Below the flute end, withdrawing a monotonically widening cutter
+        // axially stays inside the terminal cutting envelope. Replay can
+        // still leave material there, for example when a changing tool axis
+        // is approximated over the last cut interval. Feed out through the
+        // possible engagement and only traverse once above stock.
         let cutter = self.env.assembly.cutter();
-        let (_, end) = self.env.assembly.profile().z_range();
         let flute = cutter.flute_length();
         let ordinary = matches!(
             cutter.shape(),
@@ -513,32 +562,84 @@ impl<'a> Checks<'a, '_, '_> {
         let d = to.tip - from.tip;
         let axial = d.dot(from.axis.get());
         let is_withdrawal = axial > 0.0 && (d - from.axis.get() * axial).length() <= 1e-10 * axial;
-        let covered = cut_here
+        let stock_top = self.stock_top(from);
+        if cut_here
             && ordinary
             && is_withdrawal
-            && flute <= end
+            && stock_top + margin < flute
+            && flute <= self.env.assembly.profile().z_range().1
             && flute <= self.env.assembly.stickout()
-            && self.stock_top(from) + self.options.stock_margin < flute;
+            && self.above_stock(motion, margin, true)
+        {
+            if !self.line_clear(motion)? {
+                return Ok(None);
+            }
+            // The terminal pose can already clear the actual stock even
+            // when its enclosure overlaps the cutter. A positive swept gap
+            // is enough for an exit that starts next to a cut surface.
+            if self
+                .stock
+                .is_some_and(|stock| !stock.source.contains(from.tip))
+                && self.stock_clear(motion, false, CURVE_EPS)?
+            {
+                return Ok(Some(vec![motion]));
+            }
+            let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
+            let clear = if rise >= axial - CURVE_EPS {
+                to
+            } else {
+                raised(from, rise)
+            };
+            let lead = Motion::line(from.tip, clear.tip, from.axis, MoveKind::Lead);
+            let traverse = Motion::line(clear.tip, to.tip, from.axis, kind);
+            if let Some(traverse) = traverse
+                && !self.stock_clear(traverse, false, margin)?
+            {
+                return Ok(None);
+            }
+            return Ok(Some(lead.into_iter().chain(traverse).collect()));
+        }
+
         Ok(
-            (covered || self.stock_clear(motion, false, self.options.stock_margin)?)
-                && self.line_clear(motion)?,
+            (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
+                .then(|| vec![motion]),
         )
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
-        for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
-            if matches!(curve, Curve3::Line { .. }) || !pair[1].kind.is_cutting() {
-                continue;
-            }
-            if let Some(at) = self.scene_blocked_at(&FixedAxisCurve::new(curve, pair[0].axis))? {
-                return Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
+        let curves: Vec<_> = pass
+            .curves
+            .iter()
+            .zip(pass.samples.windows(2))
+            .filter(|(curve, pair)| {
+                !matches!(curve, Curve3::Line { .. }) && pair[1].kind.is_cutting()
+            })
+            .map(|(&curve, pair)| FixedAxisCurve::new(curve, pair[0].axis))
+            .collect();
+        let check = |curve: &FixedAxisCurve| {
+            if let Some(at) = self.scene_blocked_at(curve)? {
+                Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
                     self.error(
                         at,
                         PlanErrorKind::CollisionUnresolved,
                         "A curved cutting move cannot clear the part and fixed obstacles.",
                     )
-                }));
+                }))
+            } else {
+                Ok(())
             }
+        };
+        if curves.len() < 2 {
+            return curves.iter().try_for_each(check);
+        }
+        let enabled = stats::enabled();
+        let results: Vec<_> = curves
+            .par_iter()
+            .map(|curve| stats::measure(enabled, || check(curve)))
+            .collect();
+        for (result, work) in results {
+            stats::record(|total| total.merge(work));
+            result?;
         }
         Ok(())
     }

@@ -6,6 +6,7 @@ use super::{
     scene::{BoundaryPoint, BoundaryTriangle, DistanceSource},
     solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid},
     support::{ContactError, invalid},
+    threshold,
 };
 
 const MAX_CELLS: usize = 200_000;
@@ -73,6 +74,7 @@ pub(super) struct Distance {
     // Omits open-mesh burial terms, which need a separate interval proof.
     pub continuous_lower: f64,
     pub open_probe: Option<OpenProbe>,
+    pub legacy_lower_range: Option<[f64; 2]>,
 }
 
 pub(super) fn distance(
@@ -82,17 +84,39 @@ pub(super) fn distance(
     exclusion: Option<Exclusion>,
     precision: Precision,
 ) -> Result<Distance, ContactError> {
-    distance_impl(source, placed, solid, exclusion, precision, true, None)
+    distance_impl(
+        source, placed, solid, exclusion, precision, true, None, false,
+    )
 }
 
-pub(super) fn distance_with_axis(
+pub(super) fn query_distance(
     source: &dyn DistanceSource,
     placed: &PlacedTool,
     solid: &Solid,
+    exclusion: Option<Exclusion>,
     precision: Precision,
-    axis: &AxialBounds,
+    axis: Option<&AxialBounds>,
+    cartesian: bool,
 ) -> Result<Distance, ContactError> {
-    distance_impl(source, placed, solid, None, precision, true, Some(axis))
+    distance_impl(
+        source, placed, solid, exclusion, precision, true, axis, cartesian,
+    )
+}
+
+pub(super) fn probe_witness_below(
+    source: &dyn DistanceSource,
+    placed: &PlacedTool,
+    solid: &Solid,
+    cutoff: f64,
+) -> bool {
+    let probe = placed.part(solid.probe);
+    nearest_boundary(source, probe).is_some_and(|hit| {
+        let local = placed.local(hit.point);
+        let scale = local.abs().max_element();
+        local.is_finite()
+            && scale <= MAX_COORDINATE / 2.0
+            && solid.distance(local, true).0 + solid.roundoff(scale) < cutoff
+    })
 }
 
 fn distance_impl(
@@ -103,12 +127,14 @@ fn distance_impl(
     precision: Precision,
     fast: bool,
     axial: Option<&AxialBounds>,
+    cartesian: bool,
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
         witness: None,
         lower: f64::INFINITY,
         continuous_lower: f64::INFINITY,
         open_probe: None,
+        legacy_lower_range: None,
     };
     let Some(source_bounds) = source.bounds() else {
         return Ok(result);
@@ -138,6 +164,25 @@ fn distance_impl(
             origin,
             "The intended contact location is outside the supported coordinate range",
         ));
+    }
+    let closed = source.signed_distance_is_lipschitz();
+    let cartesian = if fast && cartesian && exclusion.is_none() {
+        cartesian_separation(source, placed, solid, source_bounds, tool_bounds, precision)
+    } else {
+        None
+    };
+    if let Some((witness, lower, legacy_lower_range)) = cartesian
+        && closed
+    {
+        // The probe belongs to the tool and lies outside the body box.
+        // Its distance to the boundary cannot be less than the tool gap.
+        return Ok(Distance {
+            witness: Some(placed_witness(placed, solid, witness)),
+            lower,
+            continuous_lower: lower,
+            open_probe: None,
+            legacy_lower_range: Some(legacy_lower_range),
+        });
     }
     let axial_hit = axial.and_then(|axis| {
         let (direction, plane) = axis.toward(origin);
@@ -192,8 +237,16 @@ fn distance_impl(
     scan.sample(nearest_local, nearest.face_id);
     let gap = (tool_bounds.min - source_bounds.max).max(source_bounds.min - tool_bounds.max);
     let axis = gap.max_position();
-    let mut separated = axial_hit.is_some();
-    if let Some((_, _, lower)) = axial_hit {
+    let mut separated = axial_hit.is_some() || cartesian.is_some();
+    if let Some((witness, lower, legacy_lower_range)) = cartesian {
+        scan.sample_projection(
+            witness.obstacle,
+            witness.face_id,
+            (witness.distance, witness.tool),
+        );
+        scan.lower = lower;
+        result.legacy_lower_range = Some(legacy_lower_range);
+    } else if let Some((_, _, lower)) = axial_hit {
         #[cfg(test)]
         super::profile::count_axial_prune();
         scan.lower = lower;
@@ -332,18 +385,8 @@ fn distance_impl(
 
     result.continuous_lower = scan.lower.min(scan.upper());
     result.lower = result.continuous_lower;
-    result.witness = scan.best.map(|best| {
-        (
-            Witness {
-                obstacle: placed.part(best.obstacle),
-                tool: placed.part(best.tool),
-                ..best
-            },
-            solid.feature_at(best.tool),
-        )
-    });
+    result.witness = scan.best.map(|best| placed_witness(placed, solid, best));
 
-    let closed = source.signed_distance_is_lipschitz();
     for probe in solid.probes(exclusion) {
         let point = placed.part(probe);
         let mut boundary = if probe == solid.probe {
@@ -359,9 +402,18 @@ fn distance_impl(
                 "The burial probe exceeds the supported coordinate range",
             ));
         }
+        let probe_lower = axial_hit.map(|(_, lower, _)| lower);
+        let pad_at = |distance| 64.0 * f64::EPSILON * (1.0 + point.abs().max_element() + distance);
         #[cfg(test)]
         let clock = super::profile::clock();
-        let inside = distance > 0.0 && source.contains(point);
+        let (inside, exterior) =
+            if precision.motion && !closed && threshold::enabled() && distance > 0.0 {
+                let lower = (probe_lower.unwrap_or(distance) - pad_at(distance)).max(0.0);
+                let (inside, radius) = source.open_probe(point, lower);
+                (inside, Some(radius))
+            } else {
+                (distance > 0.0 && source.contains(point), None)
+            };
         #[cfg(test)]
         super::profile::record(clock, |stats, elapsed| {
             stats.inside_calls += usize::from(distance > 0.0);
@@ -370,7 +422,6 @@ fn distance_impl(
         // The support plane and the ray witness bracket the nearest distance.
         // Use the plane side for an exterior certificate and restore the exact
         // nearest query when a buried witness is needed.
-        let probe_lower = axial_hit.map(|(_, lower, _)| lower);
         if inside && probe_lower.is_some() {
             boundary = nearest_boundary(source, point)
                 .ok_or_else(|| invalid(point, "The obstacle has no usable boundary point"))?;
@@ -381,7 +432,7 @@ fn distance_impl(
         } else {
             probe_lower.unwrap_or(distance)
         };
-        let pad = 64.0 * f64::EPSILON * (1.0 + point.abs().max_element() + distance);
+        let pad = pad_at(distance);
         if inside {
             // With the accessibility mask, the retained probe is itself
             // outside the ball. Its depth into retained material is no
@@ -423,7 +474,9 @@ fn distance_impl(
                 let outside_radius = if inside {
                     0.0
                 } else {
-                    (source.outside_radius(point, (signed - pad).max(0.0)) - pad)
+                    (exterior
+                        .unwrap_or_else(|| source.outside_radius(point, (signed - pad).max(0.0)))
+                        - pad)
                         .clamp(0.0, (distance - pad).max(0.0))
                 };
                 #[cfg(test)]
@@ -444,6 +497,86 @@ fn distance_impl(
         }
     }
     Ok(result)
+}
+
+fn cartesian_separation(
+    source: &dyn DistanceSource,
+    placed: &PlacedTool,
+    solid: &Solid,
+    body: Aabb3,
+    tool: Aabb3,
+    precision: Precision,
+) -> Option<(Witness, f64, [f64; 2])> {
+    let axis = placed.cartesian_axis()?;
+    if matches!(solid.fast, Some(Fast::Disc { .. }))
+        || (tool.min[axis] <= body.max[axis] && body.min[axis] <= tool.max[axis])
+        || source.boundary_bvh().is_none()
+    {
+        return None;
+    }
+    let tip = placed.tip();
+    let scale = body
+        .min
+        .abs()
+        .max(body.max.abs())
+        .max(tip.abs())
+        .max_element();
+    if scale > MAX_COORDINATE / 4.0 {
+        return None;
+    }
+    // The box is beyond an axial end of the tool. Its closest axial
+    // coordinate is also the closest to each tool slice. Each slice fills
+    // a disc, so its distance increases with the transverse radius.
+    // Clamp the transverse coordinates of the tip to minimize that radius.
+    let mut closest = tip.clamp(body.min, body.max);
+    closest[axis] = if tool.min[axis] > body.max[axis] {
+        body.max[axis]
+    } else {
+        body.min[axis]
+    };
+    let pad = 4.0 * solid.roundoff(scale);
+    let lower = solid.distance(placed.local(closest), true).0 - pad;
+    if lower <= precision.cutoff + precision.tolerance || lower <= 0.0 {
+        return None;
+    }
+    // A general mesh may leave the minimizing corner or face unoccupied.
+    // Only skip its triangles when a real boundary witness closes the gap.
+    let hit = nearest_boundary(source, closest)?;
+    let obstacle = placed.local(hit.point);
+    let (distance, tool_point) = solid.distance(obstacle, true);
+    if !distance.is_finite() || !precision.can_prune(lower, distance) {
+        return None;
+    }
+    let axial_gap = (tool.min[axis] - body.max[axis]).max(body.min[axis] - tool.max[axis]);
+    // Even at its work limit, the original scan's enclosing-cylinder
+    // bound includes the axial separation. Branches pruned against a
+    // witness can lower that floor by at most the distance tolerance.
+    let legacy = [axial_gap - pad - precision.tolerance, distance + pad];
+    if !precision.motion && legacy[0] <= precision.cutoff {
+        return None;
+    }
+    Some((
+        Witness {
+            obstacle,
+            tool: tool_point,
+            face_id: hit.face_id,
+            distance,
+            buried: false,
+        },
+        lower.min(distance),
+        legacy,
+    ))
+}
+
+fn placed_witness(placed: &PlacedTool, solid: &Solid, witness: Witness) -> (Witness, Feature) {
+    (
+        Witness {
+            obstacle: placed.part(witness.obstacle),
+            tool: placed.part(witness.tool),
+            ..witness
+        },
+        solid.feature_at(witness.tool),
+    )
 }
 
 fn nearest_boundary(source: &dyn DistanceSource, point: Point3) -> Option<BoundaryPoint> {
@@ -987,8 +1120,10 @@ mod tests {
                             motion,
                         };
                         let run = |fast| {
-                            distance_impl(&source, &placed, solid, None, precision, fast, None)
-                                .unwrap()
+                            distance_impl(
+                                &source, &placed, solid, None, precision, fast, None, false,
+                            )
+                            .unwrap()
                         };
                         let fast = run(true);
                         let generic = run(false);

@@ -1,0 +1,197 @@
+{
+  "schema_version": 2,
+  "samples": [
+    {
+      "case_id": "contour/bracket/top",
+      "setup": "top",
+      "cold_plan_ms": 263.591,
+      "warm_plan_ms": 153.203,
+      "warm_trials_ms": [
+        153.203,
+        150.232,
+        158.893
+      ],
+      "warm_budget_ms": 250.0,
+      "spacing_mm": 0.5,
+      "tolerance_mm": 0.1,
+      "deviation_limit_mm": 1.1,
+      "point_count": 34,
+      "canonical_sha256": "5b2f81d51b3a89656148024290d0cff267d806f2df9f0298eb8c0e55e01a6ff2",
+      "cut_move_count": 16,
+      "sweep_move_count": 1040,
+      "posted_arcs": 8,
+      "posted_bytes": 1046,
+      "posted_sha256": "92ff7b7980997b79f3c72856f7c47011c3d8ec8d724e6074c13c8d03bec479a1",
+      "cycle_time_s": 17.69345061192157,
+      "gouge_max_mm": 0.0,
+      "gouge_volume_mm3": 0.0,
+      "removed_volume_mm3": 17401.40950165788,
+      "collision_count": 0,
+      "wall_max_abs_mm": 0.13444420421327952,
+      "floor_max_abs_mm": 0.0,
+      "wall_and_floor_probes": 8,
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 1.1,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        }
+      ]
+    },
+    {
+      "case_id": "contour/manifold/top",
+      "setup": "top",
+      "cold_plan_ms": 186.106,
+      "warm_plan_ms": 123.242,
+      "warm_trials_ms": [
+        119.122,
+        132.852,
+        123.242
+      ],
+      "warm_budget_ms": 250.0,
+      "spacing_mm": 0.5,
+      "tolerance_mm": 0.1,
+      "deviation_limit_mm": 1.1,
+      "point_count": 34,
+      "canonical_sha256": "e18ee4250b4e3717f24023eb2380b1e1c89ab5969f9b0ce57c41ceb9197ef1f4",
+      "cut_move_count": 16,
+      "sweep_move_count": 528,
+      "posted_arcs": 8,
+      "posted_bytes": 1078,
+      "posted_sha256": "99beb02436b76ba7be97bdb53fd61b86589e1223ed40d0fee3914c394eff285c",
+      "cycle_time_s": 18.40462472048159,
+      "gouge_max_mm": 0.0,
+      "gouge_volume_mm3": 0.0,
+      "removed_volume_mm3": 24058.399999946065,
+      "collision_count": 0,
+      "wall_max_abs_mm": 0.0,
+      "floor_max_abs_mm": 0.20000000000000284,
+      "wall_and_floor_probes": 4,
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 1.1,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        }
+      ]
+    },
+    {
+      "case_id": "contour/mold/top",
+      "setup": "top",
+      "cold_plan_ms": 374.92,
+      "warm_plan_ms": 118.379,
+      "warm_trials_ms": [
+        114.345,
+        118.379,
+        118.707
+      ],
+      "warm_budget_ms": 250.0,
+      "spacing_mm": 0.5,
+      "tolerance_mm": 0.1,
+      "deviation_limit_mm": 1.1,
+      "point_count": 34,
+      "canonical_sha256": "b3c3c3580c667a882c4395ff439ad554b6e7856b1a1829589fc2a7227b04d907",
+      "cut_move_count": 16,
+      "sweep_move_count": 528,
+      "posted_arcs": 8,
+      "posted_bytes": 1028,
+      "posted_sha256": "d469681b5d0eed313264f67ae44c7eedc2feba9d32c40d05fce1c31de9a72c6c",
+      "cycle_time_s": 18.933201558732968,
+      "gouge_max_mm": 0.0,
+      "gouge_volume_mm3": 0.0,
+      "removed_volume_mm3": 23280.00000039517,
+      "collision_count": 0,
+      "wall_max_abs_mm": 0.0,
+      "floor_max_abs_mm": 0.0,
+      "wall_and_floor_probes": 4,
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 1.1,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        }
+      ]
+    }
+  ]
+}

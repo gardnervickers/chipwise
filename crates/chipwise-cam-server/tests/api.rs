@@ -94,16 +94,25 @@ fn rev(job: &Value) -> u64 {
 
 #[tokio::test]
 async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
-    let job = Job::cube().await;
+    // The shared router can reuse the usual cube's path across API tests.
+    let mut step = CUBE.to_vec();
+    step.push(b'\n');
+    let job = Job::cube_step(&step).await;
     job.verify(1).await;
     let initial = job.plan(1).await;
     assert_eq!(initial["planRevision"], 1);
     let op = facing(&initial);
+    assert_eq!(op["planning"]["source"], "planned");
+    assert!(op["planning"]["timeMs"].as_f64().unwrap() > 0.0);
     let path = format!("/ops/{}", op["id"].as_str().unwrap());
     let renamed = job
         .edit("PATCH", &path, json!({"name":"Face the bracket"}), 1)
         .await;
     assert_eq!(renamed["job"]["planRevision"], 1);
+    assert_eq!(
+        facing(&renamed["job"])["planning"],
+        json!({"source":"reused","timeMs":0.0})
+    );
     assert_eq!(renamed["op"]["name"], "Face the bracket");
     assert_eq!(renamed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(2).await["rev"], 2);
@@ -113,6 +122,7 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
         .edit("PATCH", &path, json!({"params":{"feed":feed}}), 2)
         .await;
     assert_eq!(changed["job"]["planRevision"], 3);
+    assert_eq!(facing(&changed["job"])["planning"]["source"], "planned");
     assert_eq!(changed["op"]["params"]["feed"]["source"], "override");
     assert_eq!(changed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(3).await["rev"], 3);
@@ -161,9 +171,13 @@ impl Job {
     }
 
     async fn cube() -> Self {
+        Self::cube_step(CUBE).await
+    }
+
+    async fn cube_step(step: &[u8]) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
         let mut data = b"--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test-cube.step\"\r\nContent-Type: application/step\r\n\r\n".to_vec();
-        data.extend_from_slice(CUBE);
+        data.extend_from_slice(step);
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
             "POST",
@@ -1077,13 +1091,20 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
     let mut snapshot = job.plan(1).await;
-    // Facing has a strategy; disable it to leave only unavailable operations.
-    let facings: Vec<String> = ops(&snapshot)
-        .filter(|op| op["kind"] == "facing")
+    let registered = get("/api/next/kinds").await;
+    let registered = registered.as_array().unwrap();
+    let planned: Vec<_> = ops(&snapshot)
+        .filter(|op| {
+            let kind = match op["kind"].as_str() {
+                Some("contour") => json!("outside_profile"),
+                _ => op["kind"].clone(),
+            };
+            registered.contains(&kind)
+        })
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
-    assert!(!facings.is_empty());
-    for id in facings {
+    assert!(!planned.is_empty());
+    for id in planned {
         let edit = job
             .edit(
                 "PATCH",
@@ -1192,18 +1213,57 @@ fn cli_post_refuses_operations_without_a_strategy() {
 #[tokio::test]
 async fn old_job_engine_fields_are_ignored_on_restore() {
     let job = Job::cube().await;
-    job.plan(1).await;
+    let baseline = job.plan(1).await;
     let mut saved = get(&job.path("/file")).await;
     saved["engine"]["engine"] = json!("next");
     saved["engine"]["operations"][0]["engine"] = json!("old");
     let restored = job.edit("PUT", "/file", saved, 1).await;
     let snapshot = job.plan(rev(&restored)).await;
-    assert_eq!(snapshot["programEmpty"], false);
+    assert_eq!(snapshot["programEmpty"], baseline["programEmpty"]);
     let saved_again = get(&job.path("/file")).await;
     assert!(saved_again["engine"].get("engine").is_none());
     assert!(
         saved_again["engine"]["operations"][0]
             .get("engine")
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn readiness_names_operations_without_a_strategy_until_disabled() {
+    let (job, snapshot) = bracket().await;
+    let skipped: Vec<String> = ops(&snapshot)
+        .filter(|op| op["enabled"] == true && op["status"] == "unavailable")
+        .map(|op| op["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!skipped.is_empty());
+    assert_eq!(snapshot["readiness"]["state"], "blocked");
+    let blocked: Vec<_> = snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|blocker| blocker["kind"] == "unavailable")
+        .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(blocked, skipped);
+
+    let mut snapshot = snapshot;
+    for id in &skipped {
+        let edit = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"enabled": false}),
+                rev(&snapshot),
+            )
+            .await;
+        snapshot = job.plan(rev(&edit)).await;
+    }
+    assert!(
+        !snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["kind"] == "unavailable")
     );
 }

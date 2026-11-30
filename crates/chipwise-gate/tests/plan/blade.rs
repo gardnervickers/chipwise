@@ -349,6 +349,7 @@ fn check_split(machine: &str, dialect: &str) {
     }
     eprintln!("{evidence}");
     assert!(report.stages.contains(&Stage::Simulate));
+    assert!(metrics.collisions.is_empty(), "{evidence}");
     for name in [
         "validation",
         "gouge/tolerance",
