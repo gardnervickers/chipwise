@@ -82,14 +82,6 @@ their direction. Overwrite updates their RPM and fill-missing preserves
 positive authored RPM. A cutting span with no active spindle gets a start.
 The path is validated before the edit is accepted.
 
-Optional entry and corner reductions default to disabled. Entry scales
-newly assigned lead, plunge and ramp feed. For constant-axis cuts the
-caller can supply the material side. A turn toward that side uses
-`L / (L + R_tool × turn_angle)` for the next move, where `L` is the
-shorter of the two adjacent moves. An inside circular move also uses
-`R_path / (R_path + R_tool)`. The stronger reduction wins, bounded by
-the configured minimum. Synchronized feed remains tied to the pitch.
-
 ## Report TCP rate caps
 
 Run `feeds::rotary::feed_report` after kinematics lowering. It consumes
@@ -114,66 +106,10 @@ is stationary. For a single rotation on a wrap of radius `R` this is
 `R × ω_max` in matching units. Lowering owns the final timing, including
 the effects of linear axes.
 
-## Stock engagement feed hooks
-
-After geometry, linking, and nominal assignment, call
-`feeds::engagement::schedule_feeds` with the incoming `DexelStock`,
-canonical path, tool assemblies, replay and smoothing options, nominal
-feeds, and an `EngagementFeedPolicy`. The `Nominal` policy gives identity
-factors. `ConstantChipThickness` evaluates the measured lateral width
-and axial depth at the programmed spindle speed with the calculator's
-native chip-thinning model. It converts to the original tool-center feed
-reference and clamps by the configured factors and the model's feed,
-power, torque and deflection limits. Physical limits can take the result
-below the minimum requested factor. Resolved air cuts use a separate
-factor, default 1.0, within the machine feed limit. Unresolved engagement
-and samples without lateral width fall back to the programmed rate and
-are counted in the summary.
-
-Stock replay returns a successor snapshot and reports collisions separately.
-The schedule rejects any recorded collision and keeps the incoming stock
-available for another candidate. Reported max and p95 angle are weighted by
-sample count. The proposed time delta uses the scheduled path fractions and
-feeds.
-
-The scheduler always sets a maximum along-path step for stock engagement.
-The bound is one quarter of the cutter profile's maximum radius, capped at
-half of `min_run_mm` when that distance is positive. A finer
-`density.path_step_mm` is kept. A coarser setting is reduced to the bound.
-Stockview divides each lowered chord or simultaneous segment into intervals
-bounded by that step using tip translation plus travel due to tool-axis
-swing. It evaluates engagement at the interval midpoints. An invalid step
-or an exhausted stockview sample budget returns a typed error. The
-scheduler keeps the spacing bound even for long paths.
-
-Only Cut moves receive suggestions. A straight move can split into packets
-at least `min_run_mm` long when the move is long enough. Each packet starts
-with the lowest sampled factor it contains. Smoothing takes the minimum
-across packets separated by at most `min_run_mm` plus half of the effective
-step, measuring from packet edges. The half-step margin carries low
-observations across packet and contiguous move boundaries. The first and
-last packets of a cutting run are capped at their programmed feed because
-the endpoints lack a neighboring cutting sample. Adjacent packets on the
-same move merge at the lower feed when their values differ by at most the
-configured fraction of programmed feed.
-
-Apply with `apply_schedule`, which verifies the original source, writes
-changed rates in mm/min, and validates the edited canonical path.
-
 ## Gaps
 
 - Lowering supplies aggregate timing for nonlinear carriage motion.
   Rate caps on that motion can have an unknown limiting joint.
-- Arcs, helices, and simultaneous segments retain one conservative feed per
-  source move to preserve their geometry. The sampled estimate can miss
-  engagement features smaller than the path step or the stock grid.
-- The scheduler uses dexel engagement directly. A consumer adding a WP-13 drop-field
-  check should account for low estimates near vertical walls and cutter
-  rims, where the grid can miss ledges. Use an allowance or a finer grid
-  before admitting a close approach. [WP-13 drop-field notes](../chipwise-stockview/README.md#accuracy-and-planning-margins)
-- The stock successor carries timestamps from the original programmed
-  feeds. Use the time delta for estimates or replay the applied path to
-  obtain retimed stock history.
 - The caller supplies a normalized `ToolProfile`. Converting tool definitions
   such as `chipwise_tools::Tool` is the adapter's responsibility.
 - WP-17 added `builtin_material`, `builtin_tool_family`, and
@@ -192,9 +128,10 @@ changed rates in mm/min, and validates the edited canonical path.
 - **WP-21 and WP-25** calculate once for each profiling or adaptive operation.
   Build the canonical path with its move intent, then assign feeds before
   lowering or stock replay.
-- **WP-22** can call the policy directly for a measured
-  `EngagementSample`, or use the schedule after creating a candidate path.
-  Path generation still owns its radial engagement and clearance criteria.
+- Engagement-driven feed scheduling (varying feed along a path from measured
+  stock engagement) and entry or corner slowdowns were removed on 2026-11-30
+  and are deferred. Feeds are constant per move kind within an operation.
+- **WP-22** owns its radial engagement control in path generation.
 - **WP-50** can map the legacy resolved calculator inputs into
   `OperationInput` and map its operation readouts to the app. Job-specific
   feed and geometry overrides, surface-finish limits, and posting stay

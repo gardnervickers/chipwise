@@ -332,7 +332,6 @@ dependencies = [
  "chipwise-feeds",
  "chipwise-geom",
  "chipwise-kinematics",
- "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",

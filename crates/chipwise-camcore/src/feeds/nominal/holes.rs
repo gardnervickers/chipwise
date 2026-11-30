@@ -123,7 +123,6 @@ pub(super) fn tapping(
         explanations,
         warnings: result.warnings,
         model: None,
-        tool_radius_mm: tool.diameter_mm / 2.0,
         entry_feed_mm_min: result.feed_mm_min,
         pitch_mm: Some(pitch_mm),
     })
@@ -206,7 +205,6 @@ pub(super) fn thread_milling(
         explanations,
         warnings: result.warnings,
         model: None,
-        tool_radius_mm: snapshot.tool.diameter_mm / 2.0,
         entry_feed_mm_min: result.tool_center_feed_mm_min,
         pitch_mm: None,
     })
