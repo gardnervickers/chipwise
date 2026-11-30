@@ -6,7 +6,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_geom::{
-    Point3, PointIn, Polyline2, SurfaceHint,
+    Point2, Point3, PointIn, Polyline2, SurfaceHint,
     plane2d::{BooleanOp, Contour2, OffsetOptions, Region2, Seg2},
     region::{MeshSubset, silhouette},
     tolerance::ToleranceStage,
@@ -146,34 +146,42 @@ pub(super) fn rows(
                 .iter()
                 .map(|p| to_local(p.extend(0.0)))
                 .collect();
-            Contour2::new(
-                points
-                    .windows(2)
-                    .map(|end| Seg2::Line {
-                        from: end[0],
-                        to: end[1],
-                    })
-                    .collect(),
-                true,
-                0.0,
-            )
+            ring(&points)
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(error)?;
     let flat = Region2::from_contours(contours, 0.0).map_err(error)?;
     let tolerance = (0.125 * ctx.tolerance.share(ToleranceStage::Contact)).min(1e-4);
-    let target = flat
-        .boolean(
-            free,
-            BooleanOp::Intersection,
-            OffsetOptions {
-                tolerance_mm: tolerance,
-            },
-        )
+    let options = OffsetOptions {
+        tolerance_mm: tolerance,
+    };
+    let mut target = flat
+        .boolean(free, BooleanOp::Intersection, options)
         .map_err(error)?
         .region;
-    if target.components().is_empty() {
-        return Ok(Vec::new());
+    if let Some(region) = ctx.region {
+        // TODO(WP-14d): Share selection clipping with level loops.
+        let mut boundary = Vec::new();
+        for component in region.components() {
+            for contour in std::iter::once(&component.outer).chain(&component.holes) {
+                let line = contour.flatten(tolerance).map_err(error)?;
+                let lifted = ctx
+                    .chart
+                    .lift_polyline(&line, height, tolerance)
+                    .map_err(|error| invalid(ctx, error.to_string()))?;
+                let points: Vec<_> = lifted
+                    .vertices
+                    .iter()
+                    .map(|(_, sample)| frame.local(sample.point).truncate())
+                    .collect();
+                boundary.push(ring(&points).map_err(error)?);
+            }
+        }
+        let region = Region2::from_contours(boundary, 0.0).map_err(error)?;
+        target = target
+            .boolean(&region, BooleanOp::Intersection, options)
+            .map_err(error)?
+            .region;
     }
     let chart = PlaneChart::new(frame.chart_to_part);
     let mut paths = Vec::new();
@@ -207,4 +215,18 @@ pub(super) fn rows(
         }
     }
     Ok(paths)
+}
+
+fn ring(points: &[Point2]) -> chipwise_geom::plane2d::Result<Contour2> {
+    Contour2::new(
+        points
+            .windows(2)
+            .map(|end| Seg2::Line {
+                from: end[0],
+                to: end[1],
+            })
+            .collect(),
+        true,
+        0.0,
+    )
 }

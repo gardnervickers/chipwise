@@ -210,6 +210,10 @@ impl Waterline<'_> {
                     let Some(free) = &result.free else {
                         continue;
                     };
+                    let clipped_ctx = PatternCtx {
+                        region: None,
+                        ..*ctx
+                    };
                     for row in flats::rows(self, ctx, &frame, level.height, &flats[index], free)? {
                         let guides = row
                             .points()
@@ -223,7 +227,14 @@ impl Waterline<'_> {
                                 frame.point(p, depth)
                             })
                             .collect::<Vec<_>>();
-                        append_passes(ctx, &mut passes, level.height, &guides, fixed, |_| true)?;
+                        append_passes(
+                            &clipped_ctx,
+                            &mut passes,
+                            level.height,
+                            &guides,
+                            fixed,
+                            |_| true,
+                        )?;
                     }
                 }
             }
