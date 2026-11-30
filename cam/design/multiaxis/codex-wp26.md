@@ -319,3 +319,48 @@ For slope-limited rasters, ops-surface still evaluates the same batched
 slope probes and emits only the endpoints of each kept chart interval.
 The previous interior probe vertices forced redundant downstream
 sampling on straight chart segments.
+
+### WP-14d Selection follow-up
+
+Parallel passes are generated against the framework's resolved region. The
+resolver applies face, slope and height limits to the contact witness after
+axis policy and contact location. The operation supplies these limits through
+`OpInput::with_selection`. The old strategy-specific slope fields and sampler
+have been removed.
+
+Fixed Waterline keeps the level solver's tool-tip positions. It supplies
+contact witnesses on the level loops and flat rows when the selection
+requires them. With spatial constraints alone, it sends the same geometry as
+check-only guides so the resolver can sample and split them. Waterline with a
+changing tool axis continues to use projected guides and resolves the final
+contact before filtering. Both strategies retain the full part for contact
+and swept clearance.
+
+The app resolves authored and workbench face picks to STEP mesh face IDs.
+Edge picks use the geometry picker's shared tessellated boundary samples to
+identify incident faces. Recognized features contribute their defining faces. A workbench rectangle
+constrains the tool center in setup XY. Job JSON can also supply the
+`height` pair and `avoid` list in the camcore Selection format through
+operation overrides. Physical avoid zones are checked during linking.
+Chart avoid boundaries constrain cutting motion.
+
+Selection splits waterlines at surviving samples and checks containment on
+the intervening chords. The framework does not insert exact boundary
+crossings or certify face and slope changes between contact witnesses. The default `On` mode traces a boundary at the operation depth. It
+does not trace the boundary at every waterline level.
+
+The mold dome replay uses a local stock remnant on the cap and the complete
+mold mesh for protection. The dome-only raster still needs an approach from
+roughed stock. The production linker refuses the same operation from the
+full blank. The curved LeadLean solver limits recorded above still apply.
+
+The focused app suite passed 38 tests with 12 existing ignores. The selected
+mold raster measured 0.000 mm gouge and had zero collision and stock-rapid
+events. The 0–30° sphere raster reached 28.272°. Contained waterline tests
+kept the 0.17 and 0.47 mm level cuts and the 0.23 and 0.77 mm flat cuts inside
+the boundary. Posted replay passed all safety gates within the existing
+tolerances.
+The workbench API regression now expects a generated parallel operation for
+selected faces and checks that the tool, floor and containment survive. Its
+previous refusal asserted the restriction removed by this follow-up. The
+fast Lab run passed all six cases with zero failing baseline changes.

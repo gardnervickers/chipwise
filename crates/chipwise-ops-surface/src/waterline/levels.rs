@@ -139,7 +139,7 @@ fn refine(
     }
 
     // The transverse surface distance per axial millimetre is 1/sin(slope).
-    // Use the shallowest eligible tessellated face for the nominal planar
+    // Use the shallowest tessellated face for the conservative nominal planar
     // cusp estimate. Detected horizontal faces are machined at their heights.
     let bump = target.min(rounded_radius);
     let surface_spacing = if rounded_radius > 0.0 {
@@ -157,13 +157,7 @@ fn refine(
         }
         if let Some(normal) = mesh.triangle_normal(i as u32) {
             let angle = normal.angle_to(&frame.axis);
-            if angle > waterline.flat_angle_tolerance
-                && angle <= FRAC_PI_2
-                && waterline
-                    .slope
-                    .as_ref()
-                    .is_none_or(|range| range.contains(&angle))
-            {
+            if angle > waterline.flat_angle_tolerance && angle <= FRAC_PI_2 {
                 stepdown = stepdown.min(surface_spacing * angle.sin());
             }
         }
