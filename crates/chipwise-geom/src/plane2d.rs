@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 mod boolean;
 mod constructed;
 mod contour;
+mod edges;
 mod envelope;
 pub mod fit;
 mod index;
 mod kernel;
+mod leads;
 pub mod medial;
 mod offset;
 mod path;
@@ -20,6 +22,11 @@ mod tabs;
 
 pub use boolean::{Boolean2, BooleanOp};
 pub use contour::{Contour2, Flattened2, Seg2};
+pub use edges::{ClassifiedEdge2, EdgeKind, StockBandWidth, classify_open_edges, stock_band_width};
+pub use leads::{
+    LeadBoundarySide, LeadCandidate, LeadConstraint, LeadEnd, LeadGeometry, LeadLine,
+    LeadRejection, LeadRejectionReason, LeadRequest, LeadResult, lead_at,
+};
 pub use offset::{Offset2, OffsetOptions, OffsetSide};
 pub use region::{Component2, Containment, Region2};
 pub use section::{SectionOptions, region_from_section, section_region};
