@@ -7,6 +7,7 @@ use crate::tool::Component;
 const MAX_PLANNING_RAYS: usize = 2_000_000;
 
 mod boundary;
+mod clearance;
 mod engagement;
 pub use engagement::EngagementReplay;
 
