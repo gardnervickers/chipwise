@@ -137,3 +137,140 @@ appending a Status section (each requirement pass/fail with numbers, timings
 and profile, metrics against thresholds, mutations and where they failed,
 upstream gaps) to this brief and committing it. This is a large package: if
 you run short, land the earlier steps green and list what remains.
+
+## Status
+
+WP-22 is implemented on `wp22` and registered in the native app. The
+planner and posted replays run on the coupon and all three STEP samples.
+The package is below landing acceptance because all cold plans exceed
+their timing gates and full mold coverage remains open.
+
+Pocket uses the same adaptive kernel as roughing. A fixed offset interval
+controls the side cut on a straight wall. Islands, joins and committed
+rest stock call for the same stock-aware step admission in both
+strategies. Finishing uses the allowance-adjusted wall trace. Open
+contours attempt a tangent approach from outside the incoming stock.
+Enclosed components use a fitted 3° helix or an inset contour ramp in
+a narrow ring. The first level-bottom lap establishes the cleared
+footprint and is tagged as entry. Recovery uses the incremental search
+at a reduced engagement aim. The shared linker checks explicit fed
+retraces against previous exact cuts in execution order. The app
+reuses its existing 0.35-diameter solid-entry envelope when resolving
+a default stepdown. An authored stepdown takes precedence.
+
+### Correctness and verification
+
+The raster estimates load on the leading cutter semicircle from the
+committed incoming section and the previously accepted sweeps at the
+same depth. It uses signed samples with exact sweep queries near the
+boundary. The centre-chord certificate uses signed distance to the
+offset geometry and checks the full segment. Fixed-scene clearance and
+posted replay are separate checks. Reported angular limits follow S2.
+The catalog's 15% of diameter maps to a 45.573° aim and a 50.130°
+replay limit with the 10% angular margin.
+
+| Requirement | Result | Evidence |
+| --- | --- | --- |
+| 1. Levels | Pass on tested cases | The mold cut at model Z 32.8, 28.6, 24.4 and 23.160 mm from stock top 37.0 mm. The resolved stepdown was 4.2 mm. Bracket and manifold cut five and nine levels. The coupon cut at −0.650, −1.300 and −1.570 mm. The committed-facing coupon reduced the top from 4.0 to 2.6 mm and the schedule from three levels to two. |
+| 2. Stock and allowance | Pass on tested sections | The app supplies the previous operation's committed stock through the chain. The level oracle verifies that facing changes the schedule and stock section. The server fixture-scope test generates roughing after facing and refuses it with a scoped cover fixture. The manifold cache test persisted all three paths, loaded them on restart without a write, and regenerated only the corrupt entry. The wall reserve uses the reported shadow construction error, contact construction tolerance and the tessellation budget share. |
+| 3. Open edges and entry | Pass on tested cases | The mold's closest open-component launch was 6.616 mm from stock with a 6 mm tool radius. Posted replay found five enclosed ramps and zero entry violations. The upright and tilted pockets have both open and enclosed entry witnesses. |
+| 4. Thin open bands | Pass on the mold | Zero cutting orbits of at least 300° with radius below the tool radius within 8 mm of the stock boundary. |
+| 5. Post-entry engagement | Pass on sampled replay | Mold, bracket and manifold peaked at 50.0° against 50.130°. The upright pocket peaked at 73° and the tilted adaptive coupon at 72°, against 77°. The independent oracle reads a 70° side cut and a 180° full slot on the analytic load fixture. |
+| 6. Wall following and leftover | Fail for complete mold coverage | All 516 +X wall probes and 132 step-wall probes preserved allowance and cleared within the budget. Upright coupon floor, outside floor and wall maximum leftover were 0.020, 0.000 and 0.030 mm against 0.250 mm. The drafted pocket measured 6.875 mm leftover against 0.800 mm. The two cavity masks retained 368.984 mm³, and the raster reported reachable residue on three levels. |
+| 7. Radius and centre domain | Pass on tested chords | The mold measured 3.000017 mm minimum cut radius for a 6 mm radius tool. The coupon detected zero centre excursions and zero cut-radius violations at both orientations. Tight wall joins use checked fed links to separate cutting runs. Radius checks cover post-entry cuts. A fitted entry in a small cavity can have a smaller radius. |
+| 8. Raster phase | Pass on tested shifts | Independent posted p95 changed by 0° across the fractional-cell translation, against 5°. A kernel test also exercises a wrapped chart with constant footprint stretch. |
+| 9. Standard posted gates | Partial | All posted paths validated and lowered. Gouge, collisions and rapids through stock were zero on every sample. Canonical and posted coupon and mold bytes agreed at one and four Rayon threads. Full coverage remains open on the mold. |
+| 10. Pocket | Implemented, acceptance incomplete | Open stock and an enclosed annulus with an island use the same level scheduler and wall offset. Coupon correctness gates passed in the upright and tilted runs. Timing, engagement MAE and air-cut fraction exceeded their gates. |
+| 11. Mutations | Partial | See mutation evidence below. |
+
+Safety-related geometric statements apply to the represented part and
+stock. Section and shadow are sampled or faceted at their stated
+resolutions. Oriented plane sections and the posed tool axis are in
+the same part frame. Within a level only the ordered cut and entry
+stamps update the raster. Failed candidates leave it unchanged.
+Parallel checks reduce in original pass order. Planning bounds
+the raster, motion count and number of levels and checks cancellation
+between levels and during steering.
+
+### Cold planning and quality
+
+Wall times are seconds in the `ci` profile. Timing includes sections,
+steering, entries, clearance and links. STEP import, posting and
+independent replay are outside the timer. The pocket gate is 1 s,
+bracket and manifold 3 s each, and mold 5 s.
+
+| Case | Cold / limit, s | Profile, s | Peak / p95 / MAE, ° | Lifts / time, s |
+| --- | ---: | --- | ---: | ---: |
+| Pocket annulus | 4.240 / 1 | 2.061 pattern, 1.863 clearance, 0.313 linking | 73 / 65 / 41.51 | 5 / 2.032 |
+| Tilted adaptive annulus | 9.419 / 1 | 2.618 pattern, 6.009 clearance, 0.787 linking | 72 / 65 / 41.02 | 5 / 3.173 |
+| Bracket | 22.039 / 3 | 0.738 sections, 4.050 kernel, 17.120 other operation planning | 50 / 44 / 19.69 | 10 / 2.13 |
+| Manifold | 36.783 / 3 | 0.633 sections, 9.840 kernel, 26.193 other operation planning | 50 / 43 / 20.13 | 21 / 6.06 |
+| Mold | 55.717 / 5 | 0.385 sections, 4.737 kernel, 50.275 other operation planning | 50 / 44 / 14.00 | 9 / 1.871 |
+
+Profile columns show wall time. CPU-time and peak-RSS measurements
+remain open. The mold profile includes exact clearance-certificate reuse
+for fed retraces. The earlier run took 252.650 s with 128,733 pattern poses.
+The measured candidate posted 92,502 moves. Motion count and repeated
+clearance over short chords account for most of the remaining work.
+The bracket and manifold measurements were taken during integration
+while the shared clearance changes were in progress. All measured times
+remain above their gates.
+
+Mold lifts passed the limits of 919 and 519.7 s. The coupon MAE gate is
+22° and its air-cut gate is 20%. Measured air-cut fractions were
+30.01% upright and 29.35% tilted. The mold's was 17.87%. Bracket and manifold measured 30.80% and
+24.84% against their 35% limit. The
+prototype targets for continuous outside loops and time-priced
+stay-down routing remain incomplete. Posted cycle estimates were
+5,282 s for bracket, 6,476 s for manifold and 3,686 s for mold. The planner uses exact retraces
+within a pass and the shared linker between passes.
+
+### Mutations
+
+| Fault | Expected gate | Observed result |
+| --- | --- | --- |
+| Skip a scheduled level | Level schedule | The mutated level family omitted the middle level and failed the schedule gate. |
+| Treat all edges as closed | Mold orbits and open entry | The mutated coupon omitted the outside component and failed the air-entry gate. The mold orbit mutation is still open. |
+| Slot the recovery residue | Engagement | The synthetic straight recovery slot measured 180° and failed the independent peak gate. A full planner recovery-bypass mutation is still open. |
+| Drop radial allowance | Allowance | Zeroing the radial allowance in the level family failed the analytic centre-domain gate against the original wall allowance. |
+| Remove the minimum-radius join handling | Radius | The injected right-angle cutting join failed the radius gate at item 1. A full planner join-bypass mutation is still open. |
+
+### Artifacts and remaining work
+
+- Sample jobs, canonical plans, posted programs, replay summaries and
+  setup sheets are under `target/wp22/{bracket,manifold,mold}/`.
+  The mold directory also has `level-01.svg` through `level-04.svg`
+  with cutting, linking and rapid motion. Coupon measurements are
+  under `target/wp22/coupons/`. The recorded baselines are in
+  `cam/acceptance/metrics/{adaptive,pocket}/`.
+  `CHIPWISE_CAM_TIMINGS=1` prints section and kernel times by level,
+  estimated section removal and the reachable-residue flag.
+- Shared changes are separate commits. Geom unions clipped projected
+  facets and bounds the outward repair of near-tangent contacts.
+  Stockview exposes exact analytic-cylinder support for tilted
+  withdrawal. Camcore certifies fed retraces and reuses their exact
+  fixed-scene clearance certificates. Focused tests cover each change.
+- The remaining timing work is chiefly in checked explicit motion.
+  Shorter certified routes and lower motion counts are necessary for
+  the landing limits. Reachable residue recovery and the last wall
+  trace need broader cavity coverage. At the center of the spherical
+  floor, the fixed flat cutter has a geometric lower bound of
+  `14 − √(14² − 6²)` ≈ 1.351 mm before allowance. The drafted pocket
+  witness is separate from that bound. The coverage
+  oracle scopes both cavity floors below the top skin.
+- The production family supports planar levels at a fixed orientation.
+  Rotary integration needs a periodic region and section adapter,
+  shell-aware physical contact and independent posted rotary replay.
+  The app currently accepts whole-setup roughing targets. Selected
+  containment and the legacy explicit zigzag strategy remain outside
+  the registered adaptive and pocket implementation.
+- Actual STEP deflection metadata is separate from the faceted
+  construction reserve. Volumetric verification distinguishing wall,
+  floor, inaccessible stock and prior facing remains incomplete on
+  the full mold.
+- `scripts/check.sh --fast` passed in the requested Nix shell with
+  798 Rust tests, six CAM acceptance cases, zero failing baseline
+  changes and 2,072 Python tests. The ignored WP-22 timing and posted
+  gates ran separately and have the results above.
+- The worktree started from `3a79881`. During the work `origin/main`
+  advanced and picked up `cbfb664`, which also changes withdrawal checks.
