@@ -1,0 +1,388 @@
+#[path = "audit.rs"]
+mod audit;
+
+use chipwise_contact::ClearanceScene;
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{
+    Aabb3, Bvh, FaceId, FaceInfo, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
+};
+use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank, StockView};
+use chipwise_toolpath::{Feed, MoveKind, OpId, PoseSample, ToolId, Toolpath};
+use rayon::ThreadPoolBuilder;
+
+use crate::{
+    axis::{Admissible, ChartNormal},
+    chart::PlaneChart,
+    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, resolve},
+};
+
+use super::{EntryStyle, LinkKind, LinkOptions, LinkReport, StandardLinker, TestFault};
+
+struct Rows(Vec<Pass>);
+
+impl Pattern for Rows {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn row(id: u32, start: Point3, end: Point3) -> Pass {
+    Pass::Poses {
+        info: PassInfo::cut(id, start.z),
+        samples: [start, end]
+            .into_iter()
+            .map(|tip| PoseSample {
+                tip,
+                axis: Unit3::Z,
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(100.0),
+                contact: None,
+                tag: Default::default(),
+            })
+            .collect(),
+    }
+}
+
+struct Coupon {
+    part: TriMesh,
+    assembly: Assembly,
+    blank: StockBlank,
+    rows: Rows,
+}
+
+impl Coupon {
+    fn new(bounds: Aabb3, rows: Vec<Pass>) -> Self {
+        let part = box_part();
+        let diameter = 0.5;
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter }, 2.5).unwrap(),
+            AssemblyGeometry {
+                stickout: 3.0,
+                shank_diameter: diameter,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        Self {
+            part,
+            assembly,
+            blank: StockBlank::Box(bounds),
+            rows: Rows(rows),
+        }
+    }
+
+    fn stock(&self) -> DexelStock {
+        DexelStock::new(
+            self.blank,
+            DexelSettings {
+                spacing: Some(0.12),
+                finish_tolerance: 0.02,
+            },
+        )
+        .unwrap()
+    }
+
+    fn scene(&self) -> ClearanceScene<'_> {
+        let mut scene = ClearanceScene::new();
+        scene
+            .add_part("finished floor", &self.part, 0.0, 0.0)
+            .unwrap();
+        scene
+    }
+
+    fn plan(
+        &self,
+        stock: &dyn StockView,
+        options: LinkOptions,
+        fault: Option<TestFault>,
+    ) -> (Toolpath, LinkReport) {
+        let chart =
+            PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+        let job = OpInput {
+            op: OpId("stock connector witness".into()),
+            tool: ToolId("endmill".into()),
+            chart: &chart,
+            region: None,
+            pattern: &self.rows,
+            policy: &ChartNormal,
+            collision_response: CollisionResponse::Fail,
+            allowance: 0.0,
+            depth: 0.0,
+            clearance_margin: 1.0,
+            feeds: MoveFeeds {
+                rapid: None,
+                cut: 100.0,
+                lead: 50.0,
+                plunge: 30.0,
+                ramp: 70.0,
+                link: 150.0,
+                retract: 100.0,
+            },
+            parameters: Default::default(),
+        };
+        let scene = self.scene();
+        let bvh = Bvh::new(&self.part);
+        let env = PlanEnv {
+            part: &self.part,
+            part_bvh: &bvh,
+            scene: &scene,
+            assembly: &self.assembly,
+            admissible: &Admissible::All,
+            tolerance: audit::BUDGET,
+            stock: None,
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let resolved = resolve(&job, &env).unwrap();
+        let mut linker = StandardLinker::new(options, Some(stock));
+        if let Some(fault) = fault {
+            linker = linker.with_test_fault(fault);
+        }
+        let (spans, report) = linker
+            .link_with_report(&resolved.passes, &job, &env)
+            .unwrap();
+        (
+            Toolpath {
+                op: job.op,
+                tool: job.tool,
+                spans,
+                tolerance: resolved.tolerance,
+            },
+            report,
+        )
+    }
+}
+
+fn box_part() -> TriMesh {
+    let verts = (0..8)
+        .map(|i| {
+            Point3::new(
+                if i & 1 == 0 { -2.5 } else { 2.5 },
+                if i & 2 == 0 { -1.3 } else { 1.3 },
+                if i & 4 == 0 { -1.2 } else { -0.55 },
+            )
+        })
+        .collect::<Vec<_>>();
+    let faces = vec![
+        [0, 2, 1],
+        [1, 2, 3],
+        [4, 5, 6],
+        [5, 7, 6],
+        [0, 1, 4],
+        [1, 5, 4],
+        [2, 6, 3],
+        [3, 6, 7],
+        [0, 4, 2],
+        [2, 4, 6],
+        [1, 3, 5],
+        [3, 7, 5],
+    ];
+    let face_of = vec![FaceId(0); faces.len()];
+    TriMesh::new(
+        verts,
+        faces,
+        face_of,
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }],
+        Default::default(),
+    )
+    .unwrap()
+}
+
+fn web(top: f64, cut_z: f64) -> Coupon {
+    let p = |x, y| Point3::new(x, y, cut_z);
+    Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.48, -0.8, -0.50),
+            max: Point3::new(0.48, 0.8, top),
+        },
+        vec![
+            row(1, p(-1.0, -0.6), p(-1.0, 0.0)),
+            row(2, p(1.0, 0.0), p(1.0, 0.6)),
+        ],
+    )
+}
+
+fn web_options() -> LinkOptions {
+    LinkOptions {
+        min_lift_height: 0.45,
+        max_stay_down_distance: 2.5,
+        direct_link_max_length: 2.5,
+        stock_margin: 0.25,
+        ..LinkOptions::default()
+    }
+}
+
+#[test]
+fn real_linker_ignoring_stock_emits_a_link_rejected_by_replay() {
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let (baseline, report) = coupon.plan(&stock, web_options(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+    audit::audit(&baseline, &scene, &coupon.assembly, &stock).unwrap();
+
+    // AnalyticStock has the same blank but no internal replay. This exposes
+    // the faulty connector to the independent dexel audit instead of letting
+    // the production linker's replay reject it before delivery.
+    let analytic = AnalyticStock::new(coupon.blank, 0.005).unwrap();
+    let (mutant, report) = coupon.plan(&analytic, web_options(), Some(TestFault::IgnoreStock));
+    assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
+    let failure = audit::audit(&mutant, &scene, &coupon.assembly, &stock).unwrap_err();
+    assert_eq!(failure.item, 0);
+    assert!(
+        failure.reason.contains("Link simulator collisions")
+            || failure.reason.contains("link would remove"),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit() {
+    let coupon = web(0.0, 0.13);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let options = web_options();
+    let (baseline, report) = coupon.plan(&stock, options.clone(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
+    audit::audit_with_margin(
+        &baseline,
+        &scene,
+        &coupon.assembly,
+        &stock,
+        options.stock_margin,
+    )
+    .unwrap();
+
+    let margin = options.stock_margin;
+    let (mutant, report) = coupon.plan(&stock, options, Some(TestFault::IgnoreStockMargin));
+    assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
+    let failure =
+        audit::audit_with_margin(&mutant, &scene, &coupon.assembly, &stock, margin).unwrap_err();
+    assert_eq!(failure.item, 0);
+    assert!(
+        failure.reason.contains("required whole-tool stock margin"),
+        "{failure:?}"
+    );
+    // Replay without the margin would accept this physically collision-free
+    // link. The swept clearance limit is the independent failure oracle.
+    audit::audit(&mutant, &scene, &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
+fn minimum_lift_remains_available_beyond_stay_down_distance() {
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let options = LinkOptions {
+        max_stay_down_distance: 0.1,
+        direct_link_max_length: 0.1,
+        ..web_options()
+    };
+    let (path, report) = coupon.plan(&stock, options, None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+    audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+}
+
+fn batch_window() -> (Coupon, LinkOptions) {
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let mut rows = (0..14)
+        .map(|id| {
+            let y = -0.65 + f64::from(id) * 0.10;
+            let sides = if id % 2 == 0 {
+                [-1.85, 1.85]
+            } else {
+                [1.85, -1.85]
+            };
+            row(id, p(sides[0], y), p(sides[1], y))
+        })
+        .collect::<Vec<_>>();
+    // The first batch cuts a slot considerably wider than the cutter. Its
+    // last piece stops inside the slot to keep both link ends inside the
+    // incoming solid blank.
+    rows.extend([
+        row(14, p(-1.85, 0.0), p(1.85, 0.0)),
+        row(15, p(1.85, 0.0), p(0.45, 0.0)),
+        row(16, p(-0.30, 0.0), p(0.10, 0.0)),
+    ]);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-1.30, -0.9, 0.30),
+            max: Point3::new(1.30, 0.9, 0.90),
+        },
+        rows,
+    );
+    let options = LinkOptions {
+        entry: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
+        min_lift_height: 0.35,
+        max_stay_down_distance: 0.85,
+        direct_link_max_length: 0.01,
+        stock_margin: 0.12,
+        ..LinkOptions::default()
+    };
+    (coupon, options)
+}
+
+fn audit_batch(
+    coupon: &Coupon,
+    incoming: &DexelStock,
+    path: &Toolpath,
+    report: &LinkReport,
+) -> Result<(), String> {
+    let volume =
+        audit::audit(path, &coupon.scene(), &coupon.assembly, incoming).map_err(|failure| {
+            format!(
+                "replay at {}:{}: {}",
+                failure.span, failure.item, failure.reason
+            )
+        })?;
+    if volume <= 0.0 {
+        return Err("batch cut no stock".into());
+    }
+    // This job has an independent scheduling oracle: the slot is already
+    // wide enough for the programmed lift-line-drop before piece 17.
+    // A conservative extra retract is physically safe but misses that link.
+    if report.stock_commits != 2 || report.pieces[16].incoming != LinkKind::StayDown {
+        return Err(format!(
+            "batch availability: {} commits, piece 17 uses {:?}",
+            report.stock_commits, report.pieces[16].incoming
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
+    let (coupon, options) = batch_window();
+    let stock = coupon.stock();
+    for x in [-0.30, 0.0, 0.45] {
+        assert!(stock.occupied(Point3::new(x, 0.0, 0.55)).unwrap().inside);
+    }
+    let (path, report) = coupon.plan(&stock, options.clone(), None);
+    audit_batch(&coupon, &stock, &path, &report).unwrap();
+
+    let (mutant, report) = coupon.plan(&stock, options, Some(TestFault::SkipStockCommits));
+    assert_eq!(report.stock_commits, 0);
+    assert_eq!(report.pieces[16].incoming, LinkKind::MinimumLift);
+    let failure = audit_batch(&coupon, &stock, &mutant, &report).unwrap_err();
+    assert!(failure.contains("batch availability"), "{failure}");
+}
+
+#[test]
+fn full_linked_output_and_report_are_byte_identical_across_thread_counts() {
+    let (coupon, options) = batch_window();
+    let stock = coupon.stock();
+    let plan = || serde_json::to_vec(&coupon.plan(&stock, options.clone(), None)).unwrap();
+    let single = ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(plan);
+    let default = ThreadPoolBuilder::new().build().unwrap().install(plan);
+    assert_eq!(single, default);
+}
