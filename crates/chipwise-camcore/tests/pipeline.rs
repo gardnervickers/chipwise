@@ -786,5 +786,39 @@ fn explicit_cut_chord_checks_gouge_between_clear_poses() {
     assert!(error.location.unwrap().x.abs() < 0.5, "{error}");
 }
 
+#[test]
+fn fixed_explicit_path_certifies_short_groups_and_falls_back_at_a_blocked_chord() {
+    use chipwise_camcore::pipeline::{PlanOptions, resolve_with_stats};
+
+    let part = box_mesh(Point3::new(-0.1, -1.0, -1.0), Point3::new(0.1, 1.0, 0.4));
+    let (assembly, chart) = (ball(), chart());
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let run = |points: Vec<Point3>| {
+        let samples = points.into_iter().map(explicit).collect();
+        let pattern = Passes(vec![Pass::Poses {
+            info: PassInfo::cut(0, 0.0),
+            samples,
+        }]);
+        let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+        resolve_with_stats(&job, &env, &PlanOptions::default())
+    };
+    let clear: Vec<_> = (0..=24)
+        .map(|i| Point3::new(-2.0 + 0.05 * f64::from(i), 0.0, 2.0))
+        .collect();
+    let (resolved, stats) = run(clear.clone()).unwrap();
+    assert_eq!(resolved.passes[0].samples.len(), clear.len());
+    assert!(stats.work.bounded_path_checks > 0);
+    assert_eq!(stats.work.pose_clearance_checks, 0);
+    assert_eq!(stats.work.swept_checks, 0);
+
+    let mut blocked = clear;
+    blocked.extend((-8..=8).map(|i| Point3::new(0.1 * f64::from(i), 0.0, 0.15)));
+    let error = run(blocked).unwrap_err();
+    assert_eq!(error.stage, Stage::Clearance);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(error.location.unwrap().x.abs() < 0.65, "{error}");
+}
+
 #[path = "pipeline/axis_refinement.rs"]
 mod axis_refinement;

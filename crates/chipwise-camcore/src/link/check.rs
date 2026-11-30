@@ -20,12 +20,12 @@ use rayon::prelude::*;
 
 use crate::pipeline::{
     FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
-    resolved_curve, stats,
+    resolved_curve, stats, validation_options,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
-    LinkOptions,
+    ClearedPlane, LinkOptions,
     stock::{StockScenes, corners},
 };
 
@@ -156,6 +156,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
     pub(super) options: &'a LinkOptions,
+    pub(super) scene_checked: bool,
     pub(super) bands: &'a [BoundingCylinder],
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
@@ -636,7 +637,10 @@ impl<'a> Checks<'a, '_, '_> {
                 return Ok(Some(vec![motion]));
             }
             let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
-            let clear = if rise >= axial - CURVE_EPS {
+            let continuity = validation_options(self.env).continuity;
+            // Keep a valid fed withdrawal if the split would leave a move
+            // below canonical coordinate resolution at either endpoint.
+            let clear = if rise <= continuity || rise >= axial - continuity {
                 to
             } else {
                 raised(from, rise)
@@ -658,6 +662,11 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
+        if self.scene_checked && self.avoid.is_none() {
+            // Resolution checked chart curves and fitted replacements in
+            // this same fixed scene. Stock is checked separately below.
+            return Ok(());
+        }
         let curves: Vec<_> = pass
             .curves
             .iter()
@@ -714,6 +723,13 @@ impl<'a> Checks<'a, '_, '_> {
         // A retrace is usable only after the identical line has been cut in
         // this piece. The current stock snapshot predates those cuts.
         let mut cut_chords = BTreeSet::new();
+        let mut planes = BTreeMap::new();
+        let flat_radius = match self.env.assembly.cutter().shape() {
+            CutterShape::Flat { diameter } if self.options.stock_margin == 0.0 => {
+                Some(diameter / 2.0)
+            }
+            _ => None,
+        };
         for (index, pair) in pass.samples.windows(2).enumerate() {
             let [from, to] = [at(&pair[0]), at(&pair[1])];
             let curve = resolved_curve(pass, index, pair);
@@ -726,9 +742,19 @@ impl<'a> Checks<'a, '_, '_> {
                         to: to.tip,
                     }))
             .then(|| line_key(from.tip, to.tip, from.axis));
+            let plane = flat_radius.zip(chord).and_then(|(radius, _)| {
+                ((from.axis == Unit3::Z || from.axis == -Unit3::Z) && from.tip.z == to.tip.z)
+                    .then(|| ((from.axis == Unit3::Z, from.tip.z.to_bits()), radius))
+            });
             if pair[1].kind.is_cutting() {
                 if let Some(chord) = chord {
                     cut_chords.insert(chord);
+                }
+                if let Some((plane, radius)) = plane {
+                    planes
+                        .entry(plane)
+                        .or_insert_with(|| ClearedPlane::new(radius))
+                        .cut(from.tip.truncate(), to.tip.truncate());
                 }
                 continue;
             }
@@ -749,9 +775,21 @@ impl<'a> Checks<'a, '_, '_> {
                 let retrace = motion.kind == MoveKind::Link
                     && pair[1].feed != Feed::Rapid
                     && chord.is_some_and(|key| cut_chords.contains(&key));
+                let covered = motion.kind == MoveKind::Link
+                    && pair[1].feed != Feed::Rapid
+                    && (retrace
+                        || plane.is_some_and(|(key, _)| {
+                            planes.get(&key).is_some_and(|footprint| {
+                                footprint.contains(from.tip.truncate(), to.tip.truncate())
+                            })
+                        }));
+                // A resolver-checked retrace already cleared the fixed scene
+                // as a cut or a link. Match the exact swept line and require
+                // the prior cutting move here to certify stock in this piece.
+                let fixed_certified = covered && self.scene_checked && self.avoid.is_none();
                 if curve.length() == 0.0
-                    || (!retrace && !self.stock_clear(motion, false, self.options.stock_margin)?)
-                    || !self.line_clear(motion)?
+                    || (!covered && !self.stock_clear(motion, false, self.options.stock_margin)?)
+                    || (!fixed_certified && !self.line_clear(motion)?)
                 {
                     return Ok(false);
                 }

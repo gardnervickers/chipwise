@@ -38,6 +38,7 @@ use super::{
 };
 
 mod curves;
+mod explicit;
 mod selection;
 
 const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
@@ -1086,7 +1087,7 @@ impl PassResolver<'_, '_, '_> {
             .unwrap_or_default()
             .into_iter();
         let mut previous_index = None;
-        let mut cut_chords = (located.explicit
+        let fixed_poses = located.explicit
             && matches!(job.collision_response, super::CollisionResponse::Fail)
             && work.split_before.is_none()
             && work.split_after.is_none()
@@ -1096,7 +1097,13 @@ impl PassResolver<'_, '_, '_> {
                     .samples
                     .iter()
                     .all(|sample| sample.axis == first.axis)
-            })
+            });
+        let bounded = if fixed_poses && !FILTER && !AVOID {
+            self.bound_explicit_path(&located.samples)?
+        } else {
+            Vec::new()
+        };
+        let mut cut_chords = (fixed_poses
             && located
                 .samples
                 .iter()
@@ -1122,6 +1129,36 @@ impl PassResolver<'_, '_, '_> {
                 // entire fixed-axis line against the same scene. The linker
                 // separately checks the remaining stock and execution order.
                 pieces.retain_curve(None, sample.tip);
+                pieces.samples.push(sample);
+                pieces.off_contact.push(None);
+                continue;
+            }
+            let certified = if bounded.get(i.max(1) - 1) == Some(&true) {
+                true
+            } else if fixed_poses
+                && !FILTER
+                && !AVOID
+                && let Some(previous) = pieces.samples.last()
+            {
+                self.explicit_chord_clear(previous, &sample)?
+            } else {
+                false
+            };
+            if certified {
+                // A continuous certificate includes the endpoints. Retain
+                // the input chords for the separate remaining-stock checks.
+                if let Some(previous) = pieces.samples.last() {
+                    if previous.tip == sample.tip {
+                        continue;
+                    }
+                    if sample.kind.is_cutting()
+                        && let Some(cuts) = &mut cut_chords
+                        && let Some(key) = fixed_cut_chord(previous, &sample)
+                    {
+                        cuts.insert(key);
+                    }
+                    pieces.retain_curve(None, sample.tip);
+                }
                 pieces.samples.push(sample);
                 pieces.off_contact.push(None);
                 continue;

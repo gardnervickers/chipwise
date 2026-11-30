@@ -432,6 +432,54 @@ fn supplied_link_can_retrace_a_cut_but_cannot_cross_uncut_stock() {
 }
 
 #[test]
+fn supplied_flat_shortcut_requires_the_whole_strip_to_be_cut_first() {
+    let stock = blank(1.0);
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    let a = Point3::new(1.5, 0.0, 0.0);
+    let b = Point3::new(3.5, 0.0, 0.0);
+    let rail = Vec3::Y * 0.2;
+    let plan = |tips: &[Point3]| {
+        let mut row = Row::new(tips.iter().copied(), Unit3::Z);
+        row.0.last_mut().unwrap().kind = MoveKind::Link;
+        linked_pattern(
+            &assembly,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                entry: Vec::new(),
+                stock_margin: 0.0,
+                ..LinkOptions::default()
+            },
+            None,
+            &row,
+        )
+    };
+    let (path, _) = plan(&[
+        START,
+        a,
+        a - rail,
+        b - rail,
+        b + rail,
+        a + rail,
+        b + rail,
+        b,
+        a,
+    ])
+    .unwrap();
+    assert!(
+        fixed_moves(&path).any(|movement| movement.kind == MoveKind::Link
+            && movement.curve == Curve3::Line { from: b, to: a })
+    );
+    replay(&path, &assembly, &stock);
+
+    let detour = 4.0 * rail;
+    let error = plan(&[START, a, a + detour, b + detour, b, a]).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert!(error.message.contains("supplied non-cutting move"));
+}
+
+#[test]
 fn tilted_cylinder_retract_uses_stock_height_along_the_tool_axis() {
     let tilt = DQuat::from_rotation_x(0.75);
     let blank = StockBlank::Cylinder {
@@ -449,8 +497,16 @@ fn tilted_cylinder_retract_uses_stock_height_along_the_tool_axis() {
         entry_options(Vec::new()),
     )
     .unwrap();
+    // Main's withdrawal policy feeds through possible cutter engagement
+    // before starting the retract. Use the exact cylinder top, not the
+    // tilted cylinder's much taller part-frame box.
+    let lead = fixed_moves(&path)
+        .find(|movement| movement.kind == MoveKind::Lead && movement.curve.start() == tilt * END)
+        .unwrap();
+    let rise = (tilt.conjugate() * (lead.curve.end() - lead.curve.start())).z;
+    assert!((0.72..0.721).contains(&rise), "{rise}");
     assert!(fixed_moves(&path).any(|movement| {
-        movement.kind == MoveKind::Retract && movement.curve.start() == tilt * END
+        movement.kind == MoveKind::Retract && movement.curve.start() == lead.curve.end()
     }));
     let dexels = DexelStock::new(
         blank,
