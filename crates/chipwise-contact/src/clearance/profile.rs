@@ -17,8 +17,12 @@ use crate::{
 
 use super::test_support::{LegacyMesh, long_tool, mold::mold, tessellated_boss, tilted_axis};
 
+#[path = "../../tests/clearance_link_timing/replay.rs"]
+mod link_timing;
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Stats {
+    pub poses: usize,
     pub triangles: usize,
     pub cells: usize,
     pub nearest_calls: usize,
@@ -53,6 +57,15 @@ pub(super) fn count_cell() {
     STATS.with(|stats| {
         if let Some(mut data) = stats.get() {
             data.cells += 1;
+            stats.set(Some(data));
+        }
+    });
+}
+
+pub(super) fn count_pose() {
+    STATS.with(|stats| {
+        if let Some(mut data) = stats.get() {
+            data.poses += 1;
             stats.set(Some(data));
         }
     });
@@ -255,4 +268,30 @@ fn clearance_pruning_benchmark() {
     benchmark(false);
     println!("legacy AABB mesh");
     benchmark(true);
+}
+
+#[test]
+#[ignore = "release replay with separate work counting and timing passes"]
+fn clearance_link_timing_work() {
+    link_timing::benchmark(|count, run| {
+        let (stats, evaluations) = profile(run);
+        let n = count as f64;
+        let average = |total| total as f64 / n;
+        let ms = |elapsed: Duration| elapsed.as_secs_f64() * 1e3 / n;
+        if stats.poses != evaluations {
+            print!(" ({:.2} measured poses/q)", average(stats.poses));
+        }
+        print!(
+            " | {:.1} tris/q {:.1} cells/q | ms/q gather {:.4} narrow {:.4} nearest {:.2}x/{:.4} inside {:.2}x/{:.4} outside {:.4}",
+            average(stats.triangles),
+            average(stats.cells),
+            ms(stats.candidates.saturating_sub(stats.narrow)),
+            ms(stats.narrow),
+            average(stats.nearest_calls),
+            ms(stats.nearest),
+            average(stats.inside_calls),
+            ms(stats.inside),
+            ms(stats.outside),
+        );
+    });
 }

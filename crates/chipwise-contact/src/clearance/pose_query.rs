@@ -321,6 +321,8 @@ pub(super) fn evaluate(
     mode: Query,
     motion_margin: Option<f64>,
 ) -> Result<Evaluated, ContactError> {
+    #[cfg(test)]
+    super::profile::count_pose();
     validate_pose(pose, tol)?;
     let placed = PlacedTool::new(pose);
     let mut collision = Summary::default();
