@@ -1166,7 +1166,7 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
 }
 
 #[test]
-fn cli_post_writes_the_facing_program() {
+fn cli_post_refuses_operations_without_a_strategy() {
     let directory = tempfile::tempdir().unwrap();
     let step = directory.path().join("cube.step");
     let program = directory.path().join("cube.ngc");
@@ -1178,12 +1178,9 @@ fn cli_post_writes_the_facing_program() {
         .arg(&program)
         .output()
         .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(fs::read_to_string(&program).unwrap().contains("G1"));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("has no strategy yet"));
+    assert!(!program.exists());
 }
 
 #[tokio::test]

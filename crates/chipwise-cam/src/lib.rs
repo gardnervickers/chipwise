@@ -369,6 +369,19 @@ pub fn unavailable_operation_reason(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// An enabled operation without a strategy would be silently missing from
+/// the posted program, so it blocks export until it is disabled.
+fn block_unavailable(op: &Operation, unavailable: &mut Vec<(String, Value)>) {
+    let text = format!(
+        "{} has no strategy yet, so the program would skip it. Disable it to post the other operations.",
+        op.name
+    );
+    unavailable.push((
+        format!("{}: {text}", op.id),
+        json!({"kind":"unavailable","text":text,"target":{"op":op.id}}),
+    ));
+}
+
 pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     Planner::default().plan_preview(part, job)
 }
@@ -519,6 +532,7 @@ fn plan_inner(
     let mut operation_outcomes = Vec::with_capacity(job.operations.len());
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
+    let mut unavailable = Vec::new();
     let chain_geometry = std::cell::OnceCell::new();
     for setup in geometry["setups"]
         .as_array_mut()
@@ -583,6 +597,7 @@ fn plan_inner(
                 Err(error) => {
                     if operation.enabled {
                         outcome["status"] = json!("unavailable");
+                        block_unavailable(operation, &mut unavailable);
                     }
                     outcome["reason"] = json!(error.to_string());
                     None
@@ -663,6 +678,9 @@ fn plan_inner(
                 } else {
                     "disabled"
                 });
+                if op.enabled {
+                    block_unavailable(op, &mut unavailable);
+                }
                 outcome["reason"] = json!(format!("no strategy available yet for {}", op.kind));
             } else if op.enabled {
                 let reason = outcome["reason"]
@@ -691,6 +709,11 @@ fn plan_inner(
     let empty = programs.iter().all(|program| program.toolpaths.is_empty());
     if empty {
         blocking_reasons.push(NO_TOOLPATHS.into());
+    } else {
+        for (reason, blocker) in unavailable {
+            blocking_reasons.push(reason);
+            blockers.push(blocker);
+        }
     }
     let export = ExportEligibility {
         eligible: blocking_reasons.is_empty(),

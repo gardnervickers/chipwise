@@ -108,3 +108,42 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
         );
     }
 }
+
+#[test]
+fn operations_without_a_strategy_block_export_until_disabled() {
+    let part = analyse_step(MM).unwrap();
+    let planned = plan(&part, Job::default()).unwrap();
+    assert!(planned.has_toolpaths());
+    let skipped: Vec<_> = planned
+        .job
+        .operations
+        .iter()
+        .filter(|op| op.enabled && op.status.as_deref() == Some("unavailable"))
+        .map(|op| op.id.clone())
+        .collect();
+    assert!(!skipped.is_empty());
+    assert!(!planned.export.eligible);
+    assert_eq!(planned.readiness["state"], "blocked");
+    let blocked: Vec<_> = planned.readiness["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|blocker| blocker["kind"] == "unavailable")
+        .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(blocked, skipped);
+
+    let mut job = planned.job;
+    for op in &mut job.operations {
+        if skipped.contains(&op.id) {
+            op.enabled = false;
+        }
+    }
+    let planned = plan(&part, job).unwrap();
+    assert!(
+        planned.export.eligible,
+        "{:?}",
+        planned.export.blocking_reasons
+    );
+    assert_eq!(planned.readiness["state"], "ready");
+}
