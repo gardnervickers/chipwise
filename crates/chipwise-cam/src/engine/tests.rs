@@ -228,6 +228,7 @@ impl NextPlanner for MoldDomeReplay {
             Ok(PlannedOperation {
                 path: report.canonical.unwrap(),
                 allowance: op.allowance,
+                execution: None,
             })
         })
     }
