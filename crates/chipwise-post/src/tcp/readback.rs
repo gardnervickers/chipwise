@@ -1,0 +1,588 @@
+//! Independent interpretation and reconciliation of the emitted NC blocks.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use chipwise_gcode::{
+    contract::{Arc, EventKind, Interpolation, Segment, Severity, SpindleDirection},
+    linuxcnc::{interpret_with_tcp_kinematics, source_lines},
+};
+use chipwise_kinematics::{Pose, add, cross, dot, norm, rotate, scale, sub};
+
+use super::{
+    Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
+    curve::{Curve, arc_error_bound, plane_axes},
+    emit::{Piece, Plan, Rate, error},
+    joints, xyz,
+};
+
+const NUMERIC: f64 = 1e-8;
+const ROTARY_SECONDS: f64 = 1e-5;
+
+pub(super) fn verify(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    text: &str,
+) -> Result<(Checks, Vec<DecodedMove>), Error> {
+    let config = &plan.posted.machine_config;
+    let gauge = |tool: Option<u32>| {
+        tool.and_then(|t| plan.posted.gauge_lengths.get(&t))
+            .copied()
+            .unwrap_or_default()
+    };
+    let decoded = interpret_with_tcp_kinematics(
+        text,
+        config,
+        |point, angles, entering, tool| {
+            let j = joints(point, angles);
+            let length = gauge(tool);
+            let point = if entering {
+                plan.kin.forward_with_gauge(j, length).tip
+            } else {
+                xyz(plan.kin.joints_for_tip(point, j, length))
+            };
+            if point.into_iter().all(f64::is_finite) {
+                Ok(point)
+            } else {
+                Err("Non-finite TCP frame transition".into())
+            }
+        },
+        |tip, axis, near, rotary_offset, carriage_offset, tool| {
+            let length = gauge(tool);
+            let j = plan.kin.joints_for_tip(tip, joints(tip, near), length);
+            plan.kin
+                .inverse_with_machine_offsets(
+                    Pose { tip, axis },
+                    j,
+                    length,
+                    joints(carriage_offset, rotary_offset),
+                )
+                .map(|result| abc(result.best))
+                .map_err(|err| err.to_string())
+        },
+    );
+    let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
+    let syntax_error = decoded
+        .diagnostics
+        .iter()
+        .find(|f| f.severity == Severity::Error);
+    let prefix_end = syntax_error.map_or(usize::MAX, |f| f.line.unwrap_or(0));
+    if let Some((line, message)) = compare_events(request, plan, &decoded.events, prefix_end) {
+        return Err(fail(Some(line), message));
+    }
+    if let Some(finding) = syntax_error {
+        return Err(fail(
+            finding.line,
+            format!("{}: {}", finding.code, finding.message),
+        ));
+    }
+    let mut checks = plan.posted.checks.clone();
+    let mut changes = decoded
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::ToolChange);
+    for change in &plan.posted.tool_changes {
+        if changes
+            .next()
+            .is_none_or(|e| e.line != change.line || e.tool != Some(change.number))
+        {
+            return Err(fail(
+                Some(change.line),
+                format!("Expected tool change T{}", change.number),
+            ));
+        }
+    }
+    if let Some(event) = changes.next() {
+        return Err(fail(Some(event.line), "Unexpected tool change".into()));
+    }
+    let mut dwells = decoded.segments.iter().filter(|s| s.is_dwell());
+    for &(line, seconds) in &plan.dwells {
+        if dwells.next().is_none_or(|s| {
+            s.line != line
+                || s.dwell_seconds
+                    .is_none_or(|v| (v - seconds).abs() > plan.feed_epsilon)
+        }) {
+            return Err(fail(
+                Some(line),
+                format!("Expected dwell of {seconds} seconds"),
+            ));
+        }
+    }
+    if let Some(segment) = dwells.next() {
+        return Err(fail(Some(segment.line), "Unexpected dwell".into()));
+    }
+    let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    let mut mapping = Vec::with_capacity(plan.pieces.len());
+    for piece in &plan.pieces {
+        let Some(segment) = motions.next() else {
+            return Err(fail(
+                Some(piece.line),
+                "Missing motion block or cycle leg".into(),
+            ));
+        };
+        if piece.line != segment.line {
+            let line = piece.line.min(segment.line);
+            return Err(fail(
+                Some(line),
+                format!(
+                    "Motion and cycle expansion out of order (expected line {}, decoded line {})",
+                    piece.line, segment.line
+                ),
+            ));
+        }
+        check_piece(request, plan, piece, segment, &mut checks)?;
+        mapping.push(DecodedMove {
+            line: piece.line,
+            move_index: piece.move_index,
+            start_fraction: piece.fraction[0],
+            end_fraction: piece.fraction[1],
+        });
+    }
+    if let Some(segment) = motions.next() {
+        return Err(fail(
+            Some(segment.line),
+            "Unexpected motion block or cycle leg".into(),
+        ));
+    }
+    if decoded
+        .events
+        .iter()
+        .all(|event| event.kind != EventKind::ProgramEnd)
+    {
+        return Err(fail(
+            Some(source_lines(text).count()),
+            "Missing program end".into(),
+        ));
+    }
+    Ok((checks, mapping))
+}
+
+fn compare_events(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    decoded: &[chipwise_gcode::contract::Event],
+    prefix_end: usize,
+) -> Option<(usize, String)> {
+    let mut actual = decoded.iter().filter(|e| {
+        e.line < prefix_end
+            && match e.kind {
+                EventKind::SpindleChange => !matches!(e.code.as_deref(), Some("M6" | "M2" | "M30")),
+                EventKind::CoolantChange => !matches!(e.code.as_deref(), Some("M2" | "M30")),
+                EventKind::ProgramStop
+                | EventKind::ToolLengthOffsetChange
+                | EventKind::TcpModeChange => true,
+                _ => false,
+            }
+    });
+    for expected in plan.events.iter().take_while(|e| e.line < prefix_end) {
+        match actual.next() {
+            Some(e) if e.line < expected.line => {
+                return Some((
+                    e.line,
+                    format!(
+                        "Unexpected modal event {}",
+                        e.code.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
+            Some(e)
+                if e.line == expected.line
+                    && e.kind == expected.kind
+                    && e.code.as_deref() == Some(&expected.code)
+                    && expected.rpm.is_none_or(|rpm| e.spindle_rpm == Some(rpm))
+                    && expected
+                        .direction
+                        .is_none_or(|d| e.spindle_direction == Some(d))
+                    && expected.coolant.is_none_or(|c| e.coolant == Some(c))
+                    && (expected.kind != EventKind::ToolLengthOffsetChange
+                        || e.tool_length_offset.map(|value| value.h) == expected.register) => {}
+            _ => {
+                let register = expected
+                    .register
+                    .map_or_else(String::new, |h| format!(" H{h}"));
+                return Some((
+                    expected.line,
+                    format!("Expected modal event {}{register}", expected.code),
+                ));
+            }
+        }
+    }
+    if let Some(e) = actual.next() {
+        return Some((
+            e.line,
+            format!(
+                "Unexpected modal event {}",
+                e.code.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    let program_end = decoded
+        .iter()
+        .find(|e| e.kind == EventKind::ProgramEnd)
+        .map_or(prefix_end, |e| e.line);
+    let mut offsets = decoded
+        .iter()
+        .filter(|e| e.kind == EventKind::WorkOffsetChange && e.line < program_end);
+    let requested = request.work_offset.code();
+    if requested != "G54"
+        && plan.work_offset_line < prefix_end
+        && offsets.next().is_none_or(|e| {
+            e.line != plan.work_offset_line || e.work_offset.as_deref() != Some(requested)
+        })
+    {
+        return Some((
+            plan.work_offset_line,
+            format!("Expected work offset {requested}"),
+        ));
+    }
+    offsets.next().map(|e| {
+        (
+            e.line,
+            format!(
+                "Unexpected work offset {}",
+                e.code.as_deref().unwrap_or_default()
+            ),
+        )
+    })
+}
+
+fn located(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    line: Option<usize>,
+    kind: ErrorKind,
+    message: String,
+) -> Error {
+    let mapped = line.and_then(|line| {
+        plan.posted
+            .move_lines
+            .iter()
+            .position(|entry| entry.lines.is_some_and(|r| r.contains(line)))
+            .and_then(|i| plan.moves.get(i).copied())
+            .or_else(|| {
+                plan.posted
+                    .item_lines
+                    .iter()
+                    .position(|range| range.is_some_and(|r| r.contains(line)))
+                    .and_then(|item| {
+                        plan.item_context
+                            .get(item)
+                            .copied()
+                            .flatten()
+                            .map(|m| (item, m))
+                    })
+            })
+    });
+    error(
+        request,
+        mapped.or_else(|| plan.moves.first().copied()),
+        line,
+        kind,
+        message,
+    )
+}
+
+fn check_piece(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    piece: &Piece,
+    segment: &Segment,
+    checks: &mut Checks,
+) -> Result<(), Error> {
+    let entry @ (_, motion) = plan.moves[piece.move_index];
+    let fail = |message: String| {
+        error(
+            request,
+            Some(entry),
+            Some(piece.line),
+            ErrorKind::Readback,
+            message,
+        )
+    };
+    let tool = plan.tool_table[motion.tool];
+    if (segment.interpolation == Interpolation::Tcp) != plan.multi {
+        return Err(fail("Unexpected TCP mode for lowered motion".into()));
+    }
+    if segment.work_offset != request.work_offset.code()
+        || segment.tool != Some(tool.number)
+        || segment
+            .tool_length_offset
+            .is_none_or(|h| h.h != tool.length_register)
+    {
+        return Err(fail(format!(
+            "Expected {} T{} H{}",
+            request.work_offset.code(),
+            tool.number,
+            tool.length_register
+        )));
+    }
+    if segment.cycle.as_deref() != piece.cycle_code
+        || segment.is_rapid() != matches!(piece.rate, Rate::Rapid)
+        || segment.arc.as_ref().map(|arc| arc.plane) != piece.arc_plane
+    {
+        return Err(fail(
+            "Motion type, cycle or arc plane differs from lowered intent".into(),
+        ));
+    }
+    if let Some(rpm) = motion.spindle_rpm
+        && (segment.spindle_direction == SpindleDirection::Off
+            || (segment.spindle_rpm - rpm).abs() > plan.feed_epsilon)
+        && !segment.is_rapid()
+    {
+        return Err(fail(
+            "Decoded spindle speed differs from lowered intent".into(),
+        ));
+    }
+    let e = plan.feed_epsilon;
+    let valid_feed = |actual: Option<f64>, target: f64, epsilon: f64| {
+        actual.is_some_and(|actual| (actual - target).abs() <= epsilon)
+    };
+    let feed_ok = match piece.rate {
+        Rate::Rapid => true,
+        Rate::Linear(feed) => {
+            valid_feed(segment.feed_mm_min, feed, e) && segment.feed_per_rev.is_none()
+        }
+        Rate::PerRev { feed, rpm } => {
+            valid_feed(segment.feed_per_rev, feed, e)
+                && valid_feed(segment.feed_mm_min, feed * rpm, e * (rpm + feed + 1.0))
+        }
+        Rate::Rotary { feed, seconds } => {
+            let distance = norm(sub(segment.end_rotary(), segment.start_rotary()));
+            let actual = segment
+                .feed_deg_min
+                .map_or(f64::INFINITY, |rate| 60.0 * distance / rate);
+            let time_error = (actual - seconds).abs();
+            checks.max_rotary_time_error_s = checks.max_rotary_time_error_s.max(time_error);
+            valid_feed(segment.feed_deg_min, feed, e)
+                && segment.feed_per_rev.is_none()
+                && time_error <= ROTARY_SECONDS.max(seconds * 1e-6)
+        }
+    };
+    if !feed_ok || segment.inverse_time.is_some() {
+        return Err(fail(
+            "Decoded feed mode, rate or rotary-only duration differs from lowered intent".into(),
+        ));
+    }
+    let expected_curve = Curve::new(motion, plan.frame);
+    let actual = [segment.start_work, segment.end_work];
+    let actual_angles = [segment.start_rotary(), segment.end_rotary()];
+    let mut max_delta_deg: f64 = 0.0;
+    let mut delta_sum: f64 = 0.0;
+    for (((from, to), expected_from), expected_to) in actual_angles[0]
+        .into_iter()
+        .zip(actual_angles[1])
+        .zip(abc(motion.from))
+        .zip(abc(motion.to))
+    {
+        let a = (from - expected_from).abs();
+        let b = (to - expected_to).abs();
+        let delta = a.max(b);
+        max_delta_deg = max_delta_deg.max(delta);
+        delta_sum += delta;
+    }
+    let angle_bound = delta_sum.to_radians();
+    let max_rotary = if plan.vector {
+        plan.rotary_epsilon.max(1e-6)
+    } else {
+        plan.rotary_epsilon
+    };
+    if max_delta_deg > max_rotary || angle_bound * plan.lever > checks.rounding_mm * 0.5 + NUMERIC {
+        return Err(fail(format!(
+            "Unwrapped rotary solution differs by {max_delta_deg:.8}° at lowered move {}",
+            piece.move_index
+        )));
+    }
+    if (piece.arc_plane.is_some() || piece.cycle_code.is_some())
+        && actual_angles[0] != actual_angles[1]
+    {
+        return Err(fail(
+            "Decoded rotaries move in an arc or canned cycle".into(),
+        ));
+    }
+    checks.max_rotary_error_deg = checks.max_rotary_error_deg.max(max_delta_deg);
+    checks.max_axis_error_rad = checks.max_axis_error_rad.max(angle_bound);
+
+    let mut maximum: f64 = 0.0;
+    for (actual, fraction) in actual.into_iter().zip(piece.fraction) {
+        let expected = expected_curve.map_or_else(
+            || {
+                plan.frame.work_point(add(
+                    xyz(motion.from),
+                    scale(sub(xyz(motion.to), xyz(motion.from)), fraction),
+                ))
+            },
+            |curve| curve.at(fraction),
+        );
+        maximum = maximum.max(norm(sub(
+            plan.frame.part_point(actual),
+            plan.frame.part_point(expected),
+        )));
+    }
+    let arc = segment.arc.as_ref().map(|arc| actual_arc(segment, arc));
+    if let (Some(expected), Some((actual, radius))) = (expected_curve, arc) {
+        if dot(actual.normal, expected.normal) <= 0.0 {
+            return Err(fail("Arc direction differs from lowered intent".into()));
+        }
+        let tilt = norm(cross(actual.normal, expected.normal));
+        let extent = expected.radius() * 4.0 + norm(sub(expected.to, expected.from));
+        maximum = maximum.max(arc_error_bound(expected, actual, radius) + tilt * extent);
+    }
+    if maximum + angle_bound * plan.lever > checks.rounding_mm + NUMERIC {
+        return Err(fail(format!(
+            "Tip, arc geometry or helix rise differs by {maximum:.8} mm"
+        )));
+    }
+    if let (Some(curve), None) = (expected_curve, arc) {
+        let delta = curve.sweep * (piece.fraction[1] - piece.fraction[0]);
+        maximum += curve.radius() * delta.powi(2) / 8.0;
+    }
+    checks.max_tip_error_mm = checks.max_tip_error_mm.max(maximum);
+    check_travel(request, plan, entry, segment, arc)
+}
+
+fn actual_arc(segment: &Segment, arc: &Arc) -> (Curve, f64) {
+    let [u, v, w] = plane_axes(arc.plane);
+    let mut normal = [0.0; 3];
+    normal[w] = arc.sweep_radians.signum();
+    let curve = Curve {
+        from: segment.start_work,
+        to: segment.end_work,
+        center: arc.center_work,
+        normal,
+        sweep: arc.sweep_radians.abs(),
+    };
+    let radius = (curve.to[u] - curve.center[u]).hypot(curve.to[v] - curve.center[v]);
+    (curve, radius)
+}
+
+fn check_travel(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    entry: (usize, &TcpMove),
+    segment: &Segment,
+    arc: Option<(Curve, f64)>,
+) -> Result<(), Error> {
+    let fail = |at, message| {
+        let mut failure = error(
+            request,
+            Some(entry),
+            Some(segment.line),
+            ErrorKind::TravelExceeded,
+            message,
+        );
+        failure.location = Some(plan.frame.part_point(at).into());
+        failure
+    };
+    let a = segment.start_machine_rotary();
+    let b = segment.end_machine_rotary();
+    for axis in request.machine.rotaries() {
+        let i = axis.name.index() - 3;
+        if !axis.travel.contains(a[i]) || !axis.travel.contains(b[i]) {
+            return Err(fail(
+                segment.end_work,
+                format!("{} exceeds physical rotary travel", axis.name.as_str()),
+            ));
+        }
+    }
+    let Some((offset, length)) = request
+        .setup
+        .work_offset
+        .zip(request.lowered.tools[entry.1.tool].gauge_length)
+    else {
+        return Ok(());
+    };
+    let from = segment.start_work;
+    let to = segment.end_work;
+    let delta = sub(to, from);
+    let angular = sub(b, a)
+        .into_iter()
+        .map(|d| d.abs().to_radians())
+        .sum::<f64>();
+    let (radius, speed, bend) = arc.map_or_else(
+        || (norm(from).max(norm(to)), norm(delta), 0.0),
+        |(curve, end_radius)| {
+            let radius = curve.radius().max(end_radius);
+            let growth = (end_radius - curve.radius()).abs();
+            let rise = dot(delta, curve.normal).abs();
+            (
+                norm(curve.center) + radius + rise,
+                radius * curve.sweep + growth + rise,
+                radius * curve.sweep.powi(2) + 2.0 * growth * curve.sweep,
+            )
+        },
+    );
+    let pivots: f64 = request
+        .machine
+        .rotaries()
+        .iter()
+        .map(|axis| norm(axis.pivot))
+        .sum();
+    // Twice-differentiating a composition of rotations gives the square of
+    // the sum of angular speeds. Pivot translations contribute at most twice
+    // their radii. The 2*A*v term covers the rotating Cartesian velocity.
+    let curvature =
+        bend + 2.0 * angular * speed + angular.powi(2) * (radius + 2.0 * pivots + length);
+    let position = |f| {
+        let tip = arc.map_or_else(
+            || add(from, scale(delta, f)),
+            |(curve, end_radius)| {
+                let start_radius = curve.radius();
+                let radial = rotate(sub(curve.from, curve.center), curve.normal, curve.sweep * f);
+                add(
+                    add(
+                        curve.center,
+                        scale(radial, 1.0 + (end_radius / start_radius - 1.0) * f),
+                    ),
+                    scale(curve.normal, dot(delta, curve.normal) * f),
+                )
+            },
+        );
+        let angles = add(a, scale(sub(b, a), f));
+        let carriage = xyz(plan.kin.joints_for_tip(tip, joints(tip, angles), length));
+        (tip, add(add(carriage, offset), [0.0, 0.0, length]))
+    };
+    let limits = request.machine.linear();
+    let sample = |f| {
+        let (tip, p) = position(f);
+        for limit in limits {
+            let x = p[limit.name.index()];
+            if !limit.contains(x) {
+                return Err(fail(
+                    tip,
+                    format!(
+                        "{} at {x:.6} mm exceeds physical linear travel",
+                        limit.name.as_str()
+                    ),
+                ));
+            }
+        }
+        Ok(p)
+    };
+    let mut intervals = vec![(0.0_f64, 1.0_f64, sample(0.0)?, sample(1.0)?, 0)];
+    let mut remaining = 65_536;
+    while let Some((left, right, a, b, depth)) = intervals.pop() {
+        let square = (right - left).powi(2);
+        if limits.iter().all(|limit| {
+            let i = limit.name.index();
+            let pad = if (b[i] - a[i]).abs() >= curvature * square * 0.5 {
+                0.0
+            } else {
+                curvature * square / 8.0
+            };
+            limit.contains(a[i].min(b[i]) - pad) && limit.contains(a[i].max(b[i]) + pad)
+        }) {
+            continue;
+        }
+        let mid = left.midpoint(right);
+        if depth >= 24 || remaining == 0 {
+            return Err(fail(
+                position(mid).0,
+                "Cannot certify linear travel along decoded motion".into(),
+            ));
+        }
+        remaining -= 1;
+        let point = sample(mid)?;
+        intervals.push((mid, right, point, b, depth + 1));
+        intervals.push((left, mid, a, point, depth + 1));
+    }
+    Ok(())
+}

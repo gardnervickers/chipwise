@@ -1,0 +1,1049 @@
+//! Render lowered intent and retain an independent readback comparison plan.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod cycle;
+
+use std::collections::BTreeMap;
+
+use chipwise_gcode::contract::{
+    Coolant, EventKind, MachineConfig, Plane, RotaryAxis, SpindleDirection as DecodedDirection,
+    TcpCodes, Tool,
+};
+use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
+use chipwise_kinematics::{
+    IDENTITY, Joints, Kinematics, LoweredItem, Point, Setup, TcpMotion, TcpMove, add, norm, sub,
+};
+use chipwise_toolpath::{CoolantMode, Feed, MachineEvent, SpindleDirection};
+
+use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
+use super::{
+    AngularFeed, Checks, Descriptor, Dialect, Error, ErrorKind, Frame, Lines, MoveLines, Options,
+    Orientation, Posted, Request, Switch, ToolAssignment, ToolChange, abc, joints, xyz,
+};
+use crate::numbers::NumberFormat;
+
+#[derive(Clone, Copy)]
+pub(super) enum Rate {
+    Rapid,
+    Linear(f64),
+    PerRev { feed: f64, rpm: f64 },
+    Rotary { feed: f64, seconds: f64 },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Piece {
+    pub line: usize,
+    pub move_index: usize,
+    pub fraction: [f64; 2],
+    pub rate: Rate,
+    pub arc_plane: Option<Plane>,
+    pub cycle_code: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+struct At<'a> {
+    item: usize,
+    motion: &'a TcpMove,
+}
+
+pub(super) struct ModalEvent {
+    pub line: usize,
+    pub kind: EventKind,
+    pub code: String,
+    pub rpm: Option<f64>,
+    pub direction: Option<DecodedDirection>,
+    pub coolant: Option<Coolant>,
+    pub register: Option<u32>,
+}
+
+impl ModalEvent {
+    fn new(line: usize, kind: EventKind, code: impl Into<String>) -> Self {
+        Self {
+            line,
+            kind,
+            code: code.into(),
+            rpm: None,
+            direction: None,
+            coolant: None,
+            register: None,
+        }
+    }
+}
+
+pub(super) struct Plan<'a> {
+    pub posted: Posted,
+    pub pieces: Vec<Piece>,
+    pub moves: Vec<(usize, &'a TcpMove)>,
+    pub dwells: Vec<(usize, f64)>,
+    pub frame: Frame,
+    pub kin: Box<dyn Kinematics>,
+    pub tool_table: Vec<&'a ToolAssignment>,
+    pub multi: bool,
+    pub vector: bool,
+    pub rotary_epsilon: f64,
+    pub feed_epsilon: f64,
+    pub lever: f64,
+    pub events: Vec<ModalEvent>,
+    pub item_context: Vec<Option<&'a TcpMove>>,
+    pub work_offset_line: usize,
+}
+
+struct Writer<'a> {
+    request: &'a Request<'a>,
+    plan: Plan<'a>,
+    desc: Descriptor,
+    options: &'a Options,
+    switch: Option<Switch>,
+    linear: NumberFormat,
+    rotary: NumberFormat,
+    feed: NumberFormat,
+    current_tool: Option<usize>,
+    coolant: Coolant,
+    converted_feeds: BTreeMap<usize, usize>,
+    angles: Point,
+    pending_m6: Option<usize>,
+    line: usize,
+    move_index: usize,
+    at: Option<At<'a>>,
+}
+
+pub(super) fn error(
+    request: &Request<'_>,
+    entry: Option<(usize, &TcpMove)>,
+    line: Option<usize>,
+    kind: ErrorKind,
+    message: impl Into<String>,
+) -> Error {
+    let operation = entry.and_then(|(_, motion)| request.lowered.ops.get(motion.op));
+    Error {
+        kind,
+        operation: operation.map(|op| op.0.clone()),
+        item: entry.map(|(index, _)| index),
+        source: entry.map(|(_, motion)| motion.source),
+        location: entry.map(|(_, motion)| xyz(motion.to).into()),
+        line,
+        message: message.into().into_boxed_str(),
+    }
+}
+
+fn item_moves(item: &LoweredItem) -> &[TcpMove] {
+    match item {
+        LoweredItem::Move(motion) => std::slice::from_ref(motion),
+        LoweredItem::Cycle(cycle) => &cycle.expanded,
+        LoweredItem::Reposition(reposition) => &reposition.expanded,
+        LoweredItem::Event(_) => &[],
+    }
+}
+
+pub(super) fn emit<'a>(
+    request: &'a Request<'a>,
+    dialect: &dyn Dialect,
+    options: &'a Options,
+) -> Result<Plan<'a>, Error> {
+    let moves: Vec<_> = request
+        .lowered
+        .items
+        .iter()
+        .enumerate()
+        .flat_map(|(i, item)| item_moves(item).iter().map(move |motion| (i, motion)))
+        .collect();
+    let first = moves.first().copied();
+    let invalid = |message: String| error(request, first, None, ErrorKind::Input, message);
+    let machine = request.machine;
+    let desc = dialect.descriptor();
+    let rotaries = machine.rotaries();
+    if rotaries.len() > desc.max_rotaries
+        || rotaries.iter().any(|axis| {
+            !desc
+                .rotary_letters
+                .contains(&axis.name.as_str().as_bytes()[0].to_ascii_uppercase())
+        })
+    {
+        return Err(error(
+            request,
+            first,
+            None,
+            ErrorKind::UnsupportedMachine,
+            "Rotary addresses or axis count exceed this dialect's capabilities",
+        ));
+    }
+    if machine
+        .machine()
+        .rotary_axes()
+        .iter()
+        .any(|axis| axis.wrapped)
+    {
+        return Err(error(
+            request,
+            first,
+            None,
+            ErrorKind::WrappedRotary,
+            "TCP requires unwrapped rotary addressing (LinuxCNC WRAPPED_ROTARY = 0)",
+        ));
+    }
+    let multi = !rotaries.is_empty();
+    let switch = multi
+        .then(|| dialect.switch(machine, options))
+        .transpose()
+        .map_err(invalid)?;
+    let budget = request
+        .lowering_options
+        .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);
+    let post_share = budget.share(ToleranceStage::Post);
+    let linearization_mm = post_share * 0.5;
+    let rounding_mm = post_share - linearization_mm;
+    let lever = request.lowering_options.map_or(50.0, |o| {
+        o.tool_axis_levers
+            .values()
+            .copied()
+            .fold(o.axis_lever, f64::max)
+    });
+    let profile_decimals = machine
+        .machine()
+        .additional_fields
+        .get("decimals")
+        .and_then(|value| value.as_u64())
+        .and_then(|value| usize::try_from(value).ok());
+    let linear = num(options
+        .linear_decimals
+        .or(profile_decimals)
+        .unwrap_or(desc.linear_decimals));
+    let rotary = (desc.rotary_decimals..=9).map(num).find(|n| {
+        (n.quantum() * 0.5 * rotaries.len() as f64).to_radians() * lever <= rounding_mm * 0.5
+    });
+    let Some(rotary) = rotary.filter(|_| lever.is_finite() && lever >= 0.0) else {
+        return Err(invalid(
+            "Post precision cannot meet the rotary rounding budget".into(),
+        ));
+    };
+    if linear.decimals > 9
+        || desc.feed_decimals > 9
+        || desc.max_line_bytes < 24
+        || linear.quantum() * 3.0_f64.sqrt() * 0.5 > rounding_mm * 0.5
+    {
+        return Err(invalid(
+            "Post precision or line size cannot meet the rounding budget".into(),
+        ));
+    }
+    // Validate the mounting before doing frame arithmetic. Readback kinematics
+    // use the programmed work coordinates as their input frame.
+    machine
+        .kinematics(request.setup)
+        .map_err(|e| invalid(e.to_string()))?;
+    let kin = machine
+        .kinematics(&Setup {
+            work_from_part: IDENTITY,
+            ..request.setup.clone()
+        })
+        .map_err(|e| invalid(e.to_string()))?;
+    let frame = Frame(request.setup.work_from_part);
+    let (tool_table, tools, gauge_lengths) = tool_records(request, &moves)?;
+    let start = first.map_or([0.0; 6], |(_, m)| m.from);
+    if request.setup.start_joints.is_some_and(|joints| {
+        joints
+            .into_iter()
+            .zip(start)
+            .any(|(a, b)| !a.is_finite() || (a - b).abs() > 1e-6)
+    }) && first.is_some()
+    {
+        return Err(invalid(
+            "First lowered move does not start at the setup's initial state".into(),
+        ));
+    }
+    let config = machine_config(request, switch, desc, start, tools);
+    let mut writer = Writer {
+        request,
+        desc,
+        options,
+        switch,
+        linear,
+        rotary,
+        feed: num(desc.feed_decimals),
+        current_tool: None,
+        coolant: Coolant {
+            mist: false,
+            flood: false,
+        },
+        converted_feeds: BTreeMap::new(),
+        angles: abc(start),
+        pending_m6: None,
+        line: 0,
+        move_index: 0,
+        at: first.map(|(item, motion)| At { item, motion }),
+        plan: Plan {
+            frame,
+            kin,
+            tool_table,
+            moves,
+            multi,
+            vector: multi && options.orientation == Orientation::Vector,
+            pieces: Vec::new(),
+            dwells: Vec::new(),
+            events: Vec::new(),
+            item_context: Vec::new(),
+            work_offset_line: 0,
+            rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
+            feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
+            lever,
+            posted: Posted {
+                text: String::new(),
+                warnings: Vec::new(),
+                checks: Checks {
+                    rounding_mm,
+                    linearization_mm,
+                    ..Checks::default()
+                },
+                item_lines: Vec::new(),
+                move_lines: Vec::new(),
+                tool_changes: Vec::new(),
+                decoded_moves: Vec::new(),
+                machine_config: config,
+                gauge_lengths,
+            },
+        },
+    };
+    writer.program()?;
+    Ok(writer.plan)
+}
+
+type ToolRecords<'a> = (
+    Vec<&'a ToolAssignment>,
+    BTreeMap<u32, Tool>,
+    BTreeMap<u32, f64>,
+);
+
+fn tool_records<'a>(
+    request: &'a Request<'a>,
+    moves: &[(usize, &TcpMove)],
+) -> Result<ToolRecords<'a>, Error> {
+    let mut lengths = BTreeMap::new();
+    let mut table = Vec::new();
+    let mut tools = BTreeMap::new();
+    for (index, lowered) in request.lowered.tools.iter().enumerate() {
+        let at = moves.iter().find(|(_, m)| m.tool == index).copied();
+        let invalid = |msg| error(request, at, None, ErrorKind::Input, msg);
+        let assignment = request.tools.get(&lowered.id.0).ok_or_else(|| {
+            invalid(format!(
+                "No controller assignment for tool {}",
+                lowered.id.0
+            ))
+        })?;
+        if let Some((configured, lowered_length)) = request
+            .setup
+            .gauge_lengths
+            .get(&lowered.id.0)
+            .copied()
+            .zip(lowered.gauge_length)
+            && configured != lowered_length
+        {
+            return Err(invalid(format!(
+                "Setup and lowered gauge lengths differ for {}",
+                lowered.id.0
+            )));
+        }
+        let length = lowered.gauge_length.unwrap_or_default();
+        if assignment.number == 0
+            || assignment.length_register == 0
+            || !length.is_finite()
+            || length < 0.0
+            || lengths.insert(assignment.number, length).is_some()
+        {
+            return Err(invalid(format!(
+                "Invalid or duplicate assignment for tool {}",
+                lowered.id.0
+            )));
+        }
+        for address in [assignment.number, assignment.length_register] {
+            let record = Tool {
+                length_mm: length,
+                diameter_mm: 0.0,
+            };
+            if tools
+                .insert(address, record.clone())
+                .is_some_and(|old| old != record)
+            {
+                return Err(invalid(format!(
+                    "Conflicting gauge lengths for controller register {address}"
+                )));
+            }
+        }
+        table.push(assignment);
+    }
+    Ok((table, tools, lengths))
+}
+
+fn machine_config(
+    request: &Request<'_>,
+    switch: Option<Switch>,
+    desc: Descriptor,
+    start: Joints,
+    tools: BTreeMap<u32, Tool>,
+) -> MachineConfig {
+    let machine = request.machine;
+    let mut axes = [None, None, None];
+    for axis in machine.rotaries() {
+        let i = axis.name.index();
+        axes[i - 3] = Some(RotaryAxis {
+            initial_deg: start[i],
+            rapid_rate_deg_min: axis.max_rate.map_or(360.0, |r| r * 60.0),
+            ..RotaryAxis::default()
+        });
+    }
+    let [rotary_a, rotary_b, rotary_c] = axes;
+    let (tcp, tcp_m) = match switch {
+        Some(Switch::LengthG { on, off }) => (
+            Some(TcpCodes {
+                on: vec![on],
+                off: vec![off],
+            }),
+            None,
+        ),
+        Some(Switch::SeparateM { on, off }) => (None, Some([on, off])),
+        None => (None, None),
+    };
+    MachineConfig {
+        rotary_a,
+        rotary_b,
+        rotary_c,
+        tcp,
+        tcp_m,
+        tools,
+        tcp_cycles: !desc.tcp_cycle_planes.is_empty() && switch.is_some(),
+        rapid_rate_mm_min: machine.machine().max_rapid_mm_min.unwrap_or(3000.0),
+        work_offsets: BTreeMap::from([(
+            request.work_offset.code().into(),
+            request.setup.work_offset.unwrap_or_default(),
+        )]),
+        ..MachineConfig::default()
+    }
+}
+
+fn num(decimals: usize) -> NumberFormat {
+    NumberFormat {
+        decimals,
+        unit: 1.0,
+    }
+}
+
+const XYZ: &[u8; 3] = b"XYZ";
+const IJK: &[u8; 3] = b"IJK";
+
+impl<'a> Writer<'a> {
+    fn bad(&self, message: impl Into<String>) -> Error {
+        error(
+            self.request,
+            self.at.map(|at| (at.item, at.motion)),
+            None,
+            ErrorKind::Input,
+            message,
+        )
+    }
+
+    fn block(&mut self, block: impl AsRef<str>) -> Result<usize, Error> {
+        let block = block.as_ref();
+        if block.len() > self.desc.max_line_bytes || block.contains(['\r', '\n']) {
+            return Err(self.bad("Controller block exceeds the physical line limit"));
+        }
+        self.line += 1;
+        self.plan.posted.text.push_str(block);
+        self.plan.posted.text.push('\n');
+        Ok(self.line)
+    }
+
+    fn comment(&mut self, prefix: &str, value: &str) -> Result<(), Error> {
+        let clean: String = value
+            .chars()
+            .map(|c| match c {
+                '(' | ')' => ' ',
+                c if c.is_ascii_graphic() || c == ' ' => c,
+                _ => ' ',
+            })
+            .collect();
+        let max = self
+            .desc
+            .max_line_bytes
+            .saturating_sub(prefix.len() + 3)
+            .max(1);
+        if clean.is_empty() {
+            self.block(format!("({prefix})"))?;
+        } else {
+            // The sanitized text is ASCII, so byte slicing cannot split a character.
+            for start in (0..clean.len()).step_by(max) {
+                self.block(format!(
+                    "({prefix} {})",
+                    &clean[start..(start + max).min(clean.len())]
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn program(&mut self) -> Result<(), Error> {
+        for header in self.request.header_comments {
+            self.comment("PROGRAM", header)?;
+        }
+        for (id, tool) in self.request.tools {
+            let info = tool.comment.as_deref().unwrap_or(id);
+            self.comment(
+                "TOOL",
+                &format!("T{} H{} {info}", tool.number, tool.length_register),
+            )?;
+        }
+        for block in self.desc.start {
+            self.block(block)?;
+        }
+        self.plan.work_offset_line = self.block(self.request.work_offset.code())?;
+        let mut prior_op = None;
+        let mut spindle = None;
+        for (i, item) in self.request.lowered.items.iter().enumerate() {
+            let start = self.line + 1;
+            let here = self.plan.moves.get(self.move_index).copied().or_else(|| {
+                self.move_index
+                    .checked_sub(1)
+                    .and_then(|n| self.plan.moves.get(n).copied())
+            });
+            self.at = here.map(|(_, motion)| At { item: i, motion });
+            self.plan.item_context.push(here.map(|(_, motion)| motion));
+            if let Some((_, motion)) = here
+                && prior_op != Some(motion.op)
+            {
+                let op = self
+                    .request
+                    .lowered
+                    .ops
+                    .get(motion.op)
+                    .ok_or_else(|| self.bad("Unknown operation index"))?;
+                let name = self.request.operation_names.get(&op.0).unwrap_or(&op.0);
+                self.comment(&format!("OP {}:", motion.op + 1), name)?;
+                prior_op = Some(motion.op);
+            }
+            match item {
+                LoweredItem::Move(motion) => self.motion(motion)?,
+                LoweredItem::Reposition(reposition) => {
+                    for motion in &reposition.expanded {
+                        self.motion(motion)?;
+                    }
+                }
+                LoweredItem::Cycle(cycle) => self.cycle(cycle, spindle)?,
+                LoweredItem::Event(event) => {
+                    if let MachineEvent::Spindle { rpm, .. } = event
+                        && let Some((next_item, motion)) = here
+                        && next_item > i
+                        && motion.spindle_rpm == Some(*rpm)
+                        && self.current_tool != Some(motion.tool)
+                        && !self.request.lowered.items[i + 1..next_item]
+                            .iter()
+                            .any(|item| {
+                                matches!(item, LoweredItem::Event(MachineEvent::ToolChange { .. }))
+                            })
+                    {
+                        self.tool_change(motion.tool)?;
+                    }
+                    self.event(event, &mut spindle)?;
+                }
+            }
+            self.plan.posted.item_lines.push(self.range(start));
+        }
+        let shutdown = self.block("M5 M9")?;
+        self.expect_spindle(shutdown, "M5", None, Some(DecodedDirection::Off));
+        self.expect_coolant(shutdown, "M9");
+        if self.switch.is_some() {
+            self.cancel()?;
+        }
+        for block in self.desc.end {
+            self.block(block)?;
+        }
+        for (&op, &count) in &self.converted_feeds {
+            let name = &self.request.lowered.ops[op].0;
+            let unit = if count == 1 { "block" } else { "blocks" };
+            self.plan.posted.warnings.push(format!(
+                "Operation {name}: converted feed per revolution to G94 on {count} {unit}."
+            ));
+        }
+        if self.plan.multi
+            && self.request.setup.start_joints.is_none()
+            && !self.plan.moves.is_empty()
+        {
+            self.plan.posted.warnings.push("Initial rotary angles are a setup precondition. Supply start_joints to lowering to generate a checked Start reposition.".into());
+        }
+        if self.request.setup.work_offset.is_none()
+            || self
+                .request
+                .lowered
+                .tools
+                .iter()
+                .any(|tool| tool.gauge_length.is_none())
+        {
+            self.plan.posted.warnings.push("Absolute linear travel was checked only for tools with a gauge length and a measured carriage work offset.".into());
+        }
+        Ok(())
+    }
+
+    fn range(&self, first: usize) -> Option<Lines> {
+        (first <= self.line).then_some(Lines {
+            first,
+            last: self.line,
+        })
+    }
+
+    fn cancel(&mut self) -> Result<(), Error> {
+        match self.switch {
+            Some(Switch::SeparateM { off, .. }) => {
+                self.switch_m(off)?;
+                self.tool_length("G49", None)?;
+            }
+            Some(Switch::LengthG { off, .. }) => {
+                self.tool_length(&g_word(off), None)?;
+            }
+            None => {
+                self.tool_length("G49", None)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn switch_m(&mut self, code: u16) -> Result<(), Error> {
+        let line = self.block(format!("M{code}"))?;
+        self.plan.events.push(ModalEvent::new(
+            line,
+            EventKind::TcpModeChange,
+            format!("M{code}"),
+        ));
+        Ok(())
+    }
+
+    fn tool_length(&mut self, code: &str, register: Option<u32>) -> Result<usize, Error> {
+        let line = match register {
+            Some(h) => self.block(format!("{code} H{h}"))?,
+            None => self.block(code)?,
+        };
+        let mut expected = ModalEvent::new(line, EventKind::ToolLengthOffsetChange, code);
+        expected.register = register;
+        self.plan.events.push(expected);
+        Ok(line)
+    }
+
+    fn tool_change(&mut self, index: usize) -> Result<(), Error> {
+        let tool = *self
+            .plan
+            .tool_table
+            .get(index)
+            .ok_or_else(|| self.bad("Unknown lowered tool index"))?;
+        if self.switch.is_some() || self.current_tool.is_some() {
+            self.cancel()?;
+        }
+        let retract_line = if self.options.g28 {
+            let line = self.block("G91 G28 Z0")?;
+            self.block("G90")?;
+            self.plan
+                .posted
+                .machine_config
+                .tool_change_retract_lines
+                .insert(line);
+            Some(line)
+        } else {
+            None
+        };
+        let line = self.block(format!("T{} M6", tool.number))?;
+        let length_line = match self.switch {
+            Some(Switch::LengthG { on, .. }) => {
+                self.tool_length(&g_word(on), Some(tool.length_register))?
+            }
+            mode => {
+                let length_line = self.tool_length("G43", Some(tool.length_register))?;
+                if let Some(Switch::SeparateM { on, .. }) = mode {
+                    self.switch_m(on)?;
+                }
+                length_line
+            }
+        };
+        self.plan.posted.tool_changes.push(ToolChange {
+            line,
+            retract_line,
+            length_line,
+            number: tool.number,
+        });
+        self.plan.posted.warnings.push(format!(
+            "Line {line}: unchecked controller-managed M6 route and arrival pose.{}",
+            if retract_line.is_some() {
+                " G28 retract is unchecked."
+            } else {
+                ""
+            }
+        ));
+        self.current_tool = Some(index);
+        self.pending_m6 = Some(line);
+        Ok(())
+    }
+
+    fn prepare(&mut self, motion: &TcpMove) -> Result<(), Error> {
+        if !motion.from.into_iter().chain(motion.to).all(f64::is_finite)
+            || !motion.duration_s.is_finite()
+            || motion.duration_s < 0.0
+            || self.request.lowered.ops.get(motion.op).is_none()
+        {
+            return Err(self.bad("Invalid lowered motion or operation reference"));
+        }
+        if self.current_tool != Some(motion.tool) {
+            self.tool_change(motion.tool)?;
+        }
+        if let Some(line) = self.pending_m6.take() {
+            let tip = grid(self.linear, self.plan.frame.work_point(xyz(motion.from)))
+                .map_err(|e| self.bad(e))?;
+            let tool_number = self.plan.tool_table[motion.tool].number;
+            let gauge = self.plan.posted.gauge_lengths[&tool_number];
+            let entry =
+                xyz(self
+                    .plan
+                    .kin
+                    .joints_for_tip(tip, joints(tip, abc(motion.from)), gauge));
+            let mut carriage = add(entry, self.request.setup.work_offset.unwrap_or_default());
+            // G43 applies Z before M-code switches (and stays in effect on XYZ).
+            if !matches!(self.switch, Some(Switch::LengthG { .. })) {
+                carriage[2] += gauge;
+            }
+            self.plan
+                .posted
+                .machine_config
+                .tool_change_xyz_by_line
+                .insert(line, carriage);
+        }
+        Ok(())
+    }
+
+    fn event(
+        &mut self,
+        event: &MachineEvent,
+        spindle: &mut Option<(f64, SpindleDirection)>,
+    ) -> Result<(), Error> {
+        match event {
+            MachineEvent::ToolChange { tool, .. } => {
+                let i = self
+                    .request
+                    .lowered
+                    .tools
+                    .iter()
+                    .position(|t| t.id == *tool)
+                    .ok_or_else(|| self.bad(format!("Unknown event tool {}", tool.0)))?;
+                self.tool_change(i)?;
+            }
+            MachineEvent::Spindle { rpm, direction } => {
+                self.spindle(*rpm, *direction)?;
+                *spindle = Some((*rpm, *direction));
+            }
+            MachineEvent::SpindleStop => {
+                self.spindle_stop()?;
+                *spindle = None;
+            }
+            MachineEvent::Coolant(mode) => {
+                let code = match mode {
+                    CoolantMode::Off => "M9",
+                    CoolantMode::Flood => "M8",
+                    CoolantMode::Mist => "M7",
+                    _ => return Err(self.bad("The dialect does not declare this coolant output")),
+                };
+                let line = self.block(code)?;
+                self.expect_coolant(line, code);
+            }
+            MachineEvent::Dwell { seconds } => self.dwell(*seconds)?,
+            MachineEvent::Stop { optional } => {
+                let code = if *optional { "M1" } else { "M0" };
+                let line = self.block(code)?;
+                self.plan
+                    .events
+                    .push(ModalEvent::new(line, EventKind::ProgramStop, code));
+            }
+        }
+        Ok(())
+    }
+
+    fn spindle(&mut self, rpm: f64, direction: SpindleDirection) -> Result<(), Error> {
+        if rpm <= 0.0 {
+            return Err(self.bad("Spindle speed must be positive"));
+        }
+        let speed = self.feed.word('S', rpm).map_err(|e| self.bad(e))?;
+        let (m, direction) = if direction == SpindleDirection::Cw {
+            ("M3", DecodedDirection::Cw)
+        } else {
+            ("M4", DecodedDirection::Ccw)
+        };
+        let rpm = self.feed.rounded(rpm).map_err(|e| self.bad(e))?;
+        if rpm <= 0.0 {
+            return Err(self.bad("Spindle speed rounds to zero"));
+        }
+        let line = self.block(format!("{speed} {m}"))?;
+        self.expect_spindle(line, "S", Some(rpm), None);
+        self.expect_spindle(line, m, Some(rpm), Some(direction));
+        Ok(())
+    }
+
+    fn spindle_stop(&mut self) -> Result<(), Error> {
+        let line = self.block("M5")?;
+        self.expect_spindle(line, "M5", None, Some(DecodedDirection::Off));
+        Ok(())
+    }
+
+    fn expect_spindle(
+        &mut self,
+        line: usize,
+        code: &str,
+        rpm: Option<f64>,
+        direction: Option<DecodedDirection>,
+    ) {
+        let mut expected = ModalEvent::new(line, EventKind::SpindleChange, code);
+        expected.rpm = rpm;
+        expected.direction = direction;
+        self.plan.events.push(expected);
+    }
+
+    fn expect_coolant(&mut self, line: usize, code: &str) {
+        match code {
+            "M7" => self.coolant.mist = true,
+            "M8" => self.coolant.flood = true,
+            _ => {
+                self.coolant = Coolant {
+                    mist: false,
+                    flood: false,
+                }
+            }
+        }
+        let mut expected = ModalEvent::new(line, EventKind::CoolantChange, code);
+        expected.coolant = Some(self.coolant);
+        self.plan.events.push(expected);
+    }
+
+    fn dwell(&mut self, seconds: f64) -> Result<(), Error> {
+        if seconds < 0.0 {
+            return Err(self.bad("Dwell duration must be nonnegative"));
+        }
+        let word = self.feed.word('P', seconds).map_err(|e| self.bad(e))?;
+        let line = self.block(format!("G4 {word}"))?;
+        self.plan.dwells.push((line, seconds));
+        Ok(())
+    }
+
+    fn remember(&mut self, motion: &TcpMove, lines: Option<Lines>) {
+        self.plan.posted.move_lines.push(MoveLines {
+            item: self.plan.moves[self.move_index].0,
+            operation: motion.op,
+            source: motion.source,
+            lines,
+        });
+        self.move_index += 1;
+    }
+
+    fn motion(&mut self, motion: &'a TcpMove) -> Result<(), Error> {
+        self.at = Some(At {
+            item: self.plan.moves[self.move_index].0,
+            motion,
+        });
+        self.prepare(motion)?;
+        let first = self.line + 1;
+        let from = self.plan.frame.work_point(xyz(motion.from));
+        let to = self.plan.frame.work_point(xyz(motion.to));
+        if let Some(curve) = Curve::new(motion, self.plan.frame) {
+            if !curve.valid() || abc(motion.from) != abc(motion.to) {
+                return Err(
+                    self.bad("An analytic arc requires valid geometry and stationary rotaries")
+                );
+            }
+            let planes = if self.plan.multi {
+                self.desc.tcp_arc_planes
+            } else {
+                &[Plane::Xy, Plane::Zx, Plane::Yz]
+            };
+            if let Some(arc) = ArcBlock::fit(
+                curve,
+                planes,
+                self.linear,
+                self.plan.posted.checks.rounding_mm * 0.45,
+            ) {
+                self.arc(motion, to, arc)?;
+                self.plan.posted.checks.arcs += 1;
+            } else {
+                let count = curve
+                    .chord_pieces(self.plan.posted.checks.linearization_mm)
+                    .ok_or_else(|| self.bad("Arc exceeds the post linearization work limit"))?;
+                let mut previous = from;
+                for i in 1..=count {
+                    let fraction = [(i - 1) as f64 / count as f64, i as f64 / count as f64];
+                    let point = curve.at(fraction[1]);
+                    self.line_motion(motion, previous, point, fraction)?;
+                    previous = point;
+                }
+                self.plan.posted.checks.linearized_arcs += 1;
+            }
+        } else {
+            self.line_motion(motion, from, to, [0.0, 1.0])?;
+        }
+        self.remember(motion, self.range(first));
+        Ok(())
+    }
+
+    fn arc(&mut self, motion: &TcpMove, to: Point, arc: ArcBlock) -> Result<(), Error> {
+        let rate = self.rate(motion, None)?;
+        let mut words = vec![
+            plane_word(arc.plane).into(),
+            if arc.clockwise { "G2" } else { "G3" }.into(),
+        ];
+        self.coordinates(&mut words, XYZ, to, self.linear)?;
+        let [u, v, _] = plane_axes(arc.plane);
+        for i in [u, v] {
+            words.push(
+                self.linear
+                    .word(IJK[i].into(), arc.offsets[i])
+                    .map_err(|e| self.bad(e))?,
+            );
+        }
+        if arc.turn_count != 1 {
+            words.push(format!("P{}", arc.turn_count));
+        }
+        self.feed_words(&mut words, rate)?;
+        let line = self.block(words.join(" "))?;
+        self.plan.pieces.push(Piece {
+            line,
+            move_index: self.move_index,
+            fraction: [0.0, 1.0],
+            rate,
+            arc_plane: Some(arc.plane),
+            cycle_code: None,
+        });
+        Ok(())
+    }
+
+    fn line_motion(
+        &mut self,
+        motion: &TcpMove,
+        from: Point,
+        to: Point,
+        fraction: [f64; 2],
+    ) -> Result<(), Error> {
+        let still_tip = grid(self.linear, from).map_err(|e| self.bad(e))?
+            == grid(self.linear, to).map_err(|e| self.bad(e))?;
+        let a = grid(self.rotary, abc(motion.from)).map_err(|e| self.bad(e))?;
+        let b = grid(self.rotary, abc(motion.to)).map_err(|e| self.bad(e))?;
+        let delta = sub(b, a);
+        let target = std::array::from_fn(|i| {
+            if delta[i] == 0.0 {
+                self.angles[i]
+            } else if self.plan.vector {
+                motion.to[i + 3]
+            } else {
+                b[i]
+            }
+        });
+        if still_tip && delta == [0.0; 3] {
+            return Ok(());
+        }
+        let rapid = motion.motion == TcpMotion::Rapid;
+        let mut words = vec![if rapid { "G0" } else { "G1" }.into()];
+        if !still_tip {
+            self.coordinates(&mut words, XYZ, to, self.linear)?;
+        }
+        if self.plan.vector && delta != [0.0; 3] {
+            let axis = self
+                .plan
+                .kin
+                .forward_with_gauge(joints([0.0; 3], abc(motion.to)), 0.0)
+                .axis;
+            self.coordinates(&mut words, IJK, axis, num(9))?;
+        } else {
+            for axis in self.request.machine.rotaries() {
+                let i = axis.name.index() - 3;
+                if delta[i] != 0.0 {
+                    let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
+                    words.push(
+                        self.rotary
+                            .word(letter.into(), b[i])
+                            .map_err(|e| self.bad(e))?,
+                    );
+                }
+            }
+        }
+        let rate = self.rate(
+            motion,
+            (still_tip && !rapid).then_some(norm(sub(target, self.angles))),
+        )?;
+        self.angles = target;
+        self.feed_words(&mut words, rate)?;
+        let line = self.block(words.join(" "))?;
+        self.plan.pieces.push(Piece {
+            line,
+            move_index: self.move_index,
+            fraction,
+            rate,
+            arc_plane: None,
+            cycle_code: None,
+        });
+        Ok(())
+    }
+
+    fn rate(&mut self, motion: &TcpMove, angular: Option<f64>) -> Result<Rate, Error> {
+        let result = if let Some(distance) = angular {
+            if self.desc.angular_feed != AngularFeed::Euclidean || motion.duration_s <= 0.0 {
+                return Err(self.bad("The dialect cannot time this pure rotary feed"));
+            }
+            Rate::Rotary {
+                feed: 60.0 * distance / motion.duration_s,
+                seconds: motion.duration_s,
+            }
+        } else {
+            match motion.feed {
+                Feed::Rapid if motion.motion == TcpMotion::Rapid => Rate::Rapid,
+                Feed::Rapid => return Err(self.bad("Fed motion requires a canonical feed")),
+                Feed::PerMinute(feed) => Rate::Linear(feed),
+                Feed::PerRevolution(feed) => {
+                    let rpm = motion
+                        .spindle_rpm
+                        .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
+                        .ok_or_else(|| {
+                            self.bad("Per-revolution feed requires a positive spindle speed")
+                        })?;
+                    if self.desc.per_rev {
+                        Rate::PerRev { feed, rpm }
+                    } else {
+                        *self.converted_feeds.entry(motion.op).or_default() += 1;
+                        Rate::Linear(feed * rpm)
+                    }
+                }
+            }
+        };
+        Ok(result)
+    }
+
+    fn feed_words(&self, words: &mut Vec<String>, rate: Rate) -> Result<(), Error> {
+        let (mode, feed) = match rate {
+            Rate::Rapid => return Ok(()),
+            Rate::Linear(feed) | Rate::Rotary { feed, .. } => ("G94", feed),
+            Rate::PerRev { feed, .. } => ("G95", feed),
+        };
+        if self.feed.rounded(feed).map_err(|e| self.bad(e))? <= 0.0 {
+            return Err(self.bad("Feed rounds to zero or is negative"));
+        }
+        words.push(mode.into());
+        words.push(self.feed.word('F', feed).map_err(|e| self.bad(e))?);
+        Ok(())
+    }
+
+    fn coordinates(
+        &self,
+        words: &mut Vec<String>,
+        letters: &[u8; 3],
+        p: Point,
+        format: NumberFormat,
+    ) -> Result<(), Error> {
+        for (&letter, value) in letters.iter().zip(p) {
+            words.push(format.word(letter.into(), value).map_err(|e| self.bad(e))?);
+        }
+        Ok(())
+    }
+}
+
+fn g_word(code: u16) -> String {
+    if code.is_multiple_of(10) {
+        format!("G{}", code / 10)
+    } else {
+        format!("G{}.{}", code / 10, code % 10)
+    }
+}

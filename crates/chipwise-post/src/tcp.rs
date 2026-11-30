@@ -1,0 +1,279 @@
+//! Checked posting of canonical, lowered TCP motion.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod curve;
+mod dialect;
+mod emit;
+mod readback;
+
+pub use dialect::{
+    AngularFeed, Descriptor, Dialect, Options, Orientation, Switch, lookup, registry,
+};
+
+use std::{collections::BTreeMap, fmt};
+
+use chipwise_gcode::contract::MachineConfig;
+use chipwise_geom::Point3;
+use chipwise_kinematics::{
+    Joints, LowerOptions, Lowered, MachineModel, Point, Setup, Source, TcpMotion, TcpMove,
+    Transform,
+};
+use serde::Serialize;
+
+use crate::WorkOffset;
+
+/// A canonical tool's controller assignment.
+#[derive(Debug, Clone)]
+pub struct ToolAssignment {
+    /// T number.
+    pub number: u32,
+    /// H number, which may be different from T.
+    pub length_register: u32,
+    /// Optional human-readable tool label.
+    pub comment: Option<String>,
+}
+
+/// Inputs shared by all TCP dialects.
+pub struct Request<'a> {
+    /// Ordered motion and events produced by lowering.
+    pub lowered: &'a Lowered,
+    /// Machine that lowered this program.
+    pub machine: &'a MachineModel,
+    /// Mounting, optional carriage offset and optional gauge references.
+    pub setup: &'a Setup,
+    /// Controller tools by canonical ID.
+    pub tools: &'a BTreeMap<String, ToolAssignment>,
+    /// Human-readable operation labels.
+    pub operation_names: &'a BTreeMap<String, String>,
+    /// Controller work coordinate system.
+    pub work_offset: WorkOffset,
+    /// Passive program comments.
+    pub header_comments: &'a [String],
+    /// The lowering budget and lever overrides, if supplied.
+    pub lowering_options: Option<&'a LowerOptions>,
+}
+
+/// One-based inclusive physical NC line range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Lines {
+    /// First line.
+    pub first: usize,
+    /// Last line.
+    pub last: usize,
+}
+
+impl Lines {
+    /// Test whether a physical line belongs to this range.
+    pub fn contains(self, line: usize) -> bool {
+        self.first <= line && line <= self.last
+    }
+}
+
+/// Canonical attribution for one lowered move.
+#[derive(Debug, Clone, Serialize)]
+pub struct MoveLines {
+    /// Lowered item table index.
+    pub item: usize,
+    /// Canonical operation table index.
+    pub operation: usize,
+    /// Canonical span and move, sample or hole index.
+    pub source: Source,
+    /// Physical line range. Empty when rounding collapses the block.
+    pub lines: Option<Lines>,
+}
+
+/// Physical lines of a controller-managed tool change.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ToolChange {
+    /// Line containing M6.
+    pub line: usize,
+    /// Optional unchecked controller-managed G28 retract.
+    pub retract_line: Option<usize>,
+    /// Physical line containing the length register selection.
+    pub length_line: usize,
+    /// Physical tool number.
+    pub number: u32,
+}
+
+/// Association of an independently decoded motion with a lowered move.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct DecodedMove {
+    /// Physical NC line shared by both decoders.
+    pub line: usize,
+    /// Index in the flattened lowered move sequence.
+    pub move_index: usize,
+    /// Start fraction in that move, for tessellated output.
+    pub start_fraction: f64,
+    /// End fraction in that move, for tessellated output.
+    pub end_fraction: f64,
+}
+
+/// Evidence from mandatory program readback.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Checks {
+    /// Maximum part-frame tip deviation in mm, including chord error.
+    pub max_tip_error_mm: f64,
+    /// Maximum post-induced axis deviation in radians.
+    pub max_axis_error_rad: f64,
+    /// Maximum unwrapped rotary endpoint error in degrees.
+    pub max_rotary_error_deg: f64,
+    /// Maximum nominal pure-rotary duration error in seconds.
+    pub max_rotary_time_error_s: f64,
+    /// Arc and helix blocks.
+    pub arcs: usize,
+    /// Analytic arcs and helices emitted as chords.
+    pub linearized_arcs: usize,
+    /// Cycle items emitted as canned cycles.
+    pub cycles: usize,
+    /// Cycle items emitted as expanded moves.
+    pub expanded_cycles: usize,
+    /// Budget for decimal and plane rounding in mm.
+    pub rounding_mm: f64,
+    /// Chord budget in mm, reserved from the post stage share.
+    pub linearization_mm: f64,
+}
+
+/// Checked program and physical-to-canonical mapping.
+#[derive(Debug)]
+pub struct Posted {
+    /// Deterministic NC text.
+    pub text: String,
+    /// Controller-managed motion and conversion notices.
+    pub warnings: Vec<String>,
+    /// Readback evidence.
+    pub checks: Checks,
+    /// Physical ranges indexed by lowered item.
+    pub item_lines: Vec<Option<Lines>>,
+    /// Physical ranges indexed by flattened lowered move index.
+    pub move_lines: Vec<MoveLines>,
+    /// Physical tool-change lines.
+    pub tool_changes: Vec<ToolChange>,
+    /// One entry per decoded non-dwell segment.
+    pub decoded_moves: Vec<DecodedMove>,
+    /// Independent decoder inputs used by this post.
+    pub machine_config: MachineConfig,
+    /// Gauge lengths by controller tool number, for simulator replay.
+    pub gauge_lengths: BTreeMap<u32, f64>,
+}
+
+/// Machine-readable failure category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// Invalid post inputs or unsupported motion semantics.
+    Input,
+    /// Machine profile exceeds dialect capabilities.
+    UnsupportedMachine,
+    /// Profile uses wrapped rotary addressing.
+    WrappedRotary,
+    /// Emitted G-code differs from the lowered intent.
+    Readback,
+    /// Readback encountered a physical joint outside travel.
+    TravelExceeded,
+}
+
+/// Posting or verification failure with canonical and physical provenance.
+#[derive(Debug, Clone, Serialize)]
+pub struct Error {
+    /// Failure category.
+    pub kind: ErrorKind,
+    /// Canonical operation ID, when motion is available.
+    pub operation: Option<String>,
+    /// The zero-based lowered item index.
+    pub item: Option<usize>,
+    /// Canonical span and position within that span.
+    pub source: Option<Source>,
+    /// Part-frame tip at the failure witness, in mm.
+    pub location: Option<Point3>,
+    /// One-based physical line, when an NC block exists.
+    pub line: Option<usize>,
+    /// Diagnostic detail.
+    pub message: Box<str>,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(op) = &self.operation {
+            write!(f, "operation {op}")?;
+            if let Some(item) = self.item {
+                write!(f, ", lowered item {item}")?;
+            }
+            if let Some(source) = self.source {
+                write!(f, ", span {}, item {}", source.span, source.index)?;
+            }
+            f.write_str(": ")?;
+        }
+        if let Some(line) = self.line {
+            write!(f, "line {line}: ")?;
+        }
+        f.write_str(&self.message)?;
+        if let Some(point) = self.location {
+            write!(f, " at [{:.6}, {:.6}, {:.6}] mm", point.x, point.y, point.z)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Serialize lowered motion and require successful independent G-code readback.
+pub fn post(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+) -> Result<Posted, Error> {
+    let mut plan = emit::emit(request, dialect, options)?;
+    let (checks, mapping) = readback::verify(request, &plan, &plan.posted.text)?;
+    plan.posted.checks = checks;
+    plan.posted.decoded_moves = mapping;
+    Ok(plan.posted)
+}
+
+/// Check an edited program against the original lowered intent and line layout.
+///
+/// Retain the original number of physical lines when testing or editing blocks.
+/// Posting always checks the unedited text through the same verification path.
+pub fn verify_text(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+    text: &str,
+) -> Result<Checks, Error> {
+    let plan = emit::emit(request, dialect, options)?;
+    readback::verify(request, &plan, text).map(|(checks, _)| checks)
+}
+
+fn xyz(j: Joints) -> Point {
+    [j[0], j[1], j[2]]
+}
+
+fn abc(j: Joints) -> Point {
+    [j[3], j[4], j[5]]
+}
+
+fn joints([x, y, z]: Point, [a, b, c]: Point) -> Joints {
+    [x, y, z, a, b, c]
+}
+
+#[derive(Clone, Copy)]
+struct Frame(Transform);
+
+impl Frame {
+    fn work_vector(self, p: Point) -> Point {
+        std::array::from_fn(|i| {
+            chipwise_kinematics::dot([self.0[i * 4], self.0[i * 4 + 1], self.0[i * 4 + 2]], p)
+        })
+    }
+
+    fn work_point(self, p: Point) -> Point {
+        chipwise_kinematics::add(self.work_vector(p), [self.0[3], self.0[7], self.0[11]])
+    }
+
+    fn part_point(self, p: Point) -> Point {
+        let p = chipwise_kinematics::sub(p, [self.0[3], self.0[7], self.0[11]]);
+        std::array::from_fn(|i| {
+            chipwise_kinematics::dot([self.0[i], self.0[i + 4], self.0[i + 8]], p)
+        })
+    }
+}

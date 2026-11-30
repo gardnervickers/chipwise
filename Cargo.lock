@@ -464,6 +464,10 @@ version = "0.1.0"
 dependencies = [
  "camlib",
  "chipwise-gcode",
+ "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-sim",
+ "chipwise-toolpath",
  "serde",
  "serde_json",
 ]
