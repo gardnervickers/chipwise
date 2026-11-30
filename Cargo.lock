@@ -439,6 +439,7 @@ dependencies = [
 name = "chipwise-toolpath"
 version = "0.1.0"
 dependencies = [
+ "camlib",
  "chipwise-geom",
  "glam",
  "serde",

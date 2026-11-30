@@ -89,3 +89,30 @@ parameter set and ordered return poses. Lowering resolves the travel
 between the holes and expands a reposition through the requested clearance
 geometry. `bounds` includes specified tip motion and the endpoints of
 unresolved reposition requests.
+
+## Camlib import
+
+The default `camlib` feature converts one camlib setup stream at a time.
+Pass its `WorkFrame`, whose columns express the work axes in the part frame.
+The frame gives the coordinate transform for setup-level work offsets.
+Motion is grouped by contiguous operation ID, and machine events retain
+their order across the result. The source provides no measured tolerance
+use, so imported toolpaths start with zero in all stages.
+
+Camlib's right-handed planes are XY about +Z, XZ from +Z toward +X about +Y,
+and YZ about +X. The sign of the legacy sweep selects the direction of the
+part-frame normal. A cycle's covered motion determines whether it returns
+to the initial height or to the R plane. The importer preserves approach
+moves outside the cycle when needed and checks the covered sequence against
+the declared cycle. A fine-bore angle is converted from camlib's work XY
+degrees to the part-frame azimuth in radians documented on `HoleCycle`.
+
+The [bracket trace](tests/fixtures/camlib/bracket.json) was captured at
+Chipwise `acfe7f0` with patched camlib `d05c0df8d74d`. A scratch Rust
+program loaded `cam/samples/bracket.step` with `analyse_step` and ran
+`Planner::default().plan_preview` with the default job, plate workholding,
+and stock offsets `min = [2, 2, 0]`, `max = [2, 2, 1]` mm. It retained
+three complete operation runs from the top setup's `program.events`, in
+source order. They drill two peck holes, pocket the 6 mm slot with a helical
+entry, and contour the outside profile. The capture keeps the runs' control
+and covered events, and bundles the top setup's work frame.
