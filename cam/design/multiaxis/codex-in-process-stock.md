@@ -96,3 +96,95 @@ cargo and check commands inside `nix develop <repo> -c`, with
 `robo-git commit` if plain `git commit` cannot sign. Do not push. Finish by
 appending a Status section (what passes, timings, cache hit evidence, any
 upstream gaps) to this brief and committing it.
+
+## Status
+
+Job planning advances one part-frame stock state across setups in program
+order. Each accepted path is swept with its resolved cutter and holder.
+A rejected sweep reports the replay failure and tells the operator that
+subsequent operations use the last good stock.
+
+Planning requests a pitch of the smaller of `√2 × job tolerance` and
+`longest stock side / 128`. The transverse projection distance to a native
+ray is at most the job tolerance. Planning refuses grids above 2,048 cells
+per axis or 2 million dexel rays. It uses a compact contour when all three
+ray grids agree on a retained box. General contours have separate budgets
+of 64 million native lattice points and 2 million triangles.
+
+The planner retains up to 24 recent operation results and 384 MiB of
+estimated path and replay data. The stock key chains canonical path
+digests. A parallel chain tracks the assembly geometry used in each sweep,
+since a tool can change its geometry under the same ID. Derived query
+views are shared during an operation and released after planning it.
+
+### Verification
+
+- `scripts/check.sh --fast` passed in the requested Nix shell. All three
+  fast acceptance coupons passed with zero failing baseline changes.
+  The final cache-key change passed the fast checks for its affected crates.
+- The test registry recorded three calls on a cold three-operation job and
+  zero on its warm repeat. A path-changing edit to operation two called
+  operations two and three. A subsequent edit with identical path bytes
+  called only operation two.
+- Reordering, disabling, re-enabling, corrupt entries and LRU eviction
+  preserved the expected paths and plan bytes. Unknown tools and replay
+  collisions refused the responsible operation and preserved the preceding
+  stock. The oversized-grid case reported the requested tolerance and the
+  simulator limit.
+- The second facing used one level after the first cut and three levels on
+  the blank. The planner and independently decoded LinuxCNC replay each
+  removed 1,357.365 mm³ at 0.14141 mm pitch. They agreed at all 18 occupancy
+  samples, and the replay passed the standard gates.
+- A top cut and bottom cut both persisted in the final part-frame stock
+  with an empty setup between them.
+- The three default sample plans had identical SHA-256 digests at one and
+  four Rayon threads. Each run also compared the full cold and warm bytes.
+- The existing bracket, manifold and mold facing tests passed posted replay,
+  the standard gates and setup-sheet checks. All three measured zero floor
+  error, flatness error, gouge and collisions at 0.25 mm replay pitch.
+
+### Sample timing
+
+Wall time in milliseconds from the `ci` profile with four Rayon threads.
+Both runs used `Job::default()` and excluded STEP import, posting and replay.
+These are single-run measurements.
+Cold used a new planner, warm repeated the same job in that planner, and
+the edit changed the pass angle to 7° on the last enabled registered
+operation. The baseline was `29ae0ac`.
+
+| Sample | Planned paths | Before cold | Before warm | Before edit | After cold | After warm | After edit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bracket | 1 | 569.3 | 382.5 | 346.2 | 1,049.2 | 93.2 | 924.2 |
+| Manifold | 2 | 850.7 | 779.8 | 870.2 | 1,737.3 | 132.2 | 1,043.1 |
+| Mold | 1 | 781.2 | 365.8 | 406.9 | 1,412.7 | 71.0 | 551.6 |
+
+The one-path bracket and mold cold plans exceeded the 1,000 ms 2.5D
+target in this run. The reproducible timing test also prints the complete
+plan digest for each sample.
+
+```sh
+RAYON_NUM_THREADS=4 CARGO_BUILD_JOBS=8 \
+  CARGO_TARGET_DIR=/home/gvickers/src/github.com/gardnervickers/chipwise-wt/wp20/target \
+  nix develop /home/gvickers/src/github.com/gardnervickers/chipwise -c \
+  cargo test --locked -p chipwise-cam --profile ci --test stock_timing -- --ignored --nocapture
+```
+
+### Upstream gaps
+
+- The Workbench shows authored setup bounds and independent timed stock
+  from server replay. The Lab displays standalone case stock. The server
+  still needs to transfer replay stock across empty setups and support
+  per-operation oracle gates after prior cuts.
+- The shared lowering clearance hook uses setup-wide stock. Selecting a
+  stock snapshot at each operation boundary requires a per-operation
+  clearance hook.
+- Stock replay can sweep a mixed-role tool shoulder when it can certify
+  clearance from incoming stock. A shoulder that might touch stock still
+  needs independent role attribution in the simulator's axial slab model.
+- The optional cylinder-facing test remains ignored. Periodic offset and
+  raster clipping must preserve axial openings and seam adjacency, and the
+  facing strategy needs chart-based level and entry checks plus an indexed
+  posted replay case. This exceeds a stock-section adapter.
+
+`origin/main` advanced during the work. The branch starts from `deb312c`,
+and `8a80370` on main changes simulator stock rays.
