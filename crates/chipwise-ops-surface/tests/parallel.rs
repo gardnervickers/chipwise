@@ -28,8 +28,8 @@ fn parallel_uses_the_chart_metric_and_preserves_travel_direction() {
         cancellation: &CancellationToken::default(),
     };
     for (direction, expected) in [
-        (CuttingDirection::Climb, [true, true, true]),
-        (CuttingDirection::Conventional, [false, false, false]),
+        (CuttingDirection::Climb, [false, false, false]),
+        (CuttingDirection::Conventional, [true, true, true]),
         (CuttingDirection::Zigzag, [false, true, false]),
     ] {
         let passes = ParallelFinish {

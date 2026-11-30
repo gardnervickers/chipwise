@@ -188,5 +188,16 @@ fn normal(
         Some(SurfaceHint::Sphere { center, .. }) => Unit3::new(contact.cc_point - center),
         _ => None,
     };
-    analytic.or(contact.cc_normal)
+    analytic
+        .map(|normal| {
+            if contact
+                .cc_normal
+                .is_some_and(|mesh| normal.get().dot(mesh.get()) < 0.0)
+            {
+                -normal
+            } else {
+                normal
+            }
+        })
+        .or(contact.cc_normal)
 }

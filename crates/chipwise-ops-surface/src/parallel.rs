@@ -8,9 +8,9 @@ use chipwise_camcore::{
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_geom::{Bvh, Polyline2};
+use chipwise_geom::{Bvh, Polyline2, Unit2};
 
-/// Travel direction relative to the next row on a right-handed chart.
+/// Travel direction relative to the next row, viewed from the spindle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CuttingDirection {
     /// Travel with the next row on the right, for a clockwise spindle.
@@ -93,7 +93,7 @@ impl Pattern for ParallelFinish<'_> {
         } else {
             passes
         };
-        if self.direction != CuttingDirection::Climb {
+        if self.direction == CuttingDirection::Zigzag {
             return Ok(passes);
         }
         passes
@@ -102,6 +102,35 @@ impl Pattern for ParallelFinish<'_> {
                 let Pass::Chart { mut info, path } = pass else {
                     return Ok(pass);
                 };
+                let chart_error = |error: chipwise_geom::GeomError| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Chart,
+                        None,
+                        PlanErrorKind::InvalidInput,
+                        error.to_string(),
+                    )
+                };
+                let q = path.points()[0].midpoint(path.points()[path.points().len() - 1]);
+                let u = ctx
+                    .chart
+                    .lift_tangent(q, info.depth, Unit2::X)
+                    .map_err(chart_error)?;
+                let v = ctx
+                    .chart
+                    .lift_tangent(q, info.depth, Unit2::Y)
+                    .map_err(chart_error)?;
+                let axis = ctx.chart.nominal_axis(q, info.depth).map_err(chart_error)?;
+                let orientation = u.get().cross(v.get()).dot(axis.get());
+                if !orientation.is_finite() || orientation.abs() <= 1e-12 {
+                    return Err(invalid(
+                        "The chart tangents must define a travel plane around the tool axis.",
+                    ));
+                }
+                let reverse = (self.direction == CuttingDirection::Climb) == (orientation > 0.0);
+                if !reverse {
+                    return Ok(Pass::Chart { info, path });
+                }
                 info.direction = DirectionHint::Reverse;
                 let path = Polyline2::new(path.points().iter().rev().copied().collect()).map_err(
                     |error| {
