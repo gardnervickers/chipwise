@@ -12,6 +12,7 @@ Contents:
 6. First-target toolpaths
 7. Verification: making toolpath work checkable
 8. Work packages
+   8A. Acceptance testing, continuous integration and the workbench
 9. Risks, open questions and decisions for Gardner
 10. References
 
@@ -47,7 +48,7 @@ Swarf (flank) milling is the one first-target strategy that does not fit stages 
 | D9 | Every strategy ships with oracle tests: analytic coupons, simulator metrics with thresholds, and mutation tests that must fail. A package is not done until its oracle tests pass. | This is what turns "looks right" into a verifiable problem, per Gardner's direction. |
 | D10 | camlib stays in place and is retired one operation at a time, each behind a differential test against the new implementation. | No flag day, no loss of the persona-trial results. |
 
-**Size.** 35 work packages and 4 one-week spikes in six waves (section 8), roughly 65 to 125 engineer-weeks of nominal effort depending on how the large packages land. Waves are parallel inside, so the calendar length is set by the longest chain: contracts, contact engine, 3D finishing, tilted multi-axis finishing. The first useful milestone (3-axis parity for 2.5D on the new engine, plus indexed 3+1 on the PM728) is waves 0 to 2 and part of 3.
+**Size.** 38 work packages and 4 one-week spikes in six waves (section 8), roughly 70 to 130 engineer-weeks of nominal effort depending on how the large packages land. Waves are parallel inside, so the calendar length is set by the longest chain: contracts, contact engine, 3D finishing, tilted multi-axis finishing. The first useful milestone (3-axis parity for 2.5D on the new engine, plus indexed 3+1 on the PM728) is waves 0 to 2 and part of 3.
 
 **Three things I need from Gardner** are listed in section 9.3. None blocks wave 0.
 
@@ -899,6 +900,89 @@ simulator S1 ────┴─ WP-13 ───────┘                 �
 | M6 Five axis, simulated | Wave 4 | Swarf, tilted finishing and deburr verified on the virtual trunnion. Ready for a real machine profile when one exists. |
 
 M3 can be reached before M4. If the rotary matters more to Gardner than retiring camlib, waves 2 and 3 can be ordered that way without changing any package.
+
+---
+
+## 8A. Acceptance testing, continuous integration and the workbench
+
+Section 7 says how a toolpath is proven correct. This section says how work reaches main in small steps, how Gardner sees and tries each step in the workbench, and what "accepted" means at each level.
+
+### 8A.1 Principles
+
+1. **Main is always usable.** Every landing keeps `scripts/check.sh` green and leaves today's camlib-backed workflow working exactly as before.
+2. **Land small and often.** A package lands in increments of a few days, not as one branch at the end. No branch lives longer than about a week.
+3. **Everything new is visible on the day it lands.** A landing is not done until it can be opened in the workbench on the try-out server.
+4. **New engine behind a switch, old engine as default until proven.** Nothing replaces a camlib operation until its differential test and Gardner's look both pass.
+5. **Numbers are tracked, not remembered.** Gate metrics are written to files in the repo so a regression shows up as a diff.
+
+### 8A.2 Four levels of acceptance
+
+| Level | Question | Who or what decides | When |
+|---|---|---|---|
+| **A1 Package gates** | Does the toolpath meet its section 6 gates on coupons and samples, and do its mutations fail? | `chipwise-camcheck`, automatically | Every landing |
+| **A2 Main integration** | Does the whole repo still pass, and did any tracked metric regress? | `scripts/check.sh` plus the metrics baseline, run by the reviewing thread on the frozen candidate | Every landing |
+| **A3 Product acceptance** | Can someone who did not write it use it in the workbench to get a correct program? | Fresh persona agents on the samples and shop challenges, checked by `cam/acceptance/check_ngc.py` and the simulator | Every milestone |
+| **A4 Gardner's look, then the machine** | Does it look right and behave sensibly? Does it cut? | Gardner in the workbench. For rotary and anything new on the PM728: air cut, then a measured coupon. | Every strategy for the look. Every milestone for the machine. |
+
+A1 and A2 gate main. A3 and A4 gate flipping a default from camlib to the new engine, and gate a milestone being called done. A failed A3 or A4 never blocks main. It opens a fix package.
+
+### 8A.3 Landing on main continuously
+
+- **Trunk-based with a switch.** `chipwise-cam` gets an engine choice per operation: `camlib` (default) or `next`. The choice is stored in the job, shown in the operation inspector, and can be set for a whole job. This plumbing (WP-06) lands in wave 0, before any strategy, with `next` initially offering nothing.
+- **Increments.** Each strategy package lands in this order, each step on main by itself: (1) pattern on the plane chart passing L3 gates, (2) posted and passing L4 gates, selectable in the workbench, (3) tilted fixed axis and rotary coupons, (4) differential test against camlib where one exists, (5) default flip, as its own one-line change after A3 and A4.
+- **Review and merge.** Unchanged from the standing rule: Codex pushes a branch, the dispatching thread reviews the diff against the brief, reruns the package tests and the full suite on the frozen candidate, then rebases onto `origin/main` and pushes. Never force-push.
+- **Fast and full tiers.** `chipwise-camcheck` has a fast tier (coarse spacing, coupons only, target under five minutes) that workers run constantly and that is part of `scripts/check.sh`, and a full tier (fine spacing, all samples, all machines) that the reviewer runs once per candidate.
+- **Metrics baseline.** The full tier writes `cam/acceptance/metrics/<strategy>/<case>.json` (the section 7.3 metrics, plan time, point count). The files are committed. The reviewer's diff shows every number that moved, and a change beyond a stated band without an explanation in the commit message is a failed review.
+- **Interface changes.** A change to a frozen section 5 type lands alone, with every dependent crate updated in the same commit, so main never holds a half-migrated interface.
+- **Conflicts with other threads.** The workbench and server are also edited by the UI and simulator threads. WP-06 keeps the new engine's UI in its own files and adds to shared files only at marked extension points.
+
+### 8A.4 Seeing and trying it in the workbench
+
+Two surfaces, both served by the existing local server and reachable from the try-out server on the Mac (http://127.0.0.1:8792):
+
+**1. The Lab.** A page in the workbench that lists every coupon and sample case the oracle harness knows. For each case it shows:
+
+- the part, stock and fixtures, with the toolpath drawn (cutting, linking and rapid moves distinguishable, tool axis shown as short ticks on multi-axis spans),
+- the simulator playback from the thread building the simulator, in machine view and part view,
+- the gate table: each metric, its threshold, pass or fail, and the change since the last landing,
+- the mutations for that case and proof that each one failed,
+- for cases with a camlib counterpart, a side-by-side or overlay of the two toolpaths and the two final stocks.
+
+The Lab is how the generality gate's toy slices, the spikes and half-finished strategies become visible before they are real operations. It needs no job setup: open the page, pick a case, watch it.
+
+**2. Real jobs.** In an ordinary job, an operation whose kind has a `next` implementation shows an engine selector. Choosing `next` plans that operation with the new library, and everything downstream (Simulate, Verify, Post, setup sheet) works unchanged because both engines produce the same posted program format. A compare action plans the operation with both engines and shows cycle time, leftover, gouge and collision numbers next to each other. New capabilities with no camlib counterpart (orientations, wrapped and rotary operations, axis policies) appear as ordinary operations as their packages land.
+
+**Keeping the try-out server current.** Part of every landing's definition of done: the dispatching thread rebuilds and restarts the try-out server from main on the Mac, confirms the new case loads, and posts a short note to Gardner with what landed, the Lab link for it, two or three screenshots, and what to click to try it in a real job. If the Mac is unreachable, the note says so and carries the screenshots from a cloud build.
+
+### 8A.5 Product acceptance
+
+The project's existing success criterion carries over: fresh persona agents, given only the workbench, get through the sample parts and a random shop challenge with only minor struggles.
+
+- **Per milestone.** M2: profile and adaptively rough the three samples with `next` selected, each with one random challenge, and the downloaded program passes `check_ngc.py` and the simulator with no new problems compared with camlib. M3 and M5: the rotary samples from the 4th-axis study (four-flat block, helical mark, lobe), which requires extending `check_ngc.py` for A words, G93 and winding, or replacing its geometry checks with the simulator CLI. M4: all three samples end to end on `next` only. M6: the swarf, tilted finishing and deburr coupons as jobs on the virtual machine.
+- **Trial rules.** Unchanged from earlier rounds: fresh agents, the real server, the real downloaded file, logs and a short report per trial kept in the project files, struggles classified as minor or blocking, and blocking ones turned into fix packages before the milestone closes.
+- **Visual regression.** Playwright captures the Lab view of each case at start, middle and end of playback. Images are compared against the last accepted set with a tolerance, so a toolpath that still passes its numbers but looks different is flagged for a human look.
+- **Machine acceptance.** Stays with Gardner and outside automation: LinuxCNC accepts the file, an air cut above the part, then a measured coupon. The plan asks for it at M3 (four-flat block) and M5 (helical mark, then the lobe). Results are recorded next to the metrics baseline as a dated note.
+
+### 8A.6 Definition of done for a landing
+
+1. Package tests and the fast oracle tier pass. Mutations fail as expected.
+2. Reviewer has read the diff against the brief and run the full suite and the full oracle tier on the frozen candidate.
+3. Metrics baseline updated and every moved number explained.
+4. On main, rebased, not force-pushed.
+5. Visible in the Lab, and selectable in a real job if it is a real operation.
+6. Try-out server rebuilt from main and the note with link and screenshots sent to Gardner.
+
+### 8A.7 Packages this adds or changes
+
+| ID | Package | Owns | Depends on | Size |
+|---|---|---|---|---|
+| WP-06 | Engine switch and preview plumbing: per-operation engine choice in the job model, server endpoints that plan with `next` and return toolpath, gates and comparison, marked extension points in the workbench. Lands with `next` empty. | `crates/chipwise-cam` (switch only), `crates/chipwise-cam-server/src/next*`, `cam/web-next/next/` | WP-02, simulator on main | M |
+| WP-07 | The Lab: case list, toolpath and tool-axis drawing, embedded playback, gate table, mutation proof, camlib comparison, Playwright capture and image comparison | `cam/web-next/lab/`, `cam/web-next/tests/lab*` | WP-05, WP-06 | M |
+| WP-08 | Metrics baseline and acceptance runner: fast and full tiers, baseline files and diff report, fast tier wired into `scripts/check.sh`, script that rebuilds and restarts the try-out server and collects screenshots | `cam/acceptance/metrics/`, `scripts/` | WP-05 | S |
+| WP-50 (changed) | No longer one late package. The adapter for each operation kind lands with that strategy's increment 2. What remains here is job schema for orientations, rotary setups and axis policies. | as before | wave 2 onward | M |
+| WP-53 (changed) | Persona acceptance runs at every milestone, not only for rotary. Includes the `check_ngc.py` extension or its replacement by the simulator CLI. | as before | each milestone | M per milestone |
+
+WP-06 to WP-08 join wave 0 and wave 1 so that the generality gate's six slices are the first things shown in the Lab.
 
 ---
 
