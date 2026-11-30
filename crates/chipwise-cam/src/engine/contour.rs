@@ -10,7 +10,8 @@
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::EntryStyle,
+    link::{EntryStyle, OrderingMode},
+    pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
@@ -18,10 +19,10 @@ use chipwise_geom::{
     plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
-    Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, Tabs,
+    Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, StockCutting, Tabs,
 };
 use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
@@ -227,13 +228,65 @@ impl NextPlanner for Planner {
         if rpm <= 0. {
             return Err(invalid("Spindle speed must be positive".into()));
         }
+        let stock_profile = pattern
+            .boundaries
+            .iter()
+            .all(|boundary| boundary.side == Side::Outside);
+        let mut rough_rpm = rpm;
+        let mut finish_feed = feed;
+        let cutting = if stock_profile {
+            let modeled = |field: &str| number(&calculated[field], field).map_err(invalid);
+            let rough_model_rpm = modeled("roughing_spindle_rpm")?;
+            let slot_model_rpm = modeled("slotting_spindle_rpm")?;
+            if settings.get("spindle_rpm").is_none() {
+                rough_rpm = rpm.min(rough_model_rpm).min(slot_model_rpm);
+            }
+            let scaled = |feed: f64, model_rpm: f64| feed * (rough_rpm / model_rpm).min(1.0);
+            finish_feed = if settings.get("feed_mm_min").is_some() {
+                feed
+            } else {
+                scaled(feed, rpm)
+            };
+            let rough_feed = sizing("roughing_feed_mm_min").map_err(invalid)?;
+            let rough_feed = if settings.get("roughing_feed_mm_min").is_some() {
+                rough_feed
+            } else {
+                scaled(rough_feed, rough_model_rpm)
+            };
+            Some(StockCutting {
+                finish_stepover: finishing
+                    .map_or(sizing("stepover_mm").map_err(invalid)?, |finish| {
+                        finish.stepover
+                    }),
+                rough_stepover: sizing("roughing_stepover_mm").map_err(invalid)?,
+                rough_stepdown: sizing("roughing_stepdown_mm").map_err(invalid)?,
+                rough_feed,
+                slot_stepdown: modeled("slotting_stepdown_mm")?,
+                slot_feed: scaled(modeled("slotting_feed_mm_min")?, slot_model_rpm),
+            })
+        } else {
+            None
+        };
+        let from_stock = cutting.map(|cutting| {
+            pattern
+                .from_stock(cutting)
+                .with_feeds(finish_feed, plunge.min(cutting.slot_feed))
+        });
+        let strategy = from_stock
+            .as_ref()
+            .map_or(&pattern as &dyn Pattern, |pattern| pattern);
+        if from_stock.is_some() {
+            // Generated rough paths enter from proven air or start with a ramp
+            // on their own ring. An independent tangent entry can open a new slot.
+            links.ordering = OrderingMode::AsPrepared;
+        }
         let mut planned = chain(
             &OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
                 chart: &chart,
                 region: None,
-                pattern: &pattern,
+                pattern: strategy,
                 policy: &policy,
                 projection: Projection::CheckOnly,
                 fit_located_arcs: false,
@@ -254,10 +307,46 @@ impl NextPlanner for Planner {
             },
             links,
         )?;
+        let mut spindle = rpm;
+        if let Some(stock_pattern) = from_stock {
+            let report = stock_pattern.report();
+            let mut readouts = json!({
+                "finishing": {
+                    "stepdownMm": report.finish_stepdown,
+                    "feedMmMin": if report.rough_rings > 0 { finish_feed } else { feed },
+                },
+            });
+            let mut notes = Vec::new();
+            if let Some(cutting) = cutting.filter(|_| report.rough_rings > 0) {
+                spindle = rough_rpm;
+                if report.rough_stepdown > 0.0 {
+                    readouts["roughing"] = json!({
+                        "stepdownMm": report.rough_stepdown,
+                        "feedMmMin": cutting.rough_feed,
+                    });
+                }
+                if report.slot_stepdown > 0.0 {
+                    readouts["slotting"] = json!({
+                        "stepdownMm": report.slot_stepdown,
+                        "feedMmMin": cutting.slot_feed,
+                    });
+                }
+                if report.rough_rings > 12 {
+                    notes.push(format!(
+                        "This contour needs {} roughing rings. Consider an adaptive or dedicated roughing operation.",
+                        report.rough_rings
+                    ));
+                }
+            }
+            planned.execution = Some(super::OperationExecution {
+                readouts: json!({"contourPasses": readouts}),
+                notes,
+            });
+        }
         planned.path.spans.insert(
             0,
             Span::Event(MachineEvent::Spindle {
-                rpm,
+                rpm: spindle,
                 direction: SpindleDirection::Cw,
             }),
         );

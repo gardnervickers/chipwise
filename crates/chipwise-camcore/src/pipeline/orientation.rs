@@ -273,7 +273,7 @@ pub(super) fn orient_guide(
         Projection::Fixed(direction) => ProjectionMode::Fixed(*direction),
         Projection::PerVertex(_) => ProjectionMode::PerVertex,
         Projection::ChartNormal => ProjectionMode::ChartNormal,
-        Projection::CheckOnly => ProjectionMode::CheckOnly,
+        Projection::CheckOnly | Projection::CheckOnlyAnalytic => ProjectionMode::CheckOnly,
     };
     if job.policy.guide_keys().iter().any(|key| !key.0.is_finite())
         || job

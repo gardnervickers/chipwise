@@ -13,9 +13,12 @@ pub use options::{
     ClearanceChoice, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode,
 };
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
@@ -24,11 +27,12 @@ use chipwise_stockview::{
     AnalyticStock, CommitOptions, StockBlank, StockError, StockView, ToolTable,
 };
 use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_spans,
-    validate_resolved_curves, validation_options,
+    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, Stage,
+    resolved_spans, validate_resolved_curves, validation_options,
 };
 
 use self::{
@@ -166,6 +170,16 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+        self.link_pieces(passes, job, env, false)
+    }
+
+    fn link_pieces(
+        &self,
+        passes: &[ResolvedPass],
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        verified_arcs: bool,
+    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         job_check(passes, job, env, &self.options)?;
         let schedule = order(passes, job, env, &self.options)?;
         let witness = passes
@@ -280,16 +294,30 @@ impl<'a> StandardLinker<'a> {
                     count: &count,
                     radius,
                 };
-                for item in chunk {
+                let checked_piece = |item: &order::PieceOrder| {
                     let pass = &passes[item.index];
-                    let reversal;
                     let pass = if item.reversed {
-                        reversal = reverse_piece(pass);
-                        &reversal
+                        Cow::Owned(reverse_piece(pass))
                     } else {
-                        pass
+                        Cow::Borrowed(pass)
                     };
-                    state.piece(&checks, surface, pass, *item)?;
+                    if !verified_arcs || item.reversed {
+                        checks.resolved_curves_clear(&pass)?;
+                    }
+                    Ok::<_, PlanError>(pass)
+                };
+                // Fixed-scene arc clearance is independent of links and stock.
+                // Consume results in schedule order to retain diagnostic priority.
+                let checked: Vec<_> = if chunk.len() > 1
+                    && chunk.iter().any(|item| {
+                        (!verified_arcs || item.reversed) && !passes[item.index].curves.is_empty()
+                    }) {
+                    chunk.par_iter().map(checked_piece).collect()
+                } else {
+                    chunk.iter().map(checked_piece).collect()
+                };
+                for (item, pass) in chunk.iter().zip(checked) {
+                    state.piece(&checks, surface, pass?.as_ref(), *item)?;
                 }
                 if chunk.last() == schedule.last() {
                     state.finish(&checks, surface)?;
@@ -374,6 +402,16 @@ impl Linker for StandardLinker<'_> {
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
         self.link_with_report(passes, job, env)
+            .map(|(spans, _)| spans)
+    }
+
+    fn link_resolved(
+        &self,
+        passes: ResolvedPasses<'_, '_>,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+    ) -> Result<Vec<Span>, PlanError> {
+        self.link_pieces(passes.as_slice(), job, env, passes.verified_in(env))
             .map(|(spans, _)| spans)
     }
 }

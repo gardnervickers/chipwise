@@ -38,6 +38,7 @@ const strategies = {
   adaptive:pocket, pocket, rest:pocket, slot:pocket,
   rough3d:rough, restRough:rough,
   contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
+    num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
     num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,num('breakthrough','Breakthrough','mm'),
     select('leadInType','Lead in',options('line','arc','none')),num('leadInSize','Lead-in length or radius','mm'),
@@ -160,7 +161,12 @@ export function opPanel(s) {
   const catalog = operationKind(s,kind);
   const canEdit = (key) => catalog ? catalog.editableParams?.includes(key) : kind !== 'tap' || !['feed','plunge'].includes(key);
   const param = (definition) => parameter(op,definition,canEdit(definition[0]));
+  const readouts = op.readouts || {};
+  const contourPasses = kind === 'contour' ? readouts.contourPasses : null;
+  const roughs = contourPasses?.roughing || contourPasses?.slotting;
+  const feedFields = roughs ? [common[0],num('feed','Finish feed','mm/min')] : common.slice(0,2);
   const strategy = (strategies[kind] || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
+    if (roughs && definition[0] === 'stepdown') return num('stepdown','Finish stepdown','mm');
     if (definition[0] === 'tapMode' && !op.params?.tapMode && op.params?.mode) return select('mode','Mode',tapModes);
     if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
       return select('tapMode','Mode',tapModes.filter(([value]) => value !== 'threadMill'));
@@ -180,7 +186,6 @@ export function opPanel(s) {
   });
   const regionalTools = new Set((op.regions || []).map((region) => region.toolId).filter(Boolean));
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
-  const readouts = op.readouts || {};
   const power = s.job.settings.machine?.powerKw ?? s.machines.find((m) => m.id === s.job.settings.machine?.profileId)?.powerKw;
   const selectedFilters = targetFilters(op.targets?.filter);
   const geometry = [
@@ -195,7 +200,7 @@ export function opPanel(s) {
   const visibleStrategy = strategy.filter(([key]) => key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value');
   const essentialKeys = {
     facing:['totalDepth','stepoverPct','stepover','stepdown'],
-    contour:['side','stepdown','finishPasses'],
+    contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
     flatFinish:['ra','pattern','stepover'],
     wallFinish:['ra','stepdown','cutDirection'],
     drill:['cycle','depth','drillDepth'], peck:['cycle','peck','depth'], spot:['cycle','depth','dwell'],
@@ -258,7 +263,8 @@ export function opPanel(s) {
       }).join('')}</ul>`) : ''}
       ${section('Cutting parameters',toolField + strategyFields(true) + (op.params?.ra?.overriddenBy
         ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by ${op.params.ra.overriddenBy})`) : ''),{extra:link('Tool library…','tools')})}
-      ${section('Feeds & speeds',common.slice(0,2).map(param).join('') + feedReadouts(readouts) + powerNotes.map(hint).join(''),
+      ${section('Feeds & speeds',feedFields.map(param).join('') + contourCutReadouts(contourPasses) +
+        feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || [])].map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
       ${cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
@@ -287,6 +293,16 @@ export function opPanel(s) {
         ${overridden ? `<p class="op-reset-all">${link('Reset all to calculated','reset-op')}</p>` : ''}
       </details>
     </div>`;
+}
+
+function contourCutReadouts(passes) {
+  if (!passes) return '';
+  const kinds = [['slotting','Slotting'],['roughing','Roughing'],['finishing','Finishing']];
+  const rows = kinds.filter(([key]) => passes[key]).map(([key,label]) => {
+    const {stepdownMm,feedMmMin} = passes[key];
+    return `<div><dt>${label}</dt><dd>${h(fmt(stepdownMm,' mm'))} at ${h(fmt(feedMmMin,' mm/min'))}</dd></div>`;
+  });
+  return `<dl class="feed-readouts" aria-label="Programmed contour passes">${rows.join('')}</dl>`;
 }
 
 function feedReadouts(readouts) {

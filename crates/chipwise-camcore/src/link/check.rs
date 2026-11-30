@@ -142,6 +142,12 @@ impl Checks<'_, '_, '_> {
 
     fn scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        if self
+            .fixed
+            .sweep_bounds_clear(path, self.env.tolerance.total())
+        {
+            return Ok(None);
+        }
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
@@ -254,11 +260,37 @@ impl Checks<'_, '_, '_> {
                 let lo = a * band.z_low;
                 let hi = a * band.z_high;
                 let radial = cross * band.r_max + Vec3::splat(margin);
-                let solid = Aabb3 {
-                    min: tip_bounds.min + lo.min(hi) - radial,
-                    max: tip_bounds.max + lo.max(hi) + radial,
+                let centers = Aabb3 {
+                    min: tip_bounds.min + lo.min(hi),
+                    max: tip_bounds.max + lo.max(hi),
                 };
-                !solid.intersects(&stock)
+                let solid = Aabb3 {
+                    min: centers.min - radial,
+                    max: centers.max + radial,
+                };
+                if !solid.intersects(&stock) {
+                    return true;
+                }
+                // Even with overlapping boxes, the cylindrical band may clear
+                // a corner. Project the radius perpendicular to the tool axis
+                // onto the separating direction between the two center boxes.
+                let gap = (stock.min - centers.max).max(Vec3::ZERO)
+                    - (centers.min - stock.max).max(Vec3::ZERO);
+                let distance = gap.length();
+                if distance == 0.0 || !distance.is_finite() {
+                    return false;
+                }
+                let support = band.r_max * (gap / distance).cross(a).length();
+                let scale = centers
+                    .min
+                    .abs()
+                    .max(centers.max.abs())
+                    .max(stock.min.abs())
+                    .max(stock.max.abs())
+                    .max_element()
+                    .max(band.r_max)
+                    .max(margin);
+                distance > support + margin + 64.0 * f64::EPSILON * scale
             })
     }
 

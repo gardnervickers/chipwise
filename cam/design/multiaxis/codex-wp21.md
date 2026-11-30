@@ -419,3 +419,68 @@ way a machinist would, and the defaults are safe on every sample.
 7. Run focused tests and `scripts/check.sh --fast` (not the full suite).
    Append a `## Pass 3 status` section with numbers. Commit with
    `robo-git commit`; do not push.
+
+## Pass 3 status
+
+The Workbench exterior profile now reads the stock snapshot supplied by the
+pipeline. The planner measures the stock band around the compensated wall and
+uses the projection above each cut level to include material the cutter could
+encounter on approach. It opens each roughing ring at its longest accessible
+air gap or ramps along the ring itself. The outer ring uses slotting limits
+when side engagement cannot be certified. A near-net analytic blank and a
+near-net in-process dexel snapshot both reproduced the original finishing-only
+canonical path exactly.
+
+The feeds model resolves roughing and slotting for the selected tool and
+material. Roughing stepdown, stepover and feed are editable. The Workbench
+shows the generated depths and feed rates by pass type and gets cycle time
+from the lowered program. A roughing contour uses a common spindle speed and
+scales the modeled feeds to preserve chip load at that speed. More than 12
+roughing rings on one boundary produces an operation note suggesting adaptive
+or dedicated roughing.
+
+| Default profile job | Cold plan | Warm median | Peak radial engagement | Peak full-width depth | Roughing depth and feed | Posted cycle |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Bracket | 167.352 ms | 119.413 ms | 0.798 mm | 0.000 mm | 10.000 mm at 3,991 mm/min | 234.670 s |
+| Manifold | 201.137 ms | 122.001 ms | 1.073 mm | 0.000 mm | 11.567 mm at 3,046 mm/min | 235.511 s |
+| Mold | 677.529 ms | 236.171 ms | 1.073 mm | 0.000 mm | 10.000 mm at 3,046 mm/min | 227.123 s |
+
+Like Pass 2, each sample isolates the exterior profile in its default vise
+setup and begins with the analytic blank. The runs use eight Rayon threads
+with the `ci` build profile. Each warm trial regenerates the contour with
+recognition cached. The warm median budget is 250 ms. The engagement replay
+uses a 0.25 mm dexel pitch and axial sample
+spacing, 16 angular probes and at most 1.25 mm between path samples. The modeled
+slotting depth is 4.125 mm on all three jobs. Posted replay recorded zero gouge,
+collisions or rapids through stock. Maximum wall error was 0.134 mm on Bracket
+and maximum floor error was 0.200 mm on Manifold, both within the 1.1 mm sample
+gate. The full sample evidence is in
+`cam/acceptance/metrics/contour/workbench-samples.json`.
+
+The stock-aware pattern covers compensated closed exterior profiles on planar
+charts with a chart-normal tool axis. The analytic projection is exact for box
+blanks and coaxial cylinders. In-process and oblique cylinder sections use the
+StockView height query on a sampled grid, so the section reflects the stock
+model's spatial resolution. The existing contour strategy still supports the
+other contour modes.
+
+Shared changes include projected stock sections in `chipwise-stockview` and
+directed open-edge classification in `chipwise-geom`. `chipwise-camcore`
+checks exact planar curves for constant axes and honors prepared entries and
+pass order. It shares fixed-scene arc checks between resolution and linking.
+`chipwise-contact` certifies separated moves from fixed-axis swept bounds before
+running detailed sweeps. Stock clearance and fixture checks remain active.
+
+The Ø10 mm boss coupon starts with 10 mm of radial stock and cuts 4 mm deep
+using a Ø4 mm tool. Its plan took 75.032 ms in the focused run. Chronological
+replay measured 0.609 mm peak radial engagement after the first ring against a
+0.850 mm limit, with zero full-width cutting. The posted wall error was
+0.020 mm and the floor and outer collar probes found zero leftover. Disabling
+roughing produced a 4.000 mm slot at (−7.0, −14.7, −4.0) mm. The slotting model
+allowed 0.500 mm, with a 0.063 mm allowance for axial replay sampling.
+The eight existing fast contour coupons matched their previous replay
+reports after timing fields were removed.
+
+`scripts/check.sh --fast` passed with 800 Rust tests and 2,072 Python tests.
+The CAM acceptance diff reported zero failing changes. The four focused
+Workbench inspector tests passed.

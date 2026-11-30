@@ -357,7 +357,18 @@ fn prepare(
             path, projection, ..
         } => {
             let limit = env.tolerance.share(ToleranceStage::Tessellation);
-            let lifted = path.lift(job.chart, info.depth, limit, &job.op, &env.cancellation)?;
+            let projection = projection.unwrap_or_else(|| job.projection.clone());
+            let exact = projection == Projection::CheckOnlyAnalytic
+                && job.policy.is_constant()
+                && matches!(job.collision_response, CollisionResponse::Fail);
+            let lifted = path.lift(
+                job.chart,
+                info.depth,
+                limit,
+                exact,
+                &job.op,
+                &env.cancellation,
+            )?;
             let guide = Polyline3::new(
                 lifted
                     .vertices
@@ -385,7 +396,11 @@ fn prepare(
                 path: guide,
                 chart: Some(lifted),
                 intent: path.intent,
-                projection: projection.unwrap_or_else(|| job.projection.clone()),
+                projection: if projection == Projection::CheckOnlyAnalytic {
+                    Projection::CheckOnly
+                } else {
+                    projection
+                },
             })
         }
         Pass::Guide {
@@ -394,7 +409,10 @@ fn prepare(
             path,
             chart: None,
             intent: None,
-            projection: projection.unwrap_or_else(|| job.projection.clone()),
+            projection: match projection.unwrap_or_else(|| job.projection.clone()) {
+                Projection::CheckOnlyAnalytic => Projection::CheckOnly,
+                projection => projection,
+            },
         }),
         Pass::Poses { mut samples, .. } => {
             for sample in &mut samples {
@@ -450,7 +468,7 @@ impl WorkGuide {
         match self.projection {
             Projection::ToolAxis => Ok(GuideCast::ToolAxis),
             Projection::Fixed(direction) => Ok(GuideCast::Direction(direction)),
-            Projection::CheckOnly => Ok(GuideCast::CheckOnly),
+            Projection::CheckOnly | Projection::CheckOnlyAnalytic => Ok(GuideCast::CheckOnly),
             _ => self.field.at(job, s).map(|(_, cast)| cast),
         }
     }
@@ -1116,6 +1134,9 @@ impl PassResolver<'_, '_, '_> {
     }
 
     fn blocking_pose(&self, sample: &PoseSample) -> Result<Option<PoseReport>, PlanError> {
+        if self.checker.pose_clear(sample.tip, sample.axis) {
+            return Ok(None);
+        }
         let report = self.pose_report(sample, Stage::Clearance)?;
         Ok((!self.pose_clear(&report)).then_some(report))
     }
@@ -1129,6 +1150,13 @@ impl PassResolver<'_, '_, '_> {
         check_gouge: bool,
     ) -> Result<Option<f64>, PlanError> {
         let ResolveCtx { job, env, sweep } = self.context;
+        if !modified
+            && self
+                .checker
+                .sweep_bounds_clear(motion, env.tolerance.total())
+        {
+            return Ok(None);
+        }
         let error = |err| PlanError::contact(&job.op, Stage::Clearance, Some(to.tip), err);
         let report = swept_clearance(env.scene, env.assembly, motion, sweep).map_err(error)?;
         if let Some(at) = bad_parameter(report.status) {

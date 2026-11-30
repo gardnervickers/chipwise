@@ -18,7 +18,7 @@ pub use env::{
 pub use error::{PlanError, PlanErrorKind, Stage};
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
-pub use linker::{DirectRetractLinker, Linker};
+pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
 pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options};
 pub use smoothing::SmoothingOptions;
 
@@ -51,7 +51,13 @@ pub fn plan_with_options(
     let resolved = resolve_with_options(job, env, options)?;
     env.progress(0.85, Stage::Linking);
     env.cancellation.check(&job.op, Stage::Linking)?;
-    let spans = linker.link(&resolved.passes, job, env)?;
+    let spans = if options.smoothing.is_none() && !job.fit_located_arcs {
+        // Unmodified chart curves were swept during clearance and any joined
+        // curves were checked again. Keep that evidence with the passes.
+        linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)?
+    } else {
+        linker.link(&resolved.passes, job, env)?
+    };
     env.progress(0.95, Stage::Validation);
     env.cancellation.check(&job.op, Stage::Validation)?;
     let path = Toolpath {

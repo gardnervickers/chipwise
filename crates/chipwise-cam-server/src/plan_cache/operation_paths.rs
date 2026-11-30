@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use chipwise_cam::engine::OperationPathStore;
-use chipwise_toolpath::Toolpath;
+use chipwise_cam::engine::{OperationPathStore, PlannedOperation};
 use sha2::{Digest, Sha256};
 
 use super::{BUILD, PlanCache, PlanKeys};
@@ -27,12 +26,12 @@ impl OperationPaths {
 }
 
 impl OperationPathStore for OperationPaths {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)> {
+    fn load(&self, key: [u8; 32]) -> Option<PlannedOperation> {
         let key = Self::key(key);
         PlanCache::read(&self.0.directory.join(format!("{key}-{key}.plan")))
     }
 
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64) {
+    fn store(&self, key: [u8; 32], operation: &PlannedOperation) {
         let key = Self::key(key);
         let _ = self.0.store(
             PlanKeys {
@@ -40,7 +39,7 @@ impl OperationPathStore for OperationPaths {
                 reconciled: key,
                 overwrite: true,
             },
-            &(path, allowance),
+            operation,
         );
     }
 }
@@ -65,13 +64,13 @@ mod tests {
     }
 
     impl OperationPathStore for CountWrites {
-        fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)> {
+        fn load(&self, key: [u8; 32]) -> Option<PlannedOperation> {
             self.files.load(key)
         }
 
-        fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64) {
+        fn store(&self, key: [u8; 32], operation: &PlannedOperation) {
             self.writes.fetch_add(1, Ordering::Relaxed);
-            self.files.store(key, path, allowance);
+            self.files.store(key, operation);
         }
     }
 

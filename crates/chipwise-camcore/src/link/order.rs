@@ -95,15 +95,23 @@ pub(super) fn order(
             .collect()
     };
     let depth_ordered = pieces.windows(2).all(|pair| pair[0].depth >= pair[1].depth);
-    if options.ordering == OrderingMode::AsGiven && depth_ordered {
+    let mode = if options.ordering == OrderingMode::AsPrepared {
+        if passes.iter().any(|pass| pass.info.prepared_entry) {
+            return Ok(given());
+        }
+        OrderingMode::AsGiven
+    } else {
+        options.ordering
+    };
+    if mode == OrderingMode::AsGiven && depth_ordered {
         return Ok(given());
     }
     let by_region = matches!(
-        options.ordering,
+        mode,
         OrderingMode::ByRegion | OrderingMode::InsideOut | OrderingMode::OutsideIn
     );
     let overlaps_matter = by_region
-        || (options.ordering != OrderingMode::ByDepth
+        || (mode != OrderingMode::ByDepth
             && pieces.windows(2).any(|pair| pair[0].depth != pair[1].depth));
     let mut regions = Regions::new(pieces.len());
     let mut footprints = Vec::new();
@@ -134,7 +142,7 @@ pub(super) fn order(
             Ok(())
         })?;
     }
-    if options.ordering == OrderingMode::AsGiven && graph.respects_input() {
+    if mode == OrderingMode::AsGiven && graph.respects_input() {
         return Ok(given());
     }
     graph.deduplicate();
@@ -447,7 +455,7 @@ fn priority(
         }
     };
     match mode {
-        OrderingMode::AsGiven => {}
+        OrderingMode::AsGiven | OrderingMode::AsPrepared => {}
         OrderingMode::ByDepth => {
             indices.sort_by(|&a, &b| depth(a, b).then_with(|| key(a).cmp(&key(b))))
         }

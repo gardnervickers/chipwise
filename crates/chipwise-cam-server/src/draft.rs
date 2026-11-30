@@ -1285,6 +1285,9 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("plunge", "plunge_mm_min"),
     ("stepdown", "stepdown_mm"),
     ("stepover", "stepover_mm"),
+    ("roughingStepdown", "roughing_stepdown_mm"),
+    ("roughingStepover", "roughing_stepover_mm"),
+    ("roughingFeed", "roughing_feed_mm_min"),
     ("peck", "peck_mm"),
     ("leaveWalls", "radial_allowance_mm"),
     ("leaveFloors", "bottom_allowance_mm"),
@@ -1446,6 +1449,9 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "stepdown_mm"
                 | "stepover"
                 | "stepover_mm"
+                | "roughingStepdown"
+                | "roughingStepover"
+                | "roughingFeed"
                 | "stepoverPct"
                 | "radialEngagementPct"
                 | "radialPasses"
@@ -1505,11 +1511,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     let profile = machine["profileId"]
         .as_str()
         .and_then(|id| cutting::machine_profile(id).ok());
-    if matches!(key, "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min")
-        && machine["maxFeed"]
-            .as_f64()
-            .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
-            .is_some_and(|max| value > max)
+    if matches!(
+        key,
+        "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min" | "roughingFeed"
+    ) && machine["maxFeed"]
+        .as_f64()
+        .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
+        .is_some_and(|max| value > max)
     {
         return Some("The requested feed exceeds the machine's maximum feed.".into());
     }

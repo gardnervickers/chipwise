@@ -1,5 +1,5 @@
 use chipwise_cutter::{Assembly, Profile};
-use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,11 @@ pub trait PoseCurve: Send + Sync {
     fn covered_radius(&self) -> Option<f64> {
         None
     }
+
+    /// Conservative bounds on the entire tip motion and its fixed axis, if known.
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        None
+    }
 }
 
 impl<T: PoseCurve + ?Sized> PoseCurve for &T {
@@ -46,6 +51,10 @@ impl<T: PoseCurve + ?Sized> PoseCurve for &T {
 
     fn covered_radius(&self) -> Option<f64> {
         (**self).covered_radius()
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        (**self).fixed_axis_bounds()
     }
 }
 
@@ -136,6 +145,15 @@ impl PoseCurve for LinearMove {
 
     fn covered_radius(&self) -> Option<f64> {
         Some(self.radius)
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        (self.start.axis == self.end.axis).then(|| {
+            (
+                Aabb3::from_points([self.start.tip, self.end.tip]),
+                self.start.axis,
+            )
+        })
     }
 }
 
