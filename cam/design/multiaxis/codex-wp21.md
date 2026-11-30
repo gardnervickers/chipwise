@@ -358,3 +358,64 @@ take 20 to 70 ms, so most of the time is probably outside the strategy.
 4. Rerun focused tests and `scripts/check.sh --fast`. Replace the Status
    section's timing tables with the new numbers and add the profile
    breakdown before and after. Commit; do not push.
+
+## Pass 3: safe engagement from the incoming stock
+
+Problem found in the app try-out: the workbench's outside profile gets
+finishing cutting data from the feeds model (`profile_finishing`: 0.3 mm
+radial stepover, depth up to the flute length, 5,000 mm/min on the 12 mm
+end mill). That is right for a flank finish after roughing, but no roughing
+strategy exists yet and the contour does not look at what it is cutting.
+On the Mold the default therefore slots the full 12 mm tool width 15 mm deep
+at finishing feed. A default must never do that.
+
+Requirement: the contour plans its engagement from the incoming stock, the
+way a machinist would, and the defaults are safe on every sample.
+
+1. **Measure engagement.** For each level, compare the final offset ring
+   with the incoming stock section on the chart (the `StockView` the
+   pipeline now provides, in-process stock on main; blank when there is no
+   earlier operation). Radial stock to remove = how far the stock extends
+   beyond the finished wall (outside the cutter's finish ring on the cut
+   side), measured along the offset normal. Where the stock does not reach
+   the ring (air), nothing extra is needed.
+2. **Rough before finishing when needed.** If the radial stock exceeds the
+   finishing stepover (plus tolerance), add roughing rings outward from
+   the finish ring at the roughing stepover until they clear the stock
+   (clip rings to the stock section, opening them where they run in air so
+   they start from air; use geom2d open-edge classification and leads),
+   each at the roughing stepdown, then the finishing pass(es) at full depth
+   or at the finishing stepdown. Order rings from the outside in so each
+   ring's engagement is bounded by the stepover, except the first ring if
+   it starts in solid stock, which is a slot: its stepdown must be the
+   feeds model's slotting depth. Never exceed the stated radial engagement
+   on any cutting move except that bounded first slot.
+3. **Cutting data.** Get roughing stepdown, stepover and feed (and slotting
+   depth and feed) from the feeds model in `crates/chipwise-cam/src/cutting.rs`
+   for the same tool and material, as the old engine's roughing kinds did.
+   If the pipeline's `MoveFeeds` cannot carry different feeds per pass,
+   look for the smallest framework-respecting way (per-pass feed override,
+   or separate move kinds) and, if that needs a camcore change, keep it
+   additive and small (WP-14d is editing camcore) or use the conservative
+   roughing feed for every pass and note it under Upstream gaps. Expose the
+   roughing values as authored overrides like the other contour fields.
+4. **When it would be unreasonable**, for example more than some bound of
+   rings (say the wall is 50 mm from the stock), still plan it if it is
+   safe, but add an operation note suggesting an adaptive or roughing
+   operation. Refuse only when no safe entry exists, with the location.
+5. **Readouts.** The operation's readouts (stepdown, feed, cycle time) must
+   describe what is actually cut, roughing included, so the inspector does
+   not show 29 mm at 5,000 mm/min for a path that roughs at 6 mm.
+6. **Tests.** Coupon: a boss inside a blank with 10 mm of stock on each side;
+   assert via simulation that radial engagement never exceeds the roughing
+   stepover (plus tolerance) after the first ring, axial depth of any slot
+   at most the slotting depth, wall position and floor as before. Same
+   coupon with stock already within the finishing stepover: no roughing
+   rings (output identical to the finishing-only path). The Mold, Bracket
+   and Manifold default jobs: no full-width cut deeper than the slotting
+   depth, recorded max engagement in the sample metrics. Mutation: disable
+   roughing rings and the engagement gate must fail. Keep the 250 ms warm
+   plan budget on the samples.
+7. Run focused tests and `scripts/check.sh --fast` (not the full suite).
+   Append a `## Pass 3 status` section with numbers. Commit with
+   `robo-git commit`; do not push.
