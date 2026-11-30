@@ -1,7 +1,6 @@
 //! Part-frame sweeps for planning, with exact continuation on the same lattice.
 use super::*;
 use crate::tool::Component;
-use std::sync::Arc;
 
 // Planning has no dense part-classification lattice. Bound its three ray
 // grids instead, including a thin blank that would pass a voxel-only limit.
@@ -166,7 +165,7 @@ pub fn sweep(
         let (u, v) = axes(axis);
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in output.iter().enumerate() {
-            for interval in &ray.intervals {
+            for interval in ray.intervals.iter() {
                 let volume = (interval.range.high - interval.range.low) * ray_area;
                 if interval.source == UNCUT {
                     remaining_mm3 += volume;
@@ -294,7 +293,13 @@ impl PlanningStock {
                 grid.capacity() * size_of::<Ray>()
                     + grid
                         .iter()
-                        .map(|ray| ray.intervals.capacity() * size_of::<Interval>())
+                        // Charge the full capacity to each ray even if
+                        // another ray or snapshot shares its allocation.
+                        .map(|ray| {
+                            ray.intervals.capacity() * size_of::<Interval>()
+                                + size_of::<Vec<Interval>>()
+                                + 2 * size_of::<usize>()
+                        })
                         .sum::<usize>()
             })
             .sum::<usize>();

@@ -103,6 +103,20 @@ impl Drop for History {
     }
 }
 
+fn timed<T>(stage: &str, work: impl FnOnce() -> T) -> T {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let enabled = *ENABLED.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some());
+    let start = enabled.then(std::time::Instant::now);
+    let result = work();
+    if let Some(start) = start {
+        eprintln!(
+            "chipwise-stockview timing: {stage} {:.3} ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    result
+}
+
 impl DexelStock {
     pub fn new(blank: StockBlank, settings: Settings) -> Result<Self> {
         let analytic = AnalyticStock::new(blank, 0.01)?;
@@ -117,9 +131,11 @@ impl DexelStock {
             settings.finish_tolerance,
             "Finish tolerance must be finite and nonnegative",
         )?;
-        let sim = planning::sweep(&[], shape(blank.blank()), &BTreeMap::new(), settings, None)
-            .map_err(StockError::Simulation)?
-            .stock;
+        let sim = timed("blank", || {
+            planning::sweep(&[], shape(blank.blank()), &BTreeMap::new(), settings, None)
+        })
+        .map_err(StockError::Simulation)?
+        .stock;
         let grid = sim.sampling_grid();
         Ok(Self {
             state: Arc::new(State {
@@ -256,34 +272,40 @@ impl DexelStock {
         let profile = assembly.profile();
         let (low, high) = profile.z_range();
         let lever = low.abs().max(high.abs()).hypot(profile.max_radius());
-        let replay = lower(path, options, self.time, self.spindle, op, lever)?;
+        let replay = timed("lowering", || {
+            lower(path, options, self.time, self.spindle, op, lever)
+        })?;
         let mut removed_mm3 = 0.0;
         let mut collisions = Vec::new();
         let mut profile_bound_mm = 0.0;
         let state = if replay.moves.is_empty() {
             self.state.clone()
         } else {
-            let (slabs, bound) = slabs(
-                assembly,
-                replay_share(path, options, ToleranceStage::Tessellation),
-                |height, radius| {
-                    replay.moves.iter().all(|motion| {
-                        self.excludes_box(shoulder_bounds(&motion.pose, height, radius))
-                    })
-                },
-            )
+            let (slabs, bound) = timed("profile preparation", || {
+                slabs(
+                    assembly,
+                    replay_share(path, options, ToleranceStage::Tessellation),
+                    |height, radius| {
+                        replay.moves.iter().all(|motion| {
+                            self.excludes_box(shoulder_bounds(&motion.pose, height, radius))
+                        })
+                    },
+                )
+            })
             .map_err(|detail| StockError::UnsupportedProfile {
                 tool: path.tool.clone(),
                 detail,
             })?;
             profile_bound_mm = bound;
-            let result = planning::sweep(
-                &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
-                shape(self.state.blank),
-                &BTreeMap::from([(1, slabs)]),
-                self.state.settings,
-                Some(&self.state.sim),
-            )
+            let result = timed("sweep", || {
+                planning::sweep(
+                    &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
+                    shape(self.state.blank),
+                    &BTreeMap::from([(1, slabs)]),
+                    self.state.settings,
+                    Some(&self.state.sim),
+                )
+            })
             .map_err(StockError::Simulation)?;
             removed_mm3 = result.removed_mm3;
             collisions = result.collisions;
@@ -399,18 +421,20 @@ impl Model for DexelStock {
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
-        let (vertices, triangles, _) = self.state.sim.mesh().map_err(StockError::Simulation)?;
-        if triangles.is_empty() {
-            return Ok(None);
-        }
-        crate::clearance::mesh(
-            vertices
-                .into_iter()
-                .map(|v| Point3::from_array(v.map(f64::from)))
-                .collect(),
-            triangles,
-        )
-        .map(Some)
+        timed("boundary mesh", || {
+            let (vertices, triangles, _) = self.state.sim.mesh().map_err(StockError::Simulation)?;
+            if triangles.is_empty() {
+                return Ok(None);
+            }
+            crate::clearance::mesh(
+                vertices
+                    .into_iter()
+                    .map(|v| Point3::from_array(v.map(f64::from)))
+                    .collect(),
+                triangles,
+            )
+            .map(Some)
+        })
     }
 
     fn commit(
