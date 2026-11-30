@@ -12,7 +12,7 @@ use rayon::ThreadPoolBuilder;
 
 use crate::{
     axis::{Admissible, AxisDecision, AxisPriority, ChartNormal},
-    chart::{CylinderChart, PlaneChart},
+    chart::{ChartGeometry, CylinderChart, PlaneChart},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, SplitReason},
 };

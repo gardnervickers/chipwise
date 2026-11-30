@@ -1,6 +1,6 @@
 use std::f64::consts::{PI, TAU};
 
-use chipwise_camcore::chart::{Chart, CylinderChart, Metric2, PlaneChart};
+use chipwise_camcore::chart::{Chart, ChartGeometry, CylinderChart, Metric2, PlaneChart};
 use chipwise_geom::{Aabb2, Point2, Point3, Polyline2, Rigid, Unit3, Vec3, glam::DQuat};
 use proptest::prelude::*;
 

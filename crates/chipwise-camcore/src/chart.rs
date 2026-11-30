@@ -8,50 +8,7 @@ use chipwise_geom::{
     Unit3, UnitIn, Vec2, Vec3,
 };
 
-/// Coordinate lengths under a symmetric positive-definite first fundamental form.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Metric2 {
-    /// Squared stretch in the first chart coordinate.
-    pub uu: f64,
-    /// Mixed coefficient.
-    pub uv: f64,
-    /// Squared stretch in the second chart coordinate.
-    pub vv: f64,
-}
-
-impl Metric2 {
-    /// Metric for an isometric chart.
-    pub const IDENTITY: Self = Self {
-        uu: 1.0,
-        uv: 0.0,
-        vv: 1.0,
-    };
-
-    /// Part-frame length of a local chart displacement.
-    pub fn length(self, delta: Vec2) -> f64 {
-        (self.uu * delta.x * delta.x
-            + 2.0 * self.uv * delta.x * delta.y
-            + self.vv * delta.y * delta.y)
-            .sqrt()
-    }
-
-    /// Part-frame separation per unit chart separation between parallel lines.
-    /// Supply a unit chart-space line tangent.
-    pub fn transverse_stretch(self, tangent: Vec2) -> f64 {
-        (self.uu * self.vv - self.uv * self.uv).sqrt() / self.length(tangent)
-    }
-}
-
-/// One point on a chart level.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChartPoint {
-    /// Part-frame guide point in mm.
-    pub point: Point3,
-    /// Unit direction toward the tool.
-    pub normal: Unit3,
-    /// Local metric at the requested depth.
-    pub metric: Metric2,
-}
+pub use chipwise_geom::{ChartGeometry, ChartPoint, Metric2, StandardChart};
 
 /// A sampled chart polyline and its certified curve-to-chord bound.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,65 +19,14 @@ pub struct LiftedPolyline {
     pub chord_bound_mm: f64,
 }
 
-/// A planning domain, its offset levels and their lift to the part frame.
-pub trait Chart: Send + Sync {
-    /// Inverse chart coordinates, independent of the point's depth.
-    fn to_chart(&self, p: Point3) -> Result<Point2, GeomError>;
-    /// Lift at the signed depth offset. Positive depth is toward the tool.
-    fn lift(&self, q: Point2, depth: f64) -> Result<ChartPoint, GeomError>;
-    /// Local metric at the requested depth.
-    fn metric(&self, q: Point2, depth: f64) -> Result<Metric2, GeomError> {
-        Ok(self.lift(q, depth)?.metric)
-    }
+/// A planning chart with certified polyline lifting.
+pub trait Chart: ChartGeometry {
     /// Nominal tool axis at a chart location.
     fn nominal_axis(&self, q: Point2, depth: f64) -> Result<Unit3, GeomError> {
         Ok(self.lift(q, depth)?.normal)
     }
-    /// Push a directed chart tangent through the lift and normalize it in the part frame.
-    ///
-    /// At a regular point the default uses a central difference along the given
-    /// chart direction. Charts with a known differential should override this.
-    fn lift_tangent(&self, q: Point2, depth: f64, direction: Unit2) -> Result<Unit3, GeomError> {
-        let step = 1.0e-4_f64.max(16.0 * f64::EPSILON * q.abs().max_element());
-        let offset = direction.get() * step;
-        let before = self.lift(q - offset, depth)?.point;
-        let after = self.lift(q + offset, depth)?.point;
-        tangent_unit(after - before)
-    }
-    /// Coordinate periods in chart mm, with zero for a nonperiodic coordinate.
-    /// The principal branch of a periodic coordinate is `[0, period)`.
-    fn period(&self) -> Option<Vec2> {
-        None
-    }
-    /// Default finite region if provided. An unbounded chart requires a region
-    /// for area patterns.
-    fn domain(&self) -> Option<Aabb2> {
-        None
-    }
-    /// Whether the local metric is constant over the entire level.
-    fn uniform_metric(&self) -> bool {
-        false
-    }
-    /// Move periodic coordinates to the branch nearest the reference.
-    /// Half-period ties round away from zero in the branch displacement.
-    fn unwrap_near(&self, point: Point2, reference: Point2) -> Point2 {
-        let Some(period) = self.period() else {
-            return point;
-        };
-        let nearest = |q: f64, near: f64, step: f64| {
-            if step > 0.0 {
-                q + ((near - q) / step).round() * step
-            } else {
-                q
-            }
-        };
-        Point2::new(
-            nearest(point.x, reference.x, period.x),
-            nearest(point.y, reference.y, period.y),
-        )
-    }
     /// Lift a polyline expressed in continuous chart coordinates. A wrapped
-    /// input can be unwrapped with [Self::unwrap_near] before calling this.
+    /// input can be unwrapped with [ChartGeometry::unwrap_near] before calling this.
     /// Implementations certify the entire curve between consecutive vertices.
     fn lift_polyline(
         &self,
@@ -172,7 +78,7 @@ impl PlaneChart {
     }
 }
 
-impl Chart for PlaneChart {
+impl ChartGeometry for PlaneChart {
     fn to_chart(&self, p: Point3) -> Result<Point2, GeomError> {
         let q = self
             .frame
@@ -210,6 +116,25 @@ impl Chart for PlaneChart {
         true
     }
 
+    fn standard(&self) -> Option<StandardChart> {
+        Some(StandardChart::Plane(self.frame))
+    }
+
+    fn lift_chord_deviation(
+        &self,
+        from: Point2,
+        to: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, GeomError> {
+        finite(
+            from.is_finite() && to.is_finite() && depth.is_finite(),
+            "plane chart chord",
+        )?;
+        Ok(Some(0.0))
+    }
+}
+
+impl Chart for PlaneChart {
     fn lift_polyline(
         &self,
         path: &Polyline2,
@@ -314,7 +239,7 @@ impl CylinderChart {
     }
 }
 
-impl Chart for CylinderChart {
+impl ChartGeometry for CylinderChart {
     fn to_chart(&self, p: Point3) -> Result<Point2, GeomError> {
         let offset = p - self.origin;
         let x = offset.dot(self.radial.get());
@@ -385,6 +310,31 @@ impl Chart for CylinderChart {
         true
     }
 
+    fn standard(&self) -> Option<StandardChart> {
+        Some(StandardChart::Cylinder {
+            origin: self.origin,
+            axis: self.axis,
+            radius: self.radius,
+            radial: self.radial,
+            circumferential: self.circumferential,
+        })
+    }
+
+    fn lift_chord_deviation(
+        &self,
+        from: Point2,
+        to: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, GeomError> {
+        finite(from.is_finite() && to.is_finite(), "cylinder chart chord")?;
+        let angle = ((to.y - from.y) / self.radius).abs();
+        let bound = self.level_radius(depth)? * (angle * angle / 8.0);
+        finite(bound.is_finite(), "cylinder lift chord deviation")?;
+        Ok(Some(bound))
+    }
+}
+
+impl Chart for CylinderChart {
     fn lift_polyline(
         &self,
         path: &Polyline2,

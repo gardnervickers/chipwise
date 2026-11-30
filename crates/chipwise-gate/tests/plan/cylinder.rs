@@ -2,7 +2,7 @@ use std::f64::consts::TAU;
 
 use chipwise_camcore::{
     axis::ChartNormal,
-    chart::{Chart, CylinderChart},
+    chart::{ChartGeometry, CylinderChart},
     pattern::TraceCurve,
 };
 use chipwise_gate::{GateRun, Slice};

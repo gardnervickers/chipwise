@@ -1,4 +1,21 @@
-# 2D geometry for profiling and clearing
+# Chipwise geometry
+
+## Charts
+
+`ChartGeometry` maps two-dimensional coordinates and a signed depth to a
+part-frame point, a unit normal toward the tool and a local metric. Positive
+depth moves toward the tool. Periodic inverse coordinates use `[0, period)`
+on each periodic axis. The lift accepts unwrapped coordinates, and
+`unwrap_near` selects the branch nearest a reference.
+
+Custom charts can supply certified speed or chord deviation bounds.
+A uniform metric gives a speed bound over a whole straight chart segment.
+For a varying metric, a bound must account for the entire segment. Returning
+`None` signals that a certificate is unavailable. `StandardChart` describes
+planes and cylinders whose coordinates exactly match the shared conventions
+so consumers can use their specialized algorithms.
+
+## 2D geometry for profiling and clearing
 
 | Geometry | camlib and the old engine | Existing `plane2d` | Gap |
 | --- | --- | --- | --- |
@@ -14,7 +31,7 @@ rings and CW holes. Ring indices refer to the canonical order of the specific
 region passed to each operation, so resolve them again after a Boolean or a
 new section.
 
-## WP-21 profiling
+### WP-21 profiling
 
 1. Build a right-handed `Rigid<Chart, Part>` with the level's origin on the
    section plane and chart +Z along its normal. Call `section_region` on the
@@ -65,7 +82,7 @@ depth through the pass pipeline. A ramp on a chart arc needs both its
 circular XY geometry and its depth law. Camcore and the strategy own pass
 scheduling, linking, and wear compensation.
 
-## WP-22 clearing
+### WP-22 clearing
 
 Use `classify_open_edges` with the level's clearing boundary and stock
 region. It partitions each original segment at the stock signed-clearance
