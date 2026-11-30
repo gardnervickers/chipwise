@@ -107,7 +107,7 @@ impl Pattern for Trace {
             previous = Some(depth);
             let (curve, flatten_error) = self.curve(ctx, first, depth, budget)?;
             let pass = curve.generate(ctx)?.into_iter().next();
-            let Some(Pass::Chart { mut info, path }) = pass else {
+            let Some(Pass::Chart { mut info, path, .. }) = pass else {
                 return Err(invalid("The trace curve did not produce chart geometry."));
             };
             let at = ctx
@@ -124,6 +124,17 @@ impl Pattern for Trace {
                     "The trace contour uses the entire tessellation budget.",
                 ));
             }
+            // TraceCurve emits line segments only, so their joins are the polyline.
+            let path = path
+                .segments
+                .first()
+                .map(|segment| segment.from())
+                .into_iter()
+                .chain(path.segments.iter().map(|segment| segment.to()))
+                .collect::<Vec<_>>();
+            let path = Polyline2::new(path).map_err(|err| {
+                trace_error(ctx, at, PlanErrorKind::InvalidInput, &err.to_string())
+            })?;
             let lifted = ctx
                 .chart
                 .lift_polyline(&path, depth, remaining)

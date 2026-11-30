@@ -50,6 +50,8 @@ fn plan_case(
         region: None,
         pattern: trace,
         policy: &ChartNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: trace.final_level,

@@ -113,6 +113,8 @@ fn build(
         region: None,
         pattern,
         policy: &ChartNormal,
+        projection: Default::default(),
+        fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
         depth: floor,

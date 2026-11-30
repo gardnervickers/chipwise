@@ -103,6 +103,8 @@ impl NextPlanner for Planner {
                 region: None,
                 pattern: &pattern,
                 policy: &Fixed(axis),
+                projection: Default::default(),
+                fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,
                 allowance: 0.0,
                 depth: floor,
