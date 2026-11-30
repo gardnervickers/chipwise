@@ -1,0 +1,631 @@
+//! Certified orientation refinement, analytic curves and TCP carriage timing.
+#![warn(missing_docs)]
+
+use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
+use chipwise_toolpath::{Feed, MoveKind, MoveTag, Pose};
+use chipwise_tools::RotarySide;
+
+use crate::{JointName, Joints};
+
+use super::{Context, Location, LoweringError, MoveFlags, Source, State, TcpMotion, TcpMove};
+
+const MAX_TESSELLATION: usize = 1_048_576;
+const MAX_REFINEMENT: u8 = 14;
+const MAX_TRACE: usize = 65_536;
+
+pub(super) struct Motion<'a> {
+    pub from: Joints,
+    pub to: Joints,
+    pub semantic: MoveKind,
+    pub feed: Feed,
+    pub curve: Option<Curve3>,
+    pub tag: Option<&'a MoveTag>,
+    pub flags: MoveFlags,
+}
+
+impl Motion<'_> {
+    fn length(&self) -> f64 {
+        self.curve.map_or_else(
+            || tip(self.from).distance(tip(self.to)),
+            |curve| curve.length(),
+        )
+    }
+
+    fn tcp_motion(&self) -> TcpMotion {
+        if let Some(
+            curve @ (Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. }),
+        ) = self.curve
+        {
+            TcpMotion::Arc {
+                center: center.to_array(),
+                normal: normal.get().to_array(),
+                sweep: curve.sweep().unwrap_or_default(),
+            }
+        } else if self.feed == Feed::Rapid {
+            TcpMotion::Rapid
+        } else {
+            TcpMotion::Linear
+        }
+    }
+
+    fn at(&self, f: f64) -> Joints {
+        let mut joints = interpolate(self.from, self.to, f);
+        if let Some(curve) = self.curve {
+            joints[..3].copy_from_slice(&curve.point_at(f * curve.length()).to_array());
+        }
+        joints
+    }
+}
+
+impl Context<'_> {
+    pub(super) fn fixed(
+        &mut self,
+        start: &State,
+        end: &State,
+        movement: &chipwise_toolpath::Move,
+        at: &Location,
+    ) -> Result<(), LoweringError> {
+        let flags = MoveFlags {
+            singular_hold: start.singular || end.singular,
+            ..MoveFlags::default()
+        };
+        let curve = movement.curve;
+        let principal = match curve {
+            Curve3::Arc { normal, .. } | Curve3::Helix { normal, .. } => {
+                // TCP program coordinates are part-frame coordinates; the
+                // pre-rotary work mounting does not rotate the controller plane.
+                let n = normal.get().abs();
+                let transverse = n.x.min(n.y).hypot(n.z.min(n.x.max(n.y)));
+                transverse <= 1e-10
+            }
+            Curve3::Line { .. } => true,
+        };
+        let circular = curve.sweep().is_some();
+        let motion = Motion {
+            from: with_tip(start.joints, curve.start()),
+            to: end.joints,
+            semantic: movement.kind,
+            feed: movement.feed,
+            curve: Some(curve),
+            tag: Some(&movement.tag),
+            flags,
+        };
+        if !circular || (principal && movement.feed != Feed::Rapid && controller_arc_matches(curve))
+        {
+            let cmd = self.timed(motion, at)?;
+            self.result.items.push(super::LoweredItem::Move(cmd));
+            return Ok(());
+        }
+        let share = self.options.tolerance.share(ToleranceStage::Tessellation);
+        let count = curve.segments_for_chord_error(share);
+        if count == 0 || count > MAX_TESSELLATION {
+            return Err(LoweringError::Tessellation { at: at.clone() });
+        }
+        let length = curve.length();
+        let radial = curve.radius().unwrap_or_default();
+        let sweep = curve.sweep().unwrap_or_default();
+        let deviation = 2.0 * radial * (sweep / (4.0 * count as f64)).sin().powi(2);
+        self.result.max_tessellation_deviation_mm =
+            self.result.max_tessellation_deviation_mm.max(deviation);
+        let mut from = motion.from;
+        for index in 1..=count {
+            let to = with_tip(
+                end.joints,
+                curve.point_at(length * index as f64 / count as f64),
+            );
+            let cmd = self.timed(
+                Motion {
+                    from,
+                    to,
+                    curve: None,
+                    flags: MoveFlags {
+                        subdivided: true,
+                        ..flags
+                    },
+                    ..motion
+                },
+                at,
+            )?;
+            self.result.items.push(super::LoweredItem::Move(cmd));
+            from = to;
+        }
+        Ok(())
+    }
+
+    pub(super) fn simultaneous(
+        &mut self,
+        start: &State,
+        end: &State,
+        sample: &chipwise_toolpath::PoseSample,
+        at: &Location,
+    ) -> Result<(), LoweringError> {
+        let mut waypoints = vec![start.clone()];
+        if let Some((joint, [entry, closest, exit])) = self.interior_pole_pass(start, end) {
+            let pose_at = |fraction| {
+                slerp(start.pose.axis, end.pose.axis, fraction)
+                    .map(|axis| Pose {
+                        tip: start.pose.tip.lerp(end.pose.tip, fraction),
+                        axis,
+                    })
+                    .ok_or_else(|| LoweringError::OrientationTolerance { at: at.clone() })
+            };
+            // Establish the swivel at the cone boundary before holding it
+            // through the closest approach and the outgoing boundary.
+            let mut held = self.intermediate(start, end, pose_at(entry)?, None, at)?;
+            held.singular = true;
+            waypoints.push(held.clone());
+            let mut previous = entry;
+            for fraction in [closest, exit] {
+                if fraction > previous + 1e-12 {
+                    held = self.intermediate(&held, end, pose_at(fraction)?, Some(joint), at)?;
+                    waypoints.push(held.clone());
+                    previous = fraction;
+                }
+            }
+        }
+        waypoints.push(end.clone());
+        let initial_depth = u8::from(waypoints.len() > 2);
+        let mut pending: Vec<_> = waypoints
+            .windows(2)
+            .rev()
+            .map(|pair| (pair[0].clone(), pair[1].clone(), initial_depth))
+            .collect();
+        let angular_share = self.angular_share();
+        while let Some((start, end, depth)) = pending.pop() {
+            let bounds = self.orientation_bound(&start, &end, angular_share, at)?;
+            if bounds <= angular_share.max(1e-12) {
+                self.result.max_orientation_deviation_rad =
+                    self.result.max_orientation_deviation_rad.max(bounds);
+                self.result.max_orientation_deviation_mm = self
+                    .result
+                    .max_orientation_deviation_mm
+                    .max(bounds * self.lever);
+                if start.joints == end.joints {
+                    continue;
+                }
+                let flags = MoveFlags {
+                    singular_hold: start.singular || end.singular,
+                    subdivided: depth > 0,
+                    ..MoveFlags::default()
+                };
+                let cmd = self.timed(
+                    Motion {
+                        from: start.joints,
+                        to: end.joints,
+                        semantic: sample.kind,
+                        feed: sample.feed,
+                        curve: None,
+                        tag: Some(&sample.tag),
+                        flags,
+                    },
+                    at,
+                )?;
+                self.result.items.push(super::LoweredItem::Move(cmd));
+            } else {
+                if depth == MAX_REFINEMENT {
+                    return Err(LoweringError::OrientationTolerance { at: at.clone() });
+                }
+                let axis = slerp(start.pose.axis, end.pose.axis, 0.5)
+                    .ok_or_else(|| LoweringError::OrientationTolerance { at: at.clone() })?;
+                let pose = Pose {
+                    tip: start.pose.tip.lerp(end.pose.tip, 0.5),
+                    axis,
+                };
+                let hold = self
+                    .machine
+                    .pole_joint(axis, self.setup, self.options.pole_cone_rad);
+                let middle = self.intermediate(&start, &end, pose, hold, at)?;
+                pending.push((middle.clone(), end, depth + 1));
+                pending.push((start, middle, depth + 1));
+            }
+        }
+        Ok(())
+    }
+
+    // A shortest-arc slerp lies in the plane spanned by its first direction
+    // and tangent. The pole's projection into that plane gives the exact
+    // closest phase, and its projected length gives the cone intersections.
+    fn interior_pole_pass(&self, start: &State, end: &State) -> Option<(JointName, [f64; 3])> {
+        let (joint, pole) = self.machine.swivel_pole(self.setup)?;
+        let cone = self.options.pole_cone_rad;
+        let a = start.pose.axis;
+        let b = end.pose.axis;
+        if [a, b]
+            .into_iter()
+            .any(|axis| axis.angle_to(&pole).min(axis.angle_to(&-pole)) <= cone)
+        {
+            return None;
+        }
+        let length = a.angle_to(&b);
+        let normal = Unit3::new(a.get().cross(b.get()))?.get();
+        let tangent = normal.cross(a.get());
+        for pole in [pole, -pole] {
+            let p = pole.get();
+            let (x, y) = (p.dot(a.get()), p.dot(tangent));
+            let phase = y.atan2(x);
+            let radial = x.hypot(y);
+            let miss = p.dot(normal).abs().atan2(radial);
+            if phase > 0.0 && phase < length && miss <= cone + 1e-14 {
+                let half_width = (cone.cos() / radial).min(1.0).acos();
+                let closest = phase / length;
+                let entry = ((phase - half_width) / length).clamp(0.0, closest);
+                let exit = ((phase + half_width) / length).clamp(closest, 1.0);
+                return Some((joint, [entry, closest, exit]));
+            }
+        }
+        None
+    }
+
+    fn orientation_bound(
+        &self,
+        start: &State,
+        end: &State,
+        share: f64,
+        at: &Location,
+    ) -> Result<f64, LoweringError> {
+        let theta = start.pose.axis.angle_to(&end.pose.axis);
+        let span = self.angular_span(start.joints, end.joints);
+        let error = || LoweringError::OrientationTolerance { at: at.clone() };
+        let curvature = span.powi(2) + theta.powi(2);
+        let mut max_chord = 0.0_f64;
+        let distance = |f| {
+            let intended = slerp(start.pose.axis, end.pose.axis, f).ok_or_else(error)?;
+            let actual = self
+                .orientation(interpolate(start.joints, end.joints, f))
+                .ok_or_else(error)?;
+            Ok::<_, LoweringError>(actual.get().distance(intended.get()))
+        };
+        // For the difference of the actual and intended unit vectors,
+        // the rotation product rule bounds the second derivative by
+        // (sum of joint angle changes)^2 + slerp angle^2. On a sample
+        // interval the affine interpolant of the endpoint error differs
+        // from the true error vector by at most curvature * h^2 / 8.
+        let angle = |chord: f64| 2.0 * (chord * 0.5).min(1.0).asin();
+        for f in [0.0, 1.0] {
+            max_chord = max_chord.max(distance(f)?);
+        }
+        if curvature == 0.0 {
+            return Ok(angle(max_chord));
+        }
+        let mut intervals: u32 = 1;
+        loop {
+            let bound = angle(max_chord + curvature / (8.0 * f64::from(intervals).powi(2)) + 2e-14);
+            if bound <= share || intervals == 32 || angle(max_chord) > share {
+                return Ok(bound);
+            }
+            intervals *= 2;
+            for n in (1..intervals).step_by(2) {
+                max_chord = max_chord.max(distance(f64::from(n) / f64::from(intervals))?);
+            }
+        }
+    }
+
+    pub(super) fn angular_span(&self, from: Joints, to: Joints) -> f64 {
+        self.machine
+            .rotaries()
+            .iter()
+            .map(|axis| {
+                let i = axis.name.index();
+                (to[i] - from[i]).abs().to_radians()
+            })
+            .sum()
+    }
+
+    pub(super) fn timed(
+        &mut self,
+        movement: Motion<'_>,
+        at: &Location,
+    ) -> Result<TcpMove, LoweringError> {
+        self.control.check()?;
+        let length = movement.length();
+        let error = |message| LoweringError::Timing {
+            at: at.clone(),
+            message,
+        };
+        let nominal = match movement.feed {
+            Feed::Rapid => self
+                .machine
+                .machine()
+                .max_rapid_mm_min
+                .map_or(0.0, |speed| 60.0 * length / speed),
+            Feed::PerMinute(feed) => 60.0 * length / feed,
+            Feed::PerRevolution(feed) => {
+                let rpm = self
+                    .spindle
+                    .ok_or_else(|| error("Per-revolution feed requires an active spindle speed"))?;
+                60.0 * length / (feed * rpm)
+            }
+        };
+        let mut limited: f64 = 0.0;
+        for rotary in self.machine.rotaries() {
+            let i = rotary.name.index();
+            let delta = (movement.to[i] - movement.from[i]).abs();
+            if let Some(rate) = rotary.max_rate {
+                limited = limited.max(delta / rate);
+            } else if delta > 0.0 {
+                return Err(error("The profile lacks a rate for a moving rotary"));
+            }
+        }
+        let slopes = self.carriage_slopes(&movement, at)?;
+        for linear in self.machine.linear() {
+            if let Some(rate) = linear.max_velocity {
+                limited = limited.max(slopes[linear.name.index()] / rate);
+            } else if slopes[linear.name.index()] > 0.0 {
+                return Err(error("The profile lacks a rate for a moving linear joint"));
+            }
+        }
+        let duration_s = nominal.max(limited);
+        let start_s = self.result.total_time_s;
+        let end = start_s + duration_s;
+        if !nominal.is_finite() || !end.is_finite() || duration_s <= 0.0 || end <= start_s {
+            return Err(error("Move duration is outside the representable range"));
+        }
+        self.result.total_time_s = end;
+        Ok(TcpMove {
+            motion: movement.tcp_motion(),
+            semantic: movement.semantic,
+            from: movement.from,
+            to: movement.to,
+            feed: movement.feed,
+            spindle_rpm: self.spindle,
+            start_s,
+            duration_s,
+            tool: self.tool,
+            op: self.op,
+            source: Source {
+                span: at.span,
+                index: at.index,
+            },
+            tag: movement.tag.cloned(),
+            flags: MoveFlags {
+                rate_limited: (movement.feed != Feed::Rapid
+                    || self.machine.machine().max_rapid_mm_min.is_some())
+                    && limited > nominal + nominal * 1e-12,
+                ..movement.flags
+            },
+        })
+    }
+
+    fn carriage_slopes(
+        &self,
+        movement: &Motion<'_>,
+        at: &Location,
+    ) -> Result<[f64; 3], LoweringError> {
+        let curvature = self.carriage_curvature(movement);
+        let angular = self.angular_span(movement.from, movement.to);
+        let sweep = movement
+            .curve
+            .and_then(|curve| curve.sweep())
+            .unwrap_or_default();
+        let required = ((angular + sweep) / 0.04)
+            .max((curvature / 0.008).sqrt())
+            .ceil();
+        if !required.is_finite() || required > MAX_TRACE as f64 {
+            return Err(LoweringError::WorkLimit { at: at.clone() });
+        }
+        let steps = (required as usize).max(1);
+        let mut max_slope = [0.0_f64; 3];
+        let at_fraction = |fraction| {
+            let command = movement.at(fraction);
+            let pose = tip(command);
+            let solved = self
+                .kin
+                .joints_for_tip(pose.to_array(), command, self.gauge);
+            let offset = self.offset.unwrap_or_default();
+            let reference = Vec3::from_array([solved[0], solved[1], solved[2]])
+                + Vec3::from_array(offset)
+                + crate::profile::zero_spindle().get() * self.gauge;
+            (pose, reference)
+        };
+        let mut previous = at_fraction(0.0);
+        self.check_travel(at, previous)?;
+        for i in 1..=steps {
+            if i % 256 == 0 {
+                self.control.check()?;
+            }
+            let fraction = i as f64 / steps as f64;
+            let next = at_fraction(fraction);
+            self.check_travel(at, next)?;
+            self.check_between(
+                at,
+                &at_fraction,
+                curvature,
+                ((i - 1) as f64 / steps as f64, fraction),
+                [previous.1, next.1],
+                0,
+            )?;
+            let slope = (next.1 - previous.1).abs() * steps as f64;
+            for (max, slope) in max_slope.iter_mut().zip(slope.to_array()) {
+                *max = max.max(slope);
+            }
+            previous = next;
+        }
+        // Difference quotients approximate the path derivative. The second
+        // derivative bounds the amount a peak can exceed an interval secant.
+        let derivative_pad = curvature / (2.0 * steps as f64);
+        Ok(max_slope.map(|slope| slope + derivative_pad))
+    }
+
+    fn check_travel(
+        &self,
+        at: &Location,
+        (part, carriage): (Point3, Vec3),
+    ) -> Result<(), LoweringError> {
+        if !carriage.is_finite() {
+            return Err(LoweringError::Timing {
+                at: at.clone(),
+                message: "TCP carriage position is non-finite",
+            });
+        }
+        if self.offset.is_some() {
+            for joint in self.machine.linear() {
+                let position = carriage[joint.name.index()];
+                if !joint.contains(position) {
+                    return Err(LoweringError::TravelExceeded {
+                        at: Location {
+                            tip: part,
+                            ..at.clone()
+                        },
+                        joint: joint.name.as_str(),
+                        position,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_between(
+        &self,
+        at: &Location,
+        position: &impl Fn(f64) -> (Point3, Vec3),
+        curvature: f64,
+        interval: (f64, f64),
+        endpoints: [Vec3; 2],
+        depth: u8,
+    ) -> Result<(), LoweringError> {
+        let (from, to) = interval;
+        let [a, b] = endpoints;
+        let square = (to - from).powi(2);
+        if self.offset.is_none()
+            || curvature == 0.0
+            || self.machine.linear().iter().all(|joint| {
+                let i = joint.name.index();
+                let pad = if (b[i] - a[i]).abs() >= curvature * square * 0.5 {
+                    0.0 // A secant this steep establishes monotonicity.
+                } else {
+                    curvature * square / 8.0
+                };
+                joint.contains(a[i].min(b[i]) - pad) && joint.contains(a[i].max(b[i]) + pad)
+            })
+        {
+            return Ok(());
+        }
+        if depth >= 20 {
+            return Err(LoweringError::WorkLimit { at: at.clone() });
+        }
+        let mid = from.midpoint(to);
+        let point = position(mid);
+        self.check_travel(at, point)?;
+        self.check_between(
+            at,
+            position,
+            curvature,
+            (from, mid),
+            [a, point.1],
+            depth + 1,
+        )?;
+        self.check_between(at, position, curvature, (mid, to), [point.1, b], depth + 1)
+    }
+
+    fn carriage_curvature(&self, movement: &Motion<'_>) -> f64 {
+        let from = tip(movement.from);
+        let to = tip(movement.to);
+        let work = self.kin.work_from_part();
+        let translation = Vec3::new(work[3], work[7], work[11]);
+        let mut table = PathBound {
+            radius: from.length().max(to.length()) + translation.length(),
+            speed: from.distance(to),
+            curvature: 0.0,
+        };
+        if let Some(Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. }) =
+            movement.curve
+        {
+            let (radius, rise) = arc_dimensions(from, to, center, normal);
+            let sweep = movement
+                .curve
+                .and_then(|curve| curve.sweep())
+                .unwrap_or_default();
+            table.radius = center.length()
+                + translation.length()
+                + radius
+                + rise
+                + (from - center).dot(normal.get()).abs();
+            table.speed = radius * sweep + rise;
+            table.curvature = radius * sweep.powi(2);
+        }
+        let mut head = PathBound {
+            radius: self.gauge,
+            speed: 0.0,
+            curvature: 0.0,
+        };
+        for axis in self.machine.rotaries() {
+            let i = axis.name.index();
+            let delta = (movement.to[i] - movement.from[i]).abs().to_radians();
+            let bound = if axis.side == RotarySide::Table {
+                &mut table
+            } else {
+                &mut head
+            };
+            bound.rotate(Vec3::from_array(axis.pivot).length(), delta);
+        }
+        table.curvature + head.curvature
+    }
+}
+
+struct PathBound {
+    radius: f64,
+    speed: f64,
+    curvature: f64,
+}
+
+impl PathBound {
+    fn rotate(&mut self, pivot: f64, angle: f64) {
+        let radius = self.radius + pivot;
+        self.curvature += 2.0 * angle * self.speed + angle * angle * radius;
+        self.speed += angle * radius;
+        self.radius = radius + pivot;
+    }
+}
+
+pub(super) fn tip(joints: Joints) -> Point3 {
+    Vec3::new(joints[0], joints[1], joints[2])
+}
+
+pub(super) fn with_tip(mut joints: Joints, tip: Point3) -> Joints {
+    joints[..3].copy_from_slice(&tip.to_array());
+    joints
+}
+
+pub(super) fn interpolate(start: Joints, end: Joints, f: f64) -> Joints {
+    std::array::from_fn(|i| (1.0 - f) * start[i] + f * end[i])
+}
+
+fn slerp(start: Unit3, end: Unit3, f: f64) -> Option<Unit3> {
+    if f == 0.0 {
+        return Some(start);
+    }
+    if f == 1.0 {
+        return Some(end);
+    }
+    let a = start.get();
+    let b = end.get();
+    let cross = a.cross(b);
+    if cross.length() < 1e-14 && a.dot(b) >= 0.0 {
+        return Unit3::new(a.lerp(b, f));
+    }
+    let normal = Unit3::new(cross / cross.abs().max_element())?;
+    let theta = start.angle_to(&end);
+    let (sin, cos) = (f * theta).sin_cos();
+    Unit3::new(a * cos + normal.get().cross(a) * sin)
+}
+
+fn arc_dimensions(from: Point3, to: Point3, center: Point3, normal: Unit3) -> (f64, f64) {
+    let n = normal.get();
+    let radial = |p: Point3| n.cross(p - center).length();
+    (radial(from).max(radial(to)), (to - from).dot(n).abs())
+}
+
+fn controller_arc_matches(curve: Curve3) -> bool {
+    let (center, normal) = match curve {
+        Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. } => {
+            (center, normal)
+        }
+        Curve3::Line { .. } => return true,
+    };
+    let (largest, _) = arc_dimensions(curve.start(), curve.end(), center, normal);
+    // Curve3 admits tiny endpoint corrections. A controller plane arc uses
+    // one radius, so retain only numerical-roundoff differences as arcs.
+    let radius = curve.radius().unwrap_or_default();
+    (largest - radius).abs() <= 1e-12 * radius.max(1.0)
+}

@@ -1,0 +1,752 @@
+//! Lower canonical part-frame motion to explicit TCP commands.
+#![warn(missing_docs)]
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+pub use chipwise_geom as geometry;
+pub use chipwise_toolpath as toolpath;
+pub use chipwise_toolpath::{Feed, MachineEvent, MoveKind};
+
+use chipwise_geom::{
+    Point3, Unit3, Vec3,
+    tolerance::{ToleranceBudget, ToleranceStage},
+};
+use chipwise_toolpath::{
+    Clearance, HoleCycle, HoleTarget, Move, MoveTag, OpId, Pose, PoseSample, RepositionReason,
+    Span, ToolId, Toolpath, ValidateOptions,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Admissible, Error, Joints, Kinematics, MachineModel, Setup};
+
+#[path = "lower_links.rs"]
+mod links;
+#[path = "lower_motion.rs"]
+mod motion;
+#[path = "lower_select.rs"]
+mod select;
+use select::{Arrival, Node, State};
+
+/// Options for one lowering job. Per-operation rewind policy overrides the default.
+#[derive(Debug, Clone)]
+pub struct LowerOptions {
+    /// Planning tolerance and stage shares in millimetres.
+    pub tolerance: ToleranceBudget,
+    /// Cutter contact radius or axis lever in mm.
+    pub axis_lever: f64,
+    /// Optional per-tool lever in mm, by canonical tool ID.
+    pub tool_axis_levers: BTreeMap<String, f64>,
+    /// Radius in radians of the cone in which to hold the swivel joint.
+    pub pole_cone_rad: f64,
+    /// Allow retract and unwind when no physically continuous winding fits.
+    pub allow_rewind: bool,
+    /// Per-operation overrides keyed by canonical operation ID.
+    pub rewind_by_op: BTreeMap<String, bool>,
+    /// Initial withdrawal in mm for generated reposition clearance.
+    pub rewind_distance_mm: f64,
+    /// Radius in mm covering every clearance-checked material point about the
+    /// tip, including the holder. Zero describes a point tool.
+    pub clearance_radius_mm: f64,
+}
+
+impl Default for LowerOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: ToleranceBudget::finishing(),
+            axis_lever: 1.0,
+            tool_axis_levers: BTreeMap::new(),
+            pole_cone_rad: 1.0_f64.to_radians(),
+            allow_rewind: true,
+            rewind_by_op: BTreeMap::new(),
+            rewind_distance_mm: 10.0,
+            clearance_radius_mm: 0.0,
+        }
+    }
+}
+
+/// Progress reported per operation and lowering stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LowerStage {
+    /// Canonical input validation.
+    Validate,
+    /// Admissibility and winding graph selection.
+    Select,
+    /// Refinement, timing and item emission.
+    Emit,
+}
+
+/// Optional cancellation and progress callbacks for a long lowering job.
+#[derive(Default)]
+pub struct LowerControl<'a> {
+    /// Set this flag to abort and discard the partial result.
+    pub cancel: Option<&'a AtomicBool>,
+    /// Called with the operation index, phase and phase fraction in `[0, 1]`.
+    pub progress: Option<&'a dyn Fn(usize, LowerStage, f64)>,
+}
+
+impl LowerControl<'_> {
+    fn check(&self) -> Result<(), LoweringError> {
+        if self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(LoweringError::Canceled);
+        }
+        Ok(())
+    }
+
+    fn report(&self, op: usize, stage: LowerStage, fraction: f64) -> Result<(), LoweringError> {
+        self.check()?;
+        if let Some(report) = self.progress {
+            report(op, stage, fraction);
+        }
+        self.check()
+    }
+}
+
+/// Fixed-obstacle clearance for the tool assembly during repositioning.
+/// Machine-component collisions can be added at the reposition trace hook.
+pub trait PoseClearance: Send + Sync {
+    /// Conservative signed margin in mm at a part-frame pose.
+    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64;
+    /// Certify each adjacent pair using its supplied material travel bound
+    /// in mm. Return the index of the first unproved interval.
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize>;
+}
+
+/// Source location in an operation's canonical part-frame motion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    /// Operation table index.
+    pub op: usize,
+    /// Canonical operation identifier.
+    pub op_id: OpId,
+    /// Zero-based span.
+    pub span: u32,
+    /// Zero-based move, sample or hole.
+    pub index: u32,
+    /// Part-frame tip in millimetres.
+    pub tip: Point3,
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "operation {:?}, span {}, sample {} at [{}, {}, {}] mm",
+            self.op_id.0, self.span, self.index, self.tip.x, self.tip.y, self.tip.z
+        )
+    }
+}
+
+/// A localized lowering failure.
+#[derive(Debug)]
+pub enum LoweringError {
+    /// The caller canceled lowering.
+    Canceled,
+    /// Mounting or machine kinematics is invalid.
+    Kinematics(Error),
+    /// An option or setup reference is invalid.
+    InvalidOptions(&'static str),
+    /// The canonical validation contract failed.
+    InvalidToolpath {
+        /// Operation table index.
+        op: usize,
+        /// First canonical validation error.
+        error: Box<chipwise_toolpath::ValidationError>,
+    },
+    /// The orientation has no inverse inside the rotary travel.
+    UnreachableOrientation {
+        /// Source location.
+        at: Location,
+    },
+    /// A continuous assignment exhausted its physical rotary windings.
+    WindingExhausted {
+        /// First unreachable transition.
+        at: Location,
+    },
+    /// Holding the swivel inside the pole cone would exceed tolerance.
+    Singular {
+        /// Source location.
+        at: Location,
+    },
+    /// The intended interpolation cannot be reproduced in the allocated share.
+    OrientationTolerance {
+        /// Source location.
+        at: Location,
+    },
+    /// Analytic curve tessellation exceeded its allowance or work limit.
+    Tessellation {
+        /// Source location.
+        at: Location,
+    },
+    /// The requested or raised reposition could not be certified.
+    RepositionBlocked {
+        /// Source location.
+        at: Location,
+    },
+    /// A carriage sample is outside physical travel.
+    TravelExceeded {
+        /// Source location and actual part-frame witness.
+        at: Location,
+        /// Address of the offending joint.
+        joint: &'static str,
+        /// Physical position in mm (linear) or degrees (rotary).
+        position: f64,
+    },
+    /// A move could not be timed using the supplied machine/feed information.
+    Timing {
+        /// Source location.
+        at: Location,
+        /// Reason for the timing failure.
+        message: &'static str,
+    },
+    /// The requested motion exceeds a bounded internal work limit.
+    WorkLimit {
+        /// Source location.
+        at: Location,
+    },
+}
+
+impl fmt::Display for LoweringError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Canceled => f.write_str("Lowering was canceled"),
+            Self::Kinematics(error) => error.fmt(f),
+            Self::InvalidOptions(msg) => f.write_str(msg),
+            Self::InvalidToolpath { op, error } => write!(f, "Invalid toolpath {op} ({error})"),
+            Self::UnreachableOrientation { at } => write!(f, "Unreachable tool direction at {at}"),
+            Self::WindingExhausted { at } => {
+                write!(f, "Continuous rotary travel exhausted at {at}")
+            }
+            Self::Singular { at } => write!(f, "Cannot hold the swivel within tolerance at {at}"),
+            Self::OrientationTolerance { at } => {
+                write!(f, "Cannot meet orientation tolerance at {at}")
+            }
+            Self::Tessellation { at } => {
+                write!(f, "Cannot tessellate curve within tolerance at {at}")
+            }
+            Self::RepositionBlocked { at } => write!(f, "Reposition is blocked at {at}"),
+            Self::TravelExceeded {
+                at,
+                joint,
+                position,
+            } => write!(f, "Joint {joint} exceeds travel at {position} ({at})"),
+            Self::Timing { at, message } => write!(f, "{message} at {at}"),
+            Self::WorkLimit { at } => write!(f, "Lowering work limit exceeded at {at}"),
+        }
+    }
+}
+
+impl std::error::Error for LoweringError {}
+
+/// Original canonical move or arriving pose sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// Zero-based span in the operation.
+    pub span: u32,
+    /// Zero-based move, sample or hole in that span.
+    pub index: u32,
+}
+
+/// TCP controller motion primitive.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum TcpMotion {
+    /// Straight coordinated rapid.
+    Rapid,
+    /// Straight fed move.
+    Linear,
+    /// Right-handed circular or helical move with linear rise along the normal.
+    Arc {
+        /// Center in the TCP program frame and starting plane.
+        center: [f64; 3],
+        /// Unit normal in the TCP program frame.
+        normal: [f64; 3],
+        /// Positive right-handed angular sweep in radians.
+        sweep: f64,
+    },
+}
+
+/// Additional facts recorded during lowering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveFlags {
+    /// At least one joint rate extended the programmed duration.
+    pub rate_limited: bool,
+    /// Pole handling held a rotary at its incoming physical angle.
+    pub singular_hold: bool,
+    /// Part of an explicit rewind.
+    pub rewind: bool,
+    /// The canonical move was divided into several controller moves.
+    pub subdivided: bool,
+}
+
+/// One coordinated TCP command with canonical provenance and calculated timing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TcpMove {
+    /// Controller interpolation.
+    pub motion: TcpMotion,
+    /// Original canonical motion intent.
+    pub semantic: MoveKind,
+    /// Start. XYZ is part-frame tip mm; installed rotary values are physical degrees.
+    pub from: Joints,
+    /// End in the same coordinates as [Self::from].
+    pub to: Joints,
+    /// Unmodified canonical tip feed.
+    pub feed: Feed,
+    /// Active spindle speed for per-revolution feed.
+    pub spindle_rpm: Option<f64>,
+    /// Start time from program start, including preceding dwells, in seconds.
+    pub start_s: f64,
+    /// Rate-capped move duration in seconds.
+    pub duration_s: f64,
+    /// Index into [Lowered::tools].
+    pub tool: usize,
+    /// Index into [Lowered::ops].
+    pub op: usize,
+    /// Canonical source.
+    pub source: Source,
+    /// Canonical provenance and compensation metadata, when supplied.
+    pub tag: Option<MoveTag>,
+    /// Lowering decision flags.
+    pub flags: MoveFlags,
+}
+
+/// Fixed-rotary cycle with the original canned intent and expanded sim moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoweredCycle {
+    /// Fixed angles in XYZABC slots. XYZ is zero.
+    pub rotaries: Joints,
+    /// Tool axis in the TCP program frame.
+    pub axis: Unit3,
+    /// Canonical cycle parameters.
+    pub cycle: HoleCycle,
+    /// Hole targets in TCP program coordinates.
+    pub holes: Vec<HoleTarget>,
+    /// Cycle source span, with index zero.
+    pub source: Source,
+    /// Expanded travel, cutting and withdrawal moves in order.
+    pub expanded: Vec<TcpMove>,
+}
+
+/// A cleared TCP retract, parked rotation, transfer and approach.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoweredReposition {
+    /// Original reason or lowering-generated rewind.
+    pub reason: RepositionReason,
+    /// Clearance surface used for the axial rays, including raising.
+    pub via: Clearance,
+    /// Expanded motions in execution order.
+    pub expanded: Vec<TcpMove>,
+}
+
+/// One ordered entry in the lowered program.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LoweredItem {
+    /// Individual TCP move.
+    Move(TcpMove),
+    /// Source canned-cycle intent.
+    Cycle(LoweredCycle),
+    /// Expanded reposition with its reason.
+    Reposition(LoweredReposition),
+    /// Canonical machine event in execution order.
+    Event(MachineEvent),
+}
+
+/// Tool reference and the setup's optional gauge length.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoweredTool {
+    /// Canonical tool identifier.
+    pub id: ToolId,
+    /// Distance from gauge point to tip in mm.
+    pub gauge_length: Option<f64>,
+}
+
+/// A non-fatal lowering diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoweringFinding {
+    /// A work offset or tool gauge length was absent, so absolute travel was skipped.
+    LinearTravelSkipped {
+        /// Operation table index.
+        op: usize,
+    },
+}
+
+/// Complete ordered TCP program and its verification data.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Lowered {
+    /// Motion and events in execution order.
+    pub items: Vec<LoweredItem>,
+    /// Tools in first-use order.
+    pub tools: Vec<LoweredTool>,
+    /// Operations in input order.
+    pub ops: Vec<OpId>,
+    /// Sum of all motion and programmed dwell durations in seconds.
+    pub total_time_s: f64,
+    /// Maximum certified angular deviation, in radians.
+    pub max_orientation_deviation_rad: f64,
+    /// Maximum per-tool lever times angular deviation, in mm.
+    pub max_orientation_deviation_mm: f64,
+    /// Maximum curve-to-chord bound for emitted tessellation in mm.
+    pub max_tessellation_deviation_mm: f64,
+    /// Non-fatal diagnostics in execution order.
+    pub findings: Vec<LoweringFinding>,
+}
+
+impl Lowered {
+    /// Iterate over individual and expanded moves in execution order.
+    pub fn moves(&self) -> impl Iterator<Item = &TcpMove> {
+        self.items.iter().flat_map(|item| match item {
+            LoweredItem::Move(motion) => std::slice::from_ref(motion),
+            LoweredItem::Cycle(cycle) => &cycle.expanded,
+            LoweredItem::Reposition(reposition) => &reposition.expanded,
+            LoweredItem::Event(_) => &[],
+        })
+    }
+}
+
+/// Lower canonical toolpaths to TCP commands using a machine and mounting.
+pub fn lower(
+    toolpaths: &[Toolpath],
+    machine: &MachineModel,
+    setup: &Setup,
+    options: &LowerOptions,
+    clearance: Option<&dyn PoseClearance>,
+) -> Result<Lowered, LoweringError> {
+    lower_with_control(
+        toolpaths,
+        machine,
+        setup,
+        options,
+        clearance,
+        &LowerControl::default(),
+    )
+}
+
+/// Lower toolpaths with cancellation polling and per-stage progress reporting.
+pub fn lower_with_control(
+    toolpaths: &[Toolpath],
+    machine: &MachineModel,
+    setup: &Setup,
+    options: &LowerOptions,
+    clearance: Option<&dyn PoseClearance>,
+    control: &LowerControl<'_>,
+) -> Result<Lowered, LoweringError> {
+    control.check()?;
+    let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
+    if !nonnegative(options.axis_lever)
+        || !options.tool_axis_levers.values().copied().all(nonnegative)
+        || !nonnegative(options.pole_cone_rad)
+        || options.pole_cone_rad >= std::f64::consts::FRAC_PI_2
+        || !options.rewind_distance_mm.is_finite()
+        || options.rewind_distance_mm <= 0.0
+        || !nonnegative(options.clearance_radius_mm)
+        || !setup.gauge_lengths.values().copied().all(nonnegative)
+        || !setup.work_offset.into_iter().flatten().all(f64::is_finite)
+        || !setup.start_joints.into_iter().flatten().all(f64::is_finite)
+    {
+        return Err(LoweringError::InvalidOptions(
+            "Invalid lowering options or setup reference",
+        ));
+    }
+    for rotary in machine.rotaries() {
+        if setup
+            .start_joints
+            .is_some_and(|j| !rotary.travel.contains(j[rotary.name.index()]))
+        {
+            return Err(LoweringError::InvalidOptions(
+                "The setup starts outside rotary travel",
+            ));
+        }
+    }
+    let kin = machine
+        .kinematics(setup)
+        .map_err(LoweringError::Kinematics)?;
+    let principal = machine
+        .principal_kinematics(setup)
+        .map_err(LoweringError::Kinematics)?;
+    let admissible = Admissible::for_machine(machine, setup);
+    let mut result = Lowered::default();
+    let mut current = setup.start_joints.map(|mut joints| {
+        for (i, value) in joints.iter_mut().enumerate().skip(3) {
+            if !machine.rotaries().iter().any(|axis| axis.name.index() == i) {
+                *value = 0.0;
+            }
+        }
+        State::initial(joints, kin.as_ref())
+    });
+    let mut spindle = None;
+    for (op, path) in toolpaths.iter().enumerate() {
+        control.report(op, LowerStage::Validate, 0.0)?;
+        let validation = ValidateOptions {
+            budget: options.tolerance,
+            ..ValidateOptions::default()
+        };
+        if let Err(errors) = path.validate(&validation) {
+            if let Some(error) = errors.into_iter().next() {
+                return Err(LoweringError::InvalidToolpath {
+                    op,
+                    error: Box::new(error),
+                });
+            }
+        }
+        control.report(op, LowerStage::Validate, 1.0)?;
+        let gauge = setup.gauge_lengths.get(&path.tool.0).copied();
+        let tool = if let Some(index) = result.tools.iter().position(|tool| tool.id == path.tool) {
+            index
+        } else {
+            let index = result.tools.len();
+            result.tools.push(LoweredTool {
+                id: path.tool.clone(),
+                gauge_length: gauge,
+            });
+            index
+        };
+        result.ops.push(path.op.clone());
+        let offset = setup.work_offset.filter(|_| gauge.is_some());
+        let (nodes, actions) = actions(path, op)?;
+        if offset.is_none() && !nodes.is_empty() {
+            result
+                .findings
+                .push(LoweringFinding::LinearTravelSkipped { op });
+        }
+        let mut context = Context {
+            result: &mut result,
+            machine,
+            setup,
+            options,
+            clearance,
+            kin: kin.as_ref(),
+            principal: principal.as_ref(),
+            admissible: &admissible,
+            tool,
+            op,
+            gauge: gauge.unwrap_or(0.0),
+            offset,
+            spindle,
+            control,
+            lever: options
+                .tool_axis_levers
+                .get(&path.tool.0)
+                .copied()
+                .unwrap_or(options.axis_lever),
+        };
+        let allow_rewind = options
+            .rewind_by_op
+            .get(&path.op.0)
+            .copied()
+            .unwrap_or(options.allow_rewind);
+        control.report(op, LowerStage::Select, 0.0)?;
+        let selected = select::select(&context, &nodes, current.as_ref(), allow_rewind)?;
+        control.report(op, LowerStage::Select, 1.0)?;
+        control.report(op, LowerStage::Emit, 0.0)?;
+        let mut commands = selected.iter();
+        let first = commands.next();
+        let mut prior: Option<State> = None;
+        let action_count = actions.len();
+        for (index, action) in actions.into_iter().enumerate() {
+            if index > 0 && index % 256 == 0 {
+                control.report(op, LowerStage::Emit, index as f64 / action_count as f64)?;
+            }
+            if let Action::Event(event) = action {
+                context.event(event)?;
+                continue;
+            }
+            if prior.is_none() {
+                if let Some(entry) = first {
+                    context.record_axis(&entry.state);
+                    if let Some(previous) = current
+                        .as_ref()
+                        .filter(|state| !state.matches(&entry.state))
+                    {
+                        let via = context.generated_clearance(previous.pose, entry.state.pose);
+                        context.reposition(
+                            previous,
+                            &entry.state,
+                            via,
+                            RepositionReason::Start,
+                            Feed::Rapid,
+                            &nodes[0].at,
+                        )?;
+                    }
+                    prior = Some(entry.state.clone());
+                }
+            }
+            let Some((start, end)) = prior.as_ref().zip(commands.next()) else {
+                continue;
+            };
+            let at = &nodes[end.node].at;
+            context.record_axis(&end.state);
+            match action {
+                Action::Fixed(movement) => context.fixed(start, &end.state, movement, at)?,
+                Action::Simultaneous(sample) => {
+                    let start = if let Some(rewound) = &end.rewind {
+                        let via = context.generated_clearance(start.pose, rewound.pose);
+                        context.reposition(
+                            start,
+                            rewound,
+                            via,
+                            RepositionReason::Rewind,
+                            sample.feed,
+                            at,
+                        )?;
+                        rewound
+                    } else {
+                        start
+                    };
+                    context.simultaneous(start, &end.state, sample, at)?
+                }
+                Action::Cycle(axis, cycle, holes) => {
+                    context.cycle(start, axis, cycle, holes, at)?
+                }
+                Action::Reposition(via, reason) => {
+                    context.reposition(start, &end.state, via, reason, Feed::Rapid, at)?
+                }
+                Action::Event(_) => {}
+            }
+            prior = Some(end.state.clone());
+        }
+        control.report(op, LowerStage::Emit, 1.0)?;
+        current = prior.or(current);
+        spindle = context.spindle;
+    }
+    Ok(result)
+}
+
+struct Context<'a> {
+    result: &'a mut Lowered,
+    control: &'a LowerControl<'a>,
+    machine: &'a MachineModel,
+    setup: &'a Setup,
+    options: &'a LowerOptions,
+    clearance: Option<&'a dyn PoseClearance>,
+    kin: &'a dyn Kinematics,
+    principal: &'a dyn Kinematics,
+    admissible: &'a Admissible,
+    tool: usize,
+    op: usize,
+    gauge: f64,
+    offset: Option<[f64; 3]>,
+    spindle: Option<f64>,
+    lever: f64,
+}
+
+impl Context<'_> {
+    fn angular_share(&self) -> f64 {
+        let share = self.options.tolerance.share(ToleranceStage::Orientation);
+        if self.lever == 0.0 {
+            share
+        } else {
+            share / self.lever
+        }
+    }
+
+    fn orientation(&self, joints: Joints) -> Option<Unit3> {
+        Unit3::new(Vec3::from_array(self.kin.forward(joints).axis))
+    }
+
+    fn record_axis(&mut self, state: &State) {
+        if let Some(actual) = self.orientation(state.joints) {
+            let error = actual.angle_to(&state.pose.axis);
+            self.result.max_orientation_deviation_rad =
+                self.result.max_orientation_deviation_rad.max(error);
+            self.result.max_orientation_deviation_mm = self
+                .result
+                .max_orientation_deviation_mm
+                .max(error * self.lever);
+        }
+    }
+
+    fn event(&mut self, event: &MachineEvent) -> Result<(), LoweringError> {
+        match event {
+            MachineEvent::Spindle { rpm, .. } => self.spindle = Some(*rpm),
+            MachineEvent::SpindleStop => self.spindle = None,
+            MachineEvent::Dwell { seconds } => {
+                self.result.total_time_s += seconds;
+                if !self.result.total_time_s.is_finite() {
+                    return Err(LoweringError::InvalidOptions("Program time overflow"));
+                }
+            }
+            _ => {}
+        }
+        self.result.items.push(LoweredItem::Event(event.clone()));
+        Ok(())
+    }
+}
+
+enum Action<'a> {
+    Fixed(&'a Move),
+    Simultaneous(&'a PoseSample),
+    Cycle(Unit3, &'a HoleCycle, &'a [HoleTarget]),
+    Reposition(Clearance, RepositionReason),
+    Event(&'a MachineEvent),
+}
+
+fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), LoweringError> {
+    let mut nodes = Vec::new();
+    let mut actions = Vec::new();
+    let mut started = false;
+    for (span_index, span) in path.spans.iter().enumerate() {
+        let mut push = |pose: Pose, index: usize, arrival| {
+            let overflow = |_| LoweringError::InvalidOptions("Canonical source index exceeds u32");
+            let at = Location {
+                op,
+                op_id: path.op.clone(),
+                span: u32::try_from(span_index).map_err(overflow)?,
+                index: u32::try_from(index).map_err(overflow)?,
+                tip: pose.tip,
+            };
+            nodes.push(Node { pose, at, arrival });
+            Ok(())
+        };
+        // Events preceding the first geometric span are still emitted before motion.
+        if !started {
+            if let Some(pose) = span.start_pose() {
+                push(pose, 0, Arrival::Entry)?;
+                started = true;
+            }
+        }
+        match span {
+            Span::ConstantAxis { axis, moves } => {
+                for (index, movement) in moves.iter().enumerate() {
+                    push(
+                        Pose {
+                            tip: movement.curve.end(),
+                            axis: *axis,
+                        },
+                        index,
+                        Arrival::Fixed,
+                    )?;
+                    actions.push(Action::Fixed(movement));
+                }
+            }
+            Span::Simultaneous { samples, .. } => {
+                for (index, sample) in samples.iter().enumerate().skip(1) {
+                    push(
+                        Pose {
+                            tip: sample.tip,
+                            axis: sample.axis,
+                        },
+                        index,
+                        Arrival::Simultaneous(sample.kind),
+                    )?;
+                    actions.push(Action::Simultaneous(sample));
+                }
+            }
+            Span::Cycle { axis, cycle, holes } => {
+                if let Some(pose) = span.end_pose() {
+                    push(pose, 0, Arrival::Fixed)?;
+                    actions.push(Action::Cycle(*axis, cycle, holes));
+                }
+            }
+            Span::Reposition {
+                to, via, reason, ..
+            } => {
+                push(*to, 0, Arrival::Reposition)?;
+                actions.push(Action::Reposition(*via, *reason));
+            }
+            Span::Event(event) => actions.push(Action::Event(event)),
+        }
+    }
+    Ok((nodes, actions))
+}
