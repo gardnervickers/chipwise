@@ -67,6 +67,7 @@ impl NextPlanner for CountingPlanner {
             }),
             allowance: 0.0,
             chamfer_notes: Vec::new(),
+            execution: None,
         })
     }
 }

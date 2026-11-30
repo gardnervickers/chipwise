@@ -2,6 +2,8 @@
 mod coupons;
 #[path = "contour/oracle.rs"]
 mod oracle;
+#[path = "contour/stock.rs"]
+mod stock;
 
 use std::collections::BTreeSet;
 

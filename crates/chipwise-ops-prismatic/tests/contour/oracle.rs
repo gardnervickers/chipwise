@@ -10,17 +10,20 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::{
-    axis::{AxisPolicy, MachineAdmissible},
+    axis::{AxisPolicy, Fixed, MachineAdmissible},
     chart::{Chart, PlaneChart},
     link::{EntryStyle, StandardLinker},
+    pattern::Pattern,
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Projection},
 };
 use chipwise_contact::ClearanceScene;
-use chipwise_geom::{Aabb3, Bvh, Part, Rigid, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Aabb3, Bvh, Part, Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{Setup, TcpMotion, profiles};
-use chipwise_ops_prismatic::contour::{Contour, Lead};
+use chipwise_ops_prismatic::contour::{Contour, Lead, StockCutting};
 use chipwise_sim::stock::StockShape;
-use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 
 pub const SPACING: f64 = 0.06;
@@ -99,6 +102,54 @@ pub fn plan_timed(
     policy: &dyn AxisPolicy,
     chart: &dyn Chart,
 ) -> Result<(Toolpath, Duration), PlanError> {
+    plan_pattern(case, pattern, pattern, run, policy, chart, None)
+}
+
+pub fn plan_stock(
+    case: &Case,
+    profile: &Contour,
+    cutting: StockCutting,
+    run: &Run,
+) -> Result<(Toolpath, Duration), PlanError> {
+    plan_pattern(
+        case,
+        profile,
+        &profile.from_stock(cutting),
+        run,
+        &Fixed(Unit3::Z),
+        &plane(),
+        None,
+    )
+}
+
+pub fn plan_in_process(
+    case: &Case,
+    profile: &Contour,
+    pattern: &dyn Pattern,
+    run: &Run,
+    stock: &dyn StockView,
+) -> Result<Toolpath, PlanError> {
+    plan_pattern(
+        case,
+        profile,
+        pattern,
+        run,
+        &Fixed(Unit3::Z),
+        &plane(),
+        Some(stock),
+    )
+    .map(|(path, _)| path)
+}
+
+fn plan_pattern(
+    case: &Case,
+    profile: &Contour,
+    pattern: &dyn Pattern,
+    run: &Run,
+    policy: &dyn AxisPolicy,
+    chart: &dyn Chart,
+    incoming: Option<&dyn StockView>,
+) -> Result<(Toolpath, Duration), PlanError> {
     let start = Instant::now();
     let mut scene = ClearanceScene::new();
     if run.protect_part {
@@ -132,6 +183,7 @@ pub fn plan_timed(
         },
     };
     let stock = AnalyticStock::new(stock, tolerance.total()).unwrap();
+    let stock = incoming.unwrap_or(&stock);
     let mut env = PlanEnv {
         part: &case.part,
         part_bvh: &Bvh::new(&case.part),
@@ -143,7 +195,7 @@ pub fn plan_timed(
         },
         pose_obstacles: None,
         tolerance,
-        stock: Some(&stock),
+        stock: Some(stock),
         cancellation: Default::default(),
         progress: None,
     };
@@ -158,7 +210,7 @@ pub fn plan_timed(
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
-        depth: pattern.floor,
+        depth: profile.floor,
         feeds: MoveFeeds {
             cut: 240.0,
             lead: 120.0,
@@ -171,13 +223,13 @@ pub fn plan_timed(
         clearance_margin: 1.0,
         parameters: Default::default(),
     };
-    let mut links = pattern.link_options(run.lead_in, Lead::None);
+    let mut links = profile.link_options(run.lead_in, Lead::None);
     links.entry.clone_from(&run.entry);
     links.stock_margin = 0.02;
     let result = pipeline::plan(
         &operation,
         &mut env,
-        &StandardLinker::new(links, Some(&stock)),
+        &StandardLinker::new(links, Some(stock)),
     );
     let elapsed = start.elapsed();
     eprintln!(

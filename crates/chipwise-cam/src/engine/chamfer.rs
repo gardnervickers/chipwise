@@ -76,6 +76,7 @@ impl NextPlanner for Planner {
             return Ok(PlannedOperation {
                 path: None,
                 allowance: 0.0,
+                execution: None,
                 chamfer_notes: notes,
             });
         }
@@ -295,6 +296,7 @@ fn plan(
             return Ok(PlannedOperation {
                 path: None,
                 allowance: job.allowance,
+                execution: None,
                 chamfer_notes: notes,
             });
         }
@@ -328,6 +330,7 @@ fn plan(
                 return Ok(PlannedOperation {
                     path: Some(path),
                     allowance: job.allowance,
+                    execution: None,
                     chamfer_notes: notes,
                 });
             }
@@ -357,6 +360,7 @@ fn plan(
     Ok(PlannedOperation {
         path: None,
         allowance: job.allowance,
+        execution: None,
         chamfer_notes: notes,
     })
 }

@@ -16,6 +16,7 @@ use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
 use chipwise_stockview::StockView;
 use chipwise_toolpath::Toolpath;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
@@ -105,11 +106,21 @@ impl fmt::Display for NextPlanError {
 impl std::error::Error for NextPlanError {}
 
 /// A validated operation produced by the app chain.
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct PlannedOperation {
     pub(crate) path: Option<Toolpath>,
     pub(crate) allowance: f64,
+    #[serde(skip)]
     pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<OperationExecution>,
+}
+
+/// Readouts and notes that depend on the generated path and incoming stock.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct OperationExecution {
+    pub(crate) readouts: Value,
+    pub(crate) notes: Vec<String>,
 }
 
 impl PlannedOperation {
@@ -118,6 +129,7 @@ impl PlannedOperation {
             path: Some(path),
             allowance,
             chamfer_notes: Vec::new(),
+            execution: None,
         }
     }
 }
@@ -142,11 +154,11 @@ pub struct NextRegistry {
     pub(crate) revision: u64,
 }
 
-/// Optional backing store for canonical operation paths and their allowances.
+/// Optional backing store for canonical operation paths and execution details.
 /// A store must namespace its entries by the production planner build.
 pub trait OperationPathStore: Send + Sync {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)>;
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64);
+    fn load(&self, key: [u8; 32]) -> Option<PlannedOperation>;
+    fn store(&self, key: [u8; 32], operation: &PlannedOperation);
 }
 
 impl NextRegistry {

@@ -6,8 +6,11 @@
 //! Profile oriented boundaries on a chart using the caller's tool-axis policy.
 
 mod metric;
+mod stock;
 #[cfg(test)]
 mod tests;
+
+pub use stock::{StockContour, StockCutting, StockReport};
 
 use chipwise_camcore::{
     link::{LeadSide, LeadStyle, LinkOptions},
@@ -640,6 +643,38 @@ impl Boundary {
 }
 
 impl Tabs {
+    fn effective_shape(&self, tolerance: f64) -> TabShape {
+        match self.shape {
+            // ChartPath requires a positive horizontal span for a depth change.
+            TabShape::Rectangle => TabShape::Trapezoid {
+                rise_per_mm: self.height / tolerance,
+            },
+            shape => shape,
+        }
+    }
+
+    fn plan(
+        &self,
+        ring: &Contour2,
+        radius: f64,
+        tolerance: f64,
+        placement: TabPlacement,
+    ) -> Result<chipwise_geom::plane2d::TabPlan, Plane2dError> {
+        plan_tabs(
+            ring,
+            &chipwise_geom::plane2d::TabOptions {
+                width_mm: self.width,
+                height_mm: self.height,
+                tool_radius_mm: radius,
+                corner_clearance_mm: self.corner_clearance,
+                seam_clearance_mm: tolerance,
+                placement,
+                shape: self.effective_shape(tolerance),
+            },
+            tolerance,
+        )
+    }
+
     fn for_ring(
         &self,
         ring: &Contour2,
@@ -649,28 +684,8 @@ impl Tabs {
         tolerance: f64,
         placement: TabPlacement,
     ) -> Result<(Contour2, Vec<Tab>), Plane2dError> {
-        let shape = match self.shape {
-            // ChartPath requires a positive horizontal span for a depth change.
-            // A steep ramp keeps each rectangular edge within the fitting share.
-            TabShape::Rectangle => TabShape::Trapezoid {
-                rise_per_mm: self.height / tolerance,
-            },
-            shape => shape,
-        };
-        let plan = plan_tabs(
-            ring,
-            &chipwise_geom::plane2d::TabOptions {
-                width_mm: self.width,
-                height_mm: self.height,
-                tool_radius_mm: radius,
-                corner_clearance_mm: self.corner_clearance,
-                seam_clearance_mm: tolerance,
-                placement,
-                shape,
-            },
-            tolerance,
-        )?;
-        let TabShape::Trapezoid { rise_per_mm } = shape else {
+        let plan = self.plan(ring, radius, tolerance, placement)?;
+        let TabShape::Trapezoid { rise_per_mm } = self.effective_shape(tolerance) else {
             return Err(Plane2dError::Topology("unsupported holding tab shape"));
         };
         let height = floor + self.height - depth;

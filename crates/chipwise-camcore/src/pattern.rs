@@ -43,6 +43,10 @@ pub struct PassInfo {
     pub depth: f64,
     /// Travel preference for the linker.
     pub direction: DirectionHint,
+    /// The pass geometry already contains its material entry and exit.
+    /// The linker still checks the approach through air and all connections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prepared_entry: bool,
 }
 
 impl PassInfo {
@@ -53,6 +57,7 @@ impl PassInfo {
             depth,
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
+            prepared_entry: false,
         }
     }
 }

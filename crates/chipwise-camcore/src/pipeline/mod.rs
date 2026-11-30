@@ -25,7 +25,7 @@ pub use fingerprint::{
 };
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
-pub use linker::{DirectRetractLinker, Linker};
+pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
 pub use resolve::{
     ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options, resolve_with_stats,
 };
@@ -61,7 +61,7 @@ pub fn plan_with_options(
     options: &PlanOptions,
 ) -> Result<Toolpath, PlanError> {
     let resolved = resolve_with_options(job, env, options)?;
-    finish_plan(job, env, linker, &resolved, None)
+    finish_plan(job, env, linker, options, &resolved, None)
 }
 
 /// Plan and link an operation, returning stage times and deterministic work counts.
@@ -72,7 +72,7 @@ pub fn plan_with_stats(
     options: &PlanOptions,
 ) -> Result<(Toolpath, PlanStats), PlanError> {
     let (resolved, mut stats) = resolve_with_stats(job, env, options)?;
-    let path = finish_plan(job, env, linker, &resolved, Some(&mut stats))?;
+    let path = finish_plan(job, env, linker, options, &resolved, Some(&mut stats))?;
     Ok((path, stats))
 }
 
@@ -84,13 +84,14 @@ pub fn link_resolved(
     linker: &dyn Linker,
     resolved: &ResolvedOperation,
 ) -> Result<Toolpath, PlanError> {
-    finish_plan(job, env, linker, resolved, None)
+    finish_plan(job, env, linker, &PlanOptions::default(), resolved, None)
 }
 
 fn finish_plan(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
+    options: &PlanOptions,
     resolved: &ResolvedOperation,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<Toolpath, PlanError> {
@@ -99,7 +100,17 @@ fn finish_plan(
     let spans = measure_stage(
         &mut stats,
         |times| &mut times.linking_ms,
-        || linker.link(&resolved.passes, job, env),
+        || {
+            if options.smoothing.is_none()
+                && !job.fit_located_arcs
+                && job.selection().avoid.is_empty()
+            {
+                // Unmodified chart curves and any joined runs were already checked.
+                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
+            } else {
+                linker.link(&resolved.passes, job, env)
+            }
+        },
     )?;
     env.progress(0.95, Stage::Validation);
     env.cancellation.check(&job.op, Stage::Validation)?;

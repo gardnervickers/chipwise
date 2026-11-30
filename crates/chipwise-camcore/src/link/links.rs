@@ -83,7 +83,6 @@ impl State {
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
         checks.reset_avoid();
-        checks.resolved_curves_clear(pass)?;
         let tag = tag(pass.info.id);
         let mut selected = None;
         let leads = entry::leads(checks, pass, true);
@@ -201,7 +200,7 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        if lead.motion.is_none() {
+        if lead.motion.is_none() && !pass.info.prepared_entry {
             for (index, style) in checks.options.entry.iter().enumerate() {
                 if pass.split_before.is_some()
                     && matches!(style, EntryStyle::FromOutsideStock { .. })

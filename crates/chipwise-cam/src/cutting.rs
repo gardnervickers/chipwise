@@ -489,7 +489,11 @@ pub(crate) fn calculate_for_job(
         let scale = (0.6 + 0.4 * (diameter / 12.).sqrt()).clamp(0.7, 1.2);
         carbide.chipload_ratio = carbide.chipload_ratio.scaled(scale);
     }
-    let mut cut = calculate_cut(profile, machine, tool, operation, coolant)?;
+    let mut cut = if operation["kind"] == "contour" {
+        calculate_contour(profile, machine, tool, operation, coolant)?
+    } else {
+        calculate_cut(profile, machine, tool, operation, coolant)?
+    };
     if material == "titanium" {
         let value = cut.values["spindle_rpm"].as_f64().expect("calculated RPM");
         cut.values["explanations"].as_array_mut().expect("cut explanations").push(json!(
@@ -502,6 +506,42 @@ pub(crate) fn calculate_for_job(
         ));
     }
     Ok(cut)
+}
+
+fn calculate_contour(
+    material: MaterialProfile,
+    machine: MachineProfile,
+    tool: &Value,
+    operation: &Value,
+    coolant: CoolantMode,
+) -> Result<CutData, String> {
+    let mut finish = calculate_cut(material.clone(), machine.clone(), tool, operation, coolant)?;
+    // Resolve opening and side cuts with the roughing models, using the same
+    // selected assembly and material as the wall finishing cut.
+    for (prefix, clearing, material, machine) in [
+        ("roughing", "adaptive", material.clone(), machine.clone()),
+        ("slotting", "offset", material, machine),
+    ] {
+        let roughing = json!({
+            "kind":"roughing",
+            "clearing":{"kind":clearing},
+            "top_z_mm":operation["top_z_mm"],
+            "floor_z_mm":operation["floor_z_mm"],
+            "engagement_doc_mm":operation["engagement_doc_mm"],
+        });
+        match calculate_cut(material, machine, tool, &roughing, coolant) {
+            Ok(data) => {
+                for field in ["stepdown_mm", "feed_mm_min", "plunge_mm_min", "spindle_rpm"] {
+                    finish.values[format!("{prefix}_{field}")] = data.values[field].clone();
+                }
+                if prefix == "roughing" {
+                    finish.values["roughing_stepover_mm"] = data.values["stepover_mm"].clone();
+                }
+            }
+            Err(message) => finish.values[format!("{prefix}_error")] = json!(message),
+        }
+    }
+    Ok(finish)
 }
 
 fn calculate_cut(

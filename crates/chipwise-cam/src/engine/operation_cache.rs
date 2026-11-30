@@ -186,15 +186,11 @@ impl OperationCache {
             .filter(|_| inputs.persist_paths && operation.kind != "edge_chamfer")
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
-            let (path, allowance) = store.load(key)?;
-            let cached = CachedOperation::new(
-                PlannedOperation::with_path(path, allowance),
-                &inputs,
-                operation,
-            )
-            .ok()?;
+            let planned = store.load(key)?;
+            let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
             let path = cached.planned.path.as_ref()?;
-            (allowance.is_finite() && cached.sweep.as_ref()?.validates(path)).then_some(cached)
+            (cached.planned.allowance.is_finite() && cached.sweep.as_ref()?.validates(path))
+                .then_some(cached)
         });
         let (result, activity) = if let Some(cached) = persisted {
             (Ok(cached), OperationPlanning::REUSED)
@@ -203,16 +199,14 @@ impl OperationCache {
             let result = run(planner, operation, target, inputs, stock)
                 .and_then(|planned| CachedOperation::new(planned, &inputs, operation));
             let activity = OperationPlanning::planned(start.elapsed());
-            if let (Some((store, key)), Ok(cached)) = (store, &result)
-                && let Some(path) = &cached.planned.path
-            {
-                store.store(key, path, cached.planned.allowance);
+            if let (Some((store, key)), Ok(cached)) = (store, &result) {
+                store.store(key, &cached.planned);
             }
             (result, activity)
         };
         if let Some(key) = key {
             let payload_bytes = match &result {
-                Ok(cached) => serde_json::to_vec(&cached.planned.path).ok().map(|bytes| {
+                Ok(cached) => serde_json::to_vec(&cached.planned).ok().map(|bytes| {
                     bytes.len() * 2
                         + cached
                             .planned
@@ -258,7 +252,7 @@ impl CachedOperation {
             .as_ref()
             .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
             .transpose()?;
-        let fingerprint = digest((&planned.path, planned.allowance));
+        let fingerprint = digest(&planned);
         Ok(Self {
             planned,
             fingerprint,
@@ -267,8 +261,7 @@ impl CachedOperation {
     }
 
     fn valid(&self) -> bool {
-        self.fingerprint.is_some()
-            && digest((&self.planned.path, self.planned.allowance)) == self.fingerprint
+        self.fingerprint.is_some() && digest(&self.planned) == self.fingerprint
     }
 }
 
