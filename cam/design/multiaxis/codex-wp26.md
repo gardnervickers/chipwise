@@ -113,6 +113,15 @@ points) gouges; waterline with flats disabled leaves stock on a flat;
 waterline with levels along world Z under a tilted setup fails the tilted
 case.
 
+App wiring (main changed on 2026-11-30, commit 34258e7): camlib planning is
+deleted and `NextRegistry` is the only planner. A `NextPlanner` builds a
+camcore `OpInput` and submits it to the `PlanChain` the app passes in; the
+app plans via `chipwise_gate::chain::plan_and_link`, then lowers and posts in
+`crates/chipwise-cam/src/chain.rs`. Model the registration on the existing
+end-to-end stand-in strategy test (`impl NextPlanner` in
+`crates/chipwise-cam/src/engine/tests.rs`, on the bracket sample). Do not
+edit `chain.rs` or the trait.
+
 App: `parallel_finish` and `waterline_finish` appear in
 `GET /api/next/kinds`, and planning one of the sample jobs' finishing
 operations with `next` returns a validated toolpath (add a test in
