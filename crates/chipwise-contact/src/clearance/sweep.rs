@@ -340,7 +340,7 @@ fn sweep_collision(
     curve: &dyn PoseCurve,
     options: SweepOptions,
 ) -> Result<SweptClearance, ContactError> {
-    sweep(curve, options, radius, |pose| {
+    sweep(curve, options, radius, |pose, cartesian| {
         let evaluated = evaluate(
             scene,
             solids,
@@ -348,6 +348,7 @@ fn sweep_collision(
             options.tolerance,
             Query::Collision(ClearanceOptions::default()),
             Some(options.required_margin),
+            cartesian,
         )?;
         Ok((
             evaluated.clearance.min_margin,
@@ -366,7 +367,7 @@ pub fn swept_gouge(
 ) -> Result<SweptGouge, ContactError> {
     let profile = tool.cutting_profile();
     let solids = prepare_cutting(profile)?;
-    sweep(curve, options, radius(profile), |pose| {
+    sweep(curve, options, radius(profile), |pose, cartesian| {
         let evaluated = evaluate(
             scene,
             &solids,
@@ -374,6 +375,7 @@ pub fn swept_gouge(
             options.tolerance,
             Query::Gouge,
             Some(options.required_margin),
+            cartesian,
         )?;
         Ok((
             evaluated.gouge.min_distance + options.tolerance,
@@ -383,7 +385,7 @@ pub fn swept_gouge(
     })
 }
 
-fn two_sided(a: f64, b: f64, travel: f64) -> f64 {
+pub(super) fn two_sided(a: f64, b: f64, travel: f64) -> f64 {
     // Each one-sided bound is also valid and can be tighter when a pose
     // supplied a loose lower bound. Midpoint avoids overflow in a + b.
     let one_sided = (a - travel).max(b - travel);
@@ -420,10 +422,39 @@ fn one_endpoint_lower(certificate: &Certificate, travel: f64) -> f64 {
 }
 
 pub(super) fn interval_lower(a: &Certificate, b: &Certificate, travel: f64) -> f64 {
+    occupancy_lower(
+        a,
+        b,
+        travel,
+        two_sided(a.continuous_lower, b.continuous_lower, travel),
+    )
+}
+
+pub(super) fn interval_legacy_range(
+    a: &Certificate,
+    b: &Certificate,
+    travel: f64,
+    lower: f64,
+) -> [f64; 2] {
+    if a.legacy_lower_range == [a.continuous_lower; 2]
+        && b.legacy_lower_range == [b.continuous_lower; 2]
+    {
+        return [lower; 2];
+    }
+    [0, 1].map(|i| {
+        occupancy_lower(
+            a,
+            b,
+            travel,
+            two_sided(a.legacy_lower_range[i], b.legacy_lower_range[i], travel),
+        )
+    })
+}
+
+fn occupancy_lower(a: &Certificate, b: &Certificate, travel: f64, mut lower: f64) -> f64 {
     if a.open_probes.len() != b.open_probes.len() {
         return f64::NEG_INFINITY;
     }
-    let mut lower = two_sided(a.continuous_lower, b.continuous_lower, travel);
     for (a, b) in a.open_probes.iter().zip(&b.open_probes) {
         let reach = a.outside_radius + b.outside_radius;
         if (travel == 0.0 && !a.inside && !b.inside)
@@ -451,6 +482,7 @@ struct Interval {
     start: usize,
     end: usize,
     lower: f64,
+    legacy_lower_range: [f64; 2],
     travel: f64,
 }
 
@@ -463,10 +495,12 @@ fn interval(
     let a = &samples[start];
     let b = &samples[end];
     let travel = travel_bound(curve, a.s, b.s)?;
+    let lower = interval_lower(&a.certificate, &b.certificate, travel);
     Ok(Interval {
         start,
         end,
-        lower: interval_lower(&a.certificate, &b.certificate, travel),
+        lower,
+        legacy_lower_range: interval_legacy_range(&a.certificate, &b.certificate, travel, lower),
         travel,
     })
 }
@@ -486,7 +520,7 @@ pub(super) fn sweep<R>(
     curve: &dyn PoseCurve,
     options: SweepOptions,
     radius: f64,
-    mut sample: impl FnMut(ToolPose) -> Result<(f64, R, Certificate), ContactError>,
+    mut sample: impl FnMut(ToolPose, bool) -> Result<(f64, R, Certificate), ContactError>,
 ) -> Result<SweptReport<R>, ContactError> {
     options.validate()?;
     if curve
@@ -498,19 +532,37 @@ pub(super) fn sweep<R>(
             "The move bound does not cover the tool's full radius about its tip",
         ));
     }
+    if super::threshold::enabled()
+        && let Some(report) = sweep_impl(curve, options, |pose| sample(pose, true), true)?
+    {
+        return Ok(report);
+    }
+    // An interval whose decision depends on the tighter Cartesian
+    // distance must use the original distance refinement, including its
+    // finite search budget.
+    sweep_impl(curve, options, |pose| sample(pose, false), false)
+        .map(|report| report.expect("the original sweep always returns its classification"))
+}
+
+fn sweep_impl<R>(
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+    mut sample: impl FnMut(ToolPose) -> Result<(f64, R, Certificate), ContactError>,
+    check_legacy: bool,
+) -> Result<Option<SweptReport<R>>, ContactError> {
     let mut samples = Vec::new();
     let mut min_sampled = f64::INFINITY;
     let mut initial_lower = f64::NEG_INFINITY;
     for s in [0.0, 1.0] {
         if samples.len() == options.max_evaluations {
-            return Ok(SweptReport {
+            return Ok(Some(SweptReport {
                 status: SweepStatus::Unknown {
                     s_range: [0.0, 1.0],
                 },
                 lower_bound: initial_lower,
                 min_sampled,
                 evaluations: samples.len(),
-            });
+            }));
         }
         let (upper, report, certificate) = sample(curve.pose(s))?;
         min_sampled = min_sampled.min(upper);
@@ -524,12 +576,12 @@ pub(super) fn sweep<R>(
             } else {
                 initial_lower
             };
-            return Ok(SweptReport {
+            return Ok(Some(SweptReport {
                 status: SweepStatus::Violation { s, report },
                 lower_bound: lower,
                 min_sampled,
                 evaluations: samples.len(),
-            });
+            }));
         }
     }
     let mut pending = vec![interval(curve, &samples, 0, 1)?];
@@ -538,7 +590,16 @@ pub(super) fn sweep<R>(
     while let Some(current) = pending.pop() {
         let [a, b] = [samples[current.start].s, samples[current.end].s];
         let mid = a.midpoint(b);
-        if current.lower >= options.required_margin {
+        let clear = current.lower >= options.required_margin;
+        if check_legacy
+            && current
+                .legacy_lower_range
+                .iter()
+                .any(|&lower| (lower >= options.required_margin) != clear)
+        {
+            return Ok(None);
+        }
+        if clear {
             finished = finished.min(current.lower);
         } else if current.travel <= options.tolerance / 2.0
             || mid <= a
@@ -557,29 +618,37 @@ pub(super) fn sweep<R>(
             });
             let mut right = interval(curve, &samples, index, current.end)?;
             let mut left = interval(curve, &samples, current.start, index)?;
-            left.lower = left.lower.max(current.lower);
-            right.lower = right.lower.max(current.lower);
+            for next in [&mut left, &mut right] {
+                next.lower = next.lower.max(current.lower);
+                for (bound, parent) in next
+                    .legacy_lower_range
+                    .iter_mut()
+                    .zip(current.legacy_lower_range)
+                {
+                    *bound = bound.max(parent);
+                }
+            }
             pending.push(right);
             pending.push(left);
             if upper < options.required_margin {
                 let lower_bound = pending
                     .iter()
                     .fold(finished, |min, interval| min.min(interval.lower));
-                return Ok(SweptReport {
+                return Ok(Some(SweptReport {
                     status: SweepStatus::Violation { s: mid, report },
                     lower_bound,
                     min_sampled,
                     evaluations: samples.len(),
-                });
+                }));
             }
         }
     }
-    Ok(SweptReport {
+    Ok(Some(SweptReport {
         status: unresolved.map_or(SweepStatus::Clear, |s_range| SweepStatus::Unknown {
             s_range,
         }),
         lower_bound: finished,
         min_sampled,
         evaluations: samples.len(),
-    })
+    }))
 }

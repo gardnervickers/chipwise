@@ -68,6 +68,12 @@ impl PlacedTool {
     pub(super) fn axis(&self) -> Vec3 {
         self.pose.axis.get().normalize()
     }
+
+    pub(super) fn cartesian_axis(&self) -> Option<usize> {
+        let direction = self.axis().abs();
+        let axis = direction.max_position();
+        (direction == Vec3::AXES[axis]).then_some(axis)
+    }
 }
 
 pub(super) fn radial_scale(axis: Vec3) -> Vec3 {
@@ -130,78 +136,106 @@ struct Edge {
     feature: Feature,
     start: DVec2,
     end: DVec2,
-    arc: Option<Arc>,
+    shape: EdgeShape,
+}
+
+#[derive(Clone, Copy)]
+enum EdgeShape {
+    Line { unit: DVec2, length: f64 },
+    Arc(Arc),
 }
 
 #[derive(Clone, Copy)]
 struct Arc {
     center: DVec2,
     radius: f64,
+    start_angle: f64,
     sweep: f64,
 }
 
 impl Edge {
     fn radial(z: f64, inner: f64, outer: f64, feature: Feature) -> Self {
-        Self {
-            feature,
-            start: DVec2::new(inner, z),
-            end: DVec2::new(outer, z),
-            arc: None,
-        }
+        Self::line(DVec2::new(inner, z), DVec2::new(outer, z), feature)
     }
 
     fn axial(segment: ProfileSegment, feature: Feature) -> Self {
         let start = meridian(segment.start());
         let end = meridian(segment.end());
-        let arc = match segment {
-            ProfileSegment::Arc { center, ccw, .. } => {
-                let center = meridian(center);
-                let direction = if ccw { 1.0 } else { -1.0 };
-                let sweep = direction * delta(start - center, end - center, direction);
-                Some(Arc {
-                    center,
-                    radius: norm2(start - center).max(norm2(end - center)),
-                    sweep,
-                })
-            }
-            ProfileSegment::Line { .. } => None,
+        match segment {
+            ProfileSegment::Arc { center, ccw, .. } => Self {
+                feature,
+                start,
+                end,
+                shape: EdgeShape::Arc({
+                    let center = meridian(center);
+                    let offset = start - center;
+                    let start_angle = offset.y.atan2(offset.x);
+                    let direction = if ccw { 1.0 } else { -1.0 };
+                    Arc {
+                        center,
+                        radius: norm2(offset).max(norm2(end - center)),
+                        start_angle,
+                        sweep: direction * delta(start_angle, end - center, direction),
+                    }
+                }),
+            },
+            ProfileSegment::Line { .. } => Self::line(start, end, feature),
+        }
+    }
+
+    fn line(start: DVec2, end: DVec2, feature: Feature) -> Self {
+        let edge = end - start;
+        let length = norm2(edge);
+        let unit = if length == 0.0 {
+            DVec2::ZERO
+        } else {
+            edge / length
         };
         Self {
             feature,
             start,
             end,
-            arc,
+            shape: EdgeShape::Line { unit, length },
+        }
+    }
+
+    fn arc(self) -> Option<Arc> {
+        match self.shape {
+            EdgeShape::Arc(arc) => Some(arc),
+            EdgeShape::Line { .. } => None,
         }
     }
 
     fn arc_extreme(self, direction: DVec2) -> Option<DVec2> {
-        let arc = self.arc?;
-        let length = norm2(direction);
-        if length == 0.0 {
-            return None;
-        }
-        let direction = direction / length;
-        let from_start = delta(self.start - arc.center, direction, arc.sweep.signum());
-        (from_start <= arc.sweep.abs()).then_some(arc.center + direction * arc.radius)
+        self.arc()?.extreme(direction)
     }
 
     fn closest(self, point: DVec2) -> DVec2 {
-        if let Some(arc) = self.arc {
-            return self.arc_extreme(point - arc.center).unwrap_or_else(|| {
+        match self.shape {
+            EdgeShape::Arc(arc) => arc.extreme(point - arc.center).unwrap_or_else(|| {
                 if norm2(self.start - point) <= norm2(self.end - point) {
                     self.start
                 } else {
                     self.end
                 }
-            });
+            }),
+            EdgeShape::Line { length: 0.0, .. } => self.start,
+            EdgeShape::Line { unit, length } => {
+                self.start + unit * (point - self.start).dot(unit).clamp(0.0, length)
+            }
         }
-        let edge = self.end - self.start;
-        let length = norm2(edge);
+    }
+}
+
+impl Arc {
+    fn extreme(self, direction: DVec2) -> Option<DVec2> {
+        let length = norm2(direction);
         if length == 0.0 {
-            return self.start;
+            return None;
         }
-        let unit = edge / length;
-        self.start + unit * (point - self.start).dot(unit).clamp(0.0, length)
+        let direction = direction / length;
+        let from_start = delta(self.start_angle, direction, self.sweep.signum());
+        (from_start <= self.sweep.abs()).then_some(self.center + direction * self.radius)
     }
 }
 
@@ -218,8 +252,8 @@ fn norm2(point: DVec2) -> f64 {
     }
 }
 
-fn delta(from: DVec2, to: DVec2, direction: f64) -> f64 {
-    ((to.y.atan2(to.x) - from.y.atan2(from.x)) * direction).rem_euclid(TAU)
+fn delta(start_angle: f64, to: DVec2, direction: f64) -> f64 {
+    ((to.y.atan2(to.x) - start_angle) * direction).rem_euclid(TAU)
 }
 
 impl Solid {
@@ -356,7 +390,7 @@ impl Solid {
         let (meridian_scale, arc_mismatch) = edges
             .iter()
             .filter_map(|edge| {
-                edge.arc.map(|arc| {
+                edge.arc().map(|arc| {
                     let scale = arc.radius.max(arc.center.abs().max_element());
                     let mismatch =
                         (norm2(edge.start - arc.center) - norm2(edge.end - arc.center)).abs();
@@ -419,7 +453,7 @@ impl Solid {
                 })
             })
             .unwrap_or(&self.edges[0]);
-        let surface = match edge.arc {
+        let surface = match edge.arc() {
             Some(arc) if arc.center.x == 0.0 => "sphere",
             Some(_) => "off-axis arc",
             None if edge.start.y == edge.end.y => "cap/shoulder",
@@ -436,7 +470,7 @@ impl Solid {
     }
 
     pub(super) fn nose_center(&self) -> Option<Point3> {
-        let arc = self.edges.first()?.arc?;
+        let arc = self.edges.first()?.arc()?;
         (arc.center.x == 0.0).then_some(Point3::Z * arc.center.y)
     }
 
@@ -552,7 +586,7 @@ impl Solid {
         }
         for edge in &self.edges {
             let extremum = edge
-                .arc
+                .arc()
                 .and_then(|arc| edge.arc_extreme(arc.center - origin));
             for meridian in [Some(edge.start), Some(edge.end), extremum]
                 .into_iter()

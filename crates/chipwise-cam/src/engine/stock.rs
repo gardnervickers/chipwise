@@ -1,0 +1,193 @@
+//! In-process stock is one part-frame state for the job, in setup order and
+//! then operation order. Refixturing leaves that frame unchanged. The first
+//! operation sees the analytic blank. Each successor sees the blank swept by
+//! every previously accepted canonical path with its own tool assembly.
+//! Replay is deferred until another operation needs its incoming stock or a
+//! caller requests final stock. Disabled, unavailable and refused operations
+//! leave the state untouched.
+//! A failed sweep or a reported collision refuses its producer and retains the
+//! last good stock. The server's independent simulation remains the oracle.
+//! The cache chains the canonical path bytes, with a parallel assembly
+//! fingerprint because the same tool ID and path can sweep a changed cutter.
+
+use std::{cell::OnceCell, sync::Arc};
+
+use chipwise_cutter::Assembly;
+use chipwise_geom::tolerance::ToleranceBudget;
+use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
+use chipwise_toolpath::{Toolpath, ValidateOptions};
+use serde::Serialize;
+
+use super::{
+    operation_cache::{CommitCache, Key, combine, digest},
+    stock_error,
+};
+use crate::Bounds;
+
+pub(crate) struct JobStock {
+    initial: OnceCell<Result<DexelStock, String>>,
+    bounds: Bounds,
+    pending: Option<(Toolpath, Arc<Sweep>)>,
+    blank_key: Option<StockKey>,
+    committed: Option<Committed>,
+}
+
+#[derive(Clone)]
+pub(super) struct Committed {
+    pub(super) key: Option<StockKey>,
+    pub(super) dexels: DexelStock,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub(super) struct StockKey {
+    pub(super) paths: Key,
+    assemblies: Key,
+}
+
+pub(super) struct Sweep {
+    blank: StockBlank,
+    assembly: Assembly,
+    assembly_key: Option<Key>,
+    budget: ToleranceBudget,
+}
+
+impl Sweep {
+    pub(super) fn new(blank: StockBlank, assembly: Assembly, budget: ToleranceBudget) -> Self {
+        Self {
+            blank,
+            assembly_key: digest(assembly.components()),
+            assembly,
+            budget,
+        }
+    }
+
+    pub(super) fn validates(&self, path: &Toolpath) -> bool {
+        path.validate(&ValidateOptions {
+            budget: self.budget,
+            axis_lever: self.assembly.reach(),
+            ..ValidateOptions::default()
+        })
+        .is_ok()
+    }
+}
+
+impl JobStock {
+    pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
+        Self {
+            initial: OnceCell::new(),
+            bounds,
+            pending: None,
+            blank_key: digest((bounds, tolerance)).map(|paths| StockKey {
+                paths,
+                assemblies: [0; 32],
+            }),
+            committed: None,
+        }
+    }
+
+    pub(super) fn key(&self) -> Option<StockKey> {
+        match &self.committed {
+            Some(stock) => stock.key,
+            None => self.blank_key,
+        }
+    }
+
+    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>) {
+        debug_assert!(self.pending.is_none());
+        self.pending = Some((path, sweep));
+    }
+
+    pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, String)> {
+        let Some((path, sweep)) = self.pending.take() else {
+            return Ok(());
+        };
+        let key = self.key().and_then(|before| {
+            Some(StockKey {
+                paths: combine(before.paths, digest(&path)?),
+                assemblies: combine(before.assemblies, sweep.assembly_key?),
+            })
+        });
+        let run = || {
+            self.commit(&path, &sweep)
+                .map(|dexels| Committed { key, dexels })
+        };
+        let next = match key {
+            Some(key) => cache.get_or_commit(key, run),
+            None => run(),
+        };
+        self.committed = Some(next.map_err(|error| {
+            let id = path.op.0;
+            let reason = stock_error(&id, error).to_string();
+            (id, reason)
+        })?);
+        self.initial.take();
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Option<DexelStock> {
+        self.committed.map(|stock| stock.dexels)
+    }
+
+    // Keep derived raster and mesh views out of the cached stock's byte
+    // budget. The strategy and linker share them for this one operation.
+    pub(super) fn query_view(&self) -> Option<DexelStock> {
+        self.committed
+            .as_ref()
+            .map(|stock| stock.dexels.fresh_query_view())
+    }
+
+    fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
+        let incoming = match &self.committed {
+            Some(stock) => &stock.dexels,
+            None => self
+                .initial
+                .get_or_init(|| discretize(sweep.blank, self.bounds, sweep.budget.total()))
+                .as_ref()
+                .map_err(Clone::clone)?,
+        };
+        let mut tools = ToolTable::new();
+        tools.insert(path.tool.clone(), sweep.assembly.clone());
+        let next = incoming
+            .commit(
+                path,
+                &tools,
+                CommitOptions {
+                    budget: sweep.budget,
+                    ..CommitOptions::default()
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        if let Some(collision) = next
+            .last_commit()
+            .and_then(|commit| commit.collisions.first())
+        {
+            let [x, y, z] = collision.location;
+            return Err(format!(
+                "{:?} collided with remaining stock at [{x:.3}, {y:.3}, {z:.3}] mm in the part frame",
+                collision.component
+            ));
+        }
+        Ok(next)
+    }
+}
+
+fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
+    // The farthest transverse projection onto a native ray is pitch / sqrt(2).
+    // Keep that sampling distance within tolerance and use at least 128 cells
+    // along the longest side when the blank is small relative to tolerance.
+    // The simulator checks the axis and ray-count limits before allocating.
+    let size = (0..3)
+        .map(|axis| bounds.max[axis] - bounds.min[axis])
+        .fold(0.0, f64::max);
+    let pitch = (tolerance * 2.0_f64.sqrt()).min(size / 128.0);
+    DexelStock::new(
+        blank,
+        DexelSettings {
+            spacing: Some(pitch),
+            finish_tolerance: tolerance,
+        },
+    )
+    .map_err(|error| {
+        format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
+    })
+}

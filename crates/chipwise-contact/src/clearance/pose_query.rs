@@ -12,6 +12,7 @@ use super::{
         prepare_cutting,
     },
     support::{ContactError, ToolPose, invalid},
+    threshold,
 };
 
 /// Tool geometry with surfaces usable by the gouge query.
@@ -216,7 +217,7 @@ pub(super) enum Query {
 }
 
 impl Query {
-    fn solids(self, tool: &Prepared, kind: ObstacleKind) -> [(&[Solid], bool); 2] {
+    pub(super) fn solids(self, tool: &Prepared, kind: ObstacleKind) -> [(&[Solid], bool); 2] {
         let cutting = if matches!(kind, ObstacleKind::Part) && !matches!(self, Self::Collision(_)) {
             tool.cutting.as_slice()
         } else {
@@ -268,6 +269,7 @@ impl Summary {
 #[derive(Clone)]
 pub(super) struct Certificate {
     pub continuous_lower: f64,
+    pub legacy_lower_range: [f64; 2],
     pub open_probes: Vec<OpenProbe>,
 }
 
@@ -310,7 +312,7 @@ pub(super) fn query(
     tol: f64,
     mode: Query,
 ) -> Result<Evaluated, ContactError> {
-    evaluate(scene, tool, pose, tol, mode, None)
+    evaluate(scene, tool, pose, tol, mode, None, threshold::enabled())
 }
 
 pub(super) fn evaluate(
@@ -320,6 +322,7 @@ pub(super) fn evaluate(
     tol: f64,
     mode: Query,
     motion_margin: Option<f64>,
+    cartesian: bool,
 ) -> Result<Evaluated, ContactError> {
     #[cfg(test)]
     super::profile::count_pose();
@@ -332,6 +335,7 @@ pub(super) fn evaluate(
     let mut per_obstacle = Vec::new();
     let mut certificate = Certificate {
         continuous_lower: f64::INFINITY,
+        legacy_lower_range: [f64::INFINITY; 2],
         open_probes: Vec::new(),
     };
     let mut complete = true;
@@ -360,10 +364,15 @@ pub(super) fn evaluate(
                 cutoff: threshold + motion_margin.unwrap_or(0.0),
                 motion: motion_margin.is_some(),
             };
-            let distance = match axial.as_ref() {
-                Some(axis) => narrow::distance_with_axis(source, &placed, solid, precision, axis),
-                None => narrow::distance(source, &placed, solid, exclusion, precision),
-            }?;
+            let distance = narrow::query_distance(
+                source,
+                &placed,
+                solid,
+                exclusion,
+                precision,
+                axial.as_ref(),
+                cartesian,
+            )?;
             let lower = distance.lower - debit;
             let sampled = distance
                 .witness
@@ -391,6 +400,12 @@ pub(super) fn evaluate(
                 certificate.continuous_lower = certificate
                     .continuous_lower
                     .min(distance.continuous_lower - debit + penetration);
+                let range = distance
+                    .legacy_lower_range
+                    .unwrap_or([distance.continuous_lower; 2]);
+                for (bound, value) in certificate.legacy_lower_range.iter_mut().zip(range) {
+                    *bound = bound.min(value - debit + penetration);
+                }
                 if let Some(mut probe) = distance.open_probe {
                     probe.threshold = threshold;
                     certificate.open_probes.push(probe);

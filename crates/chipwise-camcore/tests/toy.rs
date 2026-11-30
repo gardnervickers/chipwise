@@ -347,7 +347,14 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
             if let Some((_, shift)) = ramp_shift {
                 tip += frame.apply_vec(VecIn::new(*shift)).into_inner();
             }
+            // An axial lead-out and its retract meet at the stock support
+            // height, which increases with the rotated enclosure.
+            let at_lead_out_end = (a.kind, end) == (MoveKind::Lead, 1)
+                || (a.kind, end) == (MoveKind::Retract, 0)
+                    && i > 0
+                    && original[i - 1].kind == MoveKind::Lead;
             if ramp_shift.is_some()
+                || at_lead_out_end
                 || matches!(
                     (a.kind, end),
                     (MoveKind::Rapid | MoveKind::Link, _)
@@ -360,7 +367,8 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
             let axis = frame.apply_unit(UnitIn::new(before.axis)).into_inner();
             assert!(
                 tip.distance(after.tip) <= BUDGET.total(),
-                "motion {i}, expected {tip}, got {}",
+                "motion {i} {:?} endpoint {end}, expected {tip}, got {}",
+                a.kind,
                 after.tip
             );
             assert!(

@@ -1,8 +1,12 @@
 //! Part-frame sweeps for planning, with exact continuation on the same lattice.
 use super::*;
 use crate::tool::Component;
-use std::sync::Arc;
 
+// Planning has no dense part-classification lattice. Bound its three ray
+// grids instead, including a thin blank that would pass a voxel-only limit.
+const MAX_PLANNING_RAYS: usize = 2_000_000;
+
+mod boundary;
 mod engagement;
 pub use engagement::EngagementReplay;
 
@@ -91,7 +95,13 @@ pub fn sweep(
     let spacing = settings
         .spacing
         .unwrap_or_else(|| 0.2f64.max(longest / 256.0));
-    let grid = Grid::new(min, max, spacing)?;
+    let grid = Grid::with_pitch(min, max, spacing)?;
+    let [nx, ny, nz] = grid.dims;
+    if nx * ny + ny * nz + nz * nx > MAX_PLANNING_RAYS {
+        return Err(format!(
+            "Stock at {spacing:.6} mm pitch exceeds the planning budget of {MAX_PLANNING_RAYS} dexel rays"
+        ));
+    }
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
@@ -155,7 +165,7 @@ pub fn sweep(
         let (u, v) = axes(axis);
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in output.iter().enumerate() {
-            for interval in &ray.intervals {
+            for interval in ray.intervals.iter() {
                 let volume = (interval.range.high - interval.range.low) * ray_area;
                 if interval.source == UNCUT {
                     remaining_mm3 += volume;
@@ -273,6 +283,30 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Approximate bytes owned by the replay grids and flat motion history.
+    pub fn estimated_bytes(&self) -> usize {
+        let sim = &self.stock;
+        let rays = sim
+            .rays
+            .iter()
+            .map(|grid| {
+                grid.capacity() * size_of::<Ray>()
+                    + grid
+                        .iter()
+                        // Charge the full capacity to each ray even if
+                        // another ray or snapshot shares its allocation.
+                        .map(|ray| {
+                            ray.intervals.capacity() * size_of::<Interval>()
+                                + size_of::<Vec<Interval>>()
+                                + 2 * size_of::<usize>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+        rays + sim.sweeps.capacity() * size_of::<RecordedSweep>()
+            + sim.moves.capacity() * size_of::<RecordedMove>()
+    }
+
     pub fn sampling_grid(&self) -> SamplingGrid {
         self.stock.sampling_grid()
     }
@@ -418,20 +452,10 @@ impl PlanningStock {
     }
 
     /// Surface of final stock on the native voxel-centre lattice, without
-    /// part/deviation labels. Also works on sweeps that omitted classification.
-    pub fn mesh(&self) -> StockMesh {
-        let sim = &self.stock;
-        let classes = (0..sim.grid.count())
-            .into_par_iter()
-            .map(|index| {
-                let indices = sim.grid.xyz(index);
-                match sim.material(sim.grid.point(indices), indices) {
-                    Material::Stock => STOCK,
-                    Material::Air | Material::Removed { .. } => AIR,
-                }
-            })
-            .collect::<Vec<_>>();
-        mesh::contour(sim.grid, &classes, &NEVER_CANCELED).unwrap_or_default()
+    /// part/deviation labels. Returns an error if the boundary would exceed
+    /// the planning mesh budget.
+    pub fn mesh(&self) -> Result<StockMesh, String> {
+        boundary::mesh(&self.stock)
     }
 
     /// Build a spatial index over the commanded envelopes retained by this

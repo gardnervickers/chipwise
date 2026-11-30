@@ -1,6 +1,10 @@
 use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
 use serde::{Deserialize, Serialize};
-use std::f64::consts::{PI, TAU};
+use std::{
+    f64::consts::{PI, TAU},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Mutex,
+};
 
 use super::{
     axial::AxialCache,
@@ -93,6 +97,20 @@ pub trait DistanceSource: Send + Sync {
     fn outside_radius(&self, _point: Point3, _distance: f64) -> f64 {
         0.0
     }
+
+    /// Classifies an open source's probe and returns its exterior radius.
+    ///
+    /// The probe must be off the boundary. The supplied distance is a
+    /// nonnegative lower bound on its distance to the nearest triangle.
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        let inside = self.contains(point);
+        let radius = if inside {
+            0.0
+        } else {
+            self.outside_radius(point, distance)
+        };
+        (inside, radius)
+    }
 }
 
 /// A triangle mesh and its owned BVH.
@@ -101,6 +119,15 @@ pub struct MeshSource<'mesh> {
     // The oriented boundary chain after opposite edge uses cancel.
     edges: Vec<BoundaryEdge>,
     boundary_length: f64,
+    probe_cache: Option<Mutex<Box<[Option<ProbeSample>]>>>,
+}
+
+const PROBE_CACHE_SIZE: usize = 256;
+
+#[derive(Clone, Copy)]
+struct ProbeSample {
+    key: [u64; 4],
+    occupancy: (bool, f64),
 }
 
 impl<'mesh> MeshSource<'mesh> {
@@ -146,10 +173,15 @@ impl<'mesh> MeshSource<'mesh> {
             .iter()
             .map(|edge| edge.length * edge.multiplicity)
             .sum();
+        // Neighboring cutting chords share endpoints, often on different
+        // Rayon workers. Cache a bounded set of exact probe queries per mesh.
+        let probe_cache = (!edges.is_empty())
+            .then(|| Mutex::new(vec![None; PROBE_CACHE_SIZE].into_boxed_slice()));
         Self {
             bvh,
             edges,
             boundary_length,
+            probe_cache,
         }
     }
 }
@@ -208,13 +240,59 @@ impl DistanceSource for MeshSource<'_> {
         if distance <= 0.0 || !distance.is_finite() {
             return 0.0;
         }
-        // Translate the surface by h while the point stays fixed. Within d/2
-        // the surface cannot cross the point. The change in solid angle
-        // equals the flux through the ribbons swept by the boundary edges.
-        let slack = 0.5 - self.bvh.winding_number(point) - Bvh::DEFAULT_WINDING_ERROR - 0.005;
+        self.exterior_radius(point, distance, self.exterior_slack(point))
+    }
+
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        if distance <= 0.0 || !distance.is_finite() {
+            return (self.contains(point), 0.0);
+        }
+        let Some(cache) = &self.probe_cache else {
+            return self.classify_open_probe(point, distance);
+        };
+        let [x, y, z] = point.to_array();
+        let key = [x, y, z, distance].map(f64::to_bits);
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let index = (hasher.finish() % PROBE_CACHE_SIZE as u64) as usize;
+        if let Ok(samples) = cache.lock()
+            && let Some(sample) = samples[index]
+            && sample.key == key
+        {
+            return sample.occupancy;
+        }
+        let occupancy = self.classify_open_probe(point, distance);
+        if let Ok(mut samples) = cache.lock() {
+            samples[index] = Some(ProbeSample { key, occupancy });
+        }
+        occupancy
+    }
+}
+
+impl MeshSource<'_> {
+    fn classify_open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        let slack = self.exterior_slack(point);
+        if slack > 0.0 && slack.is_finite() {
+            // The same winding estimate proves the probe exterior and
+            // budgets its variation. Close to the cutoff, the original
+            // inside test retains its direct-sum fallback.
+            (false, self.exterior_radius(point, distance, slack))
+        } else {
+            (self.contains(point), 0.0)
+        }
+    }
+
+    fn exterior_slack(&self, point: Point3) -> f64 {
+        0.5 - self.bvh.winding_number(point) - Bvh::DEFAULT_WINDING_ERROR - 0.005
+    }
+
+    fn exterior_radius(&self, point: Point3, distance: f64, slack: f64) -> f64 {
         if !slack.is_finite() || slack <= 0.0 {
             return 0.0;
         }
+        // Translate the surface by h while the point stays fixed. Within d/2
+        // the surface cannot cross the point. The change in solid angle
+        // equals the flux through the ribbons swept by the boundary edges.
         let half = distance / 2.0;
         let budget = slack * (2.0 * TAU);
         let coarse = (budget * (half / self.boundary_length) * half).min(half);

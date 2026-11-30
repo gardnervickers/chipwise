@@ -492,16 +492,24 @@ impl<'a> Checks<'a, '_, '_> {
         from: ToolPose,
         to: ToolPose,
         cut_here: bool,
-    ) -> Result<bool, PlanError> {
-        let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Retract) else {
-            return Ok(true);
+        kind: MoveKind,
+    ) -> Result<Option<Vec<Motion>>, PlanError> {
+        let Some(motion) = Motion::line(from.tip, to.tip, from.axis, kind) else {
+            return Ok(Some(Vec::new()));
         };
-        // A standard end mill or drill widens monotonically up to its
-        // flute end. Below that height an axial withdrawal only occupies
-        // points already within the cutting solid at 'from'. Above the
-        // stock support plane there is no material to hit.
+        let margin = self.options.stock_margin;
+        if self.above_stock(motion, margin, false)
+            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, false)
+        {
+            return Ok(self.line_clear(motion)?.then(|| vec![motion]));
+        }
+
+        // Below the flute end, withdrawing a monotonically widening cutter
+        // axially stays inside the terminal cutting envelope. Replay can
+        // still leave material there, for example when a changing tool axis
+        // is approximated over the last cut interval. Feed out through the
+        // possible engagement and only traverse once above stock.
         let cutter = self.env.assembly.cutter();
-        let (_, end) = self.env.assembly.profile().z_range();
         let flute = cutter.flute_length();
         let ordinary = matches!(
             cutter.shape(),
@@ -513,15 +521,47 @@ impl<'a> Checks<'a, '_, '_> {
         let d = to.tip - from.tip;
         let axial = d.dot(from.axis.get());
         let is_withdrawal = axial > 0.0 && (d - from.axis.get() * axial).length() <= 1e-10 * axial;
-        let covered = cut_here
+        let stock_top = self.stock_top(from);
+        if cut_here
             && ordinary
             && is_withdrawal
-            && flute <= end
+            && stock_top + margin < flute
+            && flute <= self.env.assembly.profile().z_range().1
             && flute <= self.env.assembly.stickout()
-            && self.stock_top(from) + self.options.stock_margin < flute;
+            && self.above_stock(motion, margin, true)
+        {
+            if !self.line_clear(motion)? {
+                return Ok(None);
+            }
+            // The terminal pose can already clear the actual stock even
+            // when its enclosure overlaps the cutter. A positive swept gap
+            // is enough for an exit that starts next to a cut surface.
+            if self
+                .stock
+                .is_some_and(|stock| !stock.source.contains(from.tip))
+                && self.stock_clear(motion, false, CURVE_EPS)?
+            {
+                return Ok(Some(vec![motion]));
+            }
+            let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
+            let clear = if rise >= axial - CURVE_EPS {
+                to
+            } else {
+                raised(from, rise)
+            };
+            let lead = Motion::line(from.tip, clear.tip, from.axis, MoveKind::Lead);
+            let traverse = Motion::line(clear.tip, to.tip, from.axis, kind);
+            if let Some(traverse) = traverse
+                && !self.stock_clear(traverse, false, margin)?
+            {
+                return Ok(None);
+            }
+            return Ok(Some(lead.into_iter().chain(traverse).collect()));
+        }
+
         Ok(
-            (covered || self.stock_clear(motion, false, self.options.stock_margin)?)
-                && self.line_clear(motion)?,
+            (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
+                .then(|| vec![motion]),
         )
     }
 

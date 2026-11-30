@@ -25,7 +25,7 @@ use crate::{
     ApiError, MAX_STEP_BYTES, check_filename,
     draft::Draft,
     output, part_cache,
-    plan_cache::{PlanCache, PlanKeys},
+    plan_cache::{OperationPaths, PlanCache, PlanKeys},
     presentation,
     simulation::Simulations,
     write_atomic,
@@ -50,6 +50,7 @@ pub(crate) struct App {
     registry: Option<NextRegistry>,
     workspace: Option<PathBuf>,
     plan_cache: Option<PlanCache>,
+    operation_paths: Option<Arc<OperationPaths>>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     planners: Arc<Semaphore>,
@@ -192,6 +193,13 @@ impl App {
         Ok(Arc::new(Self {
             plan_cache: if registry.is_none() {
                 workspace.as_deref().map(PlanCache::new)
+            } else {
+                None
+            },
+            operation_paths: if registry.is_none() {
+                workspace
+                    .as_deref()
+                    .map(|dir| Arc::new(OperationPaths::new(dir)))
             } else {
                 None
             },
@@ -364,9 +372,15 @@ impl App {
             }
             part
         };
+        let engine = self
+            .operation_paths
+            .as_ref()
+            .map_or_else(Planner::default, |paths| {
+                Planner::with_operation_paths(paths.clone())
+            });
         let analyzed = Analyzed {
             part: Arc::new(part),
-            engine: Arc::default(),
+            engine: Arc::new(Mutex::new(engine)),
             import_plan: Arc::default(),
         };
         parts.push_front((sha.into(), analyzed.clone()));
@@ -554,6 +568,7 @@ impl App {
                 }
             });
         }
+        state.reused_plan = reused || reused_import || reused_disk;
         state.plan = Some(plan);
         state.working = false;
         job.phase(&mut state, "planning", 100);
@@ -763,6 +778,7 @@ pub(crate) struct JobState {
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
     plan_revision: Option<u64>,
+    reused_plan: bool,
     motion_summary: HashMap<String, presentation::OperationMotionSummary>,
     input: Option<Value>,
     plan_cache_keys: Option<PlanKeys>,
@@ -791,6 +807,7 @@ impl JobState {
             &self.draft,
             self.part.as_deref(),
             self.current_plan(),
+            self.reused_plan,
             &self.motion_summary,
             self.verification.as_ref(),
             self.working,
@@ -975,6 +992,7 @@ impl Session {
                 analyzed: None,
                 plan: None,
                 plan_revision: None,
+                reused_plan: false,
                 motion_summary: HashMap::new(),
                 input: None,
                 plan_cache_keys: None,

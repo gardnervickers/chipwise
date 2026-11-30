@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, plan};
+use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, Planner, plan};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -102,7 +102,7 @@ fn check_filename(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-fn prepare_plan(part: &Part, filename: &str, mut job: Job) -> Result<Planned, String> {
+fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<Job, String> {
     if job.step.filename.is_empty() {
         job.step.filename = check_filename(filename)?;
     } else {
@@ -112,7 +112,7 @@ fn prepare_plan(part: &Part, filename: &str, mut job: Job) -> Result<Planned, St
         return Err("Job SHA-256 does not match the supplied STEP".into());
     }
     job.step.sha256.clone_from(&part.sha256);
-    plan(part, job)
+    Ok(job)
 }
 
 /// Parse a standalone engine job or the workbench file returned by the HTTP API.
@@ -134,7 +134,7 @@ pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
-    prepare_plan(part, filename, job)
+    plan(part, prepare_job(part, filename, job)?)
 }
 
 #[derive(Serialize)]
@@ -151,7 +151,10 @@ pub struct PostResult {
 }
 
 fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiError> {
-    let planned = prepare_plan(part, filename, job).map_err(ApiError::invalid)?;
+    let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
+    let planned = Planner::default()
+        .plan_with_final_stock(part, job)
+        .map_err(ApiError::invalid)?;
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));
     }

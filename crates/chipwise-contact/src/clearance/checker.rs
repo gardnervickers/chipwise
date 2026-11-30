@@ -2,11 +2,15 @@ use chipwise_cutter::Assembly;
 use chipwise_geom::{Point3, Unit3};
 
 use super::{
-    pose_query::{PoseReport, Query, evaluate, query},
+    pose_query::{Certificate, PoseReport, Query, evaluate, query},
     scene::ClearanceScene,
     solid::{Prepared, prepare_assembly},
     support::{ContactError, ToolPose},
-    sweep::{PoseCurve, SweepOptions, SweepStatus, interval_lower, radius, sweep},
+    sweep::{
+        PoseCurve, SweepOptions, SweepStatus, interval_legacy_range, interval_lower, radius, sweep,
+        two_sided,
+    },
+    threshold,
 };
 
 /// Reusable, thread-safe clearance facade for kinematics and motion planning.
@@ -47,6 +51,20 @@ impl<'scene> ClearanceChecker<'scene> {
             })
     }
 
+    /// Certifies collision clearance and permitted gouge at a pose.
+    pub fn pose_clear(&self, tip: Point3, axis: Unit3) -> bool {
+        if !threshold::enabled() {
+            return self.pose_margin(tip, axis) >= 0.0;
+        }
+        threshold::pose_clear(
+            self.scene,
+            &self.solids,
+            ToolPose { tip, axis },
+            self.options.tolerance,
+        )
+        .unwrap_or(false)
+    }
+
     /// Detailed gouge and collision reports at the same pose.
     pub fn pose_report(&self, tip: Point3, axis: Unit3) -> Result<PoseReport, ContactError> {
         query(
@@ -63,7 +81,7 @@ impl<'scene> ClearanceChecker<'scene> {
     ///
     /// Invalid or unresolved moves have a negative result.
     pub fn move_margin(&self, curve: &dyn PoseCurve) -> f64 {
-        let result = sweep(curve, self.options, self.radius, |pose| {
+        let result = sweep(curve, self.options, self.radius, |pose, cartesian| {
             let evaluated = evaluate(
                 self.scene,
                 &self.solids,
@@ -71,6 +89,7 @@ impl<'scene> ClearanceChecker<'scene> {
                 self.options.tolerance,
                 Query::All,
                 Some(self.options.required_margin),
+                cartesian,
             )?;
             let upper = evaluated
                 .clearance
@@ -84,6 +103,27 @@ impl<'scene> ClearanceChecker<'scene> {
         })
     }
 
+    /// Certifies the requested additional margin throughout a move.
+    ///
+    /// Invalid and unresolved moves fail certification.
+    pub fn move_clear(&self, curve: &dyn PoseCurve) -> bool {
+        if threshold::enabled()
+            && self.options.max_evaluations >= 2
+            && curve
+                .covered_radius()
+                .is_none_or(|covered| covered.is_finite() && covered >= self.radius)
+        {
+            let travel = curve.displacement_bound(0.0, 1.0);
+            if travel.is_finite()
+                && travel >= 0.0
+                && self.span_clear(self.pose_lower(curve.pose(0.0)), curve.pose(1.0), travel)
+            {
+                return true;
+            }
+        }
+        self.move_margin(curve) >= 0.0
+    }
+
     /// Certifies each span using supplied bounds without assuming interpolation.
     ///
     /// A bound is required for each adjacent pair. As with [PoseCurve], it must
@@ -95,12 +135,27 @@ impl<'scene> ClearanceChecker<'scene> {
         poses: &[(Point3, Unit3)],
         displacement_bounds: &[f64],
     ) -> Result<(), usize> {
-        let Some(&(tip, axis)) = poses.first() else {
-            return Err(0);
-        };
-        if displacement_bounds.len() != poses.len() - 1 {
+        if poses.is_empty() || displacement_bounds.len() != poses.len() - 1 {
             return Err(0);
         }
+        if threshold::enabled() && self.path_lower_clear(poses, displacement_bounds) {
+            return Ok(());
+        }
+        if threshold::enabled()
+            && let Some(result) = self.path_certificate(poses, displacement_bounds, true)
+        {
+            return result;
+        }
+        self.path_certificate(poses, displacement_bounds, false)
+            .expect("the original pose bounds always classify a span")
+    }
+
+    fn path_certificate(
+        &self,
+        poses: &[(Point3, Unit3)],
+        bounds: &[f64],
+        cartesian: bool,
+    ) -> Option<Result<(), usize>> {
         let sample = |tip, axis| {
             evaluate(
                 self.scene,
@@ -109,27 +164,76 @@ impl<'scene> ClearanceChecker<'scene> {
                 self.options.tolerance,
                 Query::All,
                 Some(self.options.required_margin),
+                cartesian,
             )
             .map(|e| e.certificate)
         };
-        let mut previous = sample(tip, axis).map_err(|_| 0_usize)?;
-        if poses.len() == 1 {
-            return (interval_lower(&previous, &previous, 0.0) >= self.options.required_margin)
-                .then_some(())
-                .ok_or(0);
-        }
-        for (index, (&(tip, axis), &bound)) in
-            poses[1..].iter().zip(displacement_bounds).enumerate()
-        {
-            if !bound.is_finite() || bound < 0.0 {
-                return Err(index);
+        let clear = |from: &Certificate, to: &Certificate, travel| {
+            let lower = interval_lower(from, to, travel);
+            let clear = lower >= self.options.required_margin;
+            if cartesian
+                && interval_legacy_range(from, to, travel, lower)
+                    .iter()
+                    .any(|&lower| (lower >= self.options.required_margin) != clear)
+            {
+                return None;
             }
-            let next = sample(tip, axis).map_err(|_| index)?;
-            if interval_lower(&previous, &next, bound) < self.options.required_margin {
-                return Err(index);
+            Some(clear)
+        };
+        let (tip, axis) = poses[0];
+        let Ok(mut previous) = sample(tip, axis) else {
+            return Some(Err(0));
+        };
+        if bounds.is_empty() {
+            return Some(clear(&previous, &previous, 0.0)?.then_some(()).ok_or(0));
+        }
+        for (index, (&(tip, axis), &bound)) in poses[1..].iter().zip(bounds).enumerate() {
+            if !bound.is_finite() || bound < 0.0 {
+                return Some(Err(index));
+            }
+            let Ok(next) = sample(tip, axis) else {
+                return Some(Err(index));
+            };
+            if !clear(&previous, &next, bound)? {
+                return Some(Err(index));
             }
             previous = next;
         }
-        Ok(())
+        Some(Ok(()))
+    }
+
+    fn path_lower_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> bool {
+        let (tip, axis) = poses[0];
+        let mut previous = self.pose_lower(ToolPose { tip, axis });
+        if bounds.is_empty() {
+            return two_sided(previous, previous, 0.0) > self.options.required_margin;
+        }
+        if previous == f64::NEG_INFINITY {
+            return false;
+        }
+        for (&(tip, axis), &travel) in poses[1..].iter().zip(bounds) {
+            if !travel.is_finite() || travel < 0.0 {
+                return false;
+            }
+            let next = self.pose_lower(ToolPose { tip, axis });
+            if next == f64::NEG_INFINITY
+                || two_sided(previous, next, travel) <= self.options.required_margin
+            {
+                return false;
+            }
+            previous = next;
+        }
+        true
+    }
+
+    fn pose_lower(&self, pose: ToolPose) -> f64 {
+        threshold::pose_lower(self.scene, &self.solids, pose, self.options.tolerance)
+    }
+
+    fn span_clear(&self, from: f64, to: ToolPose, travel: f64) -> bool {
+        let to = self.pose_lower(to);
+        from > f64::NEG_INFINITY
+            && to > f64::NEG_INFINITY
+            && two_sided(from, to, travel) > self.options.required_margin
     }
 }

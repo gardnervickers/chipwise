@@ -3,15 +3,15 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 /// Return operator-facing notes and expose the same records in the geometry plan.
-pub(crate) fn notes(
+pub(crate) fn notes<'a>(
     analysis: &Value,
     geometry: &mut Value,
-    outcomes: &[Value],
+    outcomes: impl IntoIterator<Item = &'a Value>,
     cutting: &HashSet<String>,
     rough_from: &str,
 ) -> Vec<String> {
     let statuses: HashMap<_, _> = outcomes
-        .iter()
+        .into_iter()
         .filter_map(|op| Some((op["id"].as_str()?, op["status"].as_str()?)))
         .collect();
     let operations = geometry["setups"]
