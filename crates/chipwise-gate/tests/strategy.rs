@@ -97,10 +97,14 @@ fn verify(case: &Case, operation: &OpInput<'_>, machine: &str) -> Result<GateRun
         setup: Setup::default(),
         target_faces: &["top".to_owned()],
         spacing_mm: SPACING,
-        link_options: LinkOptions {
-            entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
-            ..LinkOptions::default()
-        },
+        link_options: link_options(),
         assembly: None,
     })
+}
+
+fn link_options() -> LinkOptions {
+    LinkOptions {
+        entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],
+        ..LinkOptions::default()
+    }
 }

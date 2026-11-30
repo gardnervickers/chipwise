@@ -17,7 +17,7 @@ use chipwise_tools::ToolKind;
 
 use super::{operation, plane, plate, verify};
 
-const H2: &str = "blocked on H2: Pass::Chart accepts only a Polyline2 at one PassInfo::depth, ResolvedPass carries only samples, and StandardLinker emits Curve3::Line for fixed-axis cut spans";
+const H2: &str = "blocked on H2: Pass::Chart cannot carry analytic Seg2 curves with a local depth profile, and StandardLinker has no arc-preserving fixed-axis cut input";
 
 struct ContourWithTab {
     contour: Contour2,
@@ -117,7 +117,7 @@ fn tilted_polyline_contour_posts_and_simulates() {
 }
 
 #[test]
-#[ignore = "blocked on H2: Pass::Chart requires Polyline2 at one PassInfo::depth, ResolvedPass carries pose samples, and StandardLinker emits only lines for fixed-axis cuts"]
+#[ignore = "blocked on H2: Pass::Chart cannot carry analytic Seg2 curves with a local depth profile through resolution and linking"]
 fn tilted_arc_contour_preserves_arcs_and_tab() -> Result<(), String> {
     let (mut case, chart, axis, pattern) = contour_case();
     let tab_center = pattern.contour.segments()[pattern.tab.segment].point_at(

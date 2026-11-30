@@ -254,7 +254,6 @@ impl RingSections {
 
 struct MaterialRing<'a> {
     ring: Ring,
-    stock: &'a dyn StockView,
     contact: &'a LevelContact<'a>,
     policy: &'a dyn AxisPolicy,
 }
@@ -262,16 +261,7 @@ struct MaterialRing<'a> {
 impl Pattern for MaterialRing<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let intervals = ring_sections(
-            ctx.chart,
-            self.stock,
-            self.contact,
-            self.policy,
-            ctx.depth,
-            self.ring,
-        )
-        .and_then(|sections| sections.cut_intervals(self.ring.azimuth))
-        .map_err(|reason| {
+        let pattern_error = |reason| {
             PlanError::new(
                 ctx.op,
                 Stage::Pattern,
@@ -279,7 +269,20 @@ impl Pattern for MaterialRing<'_> {
                 PlanErrorKind::InvalidInput,
                 reason,
             )
-        })?;
+        };
+        let stock = ctx
+            .stock
+            .ok_or_else(|| pattern_error("A material-selected ring requires incoming stock"))?;
+        let intervals = ring_sections(
+            ctx.chart,
+            stock,
+            self.contact,
+            self.policy,
+            ctx.depth,
+            self.ring,
+        )
+        .and_then(|sections| sections.cut_intervals(self.ring.azimuth))
+        .map_err(pattern_error)?;
         self.ring.passes(ctx, intervals)
     }
 }
@@ -292,11 +295,10 @@ fn ring_sections(
     _depth: f64,
     _ring: Ring,
 ) -> Result<RingSections, &'static str> {
-    // H1 integration seam. Query stock on the supplied chart level and
-    // certify the same chart fibre against the retained part, using the
-    // policy for its varying tool axis. Point probes cannot certify intervals.
+    // Query material intervals and certify the retained-part fibre in the
+    // planning chart's coordinates using the policy's varying tool axis.
     Err(
-        "H1: StockView has no custom-chart section query, and LevelContact has no certified curved, varying-axis fibre query for camcore::Chart",
+        "H1: StockView needs material intervals on a custom Chart level, and LevelContact needs certified blocked and unresolved intervals along its curved fibre with a policy-supplied axis field",
     )
 }
 
@@ -389,13 +391,21 @@ fn cone_lift_generic_contact_and_stock_point_queries() {
     }
 
     let mut axes = Vec::new();
+    let mut guide_parameter = 0.0;
+    let mut previous = lifted.vertices[0].1.point;
     for (q, at) in lifted.vertices {
+        guide_parameter += previous.distance(at.point);
+        previous = at.point;
         let inverse = ConeChart.unwrap_near(ConeChart.to_chart(at.point).unwrap(), q);
         assert!(inverse.distance(q) < 1e-12);
         let axis = LeadNormal
             .axis(
                 &PassPoint {
                     guide: at.point,
+                    guide_parameter,
+                    pass: PassInfo::cut(0, DEPTH),
+                    previous_axis: None,
+                    tip: None,
                     chart_point: Some(q),
                     chart_normal: at.normal,
                     feed_direction: Unit3::new(Vec3::new(-at.point.y, at.point.x, 0.0)).unwrap(),
@@ -404,6 +414,7 @@ fn cone_lift_generic_contact_and_stock_point_queries() {
                 &AxisCtx {
                     cutter: assembly.cutter(),
                     tolerance: &BUDGET,
+                    env: None,
                 },
             )
             .desired;
@@ -468,14 +479,13 @@ fn authored_cone_ring_through_posted_replay() {
 }
 
 #[test]
-#[ignore = "expected-fail until chart unification (H1): StockView needs a section query on the planning chart, and LevelContact needs certified curved fibres with varying axes"]
+#[ignore = "blocked on H1: StockView lacks material intervals on a custom Chart level, and LevelContact lacks certified curved fibres with a policy-supplied axis field"]
 fn stock_selected_cone_ring_through_posted_replay() {
-    let (case, stock, assembly) = fixture();
+    let (case, _, assembly) = fixture();
     let bvh = Bvh::new(&case.part);
     let contact = LevelContact::new(&bvh, assembly.cutter(), 0.0, &BUDGET).unwrap();
     let pattern = MaterialRing {
         ring: TEST_RING,
-        stock: &stock,
         contact: &contact,
         policy: &LeadNormal,
     };

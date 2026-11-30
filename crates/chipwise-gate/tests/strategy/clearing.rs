@@ -2,24 +2,25 @@ use std::error::Error;
 
 use chipwise_camcheck::Case;
 use chipwise_camcore::{
-    axis::{Admissible, Fixed},
+    axis::Fixed,
     chart::PlaneChart,
-    link::StockViewAdapter,
     pattern::{LineDirection, ParallelLines, Pass, Pattern, PatternCtx},
-    pipeline::{self, CancellationToken, PlanEnv, PlanError, PlanErrorKind, Stage, StockSource},
+    pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_contact::ClearanceScene;
-use chipwise_geom::{Aabb3, Bvh, Point2, Point3, Region2, Unit3, tolerance::ToleranceBudget};
+use chipwise_contact::DistanceSource;
+use chipwise_gate::chain::{PlanInput, plan_and_link};
+use chipwise_geom::{Aabb3, Point2, Point3, Region2, Unit3, tolerance::ToleranceBudget};
+use chipwise_kinematics::{Setup, profiles};
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{
     CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
 };
+use chipwise_toolpath::Toolpath;
 use chipwise_tools::ToolKind;
 
-use super::{SPACING, operation, plane, plate, verify};
+use super::{SPACING, link_options, operation, plane, plate, verify};
 
 const UPPER_LEVEL: f64 = 0.30;
-const H4: &str = "blocked on H4: PatternCtx::stock exposes StockSource::clearance_vertices only, and StockViewAdapter does not expose the committed StockView";
 
 fn clearing_rows() -> ParallelLines {
     ParallelLines {
@@ -58,28 +59,27 @@ fn commit_first_level(case: &Case, chart: &PlaneChart, axis: &Fixed) -> DexelSto
         },
     )
     .unwrap();
-    let mut tools = ToolTable::new();
-    tools.insert(op.tool.clone(), case.tools[0].assembly().unwrap());
-    let next = blank
-        .commit(path, &tools, CommitOptions::default())
-        .unwrap();
-    let record = next.last_commit().unwrap();
-    assert_eq!(record.op, op.op);
-    assert!(record.removed_mm3 > 0.0);
-    assert!(record.collisions.is_empty());
+    let next = commit_level(case, &blank, path);
     assert!(blank.occupied(LEVEL_ONE_REMOVED).unwrap().inside);
     assert!(!next.occupied(LEVEL_ONE_REMOVED).unwrap().inside);
     assert!(next.occupied(LEVEL_TWO_MATERIAL).unwrap().inside);
-    let clearance_hull = |stock: &dyn StockView| {
-        StockViewAdapter::new(stock)
-            .unwrap()
-            .clearance_vertices()
-            .to_vec()
-    };
-    let before = clearance_hull(&blank);
-    let after = clearance_hull(&next);
-    assert_eq!(before.len(), after.len());
-    assert!(before.iter().zip(after).all(|(a, b)| a.distance(b) < 1e-6));
+    let before = blank.distance_source().unwrap().bounds().unwrap();
+    let after = next.distance_source().unwrap().bounds().unwrap();
+    assert!(before.min.distance(after.min) < 1e-6);
+    assert!(before.max.distance(after.max) < 1e-6);
+    next
+}
+
+fn commit_level(case: &Case, stock: &DexelStock, path: &Toolpath) -> DexelStock {
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), case.tools[0].assembly().unwrap());
+    let next = stock
+        .commit(path, &tools, CommitOptions::default())
+        .unwrap();
+    let record = next.last_commit().unwrap();
+    assert_eq!(record.op, path.op);
+    assert!(record.removed_mm3 > 0.0);
+    assert!(record.collisions.is_empty());
     next
 }
 
@@ -93,7 +93,15 @@ struct ClearRemaining;
 
 impl Pattern for ClearRemaining {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        let stock = pattern_stock(ctx)?;
+        let stock = ctx.stock.ok_or_else(|| {
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                "Level two requires an incoming stock snapshot",
+            )
+        })?;
         let occupied = |point| {
             stock
                 .occupied(point)
@@ -125,50 +133,30 @@ impl Pattern for ClearRemaining {
     }
 }
 
-fn pattern_stock<'a>(ctx: &'a PatternCtx<'_>) -> Result<&'a dyn StockView, PlanError> {
-    // H4 adapter. This needs the actual read-only snapshot that supplied the
-    // clearance hull, because two different snapshots can have the same hull.
-    let reason = if ctx.stock.is_some() {
-        H4
-    } else {
-        "Level two requires an incoming stock snapshot"
-    };
-    Err(PlanError::new(
-        ctx.op,
-        Stage::Pattern,
-        None,
-        PlanErrorKind::InvalidInput,
-        reason,
-    ))
-}
-
 #[test]
-#[ignore = "blocked on H4: PatternCtx::stock is a StockSource clearance hull and exposes neither StockView::occupied nor the prior commit"]
 fn second_clearing_level_reads_the_first_levels_committed_stock() -> Result<(), Box<dyn Error>> {
     let case = plate("gate/two-level-clearing", 0.60, ToolKind::FlatEndmill, 1.2);
     let chart = plane();
     let axis = Fixed(Unit3::Z);
-    let next = commit_first_level(&case, &chart, &axis);
+    let first = commit_first_level(&case, &chart, &axis);
     let region = clearing_region();
     let mut op = operation("clear-level-two", &chart, &ClearRemaining, &axis, 0.0);
     op.region = Some(&region);
-    let mut stock = StockViewAdapter::new(&next)?;
-    let part_bvh = Bvh::new(&case.part);
-    let mut scene = ClearanceScene::new();
-    scene.add_part("part", &case.part, 0.0, op.allowance)?;
-    let assembly = case.tools[0].assembly()?;
-    let env = PlanEnv {
-        part: &case.part,
-        part_bvh: &part_bvh,
-        scene: &scene,
-        assembly: &assembly,
-        admissible: &Admissible::Single(axis.0),
-        tolerance: ToleranceBudget::roughing(),
-        stock: Some(&mut stock),
-        cancellation: CancellationToken::default(),
-        progress: None,
-    };
-    let resolved = pipeline::resolve(&op, &env)?;
-    assert!(!resolved.passes.is_empty());
+    let planned = plan_and_link(
+        &op,
+        PlanInput {
+            part: &case.part,
+            fixtures: &[],
+            assembly: &case.tools[0].assembly()?,
+            machine: &profiles::named("xyz")?,
+            setup: &Setup::default(),
+            tolerance: ToleranceBudget::roughing(),
+            stock: &first,
+            link_options: link_options(),
+        },
+    )?;
+    let second = commit_level(&case, &first, &planned.path);
+    assert!(first.occupied(LEVEL_TWO_MATERIAL)?.inside);
+    assert!(!second.occupied(LEVEL_TWO_MATERIAL)?.inside);
     Ok(())
 }

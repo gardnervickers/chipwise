@@ -4,18 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
 use chipwise_camcore::{
-    axis::{AdmissibleAxes, Projection},
-    link::{
-        ContactPoseClearance, LinkOptions, StandardLinker, StockViewAdapter, lowering_clearance,
-    },
+    axis::MachineAdmissible,
+    link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
     pipeline::{self, OpInput, PlanEnv, Stage as PlanStage},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Bvh, Curve3, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
-use chipwise_kinematics::{
-    Admissible, LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion,
-};
+use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Span, Toolpath};
@@ -46,7 +42,7 @@ pub struct PlanInput<'a, 'scene> {
     pub setup: &'a Setup,
     /// Planning and validation tolerance budget.
     pub tolerance: ToleranceBudget,
-    /// Incoming stock snapshot, such as an `AnalyticStock` made from a blank.
+    /// Incoming stock snapshot shared by the pattern and linker.
     pub stock: &'a dyn StockView,
     /// Entry, traversal and retract options for the standard linker.
     pub link_options: LinkOptions,
@@ -68,8 +64,6 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, Failure> {
-    let mut stock_source =
-        StockViewAdapter::new(input.stock).map_err(|e| failure(Stage::Configure, e))?;
     let mut scene = ClearanceScene::new();
     scene
         .add_part("target", input.part, 0.0, operation.allowance)
@@ -88,13 +82,14 @@ pub fn plan_and_link<'scene>(
         part: input.part,
         part_bvh: &Bvh::new(input.part),
         scene: &scene,
+        pose_obstacles: None,
         assembly: input.assembly,
-        admissible: &MachineAxes {
-            machine: input.machine,
+        admissible: &MachineAdmissible {
+            model: input.machine,
             setup: input.setup,
         },
         tolerance: input.tolerance,
-        stock: Some(&mut stock_source),
+        stock: Some(input.stock),
         cancellation: Default::default(),
         progress: None,
     };
@@ -312,21 +307,6 @@ pub(crate) fn canonical_arcs(path: &Toolpath) -> usize {
             _ => 0,
         })
         .sum()
-}
-
-struct MachineAxes<'a> {
-    machine: &'a MachineModel,
-    setup: &'a Setup,
-}
-
-impl AdmissibleAxes for MachineAxes<'_> {
-    fn project(&self, desired: Unit3) -> Projection {
-        let result = Admissible::project_for_machine(self.machine, self.setup, desired);
-        Projection {
-            axis: result.axis,
-            error_rad: result.error_rad,
-        }
-    }
 }
 
 struct AssemblyClearance<'a>(&'a [ContactPoseClearance<'a>]);

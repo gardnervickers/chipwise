@@ -25,8 +25,8 @@ use chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput};
 
 /// One framework operation on an independently described part and stock blank.
 pub struct Slice<'a> {
-    /// Coupon geometry, stock, fixtures, tool catalog and optional expectations.
-    /// The runner installs the newly planned operation for verification.
+    /// Coupon geometry, stock blank, fixtures, tool catalog and optional expectations.
+    /// The runner uses the blank to start both planning and posted replay.
     pub case: &'a Case,
     /// Operation inputs, including the extension points under test.
     pub operation: &'a OpInput<'a>,

@@ -19,14 +19,13 @@ Run in the workspace development shell.
 
 ```sh
 export CARGO_BUILD_JOBS=8
-cargo test -p chipwise-gate --release -- --test-threads=8
-cargo test -p chipwise-gate --release --test strategy -- --ignored --test-threads=8
+cargo test -p chipwise-gate -p chipwise-gate-extension --release -- --test-threads=8
+cargo test -p chipwise-gate -p chipwise-gate-extension --release --no-fail-fast -- --ignored --test-threads=8
 ```
 
-The second command runs the strategy cases that are still blocked. They are
-expected to fail at their documented framework boundaries. The separate
-[G1 extension crate](../chipwise-gate-extension/README.md) exercises public
-extension points and documents the chart unification boundary.
+The second command runs the remaining blocked cases and should exit with
+the H2 contour and H1 cone diagnostics. The separate G1 extension crate
+documents H1 in its [status table](../chipwise-gate-extension/README.md).
 
 ## Using the chain from the app
 
@@ -36,9 +35,13 @@ the part frame and use the same machine, setup and tolerance throughout.
 - `plan_and_link(&OpInput, PlanInput) -> Result<Planned, Failure>` builds
   the planning environment and clearance scene from the part and fixture
   meshes, then runs the standard planner and linker. Provide the tool
-  assembly, the incoming `StockView` (for example, `AnalyticStock`), and
-  `LinkOptions`. The result contains the validated canonical path and the
-  scene used for linking.
+  assembly, the incoming `&dyn StockView`, and `LinkOptions`. The chain
+  shares the snapshot directly with `PlanEnv`, `PatternCtx`, and
+  `StandardLinker`. A caller can plan from an `AnalyticStock` blank or pass
+  the `DexelStock` committed by an earlier operation. The result contains
+  the validated canonical path and the scene used for linking. The chain
+  uses `MachineAdmissible` for projection and supplies fixed part-frame
+  fixtures. Camcore reserves `PlanEnv::pose_obstacles` for moving bodies.
 - `lower_and_post(LowerInput, PostInput) -> Result<(LowerOutput, PostOutput), Failure>`
   accepts one or more paths in job order. Supply the shared scene and
   stock snapshot used for linking, the assembly for each canonical tool ID,
@@ -74,8 +77,9 @@ scene and stock snapshot at each operation boundary.
 | Projected-normal lobe rings | `xyza-table`, `iso-tcp` | Pass. Rings on the eccentric S3 coupon request an analytic surface normal with axial lead. The machine projection removes the axial component. |
 | Simultaneous sphere contours | `xyzac-table-table`, `xyzbc-head-table`, `xyzbc-head-head`, using both TCP posts | Pass. Exercises changing axes and a mid-cut neutral-axis pole on the existing sphere cap. |
 | Authored ruled-wall flank cut | `xyzbc-head-head`, `linuxcnc-tcp` | Pass. Authored poses preserve the ruling axis and tip endpoints through the framework. |
-| Tilted 2D contour with arcs and a tab | `xyza-table`, `iso-tcp` | Ignored, H2. The polyline version passes, with zero canonical, lowered, and posted arcs. |
-| Two-level clearing using committed stock | `xyz`, `iso-tcp` | Ignored, H4. Level one passes posted replay and commits removal verified by occupancy. |
+| Tilted 2D polyline contour | `xyza-table`, `iso-tcp` | Pass. The canonical, lowered, and posted paths have zero arcs. |
+| Tilted 2D contour with arcs and a tab | `xyza-table`, `iso-tcp` | Ignored, H2. The pattern cannot carry analytic cut arcs and tab depth through linking. |
+| Two-level clearing using committed stock | `xyz`, `iso-tcp` for level one | Pass, H4 resolved. Level one passes posted replay and commits removal. Level two queries the committed snapshot in its pattern, plans and links through the public chain, and commits further removal verified by occupancy. |
 
 ## Upstream APIs needed
 
@@ -86,18 +90,17 @@ scene and stock snapshot at each operation boundary.
   The ignored test asserts cut arcs and tab lift in the canonical path,
   circular motion in lowering and G2/G3 in NC, and retained stock at the
   tab after replay.
-- H4 requires a read-only `StockView` for the committed snapshot in the next
-  pattern invocation. `PatternCtx::stock` and `PlanEnv::stock` carry
-  `StockSource`, which exposes only `clearance_vertices`.
-  `StockViewAdapter` publishes the hull from a snapshot and has no public
-  stock query or accessor. The H4 test supplies the actual level-one
-  snapshot through that adapter before resolving level two.
-- A policy that depends on solved surface normals still needs the WP-14b
-  context. `pipeline/orientation.rs` currently constructs
-  `PassPoint::contact_normal` as `None`. The coupon policies can already
-  request known analytic directions through `AxisPolicy` and
-  `AxisFreedom::Flexible`.
 - The public entry point for authored poses is `Pass::Poses`. It bypasses
   contact and axis-policy evaluation once returned by a `Pattern`. A
   standalone pose-source entry point would also remove the required
   chart and pattern carrier.
+
+## Axis-policy context
+
+WP-14b provides `AxisCtx::env` with the part BVH, clearance scene, and
+admissible axes. Policies can opt into re-location with
+`AxisPolicy::needs_contact` or `needs_contact_normal`. `PassPoint` carries the
+located tip and the solved normal when the locator supplies them.
+`previous_axis` is available after a preceding pose has been accepted within
+the piece. The projected-normal lobe retains its analytic reference so it
+continues to exercise machine projection of a known direction.
