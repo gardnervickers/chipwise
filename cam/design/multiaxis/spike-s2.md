@@ -1,5 +1,32 @@
 # S2 adaptive clearing kernel
 
+## Recommendation (decides WP-22)
+
+Reviewed 2026-11-30 against the brief, the committed results and a cloud rerun of the tests and of one row (pocket 45°, Raster32: same residue and radius figures as below).
+
+**WP-22 builds its adaptive kernel as incremental stepping on a periodic cleared-material raster in chart coordinates (kernel B).** camlib's DiskFront is not ported. It stays as the planar reference that WP-22 and WP-25 compare against on the coupon and the mold.
+
+Why B:
+
+- **Generality, the hard requirement.** B runs planes at any orientation, full bands around the cylinder and patches that straddle the seam with one periodic raster and no special cases, and it takes a varying shell footprint. camlib needs two artificial walls to cut a full band, and its affine metric adapter cut outside the allowed envelope by 0.47 mm (square bar) and 0.53 mm (lobe). Porting DiskFront to periodic charts is estimated at 3 to 5 engineer-weeks before local anisotropy (2 to 4 more).
+- **Engagement control.** B's main clearing holds the target: p95 within 0.75° of the aim in every case (2.75° when recovery is included), mean absolute error 1.8° to 7.6°. DiskFront could not reach aims above about 54° p95 at any searched cap and could not enter the deepest mold level.
+- **Coverage and cycle.** B leaves 0.2 to 1.1 mm² of reachable stock per case against 25 to 1,842 mm² for DiskFront, and its modelled cycle is 20 to 75 percent shorter (338 against 540 s on the only load-matched row, the 45° coupon).
+
+B is the design, not finished code. The spike found six defects, and each becomes a WP-22 acceptance gate:
+
+1. **Recovery overloads.** Residue clean-up currently cuts full slots (180°) and is most of the air time. Recovery must use the same steering at a reduced target, or trochoids, and the combined engagement after entry must stay at or below target plus 10 percent.
+2. **Steering peaks.** Main clearing alone peaks above the gate (mold 78.5° at a 60° aim). Add look-ahead or step shortening where engagement rises.
+3. **Tight joins.** Pass joins and recovery fall below the R/2 minimum cutting radius over 30 to 180 mm per case. Joins must be blended by the linker, and the radius gate is zero length below R/2.
+4. **Too many lifts.** 563 on the 45° coupon and 919 on the mold, against 2 to 60 on DiskFront's mold rows. Lifts are cheap in the cycle model but not on a rotary or a slow Z. WP-22 must route stay-down links through cleared stock (the periodic A* here is the starting point) and report lift count and lift time as metrics with thresholds.
+5. **Grid phase.** Shifting a seam patch by a fraction of a cell moved p95 by 9.25° (gate 5°). Store a signed distance or coverage per cell so engagement does not depend on raster phase.
+6. **Excursions.** B's cuts outside the allowed area are micrometre-scale (at most 0.0019 mm at R/16), but the gate is zero. Test tool-centre legality against the exact centre domain, not the raster.
+
+Performance: B's kernel took 4.7 s wall (4.3 s CPU) on the three mold levels on a shared Apple M4 Max, against 0.05 s for DiskFront. That leaves room under the plan's 30 s gate for complete adaptive 3D planning, but the gate must be measured on the complete pipeline (sections, kernel, entry, linking, clearance), which this spike did not have.
+
+From camlib, port the helical entry fitting and the planar region construction (D7). Use its navigation graph only as a reference for the deterministic link router. The interface WP-22 should freeze is in "WP-22 contract" below, and the acceptance tests to take from the spike are at the end of this document.
+
+The rest of this document is the spike's method, measurements and analysis as written during the run.
+
 ## Decision and scope
 
 WP-22 needs one constant-engagement kernel for oriented planes and radial cylinder levels. Future floor-offset levels should supply a new level family. This spike compares native camlib fronts against incremental steering on a periodic chart raster. Each kernel sees the same allowance-adjusted level, tool, initial stock and evaluator aim.
