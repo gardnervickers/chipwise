@@ -5,8 +5,8 @@ use chipwise_camcheck::{
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    pattern::{Pass, Pattern, PatternCtx, TraceCurve},
-    pipeline::{PlanError, PlanErrorKind, Stage},
+    pattern::{ContourPath, Tab, TraceCurve},
+    pipeline::Projection,
 };
 use chipwise_geom::{
     Curve3, Point3, Unit3, Vec3,
@@ -17,84 +17,48 @@ use chipwise_tools::ToolKind;
 
 use super::{operation, plane, plate, verify};
 
-const H2: &str = "blocked on H2: Pass::Chart cannot carry analytic Seg2 curves with a local depth profile, and StandardLinker has no arc-preserving fixed-axis cut input";
-
-struct ContourWithTab {
-    contour: Contour2,
-    tab: Tab,
-}
-
-struct Tab {
-    segment: usize,
-    start_fraction: f64,
-    end_fraction: f64,
-    lift_mm: f64,
-}
-
-impl ContourWithTab {
-    fn capsule() -> Self {
-        Self {
-            contour: Contour2::from_bulges(
-                &[
-                    [-0.80, -0.70, 0.0],
-                    [0.80, -0.70, 1.0],
-                    [0.80, 0.14, 0.0],
-                    [-0.80, 0.14, 1.0],
-                ],
-                true,
-                1e-9,
-            )
-            .unwrap(),
-            tab: Tab {
-                segment: 0,
-                start_fraction: 0.10,
-                end_fraction: 0.90,
-                lift_mm: 0.10,
-            },
-        }
-    }
-}
-
-impl Pattern for ContourWithTab {
-    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        // H2 adapter. Emit the authored Seg2 chain with a local depth lift over
-        // this interval once a checked pass can carry both through linking.
-        let segment = self.contour.segments()[self.tab.segment];
-        let width = (self.tab.end_fraction - self.tab.start_fraction) * segment.length();
-        Err(PlanError::new(
-            ctx.op,
-            Stage::Pattern,
-            None,
-            PlanErrorKind::InvalidInput,
-            format!(
-                "{H2} (tab width {width:.2} mm, lift {:.2} mm)",
-                self.tab.lift_mm
-            ),
-        ))
-    }
-}
-
-fn contour_case() -> (Case, PlaneChart, Fixed, ContourWithTab) {
-    (
-        plate("gate/tilted-contour", 0.30, ToolKind::BallEndmill, 2.6),
-        plane(),
-        Fixed(Unit3::new(Vec3::new(0.0, 0.20, 1.0)).unwrap()),
-        ContourWithTab::capsule(),
+fn contour_case() -> (Case, PlaneChart, Fixed, ContourPath) {
+    let case = plate("gate/tilted-contour", 0.30, ToolKind::BallEndmill, 2.6);
+    let axis = Fixed(Unit3::new(Vec3::new(0.0, 0.20, 1.0)).unwrap());
+    let contour = Contour2::from_bulges(
+        &[
+            [-0.80, -0.70, 0.0],
+            [0.80, -0.70, 1.0],
+            [0.80, 0.14, 0.0],
+            [-0.80, 0.14, 1.0],
+        ],
+        true,
+        1e-9,
     )
+    .unwrap();
+    let edge_length = contour.segments()[0].length();
+    let cutter_radius = case.tools[0].simulator().unwrap().diameter / 2.0;
+    // At this tip depth the lowest point of the tilted ball touches the plate.
+    let depth = cutter_radius * (1.0 - axis.0.get().z);
+    let pattern = ContourPath {
+        contour,
+        depth,
+        tabs: vec![Tab {
+            at: edge_length / 2.0,
+            length: edge_length * 0.80,
+            height: 0.10,
+            ramp: edge_length * 0.05,
+        }],
+    };
+    (case, plane(), axis, pattern)
 }
 
-fn fixed_cuts(path: &Toolpath) -> impl Iterator<Item = (&Unit3, &Move)> {
+fn fixed_moves(path: &Toolpath, kind: MoveKind) -> impl Iterator<Item = (&Unit3, &Move)> {
     path.spans
         .iter()
         .filter_map(|span| match span {
             Span::ConstantAxis { axis, moves } => Some((axis, moves)),
             _ => None,
         })
-        .flat_map(|(axis, moves)| {
+        .flat_map(move |(axis, moves)| {
             moves
                 .iter()
-                .filter(|movement| movement.kind == MoveKind::Cut)
+                .filter(move |movement| movement.kind == kind)
                 .map(move |movement| (axis, movement))
         })
 }
@@ -106,7 +70,7 @@ fn tilted_polyline_contour_posts_and_simulates() {
     let pattern = TraceCurve::new(polyline, 0.0);
     let op = operation("polyline-contour", &chart, &pattern, &axis, 0.0);
     let report = verify(&case, &op, "xyza-table").unwrap();
-    let cuts: Vec<_> = fixed_cuts(report.canonical.as_ref().unwrap()).collect();
+    let cuts: Vec<_> = fixed_moves(report.canonical.as_ref().unwrap(), MoveKind::Cut).collect();
     assert!(cuts.len() > contour.contour.segments().len());
     assert!(cuts.iter().all(|(tool_axis, movement)| {
         tool_axis.angle_to(&axis.0) < 1e-9 && matches!(movement.curve, Curve3::Line { .. })
@@ -117,15 +81,10 @@ fn tilted_polyline_contour_posts_and_simulates() {
 }
 
 #[test]
-#[ignore = "blocked on H2: Pass::Chart cannot carry analytic Seg2 curves with a local depth profile through resolution and linking"]
 fn tilted_arc_contour_preserves_arcs_and_tab() -> Result<(), String> {
     let (mut case, chart, axis, pattern) = contour_case();
-    let tab_center = pattern.contour.segments()[pattern.tab.segment].point_at(
-        pattern
-            .tab
-            .start_fraction
-            .midpoint(pattern.tab.end_fraction),
-    );
+    let tab = pattern.tabs[0];
+    let tab_center = pattern.contour.point_at(tab.at);
     let cutter_radius = case.tools[0].simulator().unwrap().diameter / 2.0;
     let contact_y = tab_center.y + cutter_radius * axis.0.get().y;
     case.expectations.push(Expected::surface(
@@ -133,10 +92,11 @@ fn tilted_arc_contour_preserves_arcs_and_tab() -> Result<(), String> {
         "top",
         Point3::new(tab_center.x, contact_y, 0.0),
         Unit3::Z,
-        pattern.tab.lift_mm,
+        tab.height,
         Threshold::with_spacing(0.02, 0.5),
     ));
-    let op = operation("arc-contour-with-tab", &chart, &pattern, &axis, 0.0);
+    let mut op = operation("arc-contour-with-tab", &chart, &pattern, &axis, 0.0);
+    op.projection = Projection::CheckOnly;
     let expected_arcs = pattern
         .contour
         .segments()
@@ -145,7 +105,8 @@ fn tilted_arc_contour_preserves_arcs_and_tab() -> Result<(), String> {
         .count();
     assert_eq!(expected_arcs, 2);
     let report = verify(&case, &op, "xyza-table")?;
-    let cuts: Vec<_> = fixed_cuts(report.canonical.as_ref().unwrap()).collect();
+    let path = report.canonical.as_ref().unwrap();
+    let cuts: Vec<_> = fixed_moves(path, MoveKind::Cut).collect();
     assert!(
         cuts.iter()
             .all(|(tool_axis, _)| tool_axis.angle_to(&axis.0) < 1e-9)
@@ -156,12 +117,32 @@ fn tilted_arc_contour_preserves_arcs_and_tab() -> Result<(), String> {
             .count()
             >= expected_arcs
     );
-    let mut endpoints = cuts
-        .iter()
-        .flat_map(|(_, movement)| [movement.curve.start().z, movement.curve.end().z]);
-    let first = endpoints.next().expect("contour has cutting motion");
-    let (low, high) = endpoints.fold((first, first), |(low, high), z| (low.min(z), high.max(z)));
-    assert!((high - low - pattern.tab.lift_mm).abs() <= case.tolerance_mm);
+    let tip_at = |distance, depth| pattern.contour.point_at(distance).extend(depth);
+    let [left, right] = [tab.at - tab.length / 2.0, tab.at + tab.length / 2.0];
+    let [low, high] = [pattern.depth, pattern.depth + tab.height];
+    for (kind, from, to) in [
+        (
+            MoveKind::Ramp,
+            tip_at(left - tab.ramp, low),
+            tip_at(left, high),
+        ),
+        (MoveKind::Cut, tip_at(left, high), tip_at(right, high)),
+        (
+            MoveKind::Ramp,
+            tip_at(right, high),
+            tip_at(right + tab.ramp, low),
+        ),
+    ] {
+        assert!(
+            fixed_moves(path, kind).any(|(tool_axis, movement)| {
+                tool_axis.angle_to(&axis.0) < 1e-9
+                    && matches!(movement.curve, Curve3::Line { .. })
+                    && movement.curve.start().distance(from) < 1e-9
+                    && movement.curve.end().distance(to) < 1e-9
+            }),
+            "missing {kind:?} from {from} to {to}"
+        );
+    }
     assert!(report.arcs.canonical >= expected_arcs);
     assert!(report.arcs.lowered >= expected_arcs);
     assert!(report.arcs.posted >= expected_arcs);
