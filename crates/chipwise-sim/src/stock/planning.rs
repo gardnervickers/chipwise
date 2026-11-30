@@ -7,6 +7,7 @@ use std::sync::Arc;
 // grids instead, including a thin blank that would pass a voxel-only limit.
 const MAX_PLANNING_RAYS: usize = 2_000_000;
 
+mod boundary;
 mod engagement;
 pub use engagement::EngagementReplay;
 
@@ -446,20 +447,10 @@ impl PlanningStock {
     }
 
     /// Surface of final stock on the native voxel-centre lattice, without
-    /// part/deviation labels. Also works on sweeps that omitted classification.
-    pub fn mesh(&self) -> StockMesh {
-        let sim = &self.stock;
-        let classes = (0..sim.grid.count())
-            .into_par_iter()
-            .map(|index| {
-                let indices = sim.grid.xyz(index);
-                match sim.material(sim.grid.point(indices), indices) {
-                    Material::Stock => STOCK,
-                    Material::Air | Material::Removed { .. } => AIR,
-                }
-            })
-            .collect::<Vec<_>>();
-        mesh::contour(sim.grid, &classes, &NEVER_CANCELED).unwrap_or_default()
+    /// part/deviation labels. Returns an error if the boundary would exceed
+    /// the planning mesh budget.
+    pub fn mesh(&self) -> Result<StockMesh, String> {
+        boundary::mesh(&self.stock)
     }
 
     /// Build a spatial index over the commanded envelopes retained by this

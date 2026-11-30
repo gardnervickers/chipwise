@@ -399,7 +399,7 @@ impl Model for DexelStock {
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
-        let (vertices, triangles, _) = self.state.sim.mesh();
+        let (vertices, triangles, _) = self.state.sim.mesh().map_err(StockError::Simulation)?;
         if triangles.is_empty() {
             return Ok(None);
         }
