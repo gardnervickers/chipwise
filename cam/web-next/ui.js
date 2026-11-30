@@ -89,9 +89,13 @@ export const finishAllowances = (value) => typeof value === 'number'
   ? {walls:value, floors:value}
   : {walls:value?.walls ?? .3, floors:value?.floors ?? .2};
 
+export const emptyProgramMessage = (job) => job?.programEmpty === true
+  ? job.programMessage || 'no toolpaths yet: no strategies are available' : '';
+
 export function opState(op, pending) {
   if (op.enabled === false) return ['Disabled','off',''];
   if (pending || op.status === 'planning') return ['New','info','re-planning…'];
+  if (op.status === 'unavailable') return ['No strategy','off',op.reason || `no strategy available yet for ${op.kind}`];
   if (Object.values(op.params || {}).some((param) => param?.valid === false)) return ['Problem','bad','Invalid field'];
   return ({
     generated:['OK','ok','generated'], uncertain:['Note','warn',op.reason || 'uncertain'],

@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, stockGroupSummary, time, titleCase } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, stockGroupSummary, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
 
 // Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
@@ -7,7 +7,7 @@ const defaultTolerance = .1;
 
 export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
 export const activeProblems = (s) => (s.verification?.problems || []).filter((p) => !p.accepted);
-export const canDownload = (s) => Boolean(s.job && s.verified && !s.pending && !s.offline && !s.postBusy &&
+export const canDownload = (s) => Boolean(s.job && !emptyProgramMessage(s.job) && s.verified && !s.pending && !s.offline && !s.postBusy &&
   s.postResult?.rev === s.job.rev && s.postResult?.export?.eligible === true && s.postFiles.length && !s.postError);
 const basename = (filename = '') => filename.replace(/\.(stp|step)$/i,'');
 
@@ -62,6 +62,9 @@ function readinessRows(s, issues) {
 export function readiness(s) {
   if (s.offline) return ['offline',`<span>${h(s.offline)}. Retrying in 3 seconds.</span>${button('Retry now','retry')}`];
   if (!s.job) return ['empty',''];
+  const unavailable = emptyProgramMessage(s.job);
+  if (unavailable && !s.pending && !s.planning) return ['idle',
+    `<span class="readiness-mark" aria-hidden="true"></span><span>${s.step === 'setup' ? h(unavailable) : 'Program empty'}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
   const { blockers = [], notes = [] } = s.job.readiness || {};
   const activeNotes = readinessRows(s,notes);
   const warningCount = activeNotes.filter(({issue}) => issue.severity === 'warning').length;
@@ -90,13 +93,15 @@ export function readinessDetails(s) {
     </div></li>`).join('');
   return `<div class="readiness-list">${[['Blockers',readinessRows(s,blockers),'blocker'],['Notes and warnings',readinessRows(s,notes),'note']].map(([title,items,action]) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
-    ${button('Review post','go-post',{disabled:s.pending || !s.verified})}</div>`;
+    ${button('Review post','go-post',{disabled:s.pending || (!s.verified && !emptyProgramMessage(s.job))})}</div>`;
 }
 
 export function tree(s) {
   if (!s.job || s.step !== 'paths') return '';
   const total = s.job.setups.reduce((sum,setup) => sum+(Number(setup.time) || 0),0);
-  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')} · ${time(total)} total</p></header>
+  const unavailable = emptyProgramMessage(s.job);
+  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable ? '' : ` · ${time(total)} total`}</p>
+    ${unavailable ? `<p role="status">${h(unavailable)}</p>` : ''}</header>
     <div class="pbody op-list">${s.job.setups.map((setup,i) => `<section aria-label="${h(setup.name)}">
     <div class="setup-label"><h3>Setup ${i+1} <span>· ${h(setup.name)}</span></h3>${button('Actions','setup-actions',{value:setup.id,name:`Setup ${i+1} actions`,style:'overflow'})}</div>
     <ul class="ops" role="listbox" aria-label="Setup ${i+1} operations">${setup.ops.map((op,index) => {
@@ -104,7 +109,7 @@ export function tree(s) {
       const [status, tone, reason] = opState(op,s.planning);
       const problems = activeProblems(s).filter((p) => p.op === op.id);
       const problem = problems.some(blocksPosting) ? 'Blocked' : problems.length ? 'Review' : '';
-      const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : '✓';
+      const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : tone === 'off' ? '–' : '✓';
       return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected || (!setup.ops.some((item) => item.id === s.op) && index === 0) ? 0 : -1}">
         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h([problem,status,reason].filter(Boolean).join(' · '))}">
@@ -130,6 +135,7 @@ export function viewportControls(s) {
   }
   if (s.step === 'post') return '';
   const sim = s.step === 'sim';
+  const unavailable = emptyProgramMessage(s.job);
   const selectedType = ['faces','edges','features'].find((type) => s.selected[type]?.length);
   const layers = Object.keys(s.layers);
   const picking = s.geometryPick || s.selectionActive;
@@ -146,7 +152,8 @@ export function viewportControls(s) {
       ['Select similar (all hole edges)','similar','allHoleEdges'],['Select similar (all top outer edges)','similar','allOuterTopEdges']],
     features:[['+ Operation for feature…','add-op'],['Show ops using this','show-feature-ops'],['Exclude feature','exclude-features']],
   };
-  const layerItems = [...layers,'Selected op only'].map((name) => {
+  const layerNames = unavailable ? layers.filter((name) => !['Toolpaths','Rapids'].includes(name)) : [...layers,'Selected op only'];
+  const layerItems = layerNames.map((name) => {
     const pressed = name === 'Selected op only' ? s.selectedOnly : s.layers[name];
     return button(sim && name === 'Stock' ? 'Stock box' : name,'layer',{value:name,pressed,style:'menu-toggle'});
   }).join('');
@@ -154,11 +161,11 @@ export function viewportControls(s) {
   const legend = visiblePaths.map((path) => {
     const op = allOps(s.job).find(({id}) => id === path.id);
     return op ? `<li><i class="sw" style="background:${pathColor(s.paths.indexOf(path))}"></i>${h(op.name)}</li>` : '';
-  }).join('') + (s.layers.Rapids ? '<li><i class="rapid-key"></i>Rapids (dashed)</li>' : '');
+  }).join('') + (!unavailable && s.layers.Rapids ? '<li><i class="rapid-key"></i>Rapids (dashed)</li>' : '');
   const popover = (id,label,content) => `<details id="view-${id}" class="popover"><summary>${h(label)}</summary><div class="menu-list">${content}</div></details>`;
   const geometry = segmented('Geometry selection mode',choices('Faces','Edges','Features'),s.selectionMode,'selection-mode') +
     button('Choose geometry…','choose-targets');
-  const display = [['stock','Stock'],['tool','Tool + holder'],['trail','Toolpath trail']]
+  const display = unavailable ? '' : [['stock','Stock'],['tool','Tool + holder'],['trail','Toolpath trail']]
     .map(([key,label]) => button(label,'sim-layer',{pressed:s.simulation[key],value:key,style:'menu-toggle'})).join('');
   const reference = sim && s.timeline ?
     `<div class="sim-reference" role="group" aria-label="Simulation reference frame">${[['machine','Machine view'],['part','Part view']].map(([value,label]) =>
@@ -166,7 +173,7 @@ export function viewportControls(s) {
   const cameras = ['Iso','Top','Front','Right'].map((name) => button(name,'camera',{pressed:s.camera === name,value:name})).join('') + button('Fit (F)','fit');
   const dimensions = (s.job.file.size || []).map((mm) => displayNumber(mm,2)).join(' × ');
   return `<div class="scene-toolbar"><div class="scene-tools">
-    ${sim ? popover('display','Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
+    ${sim ? display && popover('display','Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
     ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${reference}${popover('camera',`View · ${s.camera}`,cameras)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
     ${!sim && context ? `<div class="ctxbar">
@@ -201,9 +208,10 @@ const toleranceField = (s) => field('tolerance','Tolerance ±',s.job.settings.si
   {type:'number',unit:'mm',min:0,bind:'settings:simulation.tolerance'});
 
 export function simPanel(s) {
+  const unavailable = emptyProgramMessage(s.job);
   const locations = simulationProblems(s);
   const active = locations.filter((p) => !p.accepted);
-  const verified = s.verified ? `Verified · revision ${s.job.rev}` : verificationStatus(s);
+  const verified = unavailable || (s.verified ? `Verified · revision ${s.job.rev}` : verificationStatus(s));
   const resolved = s.simProgress;
   const pct = resolved && (resolved.rev == null || resolved.rev === s.job.rev) &&
     (resolved.setup == null || resolved.setup === s.simSetup) &&
@@ -212,7 +220,7 @@ export function simPanel(s) {
     s.simResolutionLimit ? 'Stock detail is limited to 192 voxels on this GPU.' : '');
   const multiple = s.job.setups.length > 1;
   const currentOps = new Map(s.timeline?.ops.map((op) => [op.id,op.name]));
-  const jumps = s.job.setups.map(({id,name,ops}) => {
+  const jumps = unavailable ? '' : s.job.setups.map(({id,name,ops}) => {
     const buttons = ops.filter((op) => op.enabled !== false).map((op) => {
       const label = id === s.simSetup ? currentOps.get(op.id) || op.name : op.name;
       return button(`${op.n} · ${label}`,'lane',{value:op.id,name:`Jump to ${op.n} ${label}`,style:'ghost'});
@@ -222,19 +230,19 @@ export function simPanel(s) {
   const selector = multiple ? `<label class="sim-setup">Setup
     <select id="simulation-setup" data-bind="simulation-setup">${s.job.setups.map(({id,name}) =>
       `<option value="${h(id)}" ${id === s.simSetup ? 'selected' : ''}>${h(name)}</option>`).join('')}</select></label>` : '';
-  return `<header class="phead sim-head"><div><h2>Simulation</h2><p class="sub">${h(verified)}</p></div></header>
+  return `<header class="phead sim-head"><div><h2>${unavailable ? 'Simulation & verification' : 'Simulation'}</h2><p class="sub" role="status">${h(verified)}</p></div></header>
     <div class="pbody sim-panel">
       ${selector}
-      <p id="simulation-status" class="hint" role="status" ${status ? '' : 'hidden'}>${h(status)}
+      ${unavailable ? '' : `<p id="simulation-status" class="hint" role="status" ${status ? '' : 'hidden'}>${h(status)}
         ${s.simError ? link('Retry simulation','retry-sim') : ''}</p>
       ${s.simFallback ? `<p class="hint">${h(s.simFallbackError ? 'Final stock is unavailable. Tool playback is available.' : s.simFallback)}
         ${s.simFallbackError ? link('Retry final stock','retry-sim') : ''}</p>` : ''}
       <section class="sim-findings" aria-label="Verification problems"><h3>Problems <span>${active.length}</span></h3>
-        ${problemList(s,'inspector',locations)}</section>
+        ${problemList(s,'inspector',locations)}</section>`}
       <details id="verification-settings" class="sim-disclosure"><summary>Verification settings</summary><div>
         <span>Colour stock by</span>${segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour')}
         ${s.colour === 'Deviation' ? '' : toleranceField(s)}
-        <p class="actions">${button('Run verification','verify',{disabled:s.pending})}${button('Show verified stock','verified-stock',{disabled:!s.timeline})}</p>
+        <p class="actions">${button('Run verification','verify',{disabled:s.pending || Boolean(unavailable)})}${button('Show verified stock','verified-stock',{disabled:!s.timeline || Boolean(unavailable)})}</p>
       </div></details>
       ${jumps ? `<details id="playback-details" class="sim-disclosure"><summary>Playback details</summary><div>
         <h4>Jump to operation</h4><div class="jump-operations">${jumps}</div>
@@ -300,12 +308,10 @@ function fieldlessSpeed(s) {
 }
 
 export function dock(s) {
-  return s.job && s.step === 'sim' ? timeline(s) : '';
+  return s.job && s.step === 'sim' && !emptyProgramMessage(s.job) ? timeline(s) : '';
 }
 
-export const defaultPostOptions = { comments:true, lineNumbers:false, arcs:true, g28:true };
-export const postPathOptionKeys = new Set(['pathMode','blendTolerance','naiveCamTolerance']);
-const optionLabels = { comments:'Comments with op names & tools', g28:'Tool change safe retract (G28 Z)', lineNumbers:'Line numbers', arcs:'Arcs as G2/G3' };
+const optionLabels = { g28:'Tool change safe retract (G28 Z)' };
 
 function postDisclosure(id, label, summary, content) {
   return `<details id="${id}" class="export-disclosure"><summary><strong>${h(label)}</strong><span>${h(summary)}</span></summary>
@@ -316,17 +322,15 @@ function postOptions(s, entry) {
   const options = s.postOptions.options;
   const schema = entry?.optionsSchema?.properties || {};
   const coolant = coolantModes.find(([id]) => id === s.job.settings.coolant)?.[1] || s.job.settings.coolant;
-  const schemaFields = Object.entries(schema).filter(([key]) => !(key in optionLabels));
+  const schemaFields = Object.entries(schema);
   const option = ([key,def]) => {
-    const id = `post-opt-${key}`, label = def.title || titleCase(key), bind = `post-option:${key}`;
-    const value = options[key] ?? s.job.settings.postPathOptions?.[key] ?? def.default;
-    const labels = key === 'pathMode' ? {blend:'Blend (G64)',exact:'Exact stop (G61.1)'} : {};
+    const id = `post-opt-${key}`, label = def.title || optionLabels[key] || titleCase(key), bind = `post-option:${key}`;
+    const value = options[key] ?? def.default;
     return def.type === 'boolean' ? check(id,label,value,bind) : field(id,label,value,{
       type:['number','integer'].includes(def.type) ? 'number' : 'text',
-      options:def.enum?.map((x) => [x,labels[x] || x]),bind,
+      options:def.enum?.map((x) => [x,x]),bind,
     });
   };
-  const pathFields = schemaFields.filter(([key]) => postPathOptionKeys.has(key));
   return `<fieldset id="post-processor"><legend>Postprocessor</legend>${s.posts.map((post) =>
     `<label class="check"><input type="radio" id="post-radio-${h(post.id)}" name="post-processor" value="${h(post.id)}" data-bind="settings:post" ${post.id === entry?.id ? 'checked' : ''}>
     <span>${h(post.name)} <small class="muted">${h([post.source,post.path,post.version,post.ext].filter(Boolean).join(' · '))}</small></span></label>`).join('') || hint('No postprocessors available.')}
@@ -334,24 +338,24 @@ function postOptions(s, entry) {
     <fieldset><legend>Program options</legend>
     ${field('program-number','Program number',s.postOptions.programNumber,{bind:'post:programNumber'})}
     ${field('program-filename','File name',s.postOptions.fileName || basename(s.job.file.name),{bind:'post:fileName'})}
-    ${field('program-split','Setups',s.postOptions.split,{options:choices(['perSetup','One file per setup'],['single','One file with M0 between setups']),bind:'post:split'})}
-    ${Object.entries(optionLabels).map(([key,label]) => check(`post-opt-${key}`,label,options[key],`post-option:${key}`)).join('')}
-    ${schemaFields.filter(([key]) => !postPathOptionKeys.has(key)).map(option).join('')}
-    ${pathFields.length ? postDisclosure('post-more-options','More options','',pathFields.map(option).join('')) : ''}
+    ${s.job.setups.length === 1 ? field('program-split','File naming',s.postOptions.split,{options:choices(['perSetup','Include setup suffix'],['single','Omit setup suffix']),bind:'post:split'}) : ''}
+    ${schemaFields.map(option).join('')}
     <p class="actions">${h(s.job.settings.wcs || 'G54')} · ${h(coolant)} ${link('Change work offset','settings',{value:'origin'})} ${link('Change coolant','settings',{value:'coolant'})}</p>
     </fieldset>`;
 }
 
 export function postPanel(s, previewOpen = false) {
+  const unavailable = emptyProgramMessage(s.job);
   const entry = s.posts.find(({id}) => id === s.job.settings.post);
   const result = s.postResult;
   const checks = result?.checks || [];
   const reasons = result?.export?.blockedReasons || [];
   const ready = canDownload(s);
-  const needsReview = Boolean(result?.export?.confirmationKey && s.verified && !s.pending && !s.offline);
+  const needsReview = Boolean(!unavailable && result?.export?.confirmationKey && s.verified && !s.pending && !s.offline);
   let message = '';
   if (s.offline) message = 'Server offline. Reconnect to check this program.';
   else if (s.pending || s.planning) message = 'Waiting for current program edits to finish planning.';
+  else if (unavailable) message = unavailable;
   else if (!s.verified) message = `Waiting for verification of revision ${s.job.rev}${s.verifyPct == null ? '.' : ` · ${s.verifyPct}%`}`;
   else if (s.postError) message = s.postError;
   else if (!s.job.settings.post) message = 'Choose a postprocessor in Postprocessor & options.';
@@ -403,9 +407,9 @@ export function postPanel(s, previewOpen = false) {
       ${files.length > 1 ? `<details id="individual-program-files"><summary>Individual program files</summary><div class="actions">
         ${files.map((file,i) => button(`Download ${file.name}`,'download-file',{value:i,disabled:!ready})).join('')}</div></details>` : ''}
     </section>
-    ${postDisclosure('post-preview','Program preview',lineCount ? `${lineCount.toLocaleString('en-US')} lines` : 'Awaiting program',previewOpen ? postPreview(s) : '')}
+    ${unavailable ? '' : postDisclosure('post-preview','Program preview',lineCount ? `${lineCount.toLocaleString('en-US')} lines` : 'Awaiting program',previewOpen ? postPreview(s) : '')}
     ${postDisclosure('post-options','Postprocessor & options',entry?.name || s.job.settings.post,postOptions(s,entry))}
-    ${postDisclosure('post-checks','Export checks',checkSummary || 'Awaiting checks',`
+    ${unavailable ? '' : postDisclosure('post-checks','Export checks',checkSummary || 'Awaiting checks',`
       ${checks.length ? `<ul class="export-checks">${checks.map((item) => {
         const acknowledged = s.ackChecks.has(item.id);
         return `<li><b>${h(acknowledged ? 'Acknowledged' : titleCase(item.status))}</b><span>${h(item.text)}</span>

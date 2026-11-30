@@ -159,13 +159,45 @@ async function checkSpindlePower() {
   return op.readouts.powerPct;
 }
 
-try {
+async function checkEmptyProgram() {
+  const message = 'no toolpaths yet: no strategies are available';
+  const operations = page.locator('#tree [role="option"]');
+  const initialCount = await operations.count();
+  assert.ok(initialCount > 0, 'Bracket opened without suggested operations');
+  assert.match(await page.locator('.op-inspector').innerText(), /no strategy available yet for/);
+  await page.locator('#tree').getByText(message,{exact:true}).waitFor();
+  await control('Operation actions').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Duplicate',exact:true}).click();
+  await page.waitForFunction((count) => document.querySelectorAll('#tree [role="option"]').length === count,initialCount + 1);
+  await control('Undo').click();
+  await page.waitForFunction((count) => document.querySelectorAll('#tree [role="option"]').length === count,initialCount);
+  await page.locator('#step-sim').click();
+  await page.locator('#inspector').getByText(message,{exact:true}).waitFor();
+  await disclosure('#verification-settings');
+  assert.equal(await control('Run verification').isDisabled(),true);
+  assert.equal(await page.locator('#dock').isVisible(),false);
+  await page.locator('#step-post').click();
+  await page.getByText(message,{exact:true}).waitFor();
+  assert.equal(await page.locator('#download').isDisabled(),true);
+  assert.ok((await downloadSetupSheet()).includes(message));
+  assert.deepEqual(errors,[]);
+  console.log('Chipwise CAM smoke passed · authoring and empty program');
+}
+
+async function run() {
   await page.goto(url);
   await page.getByRole('heading',{name:'Open a STEP file to start'}).waitFor();
   assert.equal(await page.getByRole('button',{name:/Try a sample:/}).count(),3);
   await screenshot('00-empty');
   await control('Try a sample: Bracket').click();
   await page.locator('#step-paths[aria-current="step"]').waitFor();
+  if (native) {
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    const response = await fetch(new URL(`/api/jobs/${jobId}`,page.url()),{signal:AbortSignal.timeout(10_000)});
+    assert(response.ok, `Job snapshot returned HTTP ${response.status}`);
+    const snapshot = await response.json();
+    if (snapshot.programEmpty) return checkEmptyProgram();
+  }
   await ready();
   assert.equal(await page.locator('#readiness button:visible').count(),1);
   await checkReadinessDrawer(page);
@@ -312,10 +344,7 @@ try {
       {prefs:{finishAllowance:{walls:.35,floors:.25}}});
     assert.deepEqual(await patchBody(settingsPath,() => pressNumber('#maxEngagementPct',9)),
       {prefs:{maxEngagementPct:9}});
-    assert.deepEqual(await patchBody(settingsPath,() => page.locator('#pocketRoughing').selectOption('offset')),
-      {prefs:{pocketRoughing:'offset'}});
-    assert.deepEqual(await patchBody(settingsPath,() => page.locator('#pocketRoughing').selectOption('adaptive')),
-      {prefs:{pocketRoughing:'adaptive'}});
+    assert.equal(await page.locator('#pocketRoughing').count(),0);
     await page.locator('#step-paths').click();
 
     await page.getByRole('option',{name:/Contour: outside/}).click();
@@ -343,11 +372,8 @@ try {
     await control('+ Add operation…').first().click();
     await page.getByRole('dialog',{name:'Add operation'}).getByRole('button',{name:'Parallel',exact:true}).click();
     await ready();
-    assert.deepEqual(await patchBody(opPath,() => page.locator('#param-finishStrategy').selectOption('waterline')),
-      {params:{finishStrategy:'waterline'}});
+    assert.equal(await page.locator('#param-finishStrategy').count(),0);
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-floorZ',-6)),{params:{floorZ:-6}});
-    assert.deepEqual(await patchBody(opPath,() => page.locator('#param-finishStrategy').selectOption('')),
-      {reset:['finishStrategy']});
 
     await setupSection('fixtures');
     await control('+ Clamp').click();
@@ -454,24 +480,7 @@ try {
   const post = page.getByRole('group',{name:'Postprocessor'}).getByRole('radio',{name:/LinuxCNC/i});
   assert.equal(await post.isChecked(),true);
   const retract = page.locator('#post-opt-g28');
-  assert.equal(await retract.isChecked(),true);
-  if (native) {
-    const path = page.locator('#post-opt-pathMode');
-    assert.equal(await path.isVisible(),false);
-    await disclosure('#post-more-options');
-    assert.equal(await path.inputValue(),'blend');
-    assert.equal(await page.locator('#post-opt-blendTolerance').inputValue(),'0.01');
-    assert.equal(await page.locator('#post-opt-naiveCamTolerance').inputValue(),'0.01');
-    for (const mode of ['exact','blend']) {
-      await Promise.all([
-        page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/post') &&
-          request.postDataJSON().options.pathMode === mode),
-        path.selectOption(mode),
-      ]);
-      await page.locator('#download:enabled').waitFor();
-      await downloadProgram(mode === 'exact' ? /^G61\.1\b/m : /^G64 P0\.01 Q0\.01\b/m);
-    }
-  }
+  assert.equal(await retract.isChecked(),!native);
   if (extended) {
     for (const enabled of [false,true]) {
       await Promise.all([
@@ -543,6 +552,10 @@ try {
     await checkSimulationFixtures(browser,url);
   }
   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);
+}
+
+try {
+  await run();
 } catch (error) {
   await screenshot('failure').catch(() => {});
   if (errors.length) console.error('Browser errors:',errors);

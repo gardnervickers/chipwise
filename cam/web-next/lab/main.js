@@ -76,18 +76,18 @@ function caseStatus(message, kind = '') {
 function renderLegend(comparison) {
   const swatches = Object.entries(MOVE_STYLES).map(([kind,{label,color}]) => ({kind,label,color}));
   swatches.push({label:'Tool axis',color:AXIS_COLOR});
-  if (comparison) swatches.push({kind:'link',label:'Camlib path',color:COMPARISON_COLOR});
+  if (comparison) swatches.push({kind:'link',label:'Reference path',color:COMPARISON_COLOR});
   node('legend').innerHTML = swatches.map(({kind,label,color}) =>
     `<li><i data-dash="${kind || ''}" style="--swatch:${color}"></i>${label}</li>`).join('');
 }
 
 function renderComparison(comparison) {
   node('comparison-data').innerHTML = comparison ? `
-    <label class="check lab-caption"><input id="lab-show-comparison" type="checkbox" checked>Show camlib overlay${comparison.final_stock ? ' and final stock' : ''}</label>
-    <div class="lab-overflow"><table class="t" aria-label="Camlib metrics">
-      <thead><tr><th scope="col">Metric</th><th scope="col">Unit</th><th scope="col">Lab</th><th scope="col">Camlib</th></tr></thead>
-      <tbody>${comparison.metrics.map(({metric,unit,lab,camlib}) => `<tr><th scope="row">${h(title(metric))}</th><td>${h(unit)}</td><td class="n">${number(lab)}</td><td class="n">${number(camlib)}</td></tr>`).join('')}</tbody>
-    </table></div>` : '<p class="lab-caption">No camlib counterpart</p>';
+    <label class="check lab-caption"><input id="lab-show-comparison" type="checkbox" checked>Show reference overlay${comparison.final_stock ? ' and final stock' : ''}</label>
+    <div class="lab-overflow"><table class="t" aria-label="Reference metrics">
+      <thead><tr><th scope="col">Metric</th><th scope="col">Unit</th><th scope="col">Lab</th><th scope="col">Reference</th></tr></thead>
+      <tbody>${comparison.metrics.map(({metric,unit,lab,reference}) => `<tr><th scope="row">${h(title(metric))}</th><td>${h(unit)}</td><td class="n">${number(lab)}</td><td class="n">${number(reference)}</td></tr>`).join('')}</tbody>
+    </table></div>` : '<p class="lab-caption">No reference program</p>';
   scene.setLayer('Comparison',Boolean(comparison));
   renderLegend(comparison);
 }

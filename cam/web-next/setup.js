@@ -1,7 +1,4 @@
-import { allOps, button, check, choices, control, coolantModes, directions, displayNumber, field, finishAllowances, fmt, h, hint, link, nameFor, note, tag, time, titleCase, toolAllowed, toolName } from './ui.js';
-
-// next-engine extension point
-import { jobEngineField } from './next/engine.js';
+import { allOps, button, check, choices, control, coolantModes, directions, displayNumber, field, finishAllowances, fmt, h, hint, link, nameFor, note, tag, time, toolAllowed, toolName } from './ui.js';
 
 function setting(path, label, value, options) {
   const id = path.startsWith('prefs.finishAllowance.') ? path.slice('prefs.'.length).replace('.', '-') : path.split('.').at(-1);
@@ -209,11 +206,8 @@ export function setupPanel(s, stockPreview = s.job) {
     (coolantStatus?.source === 'auto'
       ? hint(coolantStatus.reason)
       : hint('Coolant applies to all operations using the job setting.')));
-  // next-engine extension point
-  const engineField = jobEngineField(s);
   const preferences = setupSection('prefs','Machining preferences',
-    `${titleCase(prefs.pocketRoughing || 'zig-zag')} roughing · ${prefs.maxEngagementPct ?? 50}% engagement${prefs.keepOperationOrder ? ' · User order' : ''}`,
-    setting('prefs.pocketRoughing','Pocket roughing',prefs.pocketRoughing ?? '',{options:choices(['','Automatic (Zig-zag)'],['adaptive','Adaptive'],['offset','Offset'],['zigzag','Zig-zag'])}) +
+    `${prefs.maxEngagementPct ?? 50}% engagement${prefs.keepOperationOrder ? ' · User order' : ''}`,
     number('prefs.maxEngagementPct','Max engagement',prefs.maxEngagementPct ?? 50,'%') +
     number('prefs.finishAllowance.walls','Finish allowance on walls',allowance.walls,'mm') +
     number('prefs.finishAllowance.floors','Finish allowance on floors',allowance.floors,'mm') +
@@ -221,8 +215,7 @@ export function setupPanel(s, stockPreview = s.job) {
     settingCheck('prefs.keepOperationOrder','Keep operation order',prefs.keepOperationOrder) +
     (!prefs.keepOperationOrder ? hint('The planner groups compatible passes by cutter.') : '') +
     settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
-    settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish) +
-    engineField);
+    settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,
     setting('workholding','Workholding',workholding,{options:workholdingOptions}) +
     (showVise ? field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +

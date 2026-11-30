@@ -22,7 +22,11 @@ export const tools = [
   ['T12','Ø6.8 twist drill',6.8,24,'drill'],['T13','M5 tap',5,12,'tap'],
 ].map(([id,name,diameter,fluteLength,kind]) => ({id,name,diameter,fluteLength,kind}));
 export const posts = [
-  { id:'linuxcnc',name:'LinuxCNC',source:'built-in',version:'1.2',ext:'.ngc' },
+  { id:'linuxcnc',name:'LinuxCNC',source:'built-in',version:'1.2',ext:'.ngc',
+    optionsSchema:{ type:'object', properties:{
+      comments:{type:'boolean',default:true}, lineNumbers:{type:'boolean',default:false},
+      arcs:{type:'boolean',default:true}, g28:{type:'boolean',default:true},
+    } } },
   { id:'fanuc',name:'Generic Fanuc',source:'built-in',version:'1.0',ext:'.nc' },
   { id:'grbl',name:'Grbl 1.1',source:'built-in',version:'1.1',ext:'.nc' },
   { id:'mock-plugin',name:'Example post plugin',source:'plugin',path:'~/.chipwise/posts/example',ext:'.tap',

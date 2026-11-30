@@ -74,12 +74,6 @@ export function readToolpaths({ ops }) {
 }
 
 export const api = {
-  // next-engine extension point
-  nextKinds: () => request('/api/next/kinds'),
-  jobEngine: (id) => request(jobPath(id, '/engine')),
-  setJobEngine: (id, engine) => request(jobPath(id, '/engine'), {method:'PUT',body:{engine}}),
-  setOpEngine: (id, op, engine) => request(`${opPath(id, op)}/engine`, {method:'PUT',body:{engine}}),
-  planNext: (id, op) => request(`${opPath(id, op)}/next/plan`, {method:'POST'}),
   setRevision(id, rev) { if (id && rev != null) revisions.set(id,rev); },
   create(input, signal, saved) {
     if (!input) return request('/api/jobs', { method:'POST', body:{ saved }, signal });

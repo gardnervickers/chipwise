@@ -31,7 +31,7 @@ Open `http://127.0.0.1:8737/lab/?data=../.cache/lab-data/#coupon/pocket-box/flat
 - **Gates** show the value, limit, units, verdict and change from the matching baseline gate. Click an available location to focus the part view and highlight its reference move, span or operation. Spatial witnesses can exist without a canonical source.
 - **Mutation proof** lists each deliberate break, the failed gates and the expected witness windows. Matched witnesses show where the break was caught. Select a witness to inspect its point and the corresponding source on the reference path.
 - **Transforms** list the named setups and their gates in the Full tier. Witness coordinates are mapped back to the reference part frame.
-- **Camlib comparison** shows the paired metrics and an optional path and final-stock overlay. Live cases currently report “no camlib counterpart.” The browser test fixture carries a synthetic comparison.
+- **Reference comparison** shows the paired metrics and an optional path and final-stock overlay. The browser test fixture carries a synthetic comparison.
 
 ## Data contract
 
@@ -54,7 +54,7 @@ The report envelope contains `report`, optional `baseline`, optional `volume` me
 
 The Lab reads metrics from `cam/acceptance/metrics` relative to the source worktree. Set `CHIPWISE_LAB_METRICS` to use another directory. With a WP-08 `strategies.json` mapping, it looks up `<group>/<case-id>.<tier>.json`, then `<group>/<case-id>.json`. It also supports `<case-id>.json` directly under the metrics root. A missing baseline displays “no baseline.” WP-08 owns metrics baseline updates. Restart the live server or regenerate the static export to refresh the baseline snapshot.
 
-The optional `comparison` block in the scene contains `toolpath.positions` as flat XYZ line-segment pairs, `metrics` entries with `metric`, `unit`, nullable `lab` and `camlib` numbers, and optional `final_stock` in the same mesh format. Its geometry uses the reference part frame.
+The optional `comparison` block in the scene contains `toolpath.positions` as flat XYZ line-segment pairs, `metrics` entries with `metric`, `unit`, nullable `lab` and `reference` numbers, and optional `final_stock` in the same mesh format. Its geometry uses the reference part frame.
 
 ## Visual regression
 
@@ -77,4 +77,4 @@ The Node step adds the synthetic comparison to the pocket case. The comparison r
 
 ## Deferred
 
-Machine view awaits an L4 kinematics profile and posted joint-space replay from WP-04/WP-16. The part-frame timeline can coexist with an optional joint-space timeline and machine profile. Real camlib counterparts and mutation path overlays can be added when the relevant producers supply their geometry.
+Machine view awaits an L4 kinematics profile and posted joint-space replay from WP-04/WP-16. The part-frame timeline can coexist with an optional joint-space timeline and machine profile. Reference paths and mutation overlays can be added when their geometry is available.
