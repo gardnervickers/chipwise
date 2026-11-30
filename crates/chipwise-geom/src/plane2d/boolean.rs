@@ -44,7 +44,9 @@ impl Region2 {
         let tol = options.checked_tolerance()?;
         let left_empty = self.components().is_empty();
         let right_empty = other.components().is_empty();
-        let bounds = self.bounds().union(&other.bounds());
+        let left_bounds = self.bounds();
+        let right_bounds = other.bounds();
+        let bounds = left_bounds.union(&right_bounds);
         let origin = kernel::origin(bounds);
         let approximation = self.approximation().max(other.approximation());
         let region = if left_empty || right_empty {
@@ -54,6 +56,18 @@ impl Region2 {
                 BooleanOp::Difference if !left_empty => self.clone(),
                 _ => Self::default(),
             }
+        } else if operation == BooleanOp::Union
+            && !left_bounds
+                .expanded(tol + self.approximation().total_error_mm())
+                .intersects(&right_bounds.expanded(other.approximation().total_error_mm()))
+        {
+            // Preserve component geometry when a chart axis separates the operands.
+            let mut region = Self::from_contours(
+                self.contours().chain(other.contours()).cloned().collect(),
+                tol,
+            )?;
+            region.approximation = region.approximation().max(approximation);
+            region
         } else {
             let epsilon = kernel::epsilon(tol, bounds)?;
             let curved = self.has_arcs() || other.has_arcs();
