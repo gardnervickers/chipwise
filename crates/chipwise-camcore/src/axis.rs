@@ -1,15 +1,41 @@
 //! Policy requests and nearest-direction projection in the part frame.
 
-use std::f64::consts::{PI, TAU};
+use std::{f64::consts::PI, fmt};
 
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Cutter;
-use chipwise_geom::{Point2, Point3, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{Bvh, Point2, Point3, Unit3, tolerance::ToleranceBudget};
+use chipwise_kinematics::{MachineModel, Setup};
+use serde::{Deserialize, Serialize};
+
+use crate::pattern::PassInfo;
+
+mod policies;
+
+pub use chipwise_kinematics::admissible::{Admissible, AzimuthRange, Projection};
+pub use policies::{
+    FromCurve, FromPoint, Interpolated, LeadLean, NormalToAxis, Ruled, RulingSource, TowardCurve,
+    TowardPoint,
+};
 
 /// A guide location at which an axis policy is evaluated.
 #[derive(Debug, Clone, Copy)]
 pub struct PassPoint {
     /// Guide location in the part frame.
     pub guide: Point3,
+    /// Arc length along the original lifted guide, in mm.
+    pub guide_parameter: f64,
+    /// Metadata of the original pass, shared by its split pieces.
+    pub pass: PassInfo,
+    /// Axis of the last accepted pose in the current piece, when already known.
+    ///
+    /// Guide vertices and refinement probes have no resolved predecessor.
+    /// In the ordered recheck this is the preceding accepted axis after any
+    /// split already applied, before evaluating the incoming chord. Smoothing
+    /// queries use the preceding axis from the checked field before smoothing.
+    pub previous_axis: Option<Unit3>,
+    /// Located tool tip in the part frame, when a locate has been performed.
+    pub tip: Option<Point3>,
     /// Chart coordinates, when a chart supplies the guide.
     pub chart_point: Option<Point2>,
     /// Chart nominal direction at the guide.
@@ -27,6 +53,20 @@ pub struct AxisCtx<'a> {
     pub cutter: &'a Cutter,
     /// Planning tolerance in millimetres.
     pub tolerance: &'a ToleranceBudget,
+    /// Shared planning services. The pipeline always supplies them. A
+    /// standalone policy evaluation may omit them.
+    pub env: Option<AxisEnv<'a>>,
+}
+
+/// Read-only, part-frame planning services available to axis policies.
+#[derive(Clone, Copy)]
+pub struct AxisEnv<'a> {
+    /// Acceleration structure for the finished part.
+    pub part_bvh: &'a Bvh<'a>,
+    /// Part, fixtures and other clearance obstacles.
+    pub scene: &'a ClearanceScene<'a>,
+    /// Machine-profile reachable axes in the part frame.
+    pub admissible: &'a dyn AdmissibleAxes,
 }
 
 /// Whether the policy permits a material change of axis before solving contact.
@@ -39,7 +79,7 @@ pub enum AxisFreedom {
 }
 
 /// Role of a request in axis precedence.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum AxisPriority {
     /// The primary operation policy.
@@ -47,8 +87,29 @@ pub enum AxisPriority {
     Primary,
     /// A request made while avoiding collisions.
     CollisionAvoidance,
+    /// The operation's tilt limit, applied after collision avoidance.
+    OperationTiltLimits,
     /// The final constraint from the machine profile.
     MachineLimits,
+}
+
+/// Axis requests and the last constraint that redirected the sample.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AxisDecision {
+    /// Direction requested by the primary policy.
+    pub requested: Unit3,
+    /// Collision stage's chosen direction before tilt and machine limits.
+    pub after_collision: Unit3,
+    /// Direction used by the resolved sample.
+    #[serde(rename = "final")]
+    pub final_axis: Unit3,
+    /// Highest-precedence stage that changed the axis.
+    pub binding: AxisPriority,
+    /// Kind of obstacle that triggered successful recovery at this pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_obstacle: Option<ObstacleKind>,
+    /// Angular distance from the primary request to the resolved axis, in radians.
+    pub error_rad: f64,
 }
 
 /// Desired tool direction and how it may be adjusted.
@@ -77,6 +138,121 @@ impl AxisRequest {
 pub trait AxisPolicy: Send + Sync {
     /// Request the axis at a guide point.
     fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest;
+
+    /// Evaluate and validate a policy request. The pipeline uses this entry point.
+    fn try_axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> Result<AxisRequest, AxisPolicyError> {
+        Ok(self.axis(at, ctx))
+    }
+
+    /// Whether requests use the surface normal returned by the locator.
+    fn needs_contact_normal(&self) -> bool {
+        false
+    }
+
+    /// Whether requests are evaluated against the current located pose.
+    fn needs_contact(&self) -> bool {
+        self.needs_contact_normal()
+    }
+
+    /// Orientation keys that must be sampled at their original guide arc lengths, in mm.
+    ///
+    /// Return strictly increasing finite parameters. Keys outside the guide are ignored.
+    fn guide_keys(&self) -> &[(f64, Unit3)] {
+        &[]
+    }
+
+    /// Optional operation tilt constraint, applied after collision avoidance.
+    fn tilt_limit(&self) -> Option<Admissible> {
+        None
+    }
+}
+
+/// Invalid input to a tool-axis policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxisPolicyError(&'static str);
+
+impl AxisPolicyError {
+    /// Create a machinist-readable input error.
+    pub const fn new(message: &'static str) -> Self {
+        Self(message)
+    }
+}
+
+impl fmt::Display for AxisPolicyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for AxisPolicyError {}
+
+/// Compose a primary policy and an optional operation tilt limit.
+///
+/// The pipeline applies the primary request, collision response, operation
+/// tilt limit, and machine projection in that order. The limit is a spherical
+/// cone in the part frame. The pipeline rechecks contact and clearance after
+/// later stages move an axis.
+pub struct AxisStack<'a> {
+    primary: &'a dyn AxisPolicy,
+    tilt_limit: Option<Admissible>,
+}
+
+impl<'a> AxisStack<'a> {
+    /// Use the given primary policy.
+    pub const fn new(primary: &'a dyn AxisPolicy) -> Self {
+        Self {
+            primary,
+            tilt_limit: None,
+        }
+    }
+
+    /// Bound the tilt from a part-frame reference by an angle in `[0, π]` radians.
+    pub fn max_tilt_from(
+        mut self,
+        reference: Unit3,
+        radians: f64,
+    ) -> Result<Self, AxisPolicyError> {
+        if !(0.0..=PI).contains(&radians) {
+            return Err(AxisPolicyError::new(
+                "Operation tilt limit must be between zero and π radians.",
+            ));
+        }
+        self.tilt_limit = Some(Admissible::Cone {
+            axis: reference,
+            min_tilt: 0.0,
+            max_tilt: radians,
+            azimuth: None,
+        });
+        Ok(self)
+    }
+}
+
+impl AxisPolicy for AxisStack<'_> {
+    fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
+        self.primary.axis(at, ctx)
+    }
+
+    fn try_axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> Result<AxisRequest, AxisPolicyError> {
+        self.primary.try_axis(at, ctx)
+    }
+
+    fn needs_contact_normal(&self) -> bool {
+        self.primary.needs_contact_normal()
+    }
+
+    fn needs_contact(&self) -> bool {
+        self.primary.needs_contact()
+    }
+
+    fn guide_keys(&self) -> &[(f64, Unit3)] {
+        self.primary.guide_keys()
+    }
+
+    fn tilt_limit(&self) -> Option<Admissible> {
+        self.tilt_limit
+            .clone()
+            .or_else(|| self.primary.tilt_limit())
+    }
 }
 
 /// A constant, exact tool axis.
@@ -99,169 +275,47 @@ impl AxisPolicy for ChartNormal {
     }
 }
 
-/// Nearest feasible direction and its smaller angular distance from the request.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Projection {
-    /// The projected unit axis. When there is no feasible direction this is the request.
-    pub axis: Unit3,
-    /// Absolute error in radians, or positive infinity for an empty or invalid set.
-    pub error_rad: f64,
-}
-
 /// Reachable part-frame tool-axis directions, independent of machine lowering.
 pub trait AdmissibleAxes: Send + Sync {
     /// Project onto the nearest reachable axis. Empty sets report infinite error.
     fn project(&self, desired: Unit3) -> Projection;
+
     /// Whether the direction is reachable within the given angular tolerance in radians.
     fn contains(&self, axis: Unit3, tol: f64) -> bool {
         tol.is_finite() && tol >= 0.0 && self.project(axis).error_rad <= tol
     }
-}
 
-/// Standard admissible sets. The machine owner can provide an equivalent
-/// profile type and CAM can adapt it to [AdmissibleAxes] at the integration boundary.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Admissible {
-    /// All unit directions.
-    All,
-    /// One direction.
-    Single(Unit3),
-    /// All unit directions perpendicular to the given normal.
-    GreatCircle {
-        /// Unit normal of the plane of feasible axes.
-        normal: Unit3,
-    },
-    /// Closed spherical band with an optional directed azimuth window.
-    Cone {
-        /// Unit pole for the tilt and azimuth coordinates.
-        axis: Unit3,
-        /// Inclusive minimum tilt in `[0, π]`.
-        min_tilt: f64,
-        /// Inclusive maximum tilt in `[min_tilt, π]`.
-        max_tilt: f64,
-        /// Zero-azimuth reference and inclusive angle limits in radians,
-        /// increasing with positive rotation about the pole. Use an unwrapped
-        /// interval of width at most one turn. The reference is projected
-        /// onto the pole's equator. Pole directions have no azimuth constraint.
-        azimuth: Option<(Unit3, f64, f64)>,
-    },
-    /// Union of sets. Equal minima select the first member in input order.
-    Union(Vec<Admissible>),
+    /// Machine and mounting for joint-rate checks, when available.
+    fn machine(&self) -> Option<MachineAdmissible<'_>> {
+        None
+    }
 }
 
 impl AdmissibleAxes for Admissible {
     fn project(&self, desired: Unit3) -> Projection {
-        let projected = match self {
-            Self::All => Some(desired),
-            Self::Single(axis) => Some(*axis),
-            Self::GreatCircle { normal } => {
-                // A pole has infinitely many minimizers. Use the first
-                // vector in the normal's deterministic orthonormal pair.
-                let v = normal.get().cross(desired.get()).cross(normal.get());
-                Some(normalized(v).unwrap_or_else(|| normal.any_orthonormal_pair().0))
-            }
-            Self::Cone {
-                axis,
-                min_tilt,
-                max_tilt,
-                azimuth,
-            } => cone_projection(desired, *axis, *min_tilt, *max_tilt, *azimuth),
-            Self::Union(sets) => {
-                return sets.iter().map(|set| set.project(desired)).fold(
-                    Projection {
-                        axis: desired,
-                        error_rad: f64::INFINITY,
-                    },
-                    |best, next| {
-                        if next.error_rad < best.error_rad {
-                            next
-                        } else {
-                            best
-                        }
-                    },
-                );
-            }
-        };
-        projected.map_or(
-            Projection {
-                axis: desired,
-                error_rad: f64::INFINITY,
-            },
-            |axis| Projection {
-                axis,
-                error_rad: desired.angle_to(&axis),
-            },
-        )
+        Admissible::project(self, desired)
     }
 }
 
-fn cone_projection(
-    desired: Unit3,
-    pole: Unit3,
-    min_tilt: f64,
-    max_tilt: f64,
-    azimuth: Option<(Unit3, f64, f64)>,
-) -> Option<Unit3> {
-    if !(0.0 <= min_tilt && min_tilt <= max_tilt && max_tilt <= PI) {
-        return None;
-    }
-    let pole_vec = pole.get().normalize();
-    let equator = if desired == pole || desired == -pole {
-        chipwise_geom::Vec3::ZERO
-    } else {
-        pole_vec.cross(desired.get()).cross(pole_vec)
-    };
-    let radial = if let Some((reference, min, max)) = azimuth {
-        let width = max - min;
-        if !(0.0..=TAU).contains(&width) {
-            return None;
-        }
-        let x = Unit3::new(pole_vec.cross(reference.get()).cross(pole_vec))?.get();
-        let y = pole_vec.cross(x);
-        let direction = |angle: f64| x * angle.cos() + y * angle.sin();
-        let start = min.rem_euclid(TAU);
-        let end = start + width;
-        if let Some(nearest) = normalized(equator) {
-            let preferred = equator.dot(y).atan2(equator.dot(x));
-            if (preferred - start).rem_euclid(TAU) <= width {
-                nearest.get()
-            } else if direction(end).dot(equator) > direction(start).dot(equator) {
-                direction(end)
-            } else {
-                direction(start)
-            }
-        } else {
-            // At a pole use the lower azimuth bound.
-            direction(start)
-        }
-    } else {
-        normalized(equator)
-            .unwrap_or_else(|| pole.any_orthonormal_pair().0)
-            .get()
-    };
-
-    // For every tilt in [0, π], sin(tilt) is nonnegative. The chosen
-    // azimuth therefore maximizes the dot product at every possible tilt.
-    let axial = desired.get().dot(pole_vec);
-    let transverse = desired.get().dot(radial);
-    let dot = |t: f64| axial * t.cos() + transverse * t.sin();
-    let stationary = transverse.atan2(axial);
-    let tilt = if (min_tilt..=max_tilt).contains(&stationary) {
-        stationary
-    } else if dot(max_tilt) > dot(min_tilt) {
-        max_tilt
-    } else {
-        min_tilt
-    };
-    if tilt == 0.0 {
-        Some(pole)
-    } else if tilt == PI {
-        Some(-pole)
-    } else {
-        Unit3::new(pole_vec * tilt.cos() + radial * tilt.sin())
-    }
+/// Exact part-frame projection for a configured machine and setup.
+///
+/// Uses the travel-boundary solver for nonmeridional rotary chains with
+/// limited travel, where a standard spherical band may include unreachable
+/// directions.
+#[derive(Debug, Clone, Copy)]
+pub struct MachineAdmissible<'a> {
+    /// Machine geometry and the joint profiles.
+    pub model: &'a MachineModel,
+    /// Part mounting and physical setup references.
+    pub setup: &'a Setup,
 }
 
-fn normalized(vector: chipwise_geom::Vec3) -> Option<Unit3> {
-    Unit3::new(vector / vector.abs().max_element())
+impl AdmissibleAxes for MachineAdmissible<'_> {
+    fn project(&self, desired: Unit3) -> Projection {
+        Admissible::project_for_machine(self.model, self.setup, desired)
+    }
+
+    fn machine(&self) -> Option<MachineAdmissible<'_>> {
+        Some(*self)
+    }
 }

@@ -219,6 +219,7 @@ fn time_rasters(
                 }
                 let progress = TimingProgress::default();
                 let env = &mut PlanEnv {
+                    pose_obstacles: None,
                     part: &mesh,
                     part_bvh: &bvh,
                     scene: &scene,

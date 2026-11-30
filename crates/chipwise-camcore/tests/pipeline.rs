@@ -71,6 +71,7 @@ fn env<'a>(
     admissible: &'a dyn AdmissibleAxes,
 ) -> PlanEnv<'a> {
     PlanEnv {
+        pose_obstacles: None,
         part: part_bvh.mesh(),
         part_bvh,
         scene,

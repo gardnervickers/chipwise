@@ -2,8 +2,8 @@
 
 use chipwise_contact::{
     AdaptiveInterval, AdaptiveOptions, ClearanceChecker, Guide, GuideAxes, GuideProjection,
-    LinearMove, Locator, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance,
-    swept_gouge,
+    LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions, SweepStatus, ToolPose,
+    gouge, swept_clearance, swept_gouge,
 };
 use chipwise_geom::{
     Aabb3, Point2, Point3, Polyline3, Unit3,
@@ -13,13 +13,19 @@ use chipwise_toolpath::{Contact, MoveTag, PoseSample};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::pattern::{Pass, PassInfo, PatternCtx};
+use crate::{
+    axis::{AxisDecision, AxisFreedom, PassPoint},
+    pattern::{Pass, PassInfo, PatternCtx},
+};
 
 use super::{
-    CollisionResponse, OpInput, PlanEnv, PlanError, PlanErrorKind, Stage,
-    orientation::{check_located_axes, orient_guide},
-    smoothing::SmoothingStage,
+    OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, SmoothingOptions, Stage,
+    collision::{Previous, Recovery, collision, validate_responses},
+    orientation::{PolicyField, check_located_axes, orient_guide, slerp},
+    precedence::{cast, displacement, iterate, request},
 };
+
+const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
 
 /// Why two pieces of the same pass require a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +42,7 @@ pub enum SplitReason {
     AxisCorner,
     /// A sampled pose failed gouge or collision clearance.
     PoseCollision,
-    /// A chord could not be certified clear.
+    /// A cutting chord failed clearance or contact-deviation certification.
     SweepCollision,
 }
 
@@ -51,6 +57,13 @@ pub struct ResolvedPass {
     /// Explicit pose sources have no guide parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guide_parameters: Option<Vec<f64>>,
+    /// Axis precedence at each guide sample. Explicit pose sources supply their own axes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axis_decisions: Vec<AxisDecision>,
+    /// Axial lift in mm at each sample when a lift occurred in this piece.
+    /// A lifted sample has no contact witness. An empty vector means no lifts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off_contact: Vec<Option<f64>>,
     /// Reason for a split before this piece, if applicable.
     pub split_before: Option<SplitReason>,
     /// Reason for a split after this piece, if applicable.
@@ -71,10 +84,25 @@ pub struct ResolvedOperation {
 /// Resolve a pattern into pieces for a linker. Passes resolve in parallel;
 /// reductions and error selection follow input order.
 pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation, PlanError> {
+    resolve_with_options(job, env, &PlanOptions::default())
+}
+
+/// Resolve pattern pieces, optionally smoothing each piece after clearance.
+pub fn resolve_with_options(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &PlanOptions,
+) -> Result<ResolvedOperation, PlanError> {
     let error =
         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
     env.progress(0.0, Stage::Pattern);
     env.cancellation.check(&job.op, Stage::Pattern)?;
+    if env.pose_obstacles.is_some() {
+        return Err(error(
+            Stage::Clearance,
+            "Pose-dependent obstacle providers are unsupported. Supply fixed part-frame obstacles in the clearance scene.",
+        ));
+    }
     if !std::ptr::eq(env.part, env.part_bvh.mesh()) || env.part.triangles().is_empty() {
         return Err(error(
             Stage::Contact,
@@ -98,6 +126,15 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
         return Err(error(
             Stage::Clearance,
             "Supply finite part and stock clearance bounds.",
+        ));
+    }
+    validate_responses(job)?;
+    if let Some(options) = options.smoothing
+        && (!options.max_turn_per_mm.is_finite() || options.max_turn_per_mm < 0.0)
+    {
+        return Err(error(
+            Stage::Smoothing,
+            "Supply a finite nonnegative axis turn limit in radians per mm.",
         ));
     }
     let passes = job.pattern.generate(&PatternCtx {
@@ -134,21 +171,9 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
         checker,
         stock_bounds,
     };
-    env.progress(0.3, Stage::AxisPolicy);
-    let work: Vec<_> = prepared
-        .into_par_iter()
-        .map(|pass| context.orient(pass))
-        .collect();
-    let work: Vec<_> = work
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-    env.progress(0.4, Stage::Admissibility);
-    let locator = work
+    let locator = prepared
         .iter()
-        .any(|work| matches!(work.geometry, WorkGeometry::Guide { .. }))
+        .any(|work| matches!(work.geometry, PreparedGeometry::Guide { .. }))
         .then(|| {
             Locator::new(
                 env.part_bvh,
@@ -159,6 +184,18 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
         })
         .transpose()
         .map_err(|err| PlanError::contact(&job.op, Stage::Contact, None, err))?;
+    env.progress(0.3, Stage::AxisPolicy);
+    let work: Vec<_> = prepared
+        .into_par_iter()
+        .map(|pass| context.orient(pass, locator.as_ref()))
+        .collect();
+    let work: Vec<_> = work
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    env.progress(0.4, Stage::Admissibility);
     env.progress(0.5, Stage::Contact);
     let located: Vec<_> = work
         .into_par_iter()
@@ -169,22 +206,36 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
     let checked: Vec<_> = located
         .into_par_iter()
         .map(|(work, located)| {
-            let resolved = context.check(&work, located)?;
+            let resolved = context.check(&work, located, locator.as_ref())?;
             Ok::<_, PlanError>((work, resolved))
         })
         .collect();
     let checked = checked.into_iter().collect::<Result<Vec<_>, _>>()?;
     env.progress(0.75, Stage::Smoothing);
+    let checked = if let Some(options) = options.smoothing {
+        checked
+            .into_par_iter()
+            .map(|(work, mut checked)| {
+                for piece in &mut checked.passes {
+                    context.smooth(
+                        &work,
+                        piece,
+                        locator.as_ref(),
+                        options,
+                        &mut checked.tolerance,
+                    )?;
+                }
+                Ok((work, checked))
+            })
+            .collect::<Vec<Result<_, PlanError>>>()
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        checked
+    };
     let mut passes = Vec::new();
-    for (mut work, mut checked) in checked {
+    for (work, checked) in checked {
         env.cancellation.check(&job.op, Stage::Smoothing)?;
-        if let WorkGeometry::Guide { path, axes, .. } = &mut work.geometry
-            && SmoothingStage.adjust(path, axes, &checked.passes, job, env)?
-        {
-            let (updated, located) = context.locate(work, locator.as_ref())?;
-            work = updated;
-            checked = context.check(&work, located)?;
-        }
         tolerance.merge(&checked.tolerance);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
@@ -338,6 +389,7 @@ enum WorkGeometry {
         path: Polyline3,
         axes: Vec<Unit3>,
         original_start: f64,
+        field: PolicyField,
     },
     Explicit(Vec<PoseSample>),
 }
@@ -356,20 +408,24 @@ struct Checked {
     explicit_projection_rad: f64,
 }
 
-struct ResolveCtx<'a, 'job, 'env> {
-    job: &'a OpInput<'job>,
-    env: &'a PlanEnv<'env>,
+pub(super) struct ResolveCtx<'a, 'job, 'env> {
+    pub job: &'a OpInput<'job>,
+    pub env: &'a PlanEnv<'env>,
     sweep: SweepOptions,
 }
 
-struct PassResolver<'a, 'job, 'env> {
-    context: ResolveCtx<'a, 'job, 'env>,
+pub(super) struct PassResolver<'a, 'job, 'env> {
+    pub context: ResolveCtx<'a, 'job, 'env>,
     checker: ClearanceChecker<'a>,
     stock_bounds: Option<Aabb3>,
 }
 
 impl PassResolver<'_, '_, '_> {
-    fn orient(&self, prepared: PreparedPass) -> Result<Vec<WorkPass>, PlanError> {
+    fn orient(
+        &self,
+        prepared: PreparedPass,
+        locator: Option<&Locator<'_>>,
+    ) -> Result<Vec<WorkPass>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let info = prepared.info;
         match prepared.geometry {
@@ -377,7 +433,7 @@ impl PassResolver<'_, '_, '_> {
                 path,
                 chart_coordinates,
             } => {
-                let oriented = orient_guide(path, chart_coordinates, info.depth, job, env)?;
+                let oriented = orient_guide(path, chart_coordinates, info, job, env, locator)?;
                 let count = oriented.pieces.len();
                 let orientation_mm =
                     oriented.exact_projection_mm + oriented.policy_interpolation_mm;
@@ -392,6 +448,7 @@ impl PassResolver<'_, '_, '_> {
                             path: piece.path,
                             axes: piece.axes,
                             original_start: piece.original_start,
+                            field: piece.field,
                         },
                         orientation_mm,
                         max_projection_rad,
@@ -433,6 +490,7 @@ impl PassResolver<'_, '_, '_> {
                 path,
                 axes,
                 original_start,
+                ..
             } => {
                 let first = path.points()[0];
                 let error = |err| PlanError::contact(&job.op, Stage::Contact, Some(first), err);
@@ -554,10 +612,7 @@ impl PassResolver<'_, '_, '_> {
                                 .map_or_else(Vec::new, |id| vec![id.0]),
                             ..MoveTag::default()
                         },
-                        contact: sample.contact.cc_normal.map(|normal| Contact {
-                            point: sample.contact.cc_point,
-                            normal,
-                        }),
+                        contact: witness(&sample.contact),
                     })
                     .collect();
                 let splits = path
@@ -584,9 +639,14 @@ impl PassResolver<'_, '_, '_> {
         Ok((work, located))
     }
 
-    fn check(&self, work: &WorkPass, mut located: Located) -> Result<Checked, PlanError> {
+    fn check(
+        &self,
+        work: &WorkPass,
+        mut located: Located,
+        locator: Option<&Locator<'_>>,
+    ) -> Result<Checked, PlanError> {
         let ResolveCtx { job, env, sweep } = self.context;
-        let (explicit_projection_rad, explicit_mm) =
+        let (mut explicit_projection_rad, explicit_mm) =
             check_located_axes(job, env, &located.samples, located.explicit)?;
         if located.explicit {
             record(
@@ -603,32 +663,103 @@ impl PassResolver<'_, '_, '_> {
             passes: Vec::new(),
             samples: Vec::new(),
             guide_parameters: located.guide_parameters.as_ref().map(|_| Vec::new()),
+            decisions: Vec::new(),
+            off_contact: Vec::new(),
+            last_recovered: false,
+            last_contact_guide: None,
             before: work.split_before,
         };
-        for (i, sample) in located.samples.into_iter().enumerate() {
+        let orientation_certified =
+            (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
+        for (i, mut sample) in located.samples.into_iter().enumerate() {
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
                 pieces.split(reason);
             }
-            let report = self
-                .checker
-                .pose_report(sample.tip, sample.axis)
-                .map_err(|err| {
-                    PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
-                })?;
-            if !report.clearance.ok || report.gouge.lower_bound < -env.tolerance.total() {
-                let message = if report.clearance.ok {
-                    "The cutting edge cannot be certified clear of the part and its allowance."
-                        .into()
-                } else {
-                    report.clearance.worst.as_ref().map_or_else(
-                        || "Tool assembly clearance could not be certified at this pose.".into(),
-                        |hit| format!("The tool assembly cannot clear {}.", hit.obstacle_name),
+            let guide_s = located.guide_parameters.as_ref().map(|s| s[i]);
+            let previous_axis = pieces.samples.last().map(|previous| previous.axis);
+            let point = policy_point(work, job, guide_s, &sample, previous_axis)?;
+            let mut axis_request = None;
+            let mut decision = None;
+            if let Some(point) = point {
+                let selected = iterate(job, env, locator, point, Some(sample.axis))?;
+                let request = selected.request;
+                let mut actual = selected.decision;
+                let residual = displacement(
+                    env.assembly.reach(),
+                    sample.axis.angle_to(&actual.final_axis),
+                );
+                let exact_mm = if request.freedom == AxisFreedom::Exact {
+                    displacement(
+                        env.assembly.reach(),
+                        sample.axis.angle_to(&actual.requested),
                     )
+                } else {
+                    0.0
                 };
-                collision(job, sample.tip, message)?;
-                pieces.split(SplitReason::PoseCollision);
-                continue;
+                let share = env.tolerance.share(ToleranceStage::Orientation);
+                if exact_mm > share {
+                    return Err(PlanError::new(
+                        &job.op,
+                        Stage::Admissibility,
+                        Some(sample.tip),
+                        PlanErrorKind::UnreachableOrientation {
+                            error_rad: sample.axis.angle_to(&actual.requested),
+                        },
+                        "The located chord exceeds the allowance for an exact policy axis.",
+                    ));
+                }
+                if job.policy.needs_contact() {
+                    let certified = orientation_certified;
+                    if certified + (residual + selected.exact_mm).max(work.orientation_mm) > share {
+                        return Err(orientation_budget_error(job, sample.tip));
+                    }
+                    record(
+                        job,
+                        &mut located.tolerance,
+                        ToleranceStage::Orientation,
+                        Stage::Admissibility,
+                        Some(sample.tip),
+                        certified + residual + selected.exact_mm,
+                    )?;
+                }
+                explicit_projection_rad = explicit_projection_rad.max(selected.machine_error_rad);
+                actual.final_axis = sample.axis;
+                actual.error_rad = actual.requested.angle_to(&sample.axis);
+                axis_request = Some(request);
+                decision = Some(actual);
+            }
+            let report = self.pose_report(&sample, Stage::Clearance)?;
+            let mut lift = None;
+            let mut recovered = false;
+            let mut incoming_contact = None;
+            if !self.pose_clear(&report) {
+                if let Some(outcome) = self.recover(Recovery {
+                    locator,
+                    sample: &sample,
+                    point,
+                    request: axis_request,
+                    decision,
+                    previous: pieces.samples.last().map(|sample| Previous {
+                        sample,
+                        contact_guide: pieces.last_contact_guide,
+                    }),
+                    report: &report,
+                })? {
+                    sample = outcome.sample;
+                    decision = outcome.decision;
+                    lift = outcome.lift;
+                    incoming_contact = outcome.incoming_contact;
+                    if outcome.split_before {
+                        pieces.split(SplitReason::SweepCollision);
+                    }
+                    explicit_projection_rad =
+                        explicit_projection_rad.max(outcome.machine_error_rad);
+                    recovered = true;
+                } else {
+                    pieces.split(SplitReason::PoseCollision);
+                    continue;
+                }
             }
             if let Some(previous) = pieces.samples.last() {
                 if previous.tip == sample.tip && previous.axis == sample.axis {
@@ -641,7 +772,16 @@ impl PassResolver<'_, '_, '_> {
                         PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
                     })?;
                 let blocked = bad_parameter(checked.status);
-                let blocked = if located.explicit && blocked.is_none() {
+                let modified = recovered || pieces.last_recovered;
+                let blocked = if modified
+                    && blocked.is_none()
+                    && !chord_admissible(env, previous.axis, sample.axis)
+                {
+                    Some(0.5)
+                } else {
+                    blocked
+                };
+                let blocked = if (located.explicit || modified) && blocked.is_none() {
                     let report = swept_gouge(
                         env.scene,
                         env.assembly,
@@ -665,9 +805,38 @@ impl PassResolver<'_, '_, '_> {
                         "A cutting chord could not be certified clear.",
                     )?;
                     pieces.split(SplitReason::SweepCollision);
+                } else if let Some(bound) = incoming_contact {
+                    located.tolerance.merge(&bound);
+                } else if pieces.last_recovered
+                    && !recovered
+                    && let (Some(locator), Some(guide), Some(point)) =
+                        (locator, pieces.last_contact_guide, point)
+                {
+                    let bound = self.recheck_contact_chord(
+                        locator,
+                        [guide, point.guide],
+                        [previous, &sample],
+                        Stage::Clearance,
+                    )?;
+                    if let Some(bound) = bound {
+                        located.tolerance.merge(&bound);
+                    } else {
+                        collision(
+                            job,
+                            motion.pose(0.5).tip,
+                            "The outgoing tilted cutting chord exceeds or could not certify the contact allowance.",
+                        )?;
+                        pieces.split(SplitReason::SweepCollision);
+                    }
                 }
             }
             pieces.samples.push(sample);
+            if let Some(decision) = decision {
+                pieces.decisions.push(decision);
+            }
+            pieces.off_contact.push(lift);
+            pieces.last_recovered = recovered;
+            pieces.last_contact_guide = point.filter(|_| lift.is_none()).map(|point| point.guide);
             if let (Some(piece), Some(original)) =
                 (&mut pieces.guide_parameters, &located.guide_parameters)
             {
@@ -681,6 +850,418 @@ impl PassResolver<'_, '_, '_> {
             explicit_projection_rad,
         })
     }
+    pub(super) fn pose_report(
+        &self,
+        sample: &PoseSample,
+        stage: Stage,
+    ) -> Result<PoseReport, PlanError> {
+        self.checker
+            .pose_report(sample.tip, sample.axis)
+            .map_err(|error| {
+                PlanError::contact(&self.context.job.op, stage, Some(sample.tip), error)
+            })
+    }
+
+    pub(super) fn pose_clear(&self, report: &PoseReport) -> bool {
+        report.clearance.ok && report.gouge.lower_bound >= -self.context.env.tolerance.total()
+    }
+
+    pub(super) fn try_relocate(
+        &self,
+        sample: &PoseSample,
+        guide: Point3,
+        axis: Unit3,
+        locator: &Locator<'_>,
+    ) -> Result<Option<PoseSample>, PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let contact = match cast(job, env, locator, guide, axis) {
+            Ok(contact) => contact,
+            Err(error) => match &error.kind {
+                PlanErrorKind::Contact(inner)
+                    if matches!(
+                        inner.as_ref(),
+                        chipwise_contact::ContactError::Precision { .. }
+                            | chipwise_contact::ContactError::StartInCollision { .. }
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                _ => return Err(error),
+            },
+        };
+        let mut updated = sample.clone();
+        updated.tip = contact.tip;
+        updated.axis = axis;
+        updated.contact = witness(&contact);
+        updated.tag.source = contact
+            .triangle
+            .and_then(|tri| env.part.face_of().get(tri as usize))
+            .map_or_else(Vec::new, |id| vec![id.0]);
+        Ok(Some(updated))
+    }
+
+    pub(super) fn changed_chord_gouge_bound(
+        &self,
+        from: &PoseSample,
+        to: &PoseSample,
+        stage: Stage,
+        gouge_tol: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        let ResolveCtx { job, env, sweep } = self.context;
+        // Projection is not closed under slerp for general travel bounds.
+        // Apply the same interior orientation probes used on explicit poses.
+        if !chord_admissible(env, from.axis, to.axis) {
+            return Ok(None);
+        }
+        let motion = linear_move(job, env, stage, pose(from), pose(to))?;
+        let error = |err| PlanError::contact(&job.op, stage, Some(to.tip), err);
+        let collision = swept_clearance(env.scene, env.assembly, &motion, sweep).map_err(error)?;
+        if !matches!(collision.status, SweepStatus::Clear) {
+            return Ok(None);
+        }
+        let gouge = swept_gouge(
+            env.scene,
+            env.assembly,
+            &motion,
+            SweepOptions {
+                tolerance: gouge_tol,
+                ..sweep
+            },
+        )
+        .map_err(error)?;
+        // The sweep reports its lower bound after adding the permitted
+        // penetration. Undo that offset to charge the certified depth.
+        Ok(matches!(gouge.status, SweepStatus::Clear)
+            .then(|| (gouge_tol - gouge.lower_bound).max(0.0)))
+    }
+
+    pub(super) fn recheck_contact_chord(
+        &self,
+        locator: &Locator<'_>,
+        guide_points: [Point3; 2],
+        samples: [&PoseSample; 2],
+        stage: Stage,
+    ) -> Result<Option<ToleranceUse>, PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let [from, to] = samples;
+        let [a, b] = guide_points;
+        if a == b {
+            return Ok(None);
+        }
+        let guide = Polyline3::new(vec![a, b]).map_err(|error| {
+            PlanError::new(
+                &job.op,
+                stage,
+                Some(a),
+                PlanErrorKind::ToleranceNotAchievable,
+                error.to_string(),
+            )
+        })?;
+        let axes = [from.axis, to.axis];
+        let bounds = env.part.bounds();
+        let top = bounds.center().distance(a).max(bounds.center().distance(b))
+            + bounds.extent().length() / 2.0;
+        let contact = env.tolerance.share(ToleranceStage::Contact);
+        let guide_query = Guide {
+            path: &guide,
+            axes: GuideAxes::PerVertex(&axes),
+            projection: GuideProjection::ToolAxis,
+            t_min: 0.0,
+            t_max: top + job.clearance_margin + job.allowance,
+        };
+        for fraction in [1.0, 0.5, 0.25, 0.125] {
+            let mut shares = ToleranceStage::ALL.map(|stage| env.tolerance.share(stage));
+            shares[ToleranceStage::Contact as usize] *= fraction;
+            let budget = if fraction == 1.0 {
+                env.tolerance
+            } else {
+                ToleranceBudget::new(env.tolerance.total(), shares).map_err(|error| {
+                    PlanError::new(
+                        &job.op,
+                        stage,
+                        Some(a),
+                        PlanErrorKind::ToleranceNotAchievable,
+                        error.to_string(),
+                    )
+                })?
+            };
+            let options = AdaptiveOptions {
+                minimum_step: (contact * fraction).min(0.001),
+                ..AdaptiveOptions::default()
+            };
+            let adapted = match locator.sample_guide(&guide_query, &options, &budget) {
+                Ok(path) => path,
+                Err(
+                    chipwise_contact::ContactError::Precision { .. }
+                    | chipwise_contact::ContactError::StartInCollision { .. },
+                ) => return Ok(None),
+                Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
+            };
+            // Combine each subchord's own certificate with its own endpoint
+            // residual. Further subdivision may reduce proof slack without
+            // changing the chord being certified.
+            let residual = |sample: &chipwise_contact::locate::LocatedSample| {
+                sample
+                    .contact
+                    .tip
+                    .distance(from.tip.lerp(to.tip, sample.s / guide.length()))
+            };
+            let mut deviation: f64 = 0.0;
+            for (pair, status) in adapted.samples.windows(2).zip(&adapted.intervals) {
+                let AdaptiveInterval::Certified { bound_mm } = *status else {
+                    return Ok(None);
+                };
+                let observed = residual(&pair[0]).max(residual(&pair[1]));
+                if observed > contact {
+                    return Ok(None);
+                }
+                deviation = deviation.max(observed + bound_mm);
+            }
+            let orientation = adapted.stats.max_orientation_deviation;
+            if deviation <= contact
+                && orientation <= env.tolerance.share(ToleranceStage::Orientation)
+            {
+                let mut used = ToleranceUse::default();
+                record(
+                    job,
+                    &mut used,
+                    ToleranceStage::Contact,
+                    stage,
+                    Some(a),
+                    deviation,
+                )?;
+                record(
+                    job,
+                    &mut used,
+                    ToleranceStage::Orientation,
+                    stage,
+                    Some(a),
+                    orientation,
+                )?;
+                return Ok(Some(used));
+            }
+        }
+        Ok(None)
+    }
+
+    fn smooth(
+        &self,
+        work: &WorkPass,
+        piece: &mut ResolvedPass,
+        locator: Option<&Locator<'_>>,
+        options: SmoothingOptions,
+        tolerance: &mut ToleranceUse,
+    ) -> Result<(), PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let Some((parameters, locator)) = piece.guide_parameters.as_ref().zip(locator) else {
+            return options.validate(&piece.samples, job, env);
+        };
+        let points = parameters
+            .iter()
+            .zip(&piece.samples)
+            .enumerate()
+            .map(|(i, (&s, sample))| {
+                let previous_axis = i.checked_sub(1).map(|before| piece.samples[before].axis);
+                policy_point(work, job, Some(s), sample, previous_axis)
+            })
+            .collect::<Result<Option<Vec<_>>, _>>()?;
+        let Some(points) = points else {
+            return options.validate(&piece.samples, job, env);
+        };
+        let pinned = points
+            .iter()
+            .enumerate()
+            .map(|(i, point)| {
+                let exact = request(job, env, point)?.freedom == AxisFreedom::Exact;
+                Ok(exact || piece.off_contact.get(i).is_some_and(Option::is_some))
+            })
+            .collect::<Result<Vec<_>, PlanError>>()?;
+        if pinned.iter().all(|&pin| pin) {
+            return options.validate(&piece.samples, job, env);
+        }
+        let baseline = piece.samples.clone();
+        let contact_share = env.tolerance.share(ToleranceStage::Contact);
+        let clearance_numeric = contact_share / 3.0;
+        let pose_gouge_numeric = locator.numerical_tolerance().max(POSE_GOUGE_RESOLUTION_MM);
+        let comparison = ClearanceChecker::new(
+            env.scene,
+            env.assembly,
+            SweepOptions {
+                tolerance: clearance_numeric,
+                ..self.context.sweep
+            },
+        )
+        .map_err(|error| PlanError::contact(&job.op, Stage::Smoothing, None, error))?;
+        let compare_pose = |sample: &PoseSample| {
+            comparison
+                .pose_report(sample.tip, sample.axis)
+                .map_err(|error| {
+                    PlanError::contact(&job.op, Stage::Smoothing, Some(sample.tip), error)
+                })
+        };
+        let pose_depth = |sample: &PoseSample| {
+            gouge(env.scene, env.assembly, pose(sample), pose_gouge_numeric)
+                .map(|report| report.depth)
+                .map_err(|error| {
+                    PlanError::contact(&job.op, Stage::Smoothing, Some(sample.tip), error)
+                })
+        };
+        let mut baseline_margins = vec![None; baseline.len()];
+        let mut baseline_depths = vec![None; baseline.len()];
+        let used = options.adjust(
+            &mut piece.samples,
+            &pinned,
+            job,
+            env,
+            |i, axis| {
+                let Some(sample) =
+                    self.try_relocate(&baseline[i], points[i].guide, axis, locator)?
+                else {
+                    return Ok(None);
+                };
+                if sample.contact.is_some() != baseline[i].contact.is_some() {
+                    return Ok(None);
+                }
+                Ok(Some(sample))
+            },
+            (
+                |i, sample| {
+                    let report = compare_pose(sample)?;
+                    if !self.pose_clear(&report) {
+                        return Ok(false);
+                    }
+                    let margin = report.clearance.min_margin;
+                    if margin < job.clearance_margin - clearance_numeric {
+                        let before = match baseline_margins[i] {
+                            Some(before) => before,
+                            None => {
+                                let before = compare_pose(&baseline[i])?.clearance.min_margin;
+                                baseline_margins[i] = Some(before);
+                                before
+                            }
+                        };
+                        if margin < before.min(job.clearance_margin) - clearance_numeric {
+                            return Ok(false);
+                        }
+                    }
+                    // Gouge depth is nonnegative. When the candidate's
+                    // certified or tightly witnessed depth fits the numeric
+                    // allowance, every possible baseline passes the comparison.
+                    if report.gouge.lower_bound >= -pose_gouge_numeric {
+                        return Ok(true);
+                    }
+                    let depth = pose_depth(sample)?;
+                    if depth <= pose_gouge_numeric {
+                        return Ok(true);
+                    }
+                    let before = match baseline_depths[i] {
+                        Some(before) => before,
+                        None => {
+                            let before = pose_depth(&baseline[i])?;
+                            baseline_depths[i] = Some(before);
+                            before
+                        }
+                    };
+                    Ok(depth <= before + pose_gouge_numeric)
+                },
+                |i, from, to| {
+                    // Contact has a hard stage cap. Using the share also
+                    // prevents any increase beyond that share on a changed chord.
+                    let Some(gouge_bound) =
+                        self.changed_chord_gouge_bound(from, to, Stage::Smoothing, contact_share)?
+                    else {
+                        return Ok(None);
+                    };
+                    // Lift intentionally leaves stock. Its checked chord has
+                    // no intended contact locus to approximate.
+                    let mut bound = ToleranceUse::default();
+                    let lifted = piece
+                        .off_contact
+                        .get(i..=i + 1)
+                        .is_some_and(|pair| pair.iter().any(Option::is_some));
+                    if !lifted {
+                        let Some(contact_bound) = self.recheck_contact_chord(
+                            locator,
+                            [points[i].guide, points[i + 1].guide],
+                            [from, to],
+                            Stage::Smoothing,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        bound.merge(&contact_bound);
+                    }
+                    record(
+                        job,
+                        &mut bound,
+                        ToleranceStage::Contact,
+                        Stage::Smoothing,
+                        Some(from.tip),
+                        gouge_bound,
+                    )?;
+                    Ok(Some(bound))
+                },
+            ),
+        )?;
+        tolerance.merge(&used);
+        for ((decision, sample), before) in piece
+            .axis_decisions
+            .iter_mut()
+            .zip(&piece.samples)
+            .zip(&baseline)
+        {
+            if sample.axis != before.axis {
+                decision.final_axis = sample.axis;
+                decision.error_rad = decision.requested.angle_to(&sample.axis);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn policy_point(
+    work: &WorkPass,
+    job: &OpInput<'_>,
+    s: Option<f64>,
+    sample: &PoseSample,
+    previous_axis: Option<Unit3>,
+) -> Result<Option<PassPoint>, PlanError> {
+    let (
+        WorkGeometry::Guide {
+            field,
+            original_start,
+            ..
+        },
+        Some(s),
+    ) = (&work.geometry, s)
+    else {
+        return Ok(None);
+    };
+    let mut point = field.at(job, s - original_start)?;
+    // Keep the reported arc length bit-for-bit, including at split boundaries.
+    point.guide_parameter = s;
+    point.previous_axis = previous_axis;
+    point.tip = Some(sample.tip);
+    point.contact_normal = sample.contact.as_ref().map(|contact| contact.normal);
+    Ok(Some(point))
+}
+
+fn chord_admissible(env: &PlanEnv<'_>, from: Unit3, to: Unit3) -> bool {
+    [0.25, 0.5, 0.75].into_iter().all(|t| {
+        slerp(from, to, t).is_some_and(|axis| {
+            let error = env.admissible.project(axis).error_rad;
+            (0.0..=std::f64::consts::PI).contains(&error)
+                && displacement(env.assembly.reach(), error)
+                    <= env.tolerance.share(ToleranceStage::Orientation)
+        })
+    })
+}
+
+fn witness(contact: &LocateContact) -> Option<Contact> {
+    contact.cc_normal.map(|normal| Contact {
+        point: contact.cc_point,
+        normal,
+    })
 }
 
 struct Pieces {
@@ -688,6 +1269,10 @@ struct Pieces {
     passes: Vec<ResolvedPass>,
     samples: Vec<PoseSample>,
     guide_parameters: Option<Vec<f64>>,
+    decisions: Vec<AxisDecision>,
+    off_contact: Vec<Option<f64>>,
+    last_recovered: bool,
+    last_contact_guide: Option<Point3>,
     before: Option<SplitReason>,
 }
 
@@ -700,11 +1285,20 @@ impl Pieces {
     fn finish(&mut self, after: Option<SplitReason>) {
         let samples = std::mem::take(&mut self.samples);
         let guide_parameters = self.guide_parameters.as_mut().map(std::mem::take);
+        let axis_decisions = std::mem::take(&mut self.decisions);
+        let mut off_contact = std::mem::take(&mut self.off_contact);
+        self.last_recovered = false;
+        self.last_contact_guide = None;
+        if off_contact.iter().all(Option::is_none) {
+            off_contact.clear();
+        }
         if samples.len() >= 2 {
             self.passes.push(ResolvedPass {
                 info: self.info,
                 samples,
                 guide_parameters,
+                axis_decisions,
+                off_contact,
                 split_before: self.before,
                 split_after: after,
             });
@@ -739,23 +1333,6 @@ fn record(
             err.to_string(),
         )
     })
-}
-
-fn collision(
-    job: &OpInput<'_>,
-    location: Point3,
-    message: impl Into<String>,
-) -> Result<(), PlanError> {
-    match job.collision_response {
-        CollisionResponse::Trim => Ok(()),
-        CollisionResponse::Fail => Err(PlanError::new(
-            &job.op,
-            Stage::Clearance,
-            Some(location),
-            PlanErrorKind::CollisionUnresolved,
-            message,
-        )),
-    }
 }
 
 fn empty(job: &OpInput<'_>) -> PlanError {

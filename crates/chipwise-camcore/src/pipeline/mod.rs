@@ -1,20 +1,32 @@
 //! Standard pass generation, axis selection, contact, clearance and linking.
 
+mod collision;
 mod env;
 mod error;
 mod linker;
 mod orientation;
+mod precedence;
 mod resolve;
 mod smoothing;
 
+pub use crate::axis::AxisDecision;
 pub use env::{
-    CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, ProgressSink, Strategy,
+    CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PoseObstacles, ProgressSink,
+    Strategy,
 };
 pub use error::{PlanError, PlanErrorKind, Stage};
 pub use linker::{DirectRetractLinker, Linker};
-pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve};
+pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options};
+pub use smoothing::SmoothingOptions;
 
 use chipwise_toolpath::{Toolpath, ValidateOptions};
+
+/// Optional stages of the shared pipeline.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlanOptions {
+    /// Smooth each resolved pass piece at the unchanged programmed feed.
+    pub smoothing: Option<SmoothingOptions>,
+}
 
 /// Run the standard pipeline and validate its canonical toolpath. The linker
 /// supplies entries, exits and connections between independently checked passes.
@@ -23,7 +35,17 @@ pub fn plan(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
 ) -> Result<Toolpath, PlanError> {
-    let resolved = resolve(job, env)?;
+    plan_with_options(job, env, linker, &PlanOptions::default())
+}
+
+/// Run the standard pipeline and linker with optional smoothing.
+pub fn plan_with_options(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+) -> Result<Toolpath, PlanError> {
+    let resolved = resolve_with_options(job, env, options)?;
     env.progress(0.85, Stage::Linking);
     env.cancellation.check(&job.op, Stage::Linking)?;
     let spans = linker.link(&resolved.passes, job, env)?;

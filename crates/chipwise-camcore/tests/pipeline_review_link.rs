@@ -57,6 +57,7 @@ fn job<'a>(chart: &'a PlaneChart, pattern: &'a dyn Pattern) -> OpInput<'a> {
 
 fn env<'a>(bvh: &'a Bvh<'a>, scene: &'a ClearanceScene<'a>, assembly: &'a Assembly) -> PlanEnv<'a> {
     PlanEnv {
+        pose_obstacles: None,
         part: bvh.mesh(),
         part_bvh: bvh,
         scene,

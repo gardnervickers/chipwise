@@ -1,3 +1,4 @@
+use chipwise_camcore::pattern::PassInfo;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use chipwise_camcore::axis::{
@@ -188,9 +189,14 @@ fn both_axis_policies_are_shared_trait_objects() {
     let ctx = AxisCtx {
         cutter: &cutter,
         tolerance: &ToleranceBudget::finishing(),
+        env: None,
     };
     let at = PassPoint {
         guide: Point3::ZERO,
+        guide_parameter: 0.0,
+        pass: PassInfo::cut(0, 0.0),
+        previous_axis: None,
+        tip: None,
         chart_point: Some(Point2::ZERO),
         chart_normal: Unit3::X,
         feed_direction: Unit3::Y,

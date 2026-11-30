@@ -1,0 +1,217 @@
+//! Compose the requested direction, a collision proposal, the operation cone
+//! and finally the machine projection. Callers re-locate and re-check the
+//! final pose whenever a stage moved the axis.
+
+use chipwise_contact::{LocateContact, LocateQuery, Locator};
+use chipwise_geom::{Point3, Unit3, tolerance::ToleranceStage};
+
+use crate::axis::{
+    AxisCtx, AxisDecision, AxisEnv, AxisFreedom, AxisPriority, AxisRequest, PassPoint,
+};
+
+use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage};
+
+const ROUND_OFF_RAD: f64 = 1.0e-12;
+const MAX_CONTACT_ITERATIONS: usize = 4;
+
+pub(super) struct Selection {
+    pub decision: AxisDecision,
+    pub request: AxisRequest,
+    pub machine_error_rad: f64,
+    pub exact_mm: f64,
+}
+
+pub(super) fn request(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    point: &PassPoint,
+) -> Result<AxisRequest, PlanError> {
+    job.policy
+        .try_axis(
+            point,
+            &AxisCtx {
+                cutter: env.assembly.cutter(),
+                tolerance: &env.tolerance,
+                env: Some(AxisEnv {
+                    part_bvh: env.part_bvh,
+                    scene: env.scene,
+                    admissible: env.admissible,
+                }),
+            },
+        )
+        .map_err(|error| {
+            PlanError::new(
+                &job.op,
+                Stage::AxisPolicy,
+                Some(point.guide),
+                PlanErrorKind::InvalidInput,
+                error.to_string(),
+            )
+        })
+}
+
+pub(super) fn select(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    point: Point3,
+    request: AxisRequest,
+    avoidance: Option<Unit3>,
+) -> Result<Selection, PlanError> {
+    let requested = request.desired;
+    let after_collision = avoidance.unwrap_or(requested);
+    let mut binding = if avoidance.is_some() {
+        AxisPriority::CollisionAvoidance
+    } else {
+        AxisPriority::Primary
+    };
+    let share = env.tolerance.share(ToleranceStage::Orientation);
+    let exact = request.freedom == AxisFreedom::Exact;
+    let offset = |axis| displacement(env.assembly.reach(), requested.angle_to(&axis));
+    let avoidance_mm = if exact { offset(after_collision) } else { 0.0 };
+    if avoidance_mm > share {
+        return Err(PlanError::new(
+            &job.op,
+            Stage::Clearance,
+            Some(point),
+            PlanErrorKind::CollisionUnresolved,
+            "Avoiding the obstacle would move an exact tool axis outside its orientation allowance.",
+        ));
+    }
+    let limited = if let Some(cone) = job.policy.tilt_limit() {
+        let p = cone.project(after_collision);
+        if !p.error_rad.is_finite() {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::AxisPolicy,
+                Some(point),
+                PlanErrorKind::InvalidInput,
+                "Supply a valid operation tilt limit.",
+            ));
+        }
+        if p.error_rad > ROUND_OFF_RAD {
+            binding = AxisPriority::OperationTiltLimits;
+            p.axis
+        } else {
+            after_collision
+        }
+    } else {
+        after_collision
+    };
+    let projected = env.admissible.project(limited);
+    let machine_error_rad = projected.error_rad;
+    let final_axis = if machine_error_rad > ROUND_OFF_RAD {
+        binding = AxisPriority::MachineLimits;
+        projected.axis
+    } else {
+        limited
+    };
+    let error_rad = requested.angle_to(&final_axis);
+    let limits_mm = if exact {
+        offset(limited).max(offset(final_axis))
+    } else {
+        0.0
+    };
+    if !(0.0..=std::f64::consts::PI).contains(&machine_error_rad) || limits_mm > share {
+        let error_rad = machine_error_rad
+            .max(error_rad)
+            .max(requested.angle_to(&limited));
+        return Err(PlanError::new(
+            &job.op,
+            Stage::Admissibility,
+            Some(point),
+            PlanErrorKind::UnreachableOrientation { error_rad },
+            format!(
+                "The tool cannot reach the requested direction within tolerance ({error_rad:.6} rad)."
+            ),
+        ));
+    }
+    Ok(Selection {
+        decision: AxisDecision {
+            requested,
+            after_collision,
+            final_axis,
+            binding,
+            collision_obstacle: None,
+            error_rad,
+        },
+        request,
+        machine_error_rad,
+        exact_mm: avoidance_mm.max(limits_mm),
+    })
+}
+
+pub(super) fn displacement(reach: f64, angle: f64) -> f64 {
+    2.0 * reach * (angle / 2.0).sin()
+}
+
+pub(super) fn cast(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    locator: &Locator<'_>,
+    guide: Point3,
+    axis: Unit3,
+) -> Result<LocateContact, PlanError> {
+    env.cancellation.check(&job.op, Stage::Contact)?;
+    // The per-point locator queries only the finished part.
+    let bounds = env.part.bounds();
+    let direction = axis.get();
+    let top = (bounds.center() - guide).dot(direction) + bounds.extent().dot(direction.abs()) / 2.0;
+    let query = LocateQuery::axial(
+        guide,
+        axis,
+        0.0,
+        top.max(0.0) + job.clearance_margin + job.allowance,
+    );
+    locator
+        .locate(&query)
+        .map_err(|error| PlanError::contact(&job.op, Stage::Contact, Some(guide), error))
+}
+
+pub(super) fn with_contact(point: &mut PassPoint, contact: &LocateContact) {
+    point.tip = Some(contact.tip);
+    point.contact_normal = contact.cc_normal;
+}
+
+/// Use the chart axis for the first locate. During refinement a previously
+/// located tool pose can provide the first contact witness instead.
+pub(super) fn iterate(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    locator: Option<&Locator<'_>>,
+    mut point: PassPoint,
+    seed: Option<Unit3>,
+) -> Result<Selection, PlanError> {
+    let Some(locator) = locator.filter(|_| job.policy.needs_contact()) else {
+        return select(job, env, point.guide, request(job, env, &point)?, None);
+    };
+    let mut axis = match seed {
+        Some(axis) => axis,
+        None if job.policy.needs_contact_normal() => point.chart_normal,
+        None => {
+            select(job, env, point.guide, request(job, env, &point)?, None)?
+                .decision
+                .final_axis
+        }
+    };
+    let threshold = 0.125 * env.tolerance.share(ToleranceStage::Orientation);
+    for _ in 0..MAX_CONTACT_ITERATIONS {
+        if point.tip.is_none() {
+            let contact = cast(job, env, locator, point.guide, axis)?;
+            with_contact(&mut point, &contact);
+        }
+        let selected = select(job, env, point.guide, request(job, env, &point)?, None)?;
+        let next = selected.decision.final_axis;
+        if displacement(env.assembly.reach(), axis.angle_to(&next)) <= threshold {
+            return Ok(selected);
+        }
+        axis = next;
+        point.tip = None;
+    }
+    Err(PlanError::new(
+        &job.op,
+        Stage::AxisPolicy,
+        Some(point.guide),
+        PlanErrorKind::ToleranceNotAchievable,
+        "The contact-dependent tool-axis policy did not converge within four locate iterations.",
+    ))
+}

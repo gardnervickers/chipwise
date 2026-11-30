@@ -1,5 +1,5 @@
 use super::*;
-use chipwise_camcore::axis::{AxisCtx, AxisFreedom, AxisRequest, PassPoint};
+use chipwise_camcore::axis::{AxisCtx, AxisFreedom, AxisRequest, Interpolated, PassPoint};
 
 struct AimAt(Point3);
 
@@ -568,5 +568,328 @@ fn corner_split_retains_the_original_lifted_guide_arclength() {
         assert_eq!(parameters.first().copied(), Some(first));
         assert_eq!(parameters.last().copied(), Some(last));
         assert!(parameters.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}
+
+#[test]
+fn an_off_grid_orientation_key_is_a_retained_guide_sample() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let pattern = linear_guide();
+    let key = 2.137;
+    let keyed_axis = Unit3::new(Vec3::new(0.08, 0.03, 1.0)).unwrap();
+    let policy =
+        Interpolated::new(vec![(0.0, Unit3::Z), (key, keyed_axis), (8.0, Unit3::Z)]).unwrap();
+    let result = resolve(
+        &op(&chart, &pattern, &policy),
+        &env(&bvh, &scene, &assembly, &Admissible::All),
+    )
+    .unwrap();
+    let sample = result
+        .passes
+        .iter()
+        .flat_map(|piece| {
+            piece
+                .guide_parameters
+                .as_ref()
+                .unwrap()
+                .iter()
+                .zip(&piece.samples)
+        })
+        .find(|(s, _)| (*s - key).abs() <= 1e-12)
+        .expect("the key must be retained even when it falls between regular probes")
+        .1;
+    assert_eq!(sample.axis, keyed_axis);
+}
+
+#[test]
+fn contact_policy_with_no_fixed_point_reports_its_sample() {
+    struct Oscillating;
+    impl AxisPolicy for Oscillating {
+        fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
+            let x = if at.tip.is_some_and(|tip| tip.x > at.guide.x) {
+                -0.1
+            } else {
+                0.1
+            };
+            AxisRequest::new(
+                Unit3::new(Vec3::new(x, 0.0, 1.0)).unwrap(),
+                AxisFreedom::Flexible,
+            )
+        }
+
+        fn needs_contact_normal(&self) -> bool {
+            true
+        }
+    }
+
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let pattern = linear_guide();
+    let error = resolve(
+        &op(&chart, &pattern, &Oscillating),
+        &env(&bvh, &scene, &assembly, &Admissible::All),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, Stage::AxisPolicy);
+    assert_eq!(error.kind, PlanErrorKind::ToleranceNotAchievable);
+    assert_eq!(error.location, Some(Point3::new(-4.0, 0.0, -1.0)));
+}
+
+#[test]
+fn ruled_pass_follows_original_arclength_or_fails_at_the_machine_projection() {
+    use chipwise_camcore::axis::{Ruled, RulingSource};
+
+    struct Rulings;
+    impl RulingSource for Rulings {
+        fn ruling(&self, s: f64) -> Unit3 {
+            let (sin, cos) = (s * 0.005).sin_cos();
+            Unit3::new(Vec3::new(sin, 0.0, cos)).unwrap()
+        }
+    }
+
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let pattern = linear_guide();
+    let job = op(&chart, &pattern, &Ruled { source: &Rulings });
+    let result = resolve(&job, &env(&bvh, &scene, &assembly, &Admissible::All)).unwrap();
+    assert!(!result.passes.is_empty());
+    for pass in result.passes {
+        for (sample, s) in pass.samples.iter().zip(pass.guide_parameters.unwrap()) {
+            assert!(sample.axis.angle_to(&Rulings.ruling(s)) <= 1e-12);
+        }
+    }
+    let error = resolve(
+        &job,
+        &env(&bvh, &scene, &assembly, &Admissible::Single(Unit3::Z)),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error.kind,
+        PlanErrorKind::UnreachableOrientation { .. }
+    ));
+    assert!(error.location.is_some());
+}
+
+#[test]
+fn machine_projection_cannot_hide_an_exact_operation_tilt_violation() {
+    use chipwise_camcore::axis::AxisStack;
+
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let pattern = linear_guide();
+    let fixed = Fixed(Unit3::Z);
+    let operation_axis = lean_axis(Vec3::X, 0.1);
+    let policy = AxisStack::new(&fixed)
+        .max_tilt_from(operation_axis, 0.0)
+        .unwrap();
+    let machine = Admissible::Single(Unit3::Z);
+    assert_eq!(machine.project(operation_axis).axis, fixed.0);
+    assert!(
+        axis_error_mm(fixed.0, operation_axis, assembly.reach())
+            > BUDGET.share(ToleranceStage::Orientation)
+    );
+    let error = resolve(
+        &op(&chart, &pattern, &policy),
+        &env(&bvh, &scene, &assembly, &machine),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, Stage::Admissibility);
+    assert!(matches!(
+        error.kind,
+        PlanErrorKind::UnreachableOrientation { .. }
+    ));
+    assert_eq!(error.location, Some(Point3::new(-4.0, 0.0, -1.0)));
+}
+
+#[test]
+fn policy_context_matches_resolved_pass_parameters_and_predecessors_across_workers() {
+    use chipwise_camcore::{axis::AxisEnv, pattern::DirectionHint};
+    use rayon::ThreadPoolBuilder;
+
+    type Observation = (PassInfo, u64, Option<Unit3>);
+    struct RecordingPolicy<'a> {
+        expected: AxisEnv<'a>,
+        checked: Mutex<Vec<Observation>>,
+        probes: Mutex<usize>,
+    }
+
+    impl AxisPolicy for RecordingPolicy<'_> {
+        fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
+            let services = ctx.env.expect("pipeline must supply the planning view");
+            assert!(std::ptr::eq(services.part_bvh, self.expected.part_bvh));
+            assert!(std::ptr::eq(services.scene, self.expected.scene));
+            assert!(std::ptr::addr_eq(
+                services.admissible,
+                self.expected.admissible
+            ));
+            if at.tip.is_some() {
+                self.checked.lock().unwrap().push((
+                    at.pass,
+                    at.guide_parameter.to_bits(),
+                    at.previous_axis,
+                ));
+            } else {
+                assert_eq!(at.previous_axis, None, "unordered guide evaluation");
+                *self.probes.lock().unwrap() += 1;
+            }
+            FeedLean(0.1).axis(at, ctx)
+        }
+
+        fn guide_keys(&self) -> &[(f64, Unit3)] {
+            &[(0.777, Unit3::Z), (4.017, Unit3::Z)]
+        }
+    }
+
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let admissible = Admissible::All;
+    let env = env(&bvh, &scene, &assembly, &admissible);
+    let pattern = Passes(
+        [
+            (37, -1.0, DirectionHint::Forward),
+            (8, -0.9, DirectionHint::Reverse),
+        ]
+        .into_iter()
+        .map(|(id, depth, direction)| Pass::Guide {
+            info: PassInfo {
+                direction,
+                ..PassInfo::cut(id, depth)
+            },
+            path: Polyline3::new(vec![
+                Point3::new(-3.171, -1.07, depth),
+                Point3::new(0.21, -1.07, depth),
+                Point3::new(0.21, 1.24, depth),
+            ])
+            .unwrap(),
+        })
+        .collect(),
+    );
+    let key = |(info, s, previous): &Observation| (info.id, *s, previous.is_some());
+    let run = |threads| {
+        let policy = RecordingPolicy {
+            expected: AxisEnv {
+                part_bvh: &bvh,
+                scene: &scene,
+                admissible: &admissible,
+            },
+            checked: Mutex::new(Vec::new()),
+            probes: Mutex::new(0),
+        };
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let result = pool
+            .install(|| resolve(&op(&chart, &pattern, &policy), &env))
+            .unwrap();
+        assert_eq!(result.passes.len(), 4);
+        assert!(
+            *policy.probes.lock().unwrap() > 12,
+            "exercise adaptive probes as well as vertices"
+        );
+
+        let mut expected = Vec::new();
+        for piece in &result.passes {
+            let mut previous = None;
+            assert!(
+                piece.split_before == Some(SplitReason::AxisCorner)
+                    || piece.split_after == Some(SplitReason::AxisCorner)
+            );
+            for (parameter, sample) in piece
+                .guide_parameters
+                .as_ref()
+                .unwrap()
+                .iter()
+                .zip(&piece.samples)
+            {
+                expected.push((piece.info, parameter.to_bits(), previous));
+                previous = Some(sample.axis);
+            }
+        }
+        let mut observed = policy.checked.into_inner().unwrap();
+        expected.sort_by_key(key);
+        observed.sort_by_key(key);
+        assert_eq!(observed, expected);
+        (result, observed)
+    };
+    assert_eq!(run(1), run(4));
+}
+
+struct ContactRecheckBias(Unit3);
+
+impl AxisPolicy for ContactRecheckBias {
+    fn axis(&self, at: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
+        let requested = if at.previous_axis.is_some() {
+            self.0
+        } else {
+            at.contact_normal.unwrap_or(at.chart_normal)
+        };
+        AxisRequest::new(requested, AxisFreedom::Exact)
+    }
+
+    fn needs_contact_normal(&self) -> bool {
+        true
+    }
+}
+
+fn contact_recheck_bias_case(admissible: &dyn AdmissibleAxes) -> (ResolvedOperation, f64) {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let pattern = linear_guide();
+    // The prepared field is flat. Only the ordered recheck sees a
+    // predecessor and asks for this bias. Its displacement fits inside
+    // the contact iteration convergence threshold (one eighth of the share).
+    let share = BUDGET.share(ToleranceStage::Orientation);
+    let angle = 2.0 * (share / (32.0 * assembly.reach())).asin();
+    let bias = Unit3::new(Vec3::new(angle.sin(), 0.0, angle.cos())).unwrap();
+    let displacement_mm = axis_error_mm(Unit3::Z, bias, assembly.reach());
+    let policy = ContactRecheckBias(bias);
+    let job = op(&chart, &pattern, &policy);
+    let result = resolve(&job, &env(&bvh, &scene, &assembly, admissible)).unwrap();
+    assert_eq!(result.passes.len(), 1);
+    assert!(result.passes[0].samples.len() > 1);
+    (result, displacement_mm)
+}
+
+#[test]
+fn axis_decision_reports_the_emitted_axis_after_contact_policy_recheck() {
+    let (result, _) = contact_recheck_bias_case(&Admissible::All);
+    let pass = &result.passes[0];
+    assert!(
+        pass.axis_decisions
+            .iter()
+            .zip(&pass.samples)
+            .any(|(decision, sample)| decision.requested != sample.axis),
+        "the recheck must propose an axis distinct from the retained axis"
+    );
+    for (decision, sample) in pass.axis_decisions.iter().zip(&pass.samples) {
+        assert_eq!(decision.final_axis, sample.axis);
+        assert_eq!(
+            decision.error_rad,
+            decision.requested.angle_to(&sample.axis)
+        );
+    }
+}
+
+#[test]
+fn orientation_use_includes_contact_recheck_residual_and_exact_projection() {
+    // With All the bias remains as residual from the located axis. With a
+    // fixed machine the bias appears only as exact projection displacement.
+    // Both cases have zero orientation bound on the flat prepared field.
+    for admissible in [Admissible::All, Admissible::Single(Unit3::Z)] {
+        let (result, expected_mm) = contact_recheck_bias_case(&admissible);
+        let recorded = result.tolerance.used(ToleranceStage::Orientation);
+        assert!(expected_mm > 1e-5);
+        assert!(
+            (recorded - expected_mm).abs() < 1e-12,
+            "{admissible:?} recorded {recorded} mm, expected {expected_mm} mm"
+        );
     }
 }

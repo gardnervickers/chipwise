@@ -59,14 +59,24 @@ pub trait ProgressSink: Send + Sync {
     fn report(&self, fraction: f64, stage: Stage);
 }
 
+/// Reserved provider interface for machine bodies that move in the part frame.
+///
+/// The planner currently accepts fixed obstacles in the clearance scene.
+/// Any supplied provider is rejected when planning begins.
+pub trait PoseObstacles: Send + Sync {}
+
 /// Shared services and state for one operation.
 pub struct PlanEnv<'a> {
     /// Finished part mesh.
     pub part: &'a TriMesh,
     /// Acceleration structure for the part above.
     pub part_bvh: &'a Bvh<'a>,
-    /// Part, fixtures and other obstacles. Part allowance must match the operation.
+    /// Fixed part-frame obstacles. Register the finished part with the
+    /// operation's allowance and any stock, fixtures, or fixed machine
+    /// bodies that need clearance checks.
     pub scene: &'a ClearanceScene<'a>,
+    /// Reserved moving-body provider. Use `None` for current planning.
+    pub pose_obstacles: Option<&'a dyn PoseObstacles>,
     /// Cutting geometry and non-cutting components.
     pub assembly: &'a Assembly,
     /// Machine-profile reachable axes in the part frame.
@@ -127,9 +137,24 @@ impl PlanEnv<'_> {
 }
 
 /// Action when a motion cannot be cleared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum CollisionResponse {
+pub enum CollisionResponse<'a> {
+    /// Search nearest-first over projected rings around the primary direction.
+    TiltAway {
+        /// Maximum departure from the primary direction in radians.
+        max_tilt: f64,
+        /// Number of evenly spaced azimuths on each ring.
+        directions: usize,
+    },
+    /// Move the tool along its spindle direction, leaving material behind.
+    Lift {
+        /// Maximum lift in millimetres.
+        max: f64,
+    },
+    /// Try the responses in order. Trim and Fail end the search.
+    /// An exhausted chain fails at the blocked pose or chord.
+    Sequence(&'a [CollisionResponse<'a>]),
     /// Split the pass and drop colliding samples or uncertified chords.
     Trim,
     /// Fail planning with the collision location.
@@ -186,7 +211,7 @@ pub struct OpInput<'a> {
     /// Desired tool-axis policy.
     pub policy: &'a dyn AxisPolicy,
     /// Behavior when clearance is unavailable.
-    pub collision_response: CollisionResponse,
+    pub collision_response: CollisionResponse<'a>,
     /// Stock to leave on the part, in mm.
     pub allowance: f64,
     /// Default chart level for patterns that do not specify their own depth.

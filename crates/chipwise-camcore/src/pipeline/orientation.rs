@@ -1,12 +1,19 @@
 //! Sample a policy on the guide before feeding its orientation field to the locator.
 
+use chipwise_contact::Locator;
 use chipwise_geom::{
     GeomError, Point2, Point3, Polyline3, Unit2, Unit3, tolerance::ToleranceStage,
 };
 
-use crate::axis::{AxisCtx, AxisFreedom, PassPoint, Projection};
+use crate::{
+    axis::{AxisFreedom, PassPoint, Projection},
+    pattern::PassInfo,
+};
 
-use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage};
+use super::{
+    OpInput, PlanEnv, PlanError, PlanErrorKind, Stage,
+    precedence::{displacement, iterate},
+};
 
 const MAX_POLICY_DEPTH: usize = 16;
 const PROBES: [f64; 3] = [0.25, 0.5, 0.75];
@@ -26,12 +33,47 @@ pub(super) struct OrientedPiece {
     pub path: Polyline3,
     pub axes: Vec<Unit3>,
     pub original_start: f64,
+    pub field: PolicyField,
+}
+
+/// The original chart and tangent interpolation on each refined guide edge.
+pub(super) struct PolicyField {
+    pass: PassInfo,
+    segments: Vec<PolicySegment>,
+}
+
+struct PolicySegment {
+    end: f64,
+    edge: Edge,
+    fractions: [f64; 2],
+}
+
+impl PolicyField {
+    pub fn at(&self, job: &OpInput<'_>, s: f64) -> Result<PassPoint, PlanError> {
+        let i = self
+            .segments
+            .partition_point(|segment| segment.end < s)
+            .min(self.segments.len() - 1);
+        let segment = &self.segments[i];
+        let start = i.checked_sub(1).map_or(0.0, |prev| self.segments[prev].end);
+        let t = ((s - start) / (segment.end - start)).clamp(0.0, 1.0);
+        let [a, b] = segment.fractions;
+        let fraction = (b - a).mul_add(t, a);
+        let edge = segment.edge;
+        let vertex = edge.vertices[0].lerp(edge.vertices[1], fraction);
+        let [from, to] = edge.tangents;
+        let tangent = from
+            .interpolate(to, fraction)
+            .ok_or_else(|| tangent_error(job, vertex))?;
+        pass_point(job, self.pass, vertex, tangent)
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Vertex {
     point: Point3,
     chart_point: Option<Point2>,
+    s: f64,
 }
 
 impl Vertex {
@@ -44,6 +86,7 @@ impl Vertex {
         }
         Self {
             point: self.point.lerp(other.point, fraction),
+            s: (other.s - self.s).mul_add(fraction, self.s),
             chart_point: self
                 .chart_point
                 .zip(other.chart_point)
@@ -109,37 +152,71 @@ struct Joint {
 pub(super) fn orient_guide(
     path: Polyline3,
     chart_coordinates: Option<Vec<Point2>>,
-    depth: f64,
+    pass: PassInfo,
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
+    locator: Option<&Locator<'_>>,
 ) -> Result<OrientedGuide, PlanError> {
+    if job.policy.guide_keys().iter().any(|key| !key.0.is_finite())
+        || job
+            .policy
+            .guide_keys()
+            .windows(2)
+            .any(|pair| pair[0].0 >= pair[1].0)
+    {
+        return Err(PlanError::new(
+            &job.op,
+            Stage::AxisPolicy,
+            Some(path.points()[0]),
+            PlanErrorKind::InvalidInput,
+            "Supply finite increasing guide orientation keys.",
+        ));
+    }
+    let keys = job.policy.guide_keys();
     let vertices: Vec<_> = path
         .points()
         .iter()
         .enumerate()
-        .map(|(i, &point)| Vertex {
-            point,
-            chart_point: chart_coordinates.as_ref().map(|coords| coords[i]),
+        .map(|(i, &point)| {
+            let s = path.param_of_vertex(i).unwrap_or_default();
+            let after = keys.partition_point(|key| key.0 < s);
+            let roundoff = 8.0 * f64::EPSILON * point.abs().max_element().max(s).max(1.0);
+            // A keyed position made by the same decimal spacing can land a
+            // few ulps from an existing vertex after length accumulation.
+            // Coalesce them before inserting geometric breakpoints.
+            let s = after
+                .checked_sub(1)
+                .and_then(|i| keys.get(i))
+                .into_iter()
+                .chain(keys.get(after))
+                .min_by(|a, b| (a.0 - s).abs().total_cmp(&(b.0 - s).abs()))
+                .filter(|key| (key.0 - s).abs() <= roundoff)
+                .map_or(s, |key| key.0);
+            Vertex {
+                point,
+                s,
+                chart_point: chart_coordinates.as_ref().map(|coords| coords[i]),
+            }
         })
         .collect();
     let mut sampler = PolicySampler {
         job,
         env,
-        depth,
+        locator,
+        pass,
         reach: env.assembly.reach(),
         max_projection_rad: 0.0,
         exact_projection_mm: 0.0,
         policy_interpolation_mm: 0.0,
         sampled: Vec::with_capacity(vertices.len()),
+        segments: Vec::new(),
     };
     let tangents = vertices
         .windows(2)
-        .map(|pair| {
-            Tangent::between(pair[0], pair[1]).ok_or_else(|| sampler.tangent_error(pair[0]))
-        })
+        .map(|pair| Tangent::between(pair[0], pair[1]).ok_or_else(|| tangent_error(job, pair[0])))
         .collect::<Result<Vec<_>, _>>()?;
     let Some(&last_tangent) = tangents.last() else {
-        return Err(sampler.tangent_error(vertices[0]));
+        return Err(tangent_error(job, vertices[0]));
     };
     let joints = vertices
         .iter()
@@ -173,12 +250,42 @@ pub(super) fn orient_guide(
             tangents: [from.outgoing, to.incoming],
             reserve: (orientation_share / 2.0).max(residual + (orientation_share - residual) / 4.0),
         };
+        let mut previous = Probe {
+            fraction: 0.0,
+            axis: from.out_axis,
+        };
+        let [a, b] = edge.vertices;
+        let start = keys.partition_point(|key| key.0 <= a.s);
+        let end = keys.partition_point(|key| key.0 < b.s);
+        let keys = keys.get(start..end).ok_or_else(|| {
+            PlanError::new(
+                &job.op,
+                Stage::AxisPolicy,
+                Some(a.point),
+                PlanErrorKind::InvalidInput,
+                "Supply finite increasing guide orientation keys.",
+            )
+        })?;
+        for &(s, _) in keys {
+            let fraction = (s - a.s) / (b.s - a.s);
+            let mut at = a.lerp(b, fraction);
+            if at.point == a.point || at.point == b.point {
+                continue;
+            }
+            at.s = s;
+            let tangent = edge.tangents[0]
+                .interpolate(edge.tangents[1], fraction)
+                .ok_or_else(|| tangent_error(job, at))?;
+            let key = Probe {
+                fraction,
+                axis: sampler.evaluate(at, tangent, None)?,
+            };
+            sampler.refine(edge, previous, key, 0)?;
+            previous = key;
+        }
         sampler.refine(
             edge,
-            Probe {
-                fraction: 0.0,
-                axis: from.out_axis,
-            },
+            previous,
             Probe {
                 fraction: 1.0,
                 axis: to.in_axis,
@@ -205,12 +312,14 @@ pub(super) fn orient_guide(
 struct PolicySampler<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
-    depth: f64,
+    locator: Option<&'a Locator<'a>>,
+    pass: PassInfo,
     reach: f64,
     max_projection_rad: f64,
     exact_projection_mm: f64,
     policy_interpolation_mm: f64,
     sampled: Vec<(Point3, Unit3)>,
+    segments: Vec<(Edge, [f64; 2])>,
 }
 
 impl PolicySampler<'_, '_, '_> {
@@ -224,54 +333,29 @@ impl PolicySampler<'_, '_, '_> {
         )
     }
 
-    fn tangent_error(&self, vertex: Vertex) -> PlanError {
-        PlanError::new(
-            &self.job.op,
-            Stage::AxisPolicy,
-            Some(vertex.point),
-            PlanErrorKind::InvalidInput,
-            "A cutting guide needs a valid tangent from distinct points.",
-        )
-    }
-
-    fn part_tangent(&self, vertex: Vertex, tangent: Tangent) -> Result<Unit3, PlanError> {
-        match tangent {
-            Tangent::Part(tangent) => Ok(tangent),
-            Tangent::Chart(direction) => {
-                let q = vertex
-                    .chart_point
-                    .ok_or_else(|| self.tangent_error(vertex))?;
-                self.job
-                    .chart
-                    .lift_tangent(q, self.depth, direction)
-                    .map_err(|err| self.chart_error(vertex, err))
-            }
-        }
-    }
-
     fn joint(
         &mut self,
         vertex: Vertex,
         mut incoming: Tangent,
         mut outgoing: Tangent,
     ) -> Result<Joint, PlanError> {
-        let left = self.part_tangent(vertex, incoming)?;
-        let right = self.part_tangent(vertex, outgoing)?;
+        let left = part_tangent(self.job, self.pass.depth, vertex, incoming)?;
+        let right = part_tangent(self.job, self.pass.depth, vertex, outgoing)?;
         let smooth = left.angle_to(&right) <= SMOOTH_TURN_RAD;
         let in_axis = if smooth {
             let tangent = incoming
                 .interpolate(outgoing, 0.5)
-                .ok_or_else(|| self.tangent_error(vertex))?;
+                .ok_or_else(|| tangent_error(self.job, vertex))?;
             incoming = tangent;
             outgoing = tangent;
-            self.evaluate(vertex, self.part_tangent(vertex, tangent)?)?
+            self.evaluate(vertex, tangent, None)?
         } else {
-            self.evaluate(vertex, left)?
+            self.evaluate(vertex, incoming, None)?
         };
         let out_axis = if smooth {
             in_axis
         } else {
-            self.evaluate(vertex, right)?
+            self.evaluate(vertex, outgoing, None)?
         };
         let share = self.env.tolerance.share(ToleranceStage::Orientation);
         let split = displacement(self.reach, in_axis.angle_to(&out_axis)) > share;
@@ -313,50 +397,44 @@ impl PolicySampler<'_, '_, '_> {
                 err.to_string(),
             )
         })?;
+        let segments = std::mem::take(&mut self.segments)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (edge, fractions))| {
+                Ok(PolicySegment {
+                    end: path
+                        .param_of_vertex(i + 1)
+                        .map_err(|err| self.chart_error(edge.vertices[0], err))?,
+                    edge,
+                    fractions,
+                })
+            })
+            .collect::<Result<_, PlanError>>()?;
         Ok(OrientedPiece {
             path,
             axes,
             original_start,
+            field: PolicyField {
+                pass: self.pass,
+                segments,
+            },
         })
     }
 
-    fn evaluate(&mut self, vertex: Vertex, tangent: Unit3) -> Result<Unit3, PlanError> {
-        let job = self.job;
-        let env = self.env;
-        env.cancellation.check(&job.op, Stage::AxisPolicy)?;
-        let chart_error = |err| self.chart_error(vertex, err);
-        let q = match vertex.chart_point {
-            Some(q) => q,
-            None => job.chart.to_chart(vertex.point).map_err(chart_error)?,
-        };
-        let chart_normal = job.chart.nominal_axis(q, self.depth).map_err(chart_error)?;
-        let request = job.policy.axis(
-            &PassPoint {
-                guide: vertex.point,
-                chart_point: Some(q),
-                chart_normal,
-                feed_direction: tangent,
-                contact_normal: None,
-            },
-            &AxisCtx {
-                cutter: env.assembly.cutter(),
-                tolerance: &env.tolerance,
-            },
-        );
-        let (projection, linear) = project(
-            job,
-            env,
-            self.reach,
-            vertex.point,
-            request.desired,
-            request.freedom,
-            "The tool cannot reach the requested direction within tolerance",
-        )?;
-        self.max_projection_rad = self.max_projection_rad.max(projection.error_rad);
-        if request.freedom == AxisFreedom::Exact {
-            self.exact_projection_mm = self.exact_projection_mm.max(linear);
-        }
-        Ok(projection.axis)
+    fn evaluate(
+        &mut self,
+        vertex: Vertex,
+        tangent: Tangent,
+        seed: Option<Unit3>,
+    ) -> Result<Unit3, PlanError> {
+        self.env
+            .cancellation
+            .check(&self.job.op, Stage::AxisPolicy)?;
+        let point = pass_point(self.job, self.pass, vertex, tangent)?;
+        let selection = iterate(self.job, self.env, self.locator, point, seed)?;
+        self.max_projection_rad = self.max_projection_rad.max(selection.machine_error_rad);
+        self.exact_projection_mm = self.exact_projection_mm.max(selection.exact_mm);
+        Ok(selection.decision.final_axis)
     }
 
     fn refine(
@@ -373,8 +451,16 @@ impl PolicySampler<'_, '_, '_> {
         let mut evaluate = |vertex, fraction| {
             let tangent = incoming
                 .interpolate(outgoing, fraction)
-                .ok_or_else(|| self.tangent_error(vertex))?;
-            self.evaluate(vertex, self.part_tangent(vertex, tangent)?)
+                .ok_or_else(|| tangent_error(self.job, vertex))?;
+            self.evaluate(
+                vertex,
+                tangent,
+                slerp(
+                    start.axis,
+                    end.axis,
+                    (fraction - start.fraction) / (end.fraction - start.fraction),
+                ),
+            )
         };
         let directions = [
             evaluate(left, fractions[0])?,
@@ -391,7 +477,17 @@ impl PolicySampler<'_, '_, '_> {
         let to = a.lerp(b, end.fraction).point;
         if deviation <= edge.reserve {
             self.policy_interpolation_mm = self.policy_interpolation_mm.max(deviation);
+            if self.sampled.last().is_some_and(|&(point, _)| point == to) {
+                return Err(PlanError::new(
+                    &self.job.op,
+                    Stage::AxisPolicy,
+                    Some(to),
+                    PlanErrorKind::ToleranceNotAchievable,
+                    "An orientation interval is below guide-coordinate precision.",
+                ));
+            }
             self.sampled.push((to, end.axis));
+            self.segments.push((edge, [start.fraction, end.fraction]));
         } else {
             let from = a.lerp(b, start.fraction).point;
             if depth == MAX_POLICY_DEPTH || middle.point == from || middle.point == to {
@@ -444,15 +540,81 @@ fn project(
     Ok((projection, linear))
 }
 
-fn displacement(reach: f64, angle: f64) -> f64 {
-    2.0 * reach * (angle / 2.0).sin()
+fn tangent_error(job: &OpInput<'_>, vertex: Vertex) -> PlanError {
+    PlanError::new(
+        &job.op,
+        Stage::AxisPolicy,
+        Some(vertex.point),
+        PlanErrorKind::InvalidInput,
+        "A cutting guide needs a valid tangent from distinct points.",
+    )
+}
+
+fn part_tangent(
+    job: &OpInput<'_>,
+    depth: f64,
+    vertex: Vertex,
+    tangent: Tangent,
+) -> Result<Unit3, PlanError> {
+    match tangent {
+        Tangent::Part(tangent) => Ok(tangent),
+        Tangent::Chart(direction) => {
+            let q = vertex
+                .chart_point
+                .ok_or_else(|| tangent_error(job, vertex))?;
+            job.chart.lift_tangent(q, depth, direction).map_err(|err| {
+                PlanError::new(
+                    &job.op,
+                    Stage::Chart,
+                    Some(vertex.point),
+                    PlanErrorKind::InvalidInput,
+                    err.to_string(),
+                )
+            })
+        }
+    }
+}
+
+fn pass_point(
+    job: &OpInput<'_>,
+    pass: PassInfo,
+    vertex: Vertex,
+    tangent: Tangent,
+) -> Result<PassPoint, PlanError> {
+    let chart_error = |err: GeomError| {
+        PlanError::new(
+            &job.op,
+            Stage::Chart,
+            Some(vertex.point),
+            PlanErrorKind::InvalidInput,
+            err.to_string(),
+        )
+    };
+    let q = match vertex.chart_point {
+        Some(q) => q,
+        None => job.chart.to_chart(vertex.point).map_err(chart_error)?,
+    };
+    Ok(PassPoint {
+        guide: vertex.point,
+        guide_parameter: vertex.s,
+        pass,
+        previous_axis: None,
+        chart_point: Some(q),
+        chart_normal: job.chart.nominal_axis(q, pass.depth).map_err(chart_error)?,
+        feed_direction: part_tangent(job, pass.depth, vertex, tangent)?,
+        contact_normal: None,
+        tip: None,
+    })
 }
 
 // Same shortest arc used by the contact sampler. Opposite axes require a
 // policy-supplied intermediate direction before the motion is unambiguous.
-fn slerp(a: Unit3, b: Unit3, t: f64) -> Option<Unit3> {
-    if a == b {
+pub(super) fn slerp(a: Unit3, b: Unit3, t: f64) -> Option<Unit3> {
+    if a == b || t == 0.0 {
         return Some(a);
+    }
+    if t == 1.0 {
+        return Some(b);
     }
     let u = a.get().normalize();
     let v = b.get().normalize();

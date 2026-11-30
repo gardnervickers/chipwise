@@ -6,7 +6,7 @@ mod lean_helix;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, TAU};
 
 use chipwise_camcore::{
-    axis::{Admissible, AdmissibleAxes, ChartNormal, Fixed},
+    axis::{Admissible, ChartNormal, Fixed},
     chart::{Chart, CylinderChart, PlaneChart},
     pattern::{LineDirection, ParallelLines, TraceCurve},
     pipeline::{
@@ -170,6 +170,7 @@ fn plan_coupon(
     let stock =
         AnalyticStock::new(StockBlank::Box(fixture.stock.bounds()), BUDGET.total()).unwrap();
     let mut env = PlanEnv {
+        pose_obstacles: None,
         part: &fixture.part,
         part_bvh: &part_bvh,
         scene: &scene,
@@ -401,6 +402,7 @@ fn cylinder_trace_crosses_the_seam_with_radial_admissible_axes() {
         parameters: Default::default(),
     };
     let mut env = PlanEnv {
+        pose_obstacles: None,
         part: &mesh,
         part_bvh: &bvh,
         scene: &scene,

@@ -66,6 +66,7 @@ fn plan_lean_helix(frame: Rigid<Part, Part>) -> HelixPlan {
         parameters: Default::default(),
     };
     let mut env = PlanEnv {
+        pose_obstacles: None,
         part: &part,
         part_bvh: &bvh,
         scene: &scene,
