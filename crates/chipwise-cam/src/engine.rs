@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
 pub mod environment;
+mod facing;
 
 use environment::{
     ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
@@ -24,6 +25,8 @@ pub struct NextPlanInput<'a> {
     /// Resolved operation targets and setup-local feature geometry.
     pub geometry: &'a Value,
     pub setup: &'a Setup,
+    /// Resolved setup geometry, including the part-to-work mounting and fixtures.
+    pub resolved_setup: &'a Value,
     pub part: &'a Part,
     pub stock: &'a Stock,
     /// Stock bounds in the part frame before any operation executes.
@@ -113,6 +116,10 @@ impl NextRegistry {
         REGISTRY.get_or_init(|| Self {
             planners: BTreeMap::from([
                 // Register each strategy as ("kind".into(), Box::new(Planner) as Box<dyn NextPlanner>).
+                (
+                    "facing".into(),
+                    Box::new(facing::Planner) as Box<dyn NextPlanner>,
+                ),
             ]),
         })
     }
@@ -250,6 +257,7 @@ pub(crate) fn run(
         operation,
         geometry,
         setup,
+        resolved_setup,
         part,
         stock: &job.stock,
         stock_bounds,

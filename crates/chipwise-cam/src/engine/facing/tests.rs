@@ -1,0 +1,406 @@
+use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+
+use chipwise_camcheck::{Case, Fixture, ToolDefinition, gate::standard_gates, posted::PostedCase};
+use chipwise_geom::{Point2, tolerance::ToleranceBudget};
+use chipwise_post::{WorkOffset, tcp};
+use chipwise_sim::stock::StockShape;
+use chipwise_toolpath::{MoveKind, Toolpath, ValidateOptions};
+use serde_json::json;
+
+use super::*;
+use crate::{
+    Job, Part as StepPart, Planner, Setup as JobSetup, analyse_step, chain, effective_tool_library,
+    engine::NextRegistry,
+};
+
+const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
+
+#[test]
+fn production_facing_uses_the_bottom_mount() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let job = Job {
+        setups: vec![JobSetup {
+            id: "bottom".into(),
+            side: "bottom".into(),
+            ..JobSetup::default()
+        }],
+        ..Job::default()
+    };
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let path = &planned.programs[0]
+        .toolpaths
+        .first()
+        .unwrap_or_else(|| panic!("No bottom-facing path: {:?}", planned.operation_outcomes));
+    let mut cuts = 0;
+    for (axis, movement) in cut_moves(path) {
+        assert_eq!(axis, Unit3::new(-Vec3::Z).unwrap());
+        assert!((movement.curve.start().z - part.bbox.min[2]).abs() < 1e-8);
+        cuts += 1;
+    }
+    assert!(cuts > 0);
+}
+
+#[test]
+fn fractional_stepover_uses_the_same_cutting_calculation_as_millimetres() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let index = job
+        .operations
+        .iter()
+        .position(|op| op.kind == "facing")
+        .unwrap();
+    let id = job.operations[index].id.clone();
+    job.operations[index]
+        .overrides
+        .insert("stepover_fraction".into(), json!(0.4));
+    let fractional = planner.plan_preview(&part, job.clone()).unwrap();
+
+    // The default 25 mm tool cuts with 10 mm programmed engagement. Explicit
+    // millimetres take precedence even when a stale fraction is out of range.
+    job.operations[index]
+        .overrides
+        .insert("stepover_fraction".into(), json!(1.01));
+    job.operations[index]
+        .overrides
+        .insert("stepover_mm".into(), json!(10.0));
+    let explicit = planner.plan_preview(&part, job.clone()).unwrap();
+    for planned in [&fractional, &explicit] {
+        let facing = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        assert_eq!(facing.calculated.as_ref().unwrap()["tool"], "fm25");
+        assert_eq!(facing.calculated.as_ref().unwrap()["stepover_mm"], 10.0);
+        assert_eq!(facing.params["stepover_mm"]["value"], 10.0);
+    }
+    let registry = NextRegistry::production();
+    assert_eq!(
+        registry.plan_operation(&fractional, &id).unwrap(),
+        registry.plan_operation(&explicit, &id).unwrap()
+    );
+
+    job.operations[index].overrides.remove("stepover_mm");
+    let invalid = planner.plan_preview(&part, job).unwrap();
+    assert!(
+        registry
+            .plan_operation(&invalid, &id)
+            .unwrap_err()
+            .to_string()
+            .contains("Facing stepover fraction must be greater than zero and at most one")
+    );
+}
+
+#[test]
+#[ignore = "STEP sample plans and volumetric posted replay"]
+fn production_facing_samples() {
+    for (sample, step) in [
+        (
+            "bracket",
+            &include_bytes!("../../../../../cam/samples/bracket.step")[..],
+        ),
+        (
+            "manifold",
+            &include_bytes!("../../../../../cam/samples/manifold.step")[..],
+        ),
+        (
+            "mold",
+            &include_bytes!("../../../../../cam/samples/mold.step")[..],
+        ),
+    ] {
+        let filename = format!("{sample}.step");
+        let part = analyse_step(step).unwrap();
+        let mut planner = Planner::default();
+        let mut job = Job {
+            setups: vec![JobSetup::default()],
+            ..Job::default()
+        };
+        job.step.filename.clone_from(&filename);
+        let initial = planner
+            .plan_preview_with_registry(&part, job, &NextRegistry::default())
+            .unwrap();
+        let mut job = initial.job;
+        for op in &mut job.operations {
+            op.enabled = op.kind == "facing";
+        }
+        let start = Instant::now();
+        let planned = planner.plan_preview(&part, job.clone()).unwrap();
+        let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let program = &planned.programs[0];
+        assert_eq!(
+            program.toolpaths.len(),
+            1,
+            "{sample}: {:?}",
+            planned.operation_outcomes
+        );
+        assert!(
+            planned.export.eligible,
+            "{sample}: {:?}",
+            planned.export.blocking_reasons
+        );
+        let path = &program.toolpaths[0];
+        let operation = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == path.op.0)
+            .unwrap();
+        let tolerance = planned.job.finish_tolerance_mm;
+        path.validate(&ValidateOptions {
+            budget: ToleranceBudget::finishing().scaled_to(tolerance).unwrap(),
+            ..ValidateOptions::default()
+        })
+        .unwrap();
+        let start = Instant::now();
+        let cold = Planner::default().plan_preview(&part, job).unwrap();
+        let cold_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(path, &cold.programs[0].toolpaths[0]);
+
+        let stock = planned.job.stock.bounds(part.bbox).unwrap();
+        let floor = part.bbox.max[2];
+        let mut first = BTreeMap::new();
+        let mut lowest = f64::INFINITY;
+        for (axis, movement) in cut_moves(path) {
+            assert_eq!(axis, Unit3::Z);
+            let from = movement.curve.start();
+            lowest = lowest.min(from.z).min(movement.curve.end().z);
+            first.entry(movement.tag.pass.unwrap()).or_insert(from);
+        }
+        assert!(
+            (lowest - floor).abs() <= tolerance,
+            "{sample}: floor {floor}, cut {lowest}"
+        );
+        let min_air = first
+            .values()
+            .map(|from| {
+                let p = Point2::new(from.x, from.y);
+                let lo = Point2::new(stock.min[0], stock.min[1]);
+                let hi = Point2::new(stock.max[0], stock.max[1]);
+                p.distance(p.clamp(lo, hi))
+            })
+            .fold(f64::INFINITY, f64::min);
+
+        let geometry = &planned.plan["setups"][0];
+        let env = environment::ProgramGeometry::new(&part, &planned.job).unwrap();
+        let mut setup = environment::setup_mount(geometry).unwrap();
+        let fixture_meshes = environment::fixture_meshes(geometry, &[&path.op.0]).unwrap();
+        let fixtures: Vec<_> = fixture_meshes
+            .iter()
+            .map(|fixture| fixture.as_mesh())
+            .collect();
+        let scene =
+            chain::clearance_scene(&env.part, &fixtures, program.allowances[&path.op.0]).unwrap();
+        let library =
+            environment::import_library(&effective_tool_library(&planned.job).unwrap()).unwrap();
+        let definition = environment::tool_definition(&library, operation, &path.tool.0).unwrap();
+        let holder = library.holder_for(&definition);
+        let assembly = environment::assembly(&library, &definition).unwrap();
+        let radius = assembly.cutter().profile().max_radius();
+        assert!(
+            !first.is_empty() && min_air >= radius,
+            "{sample}: row air distance {min_air}, radius {radius}"
+        );
+        if let Some(gauge) = definition.assembly_gauge_length(holder) {
+            setup.gauge_lengths.insert(definition.id.clone(), gauge);
+        }
+        let number = definition.number.unwrap();
+        let cutting_tool = ToolDefinition {
+            definition: definition.clone(),
+            holder: holder.cloned(),
+            tool_number: number,
+        };
+        let lowered = chain::lower(
+            chain::LowerInput {
+                paths: &program.toolpaths,
+                machine: &env.machine,
+                setup: &setup,
+                tolerance: env.tolerance,
+                scene: &scene,
+                stock: &env.stock,
+                tools: &BTreeMap::from([(
+                    path.tool.0.clone(),
+                    chain::LowerTool {
+                        assembly: &assembly,
+                        axis_lever_mm: None,
+                    },
+                )]),
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        drop(scene);
+        let options = tcp::Options::default();
+        let dialect = tcp::lookup("linuxcnc-tcp").unwrap();
+        let assignments = BTreeMap::from([(
+            path.tool.0.clone(),
+            tcp::ToolAssignment {
+                number,
+                length_register: number,
+                comment: Some(definition.name),
+            },
+        )]);
+        let names = BTreeMap::from([(operation.id.clone(), operation.name.clone())]);
+        let work_offset = serde_json::from_value::<WorkOffset>(json!(program.work_offset)).unwrap();
+        let post = || {
+            chain::post(
+                &lowered,
+                chain::PostInput {
+                    dialect: dialect.as_ref(),
+                    options: &options,
+                    assignments: &assignments,
+                    operation_names: &names,
+                    work_offset,
+                    header_comments: &[],
+                },
+            )
+            .unwrap()
+        };
+        let posted = post();
+        assert_eq!(posted.text, post().text);
+        assert!(posted.text.contains("M3"));
+        assert!(!posted.decoded_moves.is_empty());
+        assert_setup_sheet(&planned, sample, operation, number, &posted);
+        let posted_bytes = posted.text.len();
+        let posted = PostedCase::from_program(
+            lowered.machine,
+            setup,
+            lowered.lowered,
+            posted,
+            BTreeMap::from([(path.tool.0.clone(), assembly.reach())]),
+        )
+        .unwrap();
+
+        let mut case = Case::from_mesh(
+            sample,
+            &filename,
+            env.part,
+            StockShape::Box {
+                min: stock.min,
+                max: stock.max,
+            },
+        );
+        case.tolerance_mm = tolerance;
+        case.tools.push(cutting_tool);
+        case.fixtures
+            .extend(fixture_meshes.into_iter().map(|fixture| Fixture {
+                name: fixture.name,
+                mesh: fixture.mesh,
+            }));
+        case.operations.push(chipwise_camcheck::Operation {
+            path: path.clone(),
+            allowance_mm: 0.0,
+            target_faces: Vec::new(),
+        });
+        const SPACING: f64 = 0.25;
+        let replay = posted.replay(&case, SPACING).unwrap();
+        let metrics = replay.measure(&case, SPACING).unwrap();
+        for gate in standard_gates(&case, &metrics) {
+            assert!(gate.pass, "{sample}: {gate:?}");
+        }
+        let sim = &replay.sweep.simulation;
+        let mut flatness = 0.0_f64;
+        for x in 0..((stock.max[0] - stock.min[0]) / SPACING).ceil() as usize {
+            for y in 0..((stock.max[1] - stock.min[1]) / SPACING).ceil() as usize {
+                let xy = [
+                    stock.min[0] + (x as f64 + 0.5) * SPACING,
+                    stock.min[1] + (y as f64 + 0.5) * SPACING,
+                ];
+                if xy[0] >= stock.max[0] || xy[1] >= stock.max[1] {
+                    continue;
+                }
+                let height = sim.top_z(xy).unwrap();
+                flatness = flatness.max((height - floor).abs());
+            }
+        }
+        eprintln!(
+            "WP-20 {sample}: plan {plan_ms:.1} ms warm, {cold_ms:.1} ms cold, {} rows, min air {min_air:.5} mm (radius {radius:.5}), floor error {:.6} mm, flatness {flatness:.6} mm, gouge {:.6} mm, {} collisions, {posted_bytes} posted bytes",
+            first.len(),
+            (lowest - floor).abs(),
+            metrics.gouge_max_mm,
+            metrics.collisions.len()
+        );
+        assert!(
+            flatness <= tolerance,
+            "{sample}: maximum simulated face height error {flatness} mm"
+        );
+        assert!(
+            metrics.gouge_max_mm <= tolerance,
+            "{sample}: gouge {} mm",
+            metrics.gouge_max_mm
+        );
+        if let Some(output) = std::env::var_os("CHIPWISE_WP20_JOBS") {
+            save_workbench_job(Path::new(&output), sample, &part, &planned.job);
+        }
+    }
+}
+
+fn cut_moves(path: &Toolpath) -> impl Iterator<Item = (Unit3, &chipwise_toolpath::Move)> {
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { axis, moves } => {
+                Some(moves.iter().map(|movement| (*axis, movement)))
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter(|(_, movement)| movement.kind == MoveKind::Cut)
+}
+
+fn assert_setup_sheet(
+    planned: &crate::Planned,
+    sample: &str,
+    op: &Operation,
+    number: u32,
+    posted: &tcp::Posted,
+) {
+    let file = format!("{sample}.ngc");
+    let (first, last) = (
+        posted.decoded_moves.first().unwrap().line,
+        posted.decoded_moves.last().unwrap().line,
+    );
+    let input = json!({
+        "job": {"file": {"name": planned.job.step.filename, "sha256": planned.job.step.sha256},
+            "setups": [{"id":op.setup, "wcs":planned.programs[0].work_offset, "ops":[{
+                "id":op.id, "name":op.name, "kind":op.kind, "status":op.status,
+                "enabled":op.enabled, "toolId":op.tool_ids[0], "toolNumber":number, "params":op.params,
+            }]}]},
+        "post": {"files":[{"name":file, "setup":op.setup, "lines":posted.text.lines().count(), "bytes":posted.text.len()}],
+            "sections":[{"op":op.id, "setup":op.setup, "file":file, "startLine":first, "endLine":last, "toolNumbers":[number]}]},
+        "programs": {(file):posted.text},
+    });
+    let sheet = chipwise_report::build_model(&serde_json::from_value(input).unwrap());
+    assert_eq!(sheet.total_ops, 1);
+    assert_eq!(sheet.setups[0].ops[0].name, op.name);
+    assert!(chipwise_report::render_text(&sheet).contains(&op.name));
+}
+
+fn save_workbench_job(output: &Path, sample: &str, part: &StepPart, job: &Job) {
+    let file = json!({"name":job.step.filename, "sha256":part.sha256});
+    let envelope = json!({
+        "format":"chipwise-workbench", "version":1, "file":file, "sample":sample,
+        "job": {
+            "engine":job,
+            "settings": {
+                "material":job.material, "machine":{"profileId":job.machine},
+                "post":job.postprocessor, "coolant":job.coolant, "wcs":"G54",
+                "origin":{"x":"min", "y":"min", "z":"stockTop"},
+                "stock":{"mode":"offset", "sides":2.0, "top":1.0, "bottom":1.0},
+                "prefs":job.prefs, "tools":job.tools,
+                "simulation":{"tolerance":job.finish_tolerance_mm},
+            },
+            "fixtures":{"items":[]},
+        },
+    });
+    fs::create_dir_all(output).unwrap();
+    fs::write(
+        output.join(format!("{sample}-facing.chipwise.json")),
+        serde_json::to_vec_pretty(&envelope).unwrap(),
+    )
+    .unwrap();
+}

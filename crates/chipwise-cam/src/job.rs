@@ -449,6 +449,21 @@ impl CutContext<'_> {
             self.machine,
             coolant,
         )?;
+        let fractional_stepover = if kind == "facing"
+            && wanted.get("stepover_mm").is_none()
+            && let Some(fraction) = wanted.get("stepover_fraction")
+        {
+            let fraction = fraction
+                .as_f64()
+                .filter(|fraction| fraction.is_finite() && *fraction > 0.0 && *fraction <= 1.0)
+                .ok_or("Facing stepover fraction must be greater than zero and at most one.")?;
+            let mut normalized = wanted.clone();
+            normalized["stepover_mm"] = json!(diameter(tool) * fraction);
+            Some(normalized)
+        } else {
+            None
+        };
+        let wanted = fractional_stepover.as_ref().unwrap_or(wanted);
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;

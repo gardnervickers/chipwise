@@ -1,4 +1,5 @@
-use chipwise_cam::{Job, analyse_step, plan};
+use chipwise_cam::{Job, analyse_step, engine::NextRegistry, plan};
+use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
 
 const MM: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
@@ -52,11 +53,21 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
     for op in &mut job.operations {
         op.enabled = op.kind == "facing";
     }
-    for (settings, expected_mode, source) in [
-        (json!({}), "flood", "auto"),
-        (json!({"machine":"compact-er11-router"}), "air", "auto"),
-        (json!({"material":"acetal"}), "air", "auto"),
-        (json!({"coolant":"off"}), "off", "job"),
+    for (settings, expected_mode, coolant, source) in [
+        (json!({}), "flood", CoolantMode::Flood, "auto"),
+        (
+            json!({"machine":"compact-er11-router"}),
+            "air",
+            CoolantMode::Air,
+            "auto",
+        ),
+        (
+            json!({"material":"acetal"}),
+            "air",
+            CoolantMode::Air,
+            "auto",
+        ),
+        (json!({"coolant":"off"}), "off", CoolantMode::Off, "job"),
     ] {
         let mut request = serde_json::to_value(&job).unwrap();
         request
@@ -88,6 +99,12 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
             }
             assert_eq!(facing.params["coolant"]["reason"], reason);
         }
-        assert!(!result.has_toolpaths());
+        let path = NextRegistry::production()
+            .plan_operation(&result, &facing.id)
+            .unwrap();
+        assert!(
+            path.spans
+                .contains(&Span::Event(MachineEvent::Coolant(coolant)))
+        );
     }
 }
