@@ -71,6 +71,13 @@ pub trait DistanceSource: Send + Sync {
         None
     }
 
+    /// The full content of an obstacle whose queries are equivalent to
+    /// [`MeshSource`]. Return None when occupancy or clearance bounds
+    /// depend on anything beyond this mesh.
+    fn fingerprint_mesh(&self) -> Option<&TriMesh> {
+        None
+    }
+
     /// Whether the point is in modeled material.
     fn contains(&self, point: Point3) -> bool;
 
@@ -255,6 +262,10 @@ impl DistanceSource for MeshSource<'_> {
         Some(&self.bvh)
     }
 
+    fn fingerprint_mesh(&self) -> Option<&TriMesh> {
+        Some(self.bvh.mesh())
+    }
+
     fn contains(&self, point: Point3) -> bool {
         self.bvh.is_inside(point)
     }
@@ -424,6 +435,20 @@ pub struct ClearanceScene<'scene> {
     pub(super) obstacles: Vec<Obstacle<'scene>>,
 }
 
+/// Read-only obstacle inputs in a clearance scene.
+pub struct SceneObstacle<'a> {
+    /// The name used in diagnostics.
+    pub name: &'a str,
+    /// Clearance rule applied to the obstacle.
+    pub kind: ObstacleKind,
+    /// Minimum required clearance in millimetres.
+    pub required_clearance: f64,
+    /// Cutting allowance in millimetres.
+    pub allowance: f64,
+    /// Source of the boundary and occupancy queries.
+    pub source: &'a dyn DistanceSource,
+}
+
 impl<'scene> ClearanceScene<'scene> {
     /// Creates an empty scene. An empty scene has unbounded clearance.
     pub fn new() -> Self {
@@ -437,6 +462,18 @@ impl<'scene> ClearanceScene<'scene> {
             .filter(|obstacle| obstacle.kind == ObstacleKind::Part)
             .filter_map(|obstacle| obstacle.source.boundary_bvh())
             .find(|bvh| std::ptr::eq(bvh.mesh(), part))
+    }
+
+    /// Visit obstacle inputs in insertion order, including tie-breaking order
+    /// for otherwise identical clearance witnesses.
+    pub fn obstacles(&self) -> impl ExactSizeIterator<Item = SceneObstacle<'_>> {
+        self.obstacles.iter().map(|obstacle| SceneObstacle {
+            name: &obstacle.name,
+            kind: obstacle.kind,
+            required_clearance: obstacle.required_clearance,
+            allowance: obstacle.allowance,
+            source: obstacle.source.as_ref(),
+        })
     }
 
     /// Adds a named mesh with the specified clearance and zero allowance.

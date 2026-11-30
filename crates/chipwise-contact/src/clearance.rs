@@ -152,6 +152,7 @@ pub use pose_query::{
 };
 pub use scene::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, DistanceSource, MeshSource, ObstacleKind,
+    SceneObstacle,
 };
 pub use sweep::{
     LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge,

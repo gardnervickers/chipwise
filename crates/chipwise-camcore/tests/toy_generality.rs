@@ -294,6 +294,68 @@ fn sphere_region() -> Region2 {
 }
 
 #[test]
+fn limits_split_sphere_contact_without_joining_across_the_gap() {
+    use chipwise_camcore::{axis::Fixed, pipeline::SplitReason, select::Selection};
+
+    let part = sphere();
+    let chart = sphere_chart();
+    let region = sphere_region();
+    let slice = Slice {
+        model: "xyz",
+        chart: &chart,
+        region: &region,
+        policy: &Fixed(Unit3::Z),
+        part: &part,
+        angle: 0.0,
+        depth: -0.055,
+    };
+    let slope = 0.028..=0.085;
+    let height = -0.035..=-0.006;
+    let selection = Selection {
+        slope: Some((*slope.start(), *slope.end())),
+        height: Some((*height.start(), *height.end())),
+        ..Selection::default()
+    };
+    let run = |threads| {
+        slice.with_job(threads, |job, env| {
+            pipeline::resolve(&job.with_selection(&selection).as_input(), env).unwrap()
+        })
+    };
+    let resolved = run(1);
+    assert_eq!(resolved, run(4));
+    assert!(
+        resolved
+            .passes
+            .iter()
+            .any(|pass| pass.split_after == Some(SplitReason::SlopeLimit))
+    );
+    assert!(
+        resolved
+            .passes
+            .iter()
+            .any(|pass| pass.split_after == Some(SplitReason::HeightLimit))
+    );
+    for pass in &resolved.passes {
+        let reach: f64 = pass
+            .samples
+            .windows(2)
+            .map(|pair| pair[0].tip.distance(pair[1].tip))
+            .sum();
+        assert!(reach >= 2.0 * BUDGET.share(ToleranceStage::Contact));
+        for sample in &pass.samples {
+            let contact = sample.contact.unwrap();
+            assert!(slope.contains(&contact.normal.angle_to(&Unit3::Z)));
+            assert!(height.contains(&contact.point.z));
+        }
+        let first = pass.samples.first().unwrap();
+        let last = pass.samples.last().unwrap();
+        if first.tip.y < 0.5 {
+            assert!(first.tip.x.signum() == last.tip.x.signum());
+        }
+    }
+}
+
+#[test]
 fn lead_lean_sphere_runs_on_table_and_head_chains() {
     let chart = sphere_chart();
     let region = sphere_region();

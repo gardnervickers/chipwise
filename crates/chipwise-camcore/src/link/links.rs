@@ -6,7 +6,7 @@ use chipwise_toolpath::{
     Clearance, InterpRule, MoveKind, MoveTag, PoseSample, RepositionReason, Span,
 };
 
-use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve};
+use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
 
 use super::{
     EntrySelection, EntryStyle, LiftProfile, LinkKind, PieceLinkReport, canonical,
@@ -82,6 +82,7 @@ impl State {
             .env
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
+        checks.reset_avoid();
         let tag = tag(pass.info.id);
         let mut selected = None;
         let leads = entry::leads(checks, pass, true);
@@ -95,15 +96,16 @@ impl State {
             }
         }
         let Some((lead, connection)) = selected else {
-            return Err(checks.error(
+            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| checks.error(
                 pass.samples[0].tip, PlanErrorKind::NoAdmissibleEntry,
                 "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
-            ));
+            )));
         };
 
+        checks.reset_avoid();
         if !checks.explicit_links_clear(pass)? {
-            return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
-                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them."));
+            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them.")));
         }
         if !checks.cut_stock_clear(pass)? {
             return Err(checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
@@ -124,11 +126,13 @@ impl State {
             }
         }
         let Some(out) = exit_lead else {
-            return Err(checks.error(
-                last.tip,
-                PlanErrorKind::CollisionUnresolved,
-                "No admissible lead-out leaves this piece.",
-            ));
+            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| {
+                checks.error(
+                    last.tip,
+                    PlanErrorKind::CollisionUnresolved,
+                    "No admissible lead-out leaves this piece.",
+                )
+            }));
         };
 
         self.spans.extend(connection.spans);
@@ -186,6 +190,7 @@ impl State {
             return Ok(Some(link));
         }
         let target = lead.outer;
+        stats::link_candidate();
         if entry::air(checks, target)? {
             let access = Access {
                 start: target,
@@ -204,6 +209,7 @@ impl State {
                     continue;
                 }
                 for access in entry::candidates(checks, pass, index)? {
+                    stats::link_candidate();
                     if checks.station_air(access.start, checks.options.stock_margin)?
                         && checks.path(&access.moves, true, 0.0)?
                         && let Some(connection) = self.access(checks, surface, &access, tag)?
@@ -240,36 +246,41 @@ impl State {
                         .and_then(|s| s.first().copied()),
                 )
                 .is_none_or(|(a, b)| (a - b).abs() <= CURVE_EPS));
-        if corner
-            && d <= CURVE_EPS
-            && from.axis.angle_to(&to.axis) > ANGULAR_EPS
-            && checks.pivot(from, to)?
-        {
-            let mut connection = Connection::new(LinkKind::Pivot);
-            connection.spans.push(link_samples(checks, from, to, tag));
-            return Ok(Some(connection));
+        if corner && d <= CURVE_EPS && from.axis.angle_to(&to.axis) > ANGULAR_EPS {
+            stats::link_candidate();
+            if checks.pivot(from, to)? {
+                let mut connection = Connection::new(LinkKind::Pivot);
+                connection.spans.push(link_samples(checks, from, to, tag));
+                return Ok(Some(connection));
+            }
         }
         let angle = from.axis.angle_to(&to.axis);
         if from.axis != to.axis {
             if d <= checks.options.direct_link_max_length
                 && angle <= checks.options.reposition_axis_change
                 && angle > ANGULAR_EPS
-                && checks.pivot(from, to)?
             {
-                let mut connection = Connection::new(LinkKind::Direct);
-                connection.spans.push(link_samples(checks, from, to, tag));
-                return Ok(Some(connection));
+                stats::link_candidate();
+                if checks.pivot(from, to)? {
+                    let mut connection = Connection::new(LinkKind::Direct);
+                    connection.spans.push(link_samples(checks, from, to, tag));
+                    return Ok(Some(connection));
+                }
             }
             return Ok(None);
         }
         let margin = checks.options.stock_margin;
-        if d == 0.0 && (previous.cut_here || checks.station_air(to, margin)?) {
-            return Ok(Some(Connection::new(LinkKind::Direct)));
+        if d == 0.0 {
+            stats::link_candidate();
+            if previous.cut_here || checks.station_air(to, margin)? {
+                return Ok(Some(Connection::new(LinkKind::Direct)));
+            }
         }
         if d > 0.0
             && d <= checks.options.direct_link_max_length
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Link)
         {
+            stats::link_candidate();
             // An exact replay of a previously cut chord has no new cutting
             // volume. Source/target order is immaterial for the swept set.
             let retrace = self
@@ -290,6 +301,7 @@ impl State {
         if d > checks.options.max_stay_down_distance || d <= CURVE_EPS {
             return Ok(None);
         }
+        stats::link_candidate();
         let h = checks.options.min_lift_height;
         let mut connection = Connection::new(LinkKind::StayDown);
         match checks.options.lift_profile {
@@ -349,15 +361,18 @@ impl State {
         let target = access.start;
         if let Some(previous) = self.end
             && previous.pose().axis == target.axis
-            && let Some(connector) = self.minimum_lift(checks, previous, access, tag)?
         {
-            return Ok(Some(connector));
+            stats::link_candidate();
+            if let Some(connector) = self.minimum_lift(checks, previous, access, tag)? {
+                return Ok(Some(connector));
+            }
         }
         let pre = self.end.map(Endpoint::pose);
         let changes_axis = pre.is_some_and(|pose| pose.axis != target.axis);
         let distance = checks.options.retract_distance;
         let clearance_step = 2.0 * checks.radius + checks.options.safe_distance.max(1.0);
         for step in [0.0, 1.0, 2.0, 4.0] {
+            stats::link_candidate();
             let via = raise(surface, distance + step * clearance_step);
             let Some(top) = exit(via, target) else {
                 continue;
@@ -502,8 +517,10 @@ impl State {
         let Some(previous) = self.end else {
             return Ok(());
         };
+        checks.reset_avoid();
         let from = previous.pose();
         let via = raise(surface, checks.options.retract_distance);
+        stats::link_candidate();
         if let Some((_, withdrawal)) = self.withdraw(checks, via, from, previous.cut_here)? {
             let tag = tag(previous.pass);
             self.spans.extend(
@@ -513,8 +530,8 @@ impl State {
             );
             return Ok(());
         }
-        Err(checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
-            "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding."))
+        Err(checks.avoid_error(previous.pass).unwrap_or_else(|| checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
+            "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding.")))
     }
 }
 
@@ -537,6 +554,7 @@ fn link_samples(checks: &Checks<'_, '_, '_>, from: ToolPose, to: ToolPose, tag: 
 }
 
 fn valid_lead(checks: &Checks<'_, '_, '_>, lead: Lead) -> Result<bool, PlanError> {
+    stats::link_candidate();
     if let Some(motion) = lead.motion {
         checks.checked(motion, false, checks.options.stock_margin)
     } else {

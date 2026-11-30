@@ -3,12 +3,15 @@
 mod collision;
 mod env;
 mod error;
+mod fingerprint;
 mod levels;
 mod linker;
 mod orientation;
 mod precedence;
 mod resolve;
+mod selection;
 mod smoothing;
+pub(crate) mod stats;
 
 pub use crate::axis::AxisDecision;
 pub use env::{
@@ -16,13 +19,22 @@ pub use env::{
     Strategy,
 };
 pub use error::{PlanError, PlanErrorKind, Stage};
+pub use fingerprint::{
+    CAMCORE_FINGERPRINT_VERSION, Fingerprint, FingerprintHasher, StockFingerprint, op_fingerprint,
+    op_fingerprint_with_options, plan_fingerprint,
+};
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
-pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options};
+pub use resolve::{
+    ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options, resolve_with_stats,
+};
+pub use selection::SelectedOpInput;
 pub use smoothing::SmoothingOptions;
+pub use stats::{PlanStats, PlanTimings, PlanWork};
 
 use chipwise_toolpath::{Toolpath, ValidateOptions};
+use std::time::Instant;
 
 /// Optional stages of the shared pipeline.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -49,15 +61,43 @@ pub fn plan_with_options(
     options: &PlanOptions,
 ) -> Result<Toolpath, PlanError> {
     let resolved = resolve_with_options(job, env, options)?;
+    finish_plan(job, env, linker, options, resolved, None)
+}
+
+/// Plan and link an operation, returning stage times and deterministic work counts.
+pub fn plan_with_stats(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+) -> Result<(Toolpath, PlanStats), PlanError> {
+    let (resolved, mut stats) = resolve_with_stats(job, env, options)?;
+    let path = finish_plan(job, env, linker, options, resolved, Some(&mut stats))?;
+    Ok((path, stats))
+}
+
+fn finish_plan(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+    resolved: ResolvedOperation,
+    mut stats: Option<&mut PlanStats>,
+) -> Result<Toolpath, PlanError> {
     env.progress(0.85, Stage::Linking);
     env.cancellation.check(&job.op, Stage::Linking)?;
-    let spans = if options.smoothing.is_none() && !job.fit_located_arcs {
-        // Unmodified chart curves were swept during clearance and any joined
-        // curves were checked again. Keep that evidence with the passes.
-        linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)?
-    } else {
-        linker.link(&resolved.passes, job, env)?
-    };
+    let spans = measure_stage(
+        &mut stats,
+        |times| &mut times.linking_ms,
+        || {
+            if options.smoothing.is_none() && !job.fit_located_arcs && job.selection().avoid.is_empty() {
+                // Unmodified chart curves and any joined runs were already checked.
+                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
+            } else {
+                linker.link(&resolved.passes, job, env)
+            }
+        },
+    )?;
     env.progress(0.95, Stage::Validation);
     env.cancellation.check(&job.op, Stage::Validation)?;
     let path = Toolpath {
@@ -66,7 +106,12 @@ pub fn plan_with_options(
         spans,
         tolerance: resolved.tolerance,
     };
-    path.validate(&validation_options(env)).map_err(|errors| {
+    let validation = measure_stage(
+        &mut stats,
+        |times| &mut times.validation_ms,
+        || path.validate(&validation_options(env)),
+    );
+    validation.map_err(|errors| {
         let first = errors.first();
         PlanError::new(
             &job.op,
@@ -81,6 +126,21 @@ pub fn plan_with_options(
     })?;
     env.progress(1.0, Stage::Validation);
     Ok(path)
+}
+
+fn measure_stage<T>(
+    stats: &mut Option<&mut PlanStats>,
+    timing: fn(&mut PlanTimings) -> &mut f64,
+    run: impl FnOnce() -> T,
+) -> T {
+    let Some(stats) = stats.as_deref_mut() else {
+        return run();
+    };
+    let start = Instant::now();
+    let (result, work) = stats::measure(true, run);
+    *timing(&mut stats.timings) += start.elapsed().as_secs_f64() * 1_000.0;
+    stats.work.merge(work);
+    result
 }
 
 pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {

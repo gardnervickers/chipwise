@@ -154,6 +154,29 @@ impl Locator<'_> {
         options: &AdaptiveOptions,
         budget: &ToleranceBudget,
     ) -> Result<AdaptivePath, ContactError> {
+        self.sample_guide_impl(guide, options, budget, None)
+    }
+
+    /// Locate and certify a guide, reporting the number of locate queries
+    /// attempted even when the guide cannot be solved. Overwrites the count.
+    pub fn sample_guide_with_query_count(
+        &self,
+        guide: &Guide<'_>,
+        options: &AdaptiveOptions,
+        budget: &ToleranceBudget,
+        queries: &mut usize,
+    ) -> Result<AdaptivePath, ContactError> {
+        *queries = 0;
+        self.sample_guide_impl(guide, options, budget, Some(queries))
+    }
+
+    fn sample_guide_impl(
+        &self,
+        guide: &Guide<'_>,
+        options: &AdaptiveOptions,
+        budget: &ToleranceBudget,
+        queries: Option<&mut usize>,
+    ) -> Result<AdaptivePath, ContactError> {
         let points = guide.path.points();
         let invalid = |what| ContactError::InvalidGuide {
             location: points[0],
@@ -216,8 +239,41 @@ impl Locator<'_> {
             coverage: Vec::new(),
             sphere: enclosed_ball(&self.directional_bands),
         };
-        let first = refine.sample(0.0, points[0], axis(0), direction(0))?;
-        refine.path.samples.push(first);
+        let result = refine.sample_path(points, axis, direction);
+        if let Some(queries) = queries {
+            *queries = refine.path.stats.locate_queries;
+        }
+        result?;
+        Ok(refine.path)
+    }
+
+    /// Sample multiple guides in input order using the active Rayon pool.
+    pub fn sample_guides(
+        &self,
+        guides: &[Guide<'_>],
+        options: &AdaptiveOptions,
+        budget: &ToleranceBudget,
+    ) -> Vec<Result<AdaptivePath, ContactError>> {
+        guides
+            .par_iter()
+            .map(|guide| self.sample_guide(guide, options, budget))
+            .collect()
+    }
+}
+
+impl Refine<'_, '_> {
+    fn sample_path(
+        &mut self,
+        points: &[Point3],
+        axis: impl Fn(usize) -> Unit3,
+        direction: impl Fn(usize) -> Unit3,
+    ) -> Result<(), ContactError> {
+        let invalid = |what| ContactError::InvalidGuide {
+            location: points[0],
+            what,
+        };
+        let first = self.sample(0.0, points[0], axis(0), direction(0))?;
+        self.path.samples.push(first);
         let mut start = first;
         for (i, pair) in points.windows(2).enumerate() {
             let delta = pair[1] - pair[0];
@@ -226,18 +282,16 @@ impl Locator<'_> {
             if end <= start.s || !end.is_finite() {
                 return Err(ContactError::Precision { location: pair[0] });
             }
-            let segments = (length / options.initial_spacing).ceil().max(1.0);
+            let segments = (length / self.options.initial_spacing).ceil().max(1.0);
             if segments >= usize::MAX as f64 {
                 return Err(invalid("Initial sample count is unrepresentable."));
             }
             let segments = segments as usize;
-            refine
-                .path
+            self.path
                 .samples
                 .try_reserve(segments)
                 .map_err(|_| invalid("Guide has too many initial samples."))?;
-            refine
-                .path
+            self.path
                 .intervals
                 .try_reserve(segments)
                 .map_err(|_| invalid("Guide has too many initial intervals."))?;
@@ -258,25 +312,12 @@ impl Locator<'_> {
                 if s <= start.s {
                     return Err(ContactError::Precision { location: pair[0] });
                 }
-                let next = refine.sample_at(&segment, s)?;
-                refine.interval(&segment, start, next, 0, None)?;
+                let next = self.sample_at(&segment, s)?;
+                self.interval(&segment, start, next, 0, None)?;
                 start = next;
             }
         }
-        Ok(refine.path)
-    }
-
-    /// Sample multiple guides in input order using the active Rayon pool.
-    pub fn sample_guides(
-        &self,
-        guides: &[Guide<'_>],
-        options: &AdaptiveOptions,
-        budget: &ToleranceBudget,
-    ) -> Vec<Result<AdaptivePath, ContactError>> {
-        guides
-            .par_iter()
-            .map(|guide| self.sample_guide(guide, options, budget))
-            .collect()
+        Ok(())
     }
 }
 

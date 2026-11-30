@@ -1,0 +1,137 @@
+//! Geometry selection, chart containment and operation-local avoid zones.
+
+use chipwise_geom::{FaceId, Polyline3, TriMesh, plane2d::Contour2};
+use serde::{Deserialize, Serialize};
+
+pub(crate) mod obstacles;
+mod projection;
+mod region;
+
+pub(crate) use region::{SelectionRegion, derive_region};
+
+/// Geometry to machine and limits for a single operation.
+///
+/// The default selects the entire part. All geometry uses the same part or
+/// chart frame as the operation. Distances are in millimetres and angles are
+/// in radians.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Selection {
+    /// Part geometry eligible for cutting contact.
+    pub target: Target,
+    /// Containment constraints, combined by intersection.
+    pub containment: Vec<Boundary>,
+    /// Geometry to keep clear during cutting and linking.
+    pub avoid: Vec<Avoid>,
+    /// Inclusive angle between the contact normal and the outward chart normal.
+    pub slope: Option<(f64, f64)>,
+    /// Inclusive signed depth along the chart normal.
+    pub height: Option<(f64, f64)>,
+}
+
+impl Selection {
+    pub(crate) fn has_filters(&self) -> bool {
+        !matches!(self.target, Target::WholePart)
+            || self.slope.is_some()
+            || self.height.is_some()
+            || !self.containment.is_empty()
+            || self
+                .avoid
+                .iter()
+                .any(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+    }
+}
+
+/// Which faces may provide the cutting contact.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// Use all faces of the part.
+    #[default]
+    WholePart,
+    /// Use the faces with these identifiers from the operation's part mesh.
+    Faces(Vec<FaceId>),
+}
+
+/// A closed boundary and the tool position it permits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Boundary {
+    /// Source of the closed boundary.
+    pub geometry: BoundaryGeometry,
+    /// Relationship of the tool to the boundary.
+    pub tool: ToolContainment,
+    /// Additional signed outward offset, in millimetres at the pass level.
+    #[serde(default)]
+    pub offset: f64,
+}
+
+/// A boundary already in the chart or geometry to project into the chart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryGeometry {
+    /// Closed contour in continuous chart coordinates. Periodic contours may
+    /// use coordinates below zero or above one period to cross the seam.
+    Chart(Contour2),
+    /// Closed part-frame edge loop with a repeated start point. Periodic
+    /// projections unwrap each point to the branch nearest the preceding one.
+    Part(Polyline3),
+    /// Project the target faces, or the whole part for [`Target::WholePart`].
+    TargetSilhouette,
+    /// Project the incoming stock snapshot's boundary representation.
+    StockSilhouette,
+}
+
+/// How a closed boundary constrains the tool center.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolContainment {
+    /// Keep the center in the filled contour.
+    Center,
+    /// Keep the projected cutter footprint inside the filled contour.
+    Inside,
+    /// Keep the projected cutter footprint outside the filled contour.
+    Outside,
+    /// Follow the boundary with the center.
+    On,
+}
+
+/// A named operation-local keep-out zone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Avoid {
+    /// Name reported at a blocking location.
+    pub name: String,
+    /// Geometry and tool surfaces covered by this zone.
+    pub geometry: AvoidGeometry,
+    /// Minimum clearance in millimetres. Zero still excludes touching.
+    #[serde(default)]
+    pub clearance: f64,
+}
+
+/// A physical keep-out or a chart-space exclusion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvoidGeometry {
+    /// Keep cutting surfaces clear of the listed part faces.
+    Faces(Vec<FaceId>),
+    /// Keep the entire tool assembly clear of this closed part-frame solid.
+    Volume(TriMesh),
+    /// Exclude the area of an offset chart-space loop from cutting passes.
+    Boundary {
+        /// Closed contour in continuous chart coordinates.
+        contour: Contour2,
+        /// Signed footprint offset applied before adding the clearance.
+        tool: ToolContainment,
+    },
+}
+
+impl ToolContainment {
+    fn delta(self, radius: f64) -> f64 {
+        match self {
+            Self::Inside => -radius,
+            Self::Outside => radius,
+            Self::Center | Self::On => 0.0,
+        }
+    }
+}

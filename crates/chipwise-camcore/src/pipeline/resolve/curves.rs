@@ -11,6 +11,7 @@ use rayon::prelude::*;
 
 use super::{
     FixedAxisCurve, PassResolver, PlanError, ResolveCtx, ResolvedPass, Stage, WorkGuide, record,
+    stats,
 };
 type FittedRun = (Vec<(usize, Curve3)>, f64);
 
@@ -37,7 +38,14 @@ fn apply_curves(piece: &mut ResolvedPass, chords: Vec<(usize, Curve3)>) {
 }
 
 impl PassResolver<'_, '_, '_> {
-    fn checked_curve(&self, curve: Curve3, axis: Unit3, stage: Stage) -> Result<bool, PlanError> {
+    fn checked_curve(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        stage: Stage,
+        depth: f64,
+        check_only: bool,
+    ) -> Result<bool, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         env.cancellation.check(&job.op, stage)?;
         if curve
@@ -47,6 +55,9 @@ impl PassResolver<'_, '_, '_> {
             return Ok(false);
         }
         let motion = FixedAxisCurve::new(curve, axis);
+        if self.has_filters && self.selection_chord(&motion, depth, check_only).is_some() {
+            return Ok(false);
+        }
         self.motion_gouge_bound(&motion, stage, env.tolerance.total())
             .map(|bound| bound.is_some())
     }
@@ -121,21 +132,30 @@ impl PassResolver<'_, '_, '_> {
             runs.push((start..end, candidate));
             start = end;
         }
+        let enabled = stats::enabled();
         let checked: Vec<_> = runs
             .into_par_iter()
             .map(|(run, candidate)| {
-                let joined = if let Some((curve, axis)) = candidate
-                    && self.checked_curve(curve, axis, Stage::Clearance)?
-                {
-                    Some(curve)
-                } else {
-                    None
-                };
-                Ok((run, joined))
+                stats::measure(enabled, || {
+                    let joined = if let Some((curve, axis)) = candidate
+                        && self.checked_curve(
+                            curve,
+                            axis,
+                            Stage::Clearance,
+                            piece.info.depth,
+                            true,
+                        )? {
+                        Some(curve)
+                    } else {
+                        None
+                    };
+                    Ok((run, joined))
+                })
             })
             .collect();
         let mut output = Vec::new();
-        for result in checked {
+        for (result, work) in checked {
+            stats::record(|total| total.merge(work));
             let (run, joined) = result?;
             if let Some(curve) = joined {
                 output.push((run.end, curve));
@@ -179,7 +199,8 @@ impl PassResolver<'_, '_, '_> {
                 }
             }
             if end > start + 1
-                && let Some((curves, bound)) = self.fit_run(&samples[start..=end], limit)?
+                && let Some((curves, bound)) =
+                    self.fit_run(&samples[start..=end], limit, piece.info.depth)?
             {
                 output.extend(curves.into_iter().map(|(i, curve)| (start + i, curve)));
                 deviation = deviation.max(bound);
@@ -213,7 +234,12 @@ impl PassResolver<'_, '_, '_> {
         Ok(())
     }
 
-    fn fit_run(&self, samples: &[PoseSample], limit: f64) -> Result<Option<FittedRun>, PlanError> {
+    fn fit_run(
+        &self,
+        samples: &[PoseSample],
+        limit: f64,
+        depth: f64,
+    ) -> Result<Option<FittedRun>, PlanError> {
         let Ok(path) = Polyline3::new(samples.iter().map(|sample| sample.tip).collect()) else {
             return Ok(None);
         };
@@ -250,7 +276,9 @@ impl PassResolver<'_, '_, '_> {
                 }
                 end = i;
             }
-            if end <= start || !self.checked_curve(curve, samples[start].axis, Stage::Fitting)? {
+            if end <= start
+                || !self.checked_curve(curve, samples[start].axis, Stage::Fitting, depth, false)?
+            {
                 return Ok(None);
             }
             output.push((end, curve));

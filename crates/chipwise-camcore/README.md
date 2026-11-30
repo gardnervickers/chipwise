@@ -81,6 +81,122 @@ a closed contour can cross its start. Use `CheckOnly` when the contour is
 already a cutter-offset tool-tip path and the plateau must retain its
 programmed depth.
 
+### Geometry selection
+
+`select::Selection` is the serializable geometry selection for one operation.
+The default selects the whole part. A job adapter can attach a selection to
+any existing `OpInput` before passing it to a strategy, resolver or linker.
+Use the same attached input for resolution and linking.
+
+The whole-part default bypasses region derivation, avoid-scene construction,
+and the selection checks in the sample and chord loops. An active selection
+shares its derived region across passes at the same nominal chart level.
+
+```rust,ignore
+let selected = job.with_selection(&selection);
+let input = selected.as_input();
+let path = chipwise_camcore::pipeline::plan(&input, &mut env, &linker)?;
+```
+
+A target can name part faces by their mesh `FaceId`. The framework supplies
+their silhouette to the pattern when no explicit containment is selected.
+Contact location and gouge checks still query the complete part. The pattern
+receives the filled result through `PatternCtx::region`, including any
+explicit `OpInput::region` intersection. Patterns that draw their own geometry
+also receive sample and chord checks against the containment masks.
+
+Containment accepts closed chart contours, closed part-frame polylines, and
+silhouettes of the selected faces, whole part, or incoming stock. Chart
+contours use continuous coordinates. A cylinder loop can cross the seam using
+coordinates on either side of zero or one period. Part-frame loops are
+unwrapped edge by edge. A finite chart domain or explicit region supplies the
+working area for an exterior-only selection.
+
+Projection uses `ChartGeometry` for the inverse map, branch selection, and
+the analytic plane or cylinder description. Selection subdivides inverse
+cylinder edges, tiles complete facets and contours, and unions silhouettes.
+The shared chart API supplies point mappings and forward-lift bounds. A
+part-frame projection that reaches the cylinder axis or cannot safely
+tessellate a curved facet reports a geometry error.
+
+| Tool mode | Boundary offset in mm at the pass level | Allowed center location |
+| --- | --- | --- |
+| `Center` | Extra offset | Inside or on the shifted boundary |
+| `Inside` | Extra offset − cutter footprint radius | Inside or on the contracted boundary |
+| `Outside` | Extra offset + cutter footprint radius | Outside or on the expanded boundary |
+| `On` | Extra offset | Along the shifted contour |
+
+Positive offsets expand the filled boundary. Containments combine by
+intersection. `On` supplies the trace to `Pattern::generate_on`, whose default
+follows the first `On` boundary at the operation depth. The resolver clips
+those passes against every other constraint. Contour strategies can override
+the hook for their pass levels and motion intent. Use `CheckOnly` to follow
+an already compensated center line directly.
+
+Pattern generation offsets by the maximum radius of the cutter profile.
+For an axis normal to a plane, this is the exact radius of the full projected
+cutter. It also bounds a cutter pointing radially outward from a cylinder
+when the tip is on the nominal level and the cutter extends toward the
+spindle. For a ball, bull or tapered cutter it can be larger than the
+radius at the actual contact height. This makes an `Inside` pocket smaller
+and an `Outside` keep-out larger than a slice at that height would require.
+
+A single slice radius requires the boundary height and the actual tip height
+along an aligned cutter axis. A chart loop or a silhouette supplies no
+boundary height, and a projected part loop may span several heights. The
+nominal pass depth can be a locator floor, and tabs or authored poses can
+change tip height within a pass. The selection therefore applies to the
+projected cutter footprint across its full axial extent.
+
+Tilt projects some of the cutter's axial reach sideways. A rotary tip off
+its nominal level also changes the angular scale. For `Inside` and
+`Outside`, the resolver bounds the full cutter projection at the actual
+tip and axis and certifies its sweep against the boundary within the
+tessellation budget. A span that cannot be certified splits the pass.
+`Center` and `On` constrain the tip, and `On` uses only the authored offset.
+The edge certificate uses an analytic plane or cylinder and a uniform
+level metric.
+
+The cylinder metric converts offsets to physical lengths at the nominal depth.
+Offsets preserve circular arcs on isometric levels. An anisotropic
+cylindrical level tessellates circular segments within the budget when the
+scaling makes them elliptical. The framework derives the pattern region at
+the operation depth and checks each pass at its own nominal depth.
+
+| Avoid geometry | Pattern region | Cutting, lead and link checks |
+| --- | --- | --- |
+| Part faces | Subtract the silhouette expanded by cutter radius and clearance | Cutting surfaces maintain the specified clearance from both sides of the selected faces |
+| Closed solid volume | Subtract the silhouette expanded by cutter radius and clearance | Every surface of the assembly maintains the specified clearance from the solid |
+| Chart loop | Subtract the loop after applying its signed tool offset and adding clearance | Exclude that area from cutting passes. `Outside` also checks the actual projected cutter footprint. |
+
+Avoid zones belong to an operation. Fixtures belong to the setup clearance
+scene and protect the whole assembly. The resolver checks physical avoid
+zones at poses and across swept chords, independently of the projected
+shadows. Blocked poses go through the configured collision response chain.
+An isolated blocked chord is split or reported according to that chain's
+terminal action. Both linkers check physical avoid zones in their route and
+entry/exit moves. A failed route or pose can report the zone name and the
+tool-tip location in part-frame mm.
+
+Slope limits compare the witness normal with the outward chart normal.
+Height limits use the witness's signed chart depth, or the tool tip for a
+`CheckOnly` pass. Ranges include both endpoints. A located face selection
+requires a witness on a selected face. A tip-only pass uses the target
+silhouette, or the explicit containment when selected. A slope limit
+requires a witness normal. A failed sample ends the piece before that
+sample. The next surviving run starts a new piece, with no cutting chord
+across the gap. For target, slope or height selection, the resolver drops pieces
+shorter than twice the Contact tolerance share, with a 0.001 mm minimum.
+Located passes with those filters use an initial sample pitch of at most
+0.25 mm before adaptive refinement and retain linear cutting chords.
+
+For WP-21, read the resolved `PatternCtx::region` to generate pocket or boss
+contours and use `generate_on` to customize a selected trace. For WP-25,
+generate finishing passes from the same region and let the resolver apply
+the contact limits. A strategy that creates a child `OpInput` with a new
+pattern should attach the parent `job.selection()` to the child before
+calling the shared pipeline.
+
 ### Contact projection
 
 Set `OpInput::projection` as the default and use the `projection` field on
@@ -271,6 +387,45 @@ The pipeline runs independent passes concurrently. Results, failures and
 tolerance maxima reduce in pass order, and progress is delivered from the
 planning caller. Cancellation is checked between queries. An in-flight
 contact or sweep query completes before the next check.
+
+### Operation fingerprints
+
+Use `op_fingerprint` to key a resolved operation with the default planning
+options. Use `op_fingerprint_with_options` when smoothing is configured,
+and `plan_fingerprint` to key a canonical toolpath including linker
+identity, linking options, and any stock separately configured on the
+linker. The fingerprint is a 32-byte SHA-256 digest with lowercase hex
+serde encoding. It covers the job and the immutable planning inputs,
+including part and obstacle mesh contents. BVHs are derived acceleration
+structures under the same semantic query contract. Serde values are encoded
+directly into the hash using tagged binary fields. Derived structs encode
+their fields in declaration order, and maps hash their key-value pairs in
+content order. Floats keep their bits at their original width with signed
+zeros normalized. A NaN passed through `write_value` or a serialization error
+makes the input uncacheable. Components with an explicit float encoding can
+use `write_f64` to record NaN payload bits.
+Scene obstacle insertion order participates in the key because ties can
+select the first witness. Even an insertion reorder that leaves the result
+unchanged invalidates the key.
+
+Supply a content fingerprint for every stock snapshot used by the operation
+or linker. The stock key must identify all query-relevant contents and
+configuration for the lifetime of the snapshot. The contact trait's
+`DistanceSource::fingerprint_mesh` defaults to `None`. Custom distance sources
+can return a cacheable mesh when it completely describes their queries.
+Opaque sources and stock snapshots without a key make the operation
+uncacheable. Cancellation and progress callbacks are transient services.
+Only successful results from valid inputs belong in a cache.
+
+The camcore pattern, chart, axis policy, and admissible-axis traits default
+to an uncacheable fingerprint. Built-in implementations contribute a
+stable identity and their planning parameters. Wrappers delegate to their
+inputs, including custom ruling fields behind `Ruled`. Custom linkers
+also opt in. Third-party implementations must encode a unique schema
+identity, version and every input that can affect results. A component that
+depends on additional state can include a stable content key for it or call
+`mark_uncacheable`. When planning behavior or key encoding changes within
+the same package version, increment `CAMCORE_FINGERPRINT_VERSION`'s suffix.
 
 ## Clearance scene
 
@@ -629,6 +784,29 @@ let lowered = clearance.lower(&paths, machine, setup, &options)?;
 ```
 
 ### Performance
+
+`pipeline::resolve_with_stats` and `pipeline::plan_with_stats` return the
+usual resolved result or toolpath alongside a serializable `PlanStats`.
+The optional counters measure generated passes, checked guide samples,
+policy and locator work, pose checks, sweep evaluations, selection,
+smoothing, and link attempts. Parallel passes and candidate spans collect
+their counters locally and reduce them in input order. Use `PlanWork` as
+the performance regression signal for strategy packages, the gate, and
+camcheck metrics. Compare counts across Rayon thread counts and runs.
+
+A default selection has zero region derivations, predicate checks, and
+avoid queries. Active regions are derived once per level. The resolver
+chooses the active sample and chord checks before walking the pass.
+
+Stage wall times are informational. Selection time covers region derivation
+and avoid scene preparation. Clearance and smoothing time include the
+selection predicates they evaluate. `swept_checks` and `sweep_evaluations`
+count the queries and evaluations reported by the contact sweep API. The
+linker's separate endpoint-travel certificates report query count under
+`bounded_path_checks`. `locate_calls` includes point casts and the query
+count from each adaptive attempt, including failed recovery probes. Work
+inside custom planner callbacks contributes to the stage time. Built-in queries routed
+through the measured pipeline contribute to its counters.
 
 The linker caches stock support by axis and accepted fixed-scene chords
 at piece endpoints. Analytic box and projection tests precede stock
