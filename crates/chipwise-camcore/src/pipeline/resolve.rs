@@ -13,7 +13,7 @@ use chipwise_geom::{
     Aabb3, Curve3, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
-use chipwise_toolpath::{Contact, MoveTag, PoseSample};
+use chipwise_toolpath::{CompensationSide, Contact, Feed, MoveKind, MoveTag, PoseSample};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -78,7 +78,7 @@ pub struct ResolvedPass {
     pub info: PassInfo,
     /// Ordered canonical poses, with contact information where available.
     pub samples: Vec<PoseSample>,
-    /// Cutting curves in travel order, one between each pair of samples.
+    /// Motion curves in travel order, one between each pair of samples.
     /// An empty vector represents implicit lines. Each arriving sample's
     /// kind and feed apply to its incoming chord.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -606,7 +606,7 @@ fn prepare(
             },
         }),
         Pass::Poses { mut samples, .. } => {
-            for sample in &mut samples {
+            for (index, sample) in samples.iter_mut().enumerate() {
                 if !sample.tip.is_finite() {
                     return Err(error(
                         None,
@@ -615,13 +615,24 @@ fn prepare(
                     ));
                 }
                 if !sample.kind.is_cutting() {
-                    return Err(PlanError::new(
-                        &job.op,
-                        Stage::Pattern,
-                        Some(sample.tip),
-                        PlanErrorKind::InvalidInput,
-                        "Explicit poses must describe cutting moves. Supply traverses through the linker.",
-                    ));
+                    match (index, sample.kind, sample.feed) {
+                        (
+                            1..,
+                            MoveKind::Link,
+                            Feed::PerMinute(rate) | Feed::PerRevolution(rate),
+                        ) if rate.is_finite()
+                            && rate > 0.0
+                            && sample.tag.compensation == CompensationSide::Off => {}
+                        _ => {
+                            return Err(PlanError::new(
+                                &job.op,
+                                Stage::Pattern,
+                                Some(sample.tip),
+                                PlanErrorKind::InvalidInput,
+                                "Explicit poses require cutting moves or fed links without cutter compensation after the first pose.",
+                            ));
+                        }
+                    }
                 }
                 sample.tag.pass = Some(info.id);
             }

@@ -27,23 +27,30 @@ const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
 const START: Point3 = Point3::ZERO;
 const END: Point3 = Point3::new(6.0, 0.0, 0.0);
 
-struct Row([Point3; 2], Unit3);
+struct Row(Vec<PoseSample>);
 
-impl Pattern for Row {
-    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        Ok(vec![Pass::Poses {
-            info: PassInfo::cut(1, 0.0),
-            samples: self
-                .0
+impl Row {
+    fn new(tips: impl IntoIterator<Item = Point3>, axis: Unit3) -> Self {
+        Self(
+            tips.into_iter()
                 .map(|tip| PoseSample {
                     tip,
-                    axis: self.1,
+                    axis,
                     kind: MoveKind::Cut,
                     feed: Feed::PerMinute(120.0),
                     contact: None,
                     tag: Default::default(),
                 })
-                .to_vec(),
+                .collect(),
+        )
+    }
+}
+
+impl Pattern for Row {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(vec![Pass::Poses {
+            info: PassInfo::cut(1, 0.0),
+            samples: self.0.clone(),
         }])
     }
 }
@@ -132,6 +139,30 @@ fn linked_with_bound(
     options: LinkOptions,
     incoming_stock: Option<&dyn StockView>,
 ) -> Result<(Toolpath, LinkReport), PlanError> {
+    let row = Row::new(
+        [tilt * START, tilt * END],
+        Unit3::new(tilt * Vec3::Z).unwrap(),
+    );
+    linked_pattern(
+        assembly,
+        stock,
+        fixtures,
+        tilt,
+        options,
+        incoming_stock,
+        &row,
+    )
+}
+
+fn linked_pattern(
+    assembly: &Assembly,
+    stock: Option<&dyn StockView>,
+    fixtures: &[Aabb3],
+    tilt: DQuat,
+    options: LinkOptions,
+    incoming_stock: Option<&dyn StockView>,
+    pattern: &dyn Pattern,
+) -> Result<(Toolpath, LinkReport), PlanError> {
     let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), tilt);
     let fixture_meshes: Vec<_> = fixtures.iter().map(|b| box_mesh(*b, tilt)).collect();
     let mut scene = ClearanceScene::new();
@@ -143,16 +174,12 @@ fn linked_with_bound(
     }
     let bvh = Bvh::new(&part);
     let chart = PlaneChart::new(Rigid::from_rotation_translation(tilt, Vec3::ZERO).unwrap());
-    let row = Row(
-        [tilt * START, tilt * END],
-        Unit3::new(tilt * Vec3::Z).unwrap(),
-    );
     let job = OpInput {
         op: OpId("entry coupon".into()),
         tool: ToolId("entry tool".into()),
         chart: &chart,
         region: None,
-        pattern: &row,
+        pattern,
         policy: &ChartNormal,
         projection: Default::default(),
         fit_located_arcs: false,
@@ -362,6 +389,45 @@ fn entry_options(entry: Vec<EntryStyle>) -> LinkOptions {
         entry,
         stock_margin: 0.12,
         ..LinkOptions::default()
+    }
+}
+
+#[test]
+fn supplied_link_can_retrace_a_cut_but_cannot_cross_uncut_stock() {
+    let stock = blank(1.0);
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    let pass = |tips, link_at: usize| {
+        let mut row = Row::new(tips, Unit3::Z);
+        row.0[link_at].kind = MoveKind::Link;
+        linked_pattern(
+            &assembly,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            entry_options(Vec::new()),
+            None,
+            &row,
+        )
+    };
+    let (path, report) = pass([START, END, START], 2).unwrap();
+    assert_eq!(report.stock_commits, 1);
+    assert!(fixed_moves(&path).any(|movement| {
+        movement.kind == MoveKind::Link
+            && movement.curve
+                == Curve3::Line {
+                    from: END,
+                    to: START,
+                }
+    }));
+    replay(&path, &assembly, &stock);
+    for (tips, link_at) in [
+        ([START, END, START + 2.0 * Vec3::Y], 2),
+        ([START, END, START], 1),
+    ] {
+        let error = pass(tips, link_at).unwrap_err();
+        assert_eq!(error.stage, Stage::Linking);
+        assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+        assert!(error.message.contains("supplied non-cutting move"));
     }
 }
 

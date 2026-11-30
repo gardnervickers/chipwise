@@ -15,7 +15,7 @@ use chipwise_geom::{
     Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
 };
 use chipwise_stockview::{Grid2, StockView};
-use chipwise_toolpath::{MoveKind, PoseSample};
+use chipwise_toolpath::{CompensationSide, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
 use crate::pipeline::{
@@ -99,11 +99,26 @@ impl SupportCache {
     }
 }
 
+type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
+
+fn line_key(from: Point3, to: Point3, axis: Unit3) -> LineKey {
+    let key = |point: Point3| {
+        point.to_array().map(|coordinate| {
+            if coordinate == 0.0 {
+                0
+            } else {
+                coordinate.to_bits()
+            }
+        })
+    };
+    let mut ends = [key(from), key(to)];
+    ends.sort_unstable();
+    (ends[0], ends[1], key(axis.get()))
+}
+
 // Geometry on env.scene is fixed for this operation. This cache contains
 // only exact, certified chords. It survives stock commits because stock is
 // checked independently, and is used only on the serial connector path.
-type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
-
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
 
@@ -289,10 +304,7 @@ impl<'a> Checks<'a, '_, '_> {
             return self.scene_clear(&motion.path());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        let key = |point: Point3| point.to_array().map(f64::to_bits);
-        let mut ends = [key(from), key(to)];
-        ends.sort_unstable();
-        let key = (ends[0], ends[1], key(motion.axis.get()));
+        let key = line_key(from, to, motion.axis);
         let mut cache = self
             .line_certificates
             .0
@@ -689,14 +701,35 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn explicit_links_clear(&self, pass: &ResolvedPass) -> Result<bool, PlanError> {
-        for (index, pair) in pass
+        if pass
             .samples
-            .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| !pair[1].kind.is_cutting())
+            .iter()
+            .skip(1)
+            .all(|sample| sample.kind.is_cutting())
         {
+            return Ok(true);
+        }
+        // A retrace is usable only after the identical line has been cut in
+        // this piece. The current stock snapshot predates those cuts.
+        let mut cut_chords = BTreeSet::new();
+        for (index, pair) in pass.samples.windows(2).enumerate() {
             let [from, to] = [at(&pair[0]), at(&pair[1])];
             let curve = resolved_curve(pass, index, pair);
+            let chord = (from.axis == to.axis
+                && from.tip != to.tip
+                && pair[1].tag.compensation == CompensationSide::Off
+                && curve
+                    == (Curve3::Line {
+                        from: from.tip,
+                        to: to.tip,
+                    }))
+            .then(|| line_key(from.tip, to.tip, from.axis));
+            if pair[1].kind.is_cutting() {
+                if let Some(chord) = chord {
+                    cut_chords.insert(chord);
+                }
+                continue;
+            }
             if pair[1].kind == MoveKind::Rapid
                 && !self.options.allow_rapids_inside_stock_bound
                 && self
@@ -711,9 +744,12 @@ impl<'a> Checks<'a, '_, '_> {
                     curve,
                     kind: pair[1].kind,
                 };
+                let retrace = motion.kind == MoveKind::Link
+                    && pair[1].feed != Feed::Rapid
+                    && chord.is_some_and(|key| cut_chords.contains(&key));
                 if curve.length() == 0.0
-                    || !self.stock_clear(motion, false, self.options.stock_margin)?
-                    || !self.scene_clear(&motion.path())?
+                    || (!retrace && !self.stock_clear(motion, false, self.options.stock_margin)?)
+                    || !self.line_clear(motion)?
                 {
                     return Ok(false);
                 }
