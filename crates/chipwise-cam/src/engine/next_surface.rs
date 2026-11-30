@@ -3,9 +3,9 @@
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{EntryStyle, LinkOptions, OrderingMode},
-    pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
+    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
+    pattern::{Pass, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
 };
 use chipwise_geom::{Aabb2, Aabb3, Bvh, Point3, PointIn, Rigid, Unit3};
 use chipwise_ops_surface::{
@@ -24,6 +24,10 @@ use super::{
 
 pub(super) struct FinishingPlanner;
 
+const RASTER_ENTRY_PROBE_ROWS: usize = 32;
+const WATERLINE_ENTRY_PROBE_PASSES: usize = 128;
+const STOCK_BOUNDARY_LIMIT: &str = "exceeds the planning boundary budget of ";
+
 impl NextPlanner for FinishingPlanner {
     fn plan(
         &self,
@@ -37,7 +41,9 @@ impl NextPlanner for FinishingPlanner {
         let tool = input
             .tool
             .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| error("No compatible finishing tool was resolved".into()))?;
+            .ok_or_else(|| {
+                error("Select a finishing cutter that fits this machine and can reach the requested floor.".into())
+            })?;
 
         // TODO(WP-14d): Apply authored face and containment selections in the
         // shared pipeline, with the full part still available for protection.
@@ -120,7 +126,7 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        let submit = |pattern: &dyn Pattern, options: LinkOptions| {
+        let run = |pattern: &dyn Pattern, options: LinkOptions| {
             chain(
                 &OpInput {
                     op: OpId(operation.id.clone()),
@@ -140,6 +146,33 @@ impl NextPlanner for FinishingPlanner {
                 },
                 options,
             )
+        };
+        let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, limit, options: LinkOptions| {
+            let probe = EntryProbe::default();
+            let attempt = run(
+                &EntryPrefix {
+                    pattern: prefix,
+                    limit,
+                },
+                LinkOptions {
+                    entry_probe: Some(probe.clone()),
+                    ..options.clone()
+                },
+            );
+            #[cfg(test)]
+            if probe.refused() {
+                tests::ENTRY_PROBE_REFUSALS.set(tests::ENTRY_PROBE_REFUSALS.get() + 1);
+            }
+            let result = if probe.refused()
+                || matches!(&attempt, Err(NextPlanError::Strategy { message, .. })
+                    if message.rsplit_once(" — ")
+                        .is_some_and(|(_, detail)| detail.contains(STOCK_BOUNDARY_LIMIT)))
+            {
+                attempt
+            } else {
+                run(pattern, options)
+            };
+            result.map_err(|error| finishing_error(error, input.stock_bounds, waterline, frame))
         };
 
         // The current PatternCtx doesn't borrow the chain's part BVH.
@@ -165,24 +198,25 @@ impl NextPlanner for FinishingPlanner {
             } else {
                 0.0
             });
-            let mut options = LinkOptions::default();
+            let mut options = LinkOptions {
+                stock_linking: StockLinking::Incoming,
+                ..LinkOptions::default()
+            };
             // A straight raster can usually enter across the blank edge.
             options.entry.sort_by_key(|style| match style {
                 EntryStyle::FromOutsideStock { .. } => 0,
                 EntryStyle::RampAlongPass { .. } => 1,
                 _ => 2,
             });
-            submit(
-                &ParallelFinish {
-                    angle: angle.to_radians(),
-                    stepover: positive("stepover_mm")?,
-                    direction,
-                    slope,
-                    part: part.as_ref(),
-                    allowance,
-                },
-                options,
-            )
+            let pattern = ParallelFinish {
+                angle: angle.to_radians(),
+                stepover: positive("stepover_mm")?,
+                direction,
+                slope,
+                part: part.as_ref(),
+                allowance,
+            };
+            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
         } else {
             let Some(part) = &part else {
                 return Err(error("Waterline needs a part mesh".into()));
@@ -199,13 +233,123 @@ impl NextPlanner for FinishingPlanner {
             };
             submit(
                 &pattern.fixed(z, feed),
+                &pattern.fixed(z, feed).prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                WATERLINE_ENTRY_PROBE_PASSES,
                 LinkOptions {
                     ordering: OrderingMode::ByRegion,
+                    stock_linking: StockLinking::Incoming,
                     ..LinkOptions::default()
                 },
             )
         }
     }
+}
+
+struct EntryPrefix<'a> {
+    pattern: &'a dyn Pattern,
+    limit: usize,
+}
+
+impl Pattern for EntryPrefix<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        // Probe the case where a prior operation has already changed the
+        // stock. Standalone strategies can go directly through the full run.
+        if ctx.stock.and_then(|stock| stock.last_commit()).is_none() {
+            return Ok(Vec::new());
+        }
+        let mut passes = self.pattern.generate(ctx)?;
+        passes.truncate(self.limit);
+        Ok(passes)
+    }
+}
+
+fn finishing_error(
+    mut error: NextPlanError,
+    stock: crate::Bounds,
+    waterline: bool,
+    frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
+) -> NextPlanError {
+    let NextPlanError::Strategy { message, .. } = &mut error else {
+        return error;
+    };
+    // The app chain passes the rendered camcore error through this boundary.
+    let (context, detail) = message.rsplit_once(" — ").unwrap_or(("", message));
+    let advice = if let Some((_, budget)) = detail.split_once(STOCK_BOUNDARY_LIMIT) {
+        let tolerance = budget
+            .strip_suffix(" lattice points")
+            .and_then(|count| count.parse().ok())
+            .and_then(|count| boundary_tolerance(stock, count));
+        let adjustment = tolerance.map_or_else(
+            || "increase the job finish tolerance".to_owned(),
+            |mm| format!("increase the job finish tolerance to about {mm:.3} mm or larger"),
+        );
+        format!(
+            "The remaining stock is too large to check at this job finish tolerance. Use stock closer to the finished size, or {adjustment} if the drawing allows it."
+        )
+    } else if detail.starts_with("No admissible entry, lead-in or link") {
+        let stock_height = detail
+            .split_once(" Incoming stock stands ")
+            .map_or(String::new(), |(_, height)| {
+                format!(" Incoming stock stands {height}")
+            });
+        let alternative = if waterline {
+            "Raise Floor Z to finish a shallower band."
+        } else {
+            "Change the pass angle to approach from an open edge, or raise Floor Z."
+        };
+        format!(
+            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
+        )
+    } else {
+        return error;
+    };
+    *message = if let Some(point) = failure_point(context) {
+        let [x, y, z] = frame
+            .inverse()
+            .apply_point(PointIn::new(point))
+            .into_inner()
+            .to_array();
+        format!("{advice} Check near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.")
+    } else {
+        advice
+    };
+    error
+}
+
+fn failure_point(context: &str) -> Option<Point3> {
+    let (_, coordinates) = context.rsplit_once(") at [")?;
+    let mut coordinates = coordinates.strip_suffix("] mm")?.split(", ");
+    let x = coordinates.next()?.parse().ok()?;
+    let y = coordinates.next()?.parse().ok()?;
+    let z = coordinates.next()?.parse().ok()?;
+    Some(Point3::new(x, y, z))
+}
+
+fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
+    let [x, y, z] = std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]);
+    // Estimate the stock grid pitch needed to fit the reported point limit.
+    // Job stock uses a nominal pitch of sqrt(2) times the finish tolerance.
+    let mut high = x.max(y).max(z) / 128.0;
+    let fits = |pitch: f64| {
+        [x, y, z]
+            .into_iter()
+            .map(|length| ((length / pitch).ceil() as usize).max(1))
+            .try_fold(1_usize, usize::checked_mul)
+            .is_some_and(|cells| cells <= limit)
+    };
+    if !fits(high) {
+        return None;
+    }
+    let mut low: f64 = 0.0;
+    for _ in 0..24 {
+        let mid = low.midpoint(high);
+        if fits(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    Some((high / std::f64::consts::SQRT_2 * 1000.0).ceil() / 1000.0)
 }
 
 fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<SlopeRange>, NextPlanError> {
@@ -261,4 +405,90 @@ fn bounds_in_chart(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use crate::{Job, OperationPlanningSource, Planner, analyse_step};
+
+    thread_local! {
+        pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn faced_mold_generates_cross_finish_and_explains_remaining_refusals() {
+        let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+        let mut planner = Planner::default();
+        ENTRY_PROBE_REFUSALS.set(0);
+        let cold = planner.plan_preview(&part, Job::default()).unwrap();
+
+        let operation = |id| cold.job.operations.iter().find(|op| op.id == id).unwrap();
+        let published: Vec<_> = cold
+            .programs
+            .iter()
+            .flat_map(|setup| &setup.toolpaths)
+            .map(|path| path.op.0.as_str())
+            .collect();
+        assert_eq!(
+            published,
+            [
+                "top-facing-94b94e787248beee",
+                "top-parallel_finish-acce26915cf2086f"
+            ]
+        );
+        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 2);
+
+        for (id, guidance) in [
+            (
+                "top-parallel_finish-94b94e787248beee",
+                "Change the pass angle",
+            ),
+            (
+                "top-waterline_finish-94b94e787248beee",
+                "finish a shallower band",
+            ),
+        ] {
+            let refused = operation(id);
+            assert_eq!(refused.status.as_deref(), Some("refused"));
+            let reason = refused.reason.as_deref().unwrap();
+            assert!(reason.contains("Rough an entry opening"), "{reason}");
+            assert!(reason.contains(guidance), "{reason}");
+            assert!(reason.contains("mm above the tool tip"), "{reason}");
+            assert!(reason.contains("near setup X"), "{reason}");
+        }
+        let rest = operation("top-parallel_finish-be3dcc38178570ba");
+        assert_eq!(rest.status.as_deref(), Some("refused"));
+        let reason = rest.reason.as_deref().unwrap();
+        assert!(
+            reason.contains("increase the job finish tolerance to about"),
+            "{reason}"
+        );
+        assert!(!reason.contains("lattice"), "{reason}");
+
+        let warm = planner.plan_preview(&part, Job::default()).unwrap();
+        let activity: Vec<_> = warm
+            .operation_outcomes
+            .iter()
+            .filter_map(|outcome| outcome.planning)
+            .collect();
+        // Every planned operation is reused, however many strategies are registered.
+        let planned = cold
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| outcome.planning.is_some())
+            .count();
+        assert!(planned >= 5);
+        assert_eq!(activity.len(), planned);
+        assert!(
+            activity
+                .iter()
+                .all(|item| item.source == OperationPlanningSource::Reused)
+        );
+        assert_eq!(
+            serde_json::to_vec(&cold).unwrap(),
+            serde_json::to_vec(&warm).unwrap()
+        );
+    }
 }
