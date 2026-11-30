@@ -2,8 +2,9 @@
 
 `chipwise-camcheck` runs A1 acceptance for canonical toolpaths. It combines
 L1 structural validation, L2 analytic checks, L3 part-frame stock replay,
-L6 mutation proofs and L7 rigid replay. It depends only on lower-layer
-crates. Strategy crates can use it as a development dependency.
+L4 posted replay, L5 differential checks, L6 mutation proofs and L7 rigid
+replay. It depends only on lower-layer crates. Strategy crates can use it
+as a development dependency.
 
 ## Strategy test
 
@@ -75,6 +76,55 @@ targets whose stock neighbourhood and approaches are unaffected by extra
 corner material. For the built-in transforms, the pocket remains a box and
 the sphere uses a cylindrical blank. Case volume is always for the actual
 replay blank.
+
+## Posted replay and cross-checks
+
+L3 remains the default. Select L4 with a bundled machine profile and
+optionally a TCP post and a named case mounting. The default dialect is
+`iso-tcp`. A full L4 run also tries the case's named mountings on the same
+profile. An unreachable additional mounting has a failed transform report
+with a `rigid/lowering` gate that includes the lowering diagnostic. Other
+mountings still run.
+
+```sh
+nix develop -c cargo run --release -p chipwise-camcheck -- run \
+  --level l4 --machine xyzac-table-table --setup side-90-x \
+  --case coupon/pocket-box/flat6 --out ./reports
+
+nix develop -c cargo run --release -p chipwise-camcheck -- post \
+  --machine xyza-table --dialect linuxcnc-tcp \
+  --case coupon/helical-groove/ball4 --out ./groove.ngc
+```
+
+The harness lowers the original part-frame paths with the selected
+mounting, posts and verifies the NC text, then decodes that text through
+the simulator and transforms the result back to the part frame. The
+stock, fixtures, tool geometry, and gate definitions are shared with L3.
+Collisions and gouge regions carry one-based NC lines and canonical
+operation, span and item identifiers. A validation failure before
+posting retains its canonical location.
+
+Coupons with an authored clearance or lead entry can start from neutral
+rotary angles and exercise lowering's `Start` reposition. A coupon that
+starts directly on a cut, such as the groove, assumes its first lowered
+pose. The CLI post command writes the checked NC file for inspection.
+Controller-managed tool changes and initial setup are recorded as
+assumptions by the post. [TCP post contract](../chipwise-post/README.md#tcp-posts).
+
+The L5 motion gates compare independently decoded TCP tip and axis
+against `chipwise_sim::lowered::joint_moves` at corresponding move
+fractions. The limit for tip error and axis error at the tool's assembly
+lever is the post share. The L5 stock gates compare L4 removed volume,
+leftover volume, and maximum leftover against L3 at the same pitch. The
+positional limit is the post share plus twice the pitch. For volumes this
+distance is multiplied by the target surface area.
+
+For Lab integrations, use `run_case_with_l4` with `L4Options` for measurements,
+validation, gates and mutation witnesses. `posted::post_case` returns
+the checked text, tool-change and item line ranges, and decoded-to-lowered
+associations for downloading the NC file. `PostedCase::replay` exposes
+swept paths and their physical NC lines for the overlay. `L4Options`
+borrows the profile, dialect and setup names. `RunOptions` remains `Copy`.
 
 ## Canonical replay
 
@@ -223,12 +273,6 @@ setup's name, metrics and gates, including L7 comparison gates.
   events but does not run the finishing planner. A preplanned canonical
   fixture, or a corpus driver that supplies the converted path, fits the
   package dependency boundary.
-- **WP-04/WP-16** should feed the same replay/metrics boundary with
-  independently decoded posted motion, keeping a posted-line to canonical
-  source mapping and substituting joint rates and limit margins. Planned
-  profiles are XYZ, XYZA table, XYZAC table-table including tight limits,
-  and XYZBC head-table and head-head. L4 currently returns an explicit
-  dependency error.
 - **WP-13** can fill engagement slots and provide sweep-time material
   removal attribution. Simulator follow-ups include timed ray intervals,
   per-operation allowance and scoped voxel witnesses in one deviation query,
