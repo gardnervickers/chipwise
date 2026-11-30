@@ -84,7 +84,12 @@ export const api = {
   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
   job: (id) => request(jobPath(id)),
   mesh: (id, what) => request(jobPath(id, `/mesh?what=${what}`), { format:'arrayBuffer' }),
-  deviation: (path) => request(path, { format:'arrayBuffer' }),
+  simulation(id, rev, setup, resolution, signal) {
+    const query = new URLSearchParams({rev,setup,resolution});
+    return request(jobPath(id, `/sim?${query}`), {signal});
+  },
+  simulationVolume: (path, signal) => request(path, { format:'arrayBuffer', signal }),
+  finalStock: (id, rev, signal) => request(jobPath(id, `/verify/stock?rev=${rev}`), {format:'arrayBuffer',signal}),
   features: (id) => request(jobPath(id, '/features')),
   async paths(id, ops, signal) {
     return readToolpaths(await request(jobPath(id, `/toolpaths?ops=${ops.join(',')}`), {signal}));

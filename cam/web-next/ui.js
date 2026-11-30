@@ -198,13 +198,16 @@ export function acceptanceScope(s, p) {
 export function problemList(s, scope = 'inspector') {
   const problems = problemLocations(s.verification);
   const byId = new Map(problems.map((p) => [p.id,p]));
-  const groups = s.verification?.problemGroups || problems.map(({id}) => ({id,locations:[{problem:id}]}));
+  const groups = [...(s.verification?.problemGroups || [])];
+  const grouped = new Set(groups.flatMap(({locations}) => locations.map(({problem}) => problem)));
+  groups.push(...problems.filter(({id}) => !grouped.has(id)).map(({id}) => ({id,locations:[{problem:id}]})));
   const stale = !s.verified;
   const selected = (p) => String(p.id) === String(s.problem);
   const priority = (p) => p.accepted ? 2 : blocksPosting(p) ? 0 : 1;
   const status = (p) => p.accepted ? 'Accepted' : p.stockReviewChanged ? 'Stock changed since acceptance · Blocks posting' :
     blocksPosting(p) ? 'Blocks posting' : p.severity === 'warning' ? 'Warning' : 'Note';
-  const jump = (p) => p.regionSize && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) ? 'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
+  const jump = (p) => p.regionSize && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) || Number.isFinite(p.t) ?
+    'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
   const location = (p, grouped) => {
     const op = allOps(s.job).find(({id}) => id === (p.op || p.nearestOp?.id));
     const xyz = findingCoordinates(p);
@@ -214,7 +217,7 @@ export function problemList(s, scope = 'inspector') {
       `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`;
     const detail = [!grouped && xyz,region && `${regionFootprint(p)} footprint`,depth,
       !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
-      p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
+      p.line > 0 && `Line ${p.line}`,p.detail].filter(Boolean).join(' · ');
     const review = p.kind === 'left' && p.regionFingerprint;
     const caption = region && p.nearestFeature?.name ? `Near ${p.nearestFeature.name}` :
       grouped ? xyz || findingName(p) : findingName(p);
@@ -223,10 +226,11 @@ export function problemList(s, scope = 'inspector') {
       <div class="finding-caption"><strong>${h(caption)}</strong><span>#${h(p.id)}</span></div>
       <p class="finding-status">${status(p)}</p>${p.stockReviewChanged ? '<p class="d">Previous acceptance covers different checked stock. Review this result before accepting.</p>' : ''}${detail ? `<p class="d">${h(detail)}</p>` : ''}
       ${text ? `<p class="d">${h(text)}</p>` : ''}
-      <div class="acts">${button(jump(p),'problem',{value:p.id,disabled:stale})}
+      <div class="acts">${button(jump(p),'problem',{value:p.id,disabled:stale && !Number.isFinite(p.t)})}
+        ${p.line > 0 && s.step === 'sim' ? button('Open in G-code','problem-code',{value:p.id}) : ''}
         ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
-        ${p.fix ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
-        ${!p.accepted && (p.severity === 'note' || review) ?
+        ${p.fix && !p.simOnly ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
+        ${!p.simOnly && !p.accepted && (p.severity === 'note' || review) ?
           button(p.regionFingerprint ? 'Accept this region…' : 'Accept this note…','accept',{value:p.id,disabled:stale}) : ''}</div>
     </li>`;
   };
@@ -261,7 +265,7 @@ export function problemList(s, scope = 'inspector') {
         <summary><strong>${h(title)}</strong><small>${h(count)} · ${status(first)}</small></summary>
         <div class="finding-locations">${locations}</div>
       </details>
-      ${button('Jump ↗','problem',{value:first.id,name:`Jump to first ${title.toLowerCase()} location`,disabled:stale,style:'link family-jump'})}</li>`};
+      ${button('Jump ↗','problem',{value:first.id,name:`Jump to first ${title.toLowerCase()} location`,disabled:stale && !Number.isFinite(first.t),style:'link family-jump'})}</li>`};
   }).sort((a,b) => a.priority - b.priority);
   return `${s.verification && stale ? note('Showing the previous verification.', 'warn') : ''}
     ${rows.length ? `<ul class="finding-families ${stale ? 'stale' : ''}">${rows.map((r) => r.html).join('')}</ul>` :

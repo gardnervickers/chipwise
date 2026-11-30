@@ -46,31 +46,57 @@
 #scene .finding-map canvas { width:140px; height:76px; }
 .deviation-legend { left:16px; list-style:none; }
 .deviation-legend li + li { margin-top:3px; }
-.sim-disclosure #move-status { color:var(--muted); white-space:normal; font-size:11.5px; overflow-wrap:anywhere; }
-.sim-disclosure .jobset { grid-template-columns:38px 1fr; }
-.sim-disclosure .jobset dd { overflow-wrap:anywhere; }
 .jump-operations { display:grid; justify-items:start; }
 .jump-operations button { text-align:left; white-space:normal; border:0; padding-left:0; }
+.sim-reference {
+  display:flex; background:#f4f7f4ef; border-radius:5px; padding:2px;
+  box-shadow:0 1px 3px #1628231c;
+}
+.sim-reference .btn {
+  min-height:26px; padding:0 8px; border:0; border-radius:4px; background:none; color:#30403c;
+}
+.sim-reference .btn[aria-pressed=true] { background:#d0e3db; color:#1d3c33; }
+#simulation-status:not([hidden]) { margin:12px 0 0; }
 .transport {
-  display:flex; align-items:center; gap:16px; min-height:64px; padding:10px clamp(16px,2.4vw,38px);
+  display:grid; gap:7px; padding:9px clamp(16px,2.4vw,38px);
   font-variant-numeric:tabular-nums;
 }
+.sim-scrubber, .sim-controls, .sim-telemetry { display:flex; align-items:center; gap:12px; min-width:0; }
+.sim-track { position:relative; flex:1; min-width:50px; height:31px; }
+.op-bands, .sim-markers { position:absolute; inset-inline:9px; }
+.op-bands { top:7px; height:4px; border-radius:2px; background:var(--line-strong); }
+.op-bands span { position:absolute; height:100%; opacity:.8; border-radius:2px; }
+.transport input[type=range] {
+  position:absolute; inset:auto 0 0; width:100%; height:18px; margin:0; accent-color:var(--accent);
+}
+.sim-markers { top:0; height:14px; pointer-events:none; }
+.sim-marker.btn {
+  position:absolute; left:var(--position); top:0; width:14px; height:14px; min-height:0;
+  transform:translateX(-50%); padding:0; border:0; background:none; pointer-events:auto;
+  display:grid; place-items:center; border-radius:4px;
+}
+.sim-marker::before {
+  content:''; width:8px; height:8px; border:1px solid var(--panel); border-radius:1px;
+  background:#ebac51; transform:rotate(45deg);
+}
+.sim-marker.blocking::before { background:#ff8279; }
+.sim-marker[aria-pressed=true]::before { outline:1px solid var(--text); }
+.sim-marker:hover::before { transform:rotate(45deg) scale(1.2); }
+.transport output { min-width:13ch; text-align:right; color:var(--muted); font:12px var(--mono); white-space:nowrap; }
 .transport label { color:var(--muted); font-size:12px; white-space:nowrap; }
 .transport #play { min-width:85px; justify-content:center; }
 .step-moves, .transport-field { display:flex; align-items:center; gap:7px; }
-.step-moves { gap:0; }
-.step-moves button { border:0; background:transparent; padding:0 8px; }
-.transport input[type=range] { flex:1; min-width:50px; accent-color:var(--accent); }
-.transport output { width:20ch; text-align:center; font:12px var(--mono); white-space:nowrap; }
-.transport #move-number { width:calc(7ch + 34px); font-variant-numeric:tabular-nums; }
-@media (max-width:1070px) {
-  .transport { gap:8px; padding-inline:12px; }
-  .transport output { width:auto; }
+.step-moves { gap:0; border-left:1px solid var(--line); padding-left:5px; }
+.step-moves button { border:0; background:transparent; padding:0 6px; }
+.step-moves button:hover:not(:disabled) { background:var(--raised); }
+.transport #move-number { width:calc(6ch + 30px); font-variant-numeric:tabular-nums; }
+.sim-telemetry {
+  min-height:20px; color:var(--muted); font:12px var(--mono); white-space:nowrap;
 }
+.sim-telemetry strong { overflow:hidden; text-overflow:ellipsis; color:var(--text); font-weight:500; }
+#sim-joints { white-space:pre; }
 @media (max-width:740px) {
-  .transport { display:grid; grid-template-columns:auto auto 1fr auto; gap:8px; }
-  .transport label[for=program-position] { grid-row:2; grid-column:1; }
-  .transport #program-position { grid-row:2; grid-column:2 / 4; width:100%; }
-  .transport output { grid-row:2; grid-column:4; }
-  .transport-field { justify-content:end; }
+  .transport { padding-inline:12px; }
+  .sim-controls { flex-wrap:wrap; gap:6px; }
+  .sim-telemetry { overflow:auto; }
 }

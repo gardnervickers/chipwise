@@ -1,162 +1,142 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, cutterProfile, Heightfield, positionAt, StockPlayback, stockResolutions } from '../simulation.js';
+import { atTime, buildTimeline, jointsAt, poseAt } from '../simulation.js';
 
-function close(actual, expected, tolerance = 1e-8) {
-  assert.ok(Math.abs(actual-expected) <= tolerance, `${actual} differs from ${expected}`);
+const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1) =>
+  ({ name, axis, center, sign, wrapped:false, min:-99999, max:99999 });
+const segment = (t0, t1, from, to, extras = {}) =>
+  ({ t0, t1, from, to, kind:1, op:0, tool:0, line:7, ...extras });
+
+function timelineFor(moves, {
+  total = moves.at(-1)?.t1 ?? 0,
+  joints = ['x','y','z','a'],
+  kinematics = { kind:'xyz', workFromPart:identity, rotary:[] },
+} = {}) {
+  const column = (name) => moves.map((move) => move[name]);
+  const arc = { index:[], center:[], normal:[], sweep:[] };
+  moves.forEach((move, index) => {
+    if (!move.arc) return;
+    arc.index.push(index);
+    arc.center.push(...move.arc.center);
+    arc.normal.push(...move.arc.normal);
+    arc.sweep.push(move.arc.sweep);
+  });
+  return buildTimeline({
+    total, joints, kinematics, problems:[],
+    tools:[{ id:'T7', number:7 }],
+    ops:[{ id:'op-1', t0:0, t1:total }],
+    segments:{
+      count:moves.length, arc,
+      t0:column('t0'), t1:column('t1'), kind:column('kind'), op:column('op'),
+      tool:column('tool'), line:column('line'), from:column('from').flat(), to:column('to').flat(),
+    },
+  });
 }
+
 function point(actual, expected) {
-  actual.forEach((coordinate,i) => close(coordinate,expected[i]));
+  assert.equal(actual.length, expected.length);
+  actual.forEach((value, index) => {
+    assert.ok(Math.abs(value-expected[index]) < 1e-9, `${value} differs from ${expected[index]}`);
+  });
 }
-const motion = (from, xyz, extras) => ({op:'op',kind:'cut',from,xyz,...extras});
-const timelineFor = (moves, tool, machine) => buildTimeline(
-  [{id:'op',motions:moves}],
-  [{id:'op',toolId:tool?.id,params:{feed:{value:60},plunge:{value:30}}}],
-  tool ? [tool] : [],machine,machine ? undefined : {rapid:1200},
-);
 
-test('time follows 3D line distance, programmed feed, plunge rate and machine rapid', () => {
+test('posted times drive linear joints and include long rapids and operation boundaries', () => {
+  const start = [0,0,0,0];
+  const end = [12,6,3,360];
   const timeline = timelineFor([
-    motion([0,0,0],[3,4,12]),
-    motion([3,4,12],[3,4,2],{kind:'plunge'}),
-    motion([3,4,2],[13,4,2],{kind:'rapid'}),
-    motion([13,4,2],[20,4,2],{feed:420}),
-    motion([20,4,2],[20,0,2],{kind:'rapid',feed:120}),
-  ],null,{rapid:600});
-  assert.deepEqual(timeline.moves.map(({duration}) => duration),[13,20,1,1,2]);
-  assert.equal(timeline.total,37);
-  const head = atTime(timeline,6.5);
-  assert.deepEqual(head,{index:0,fraction:.5,time:6.5});
-  point(positionAt(timeline.moves[head.index],head.fraction),[1.5,2,6]);
-  assert.deepEqual(atTime(timeline,13),{index:0,fraction:1,time:13});
-  assert.deepEqual(atTime(timeline,33.25),{index:2,fraction:.25,time:33.25});
-  assert.equal(atTime(timeline,50).time,37);
-  assert.equal(atTime(timeline,-1).time,0);
-  const fallback = timelineFor([motion([0,0,0],[10,0,0],{kind:'rapid'})]);
-  assert.equal(fallback.total,.5);
-  assert.equal(buildTimeline([{id:'test',moves:[motion([0,0,0],[10,0,0],{kind:'rapid'})]}],[],[],
-    {rapid:600},{rapid:1200}).total,.5);
-  assert.equal(timelineFor([motion([0,0,0],[10,0,0],{kind:'lead',feed:null})],null,{rapid:600}).total,1);
-});
-
-test('clockwise arcs and helices follow their signed sweep and axial rise', () => {
-  const timeline = timelineFor([
-    motion([5,0,2],[-5,0,2],{segments:8,arc:{center:[0,0,0],normal:[0,0,1],sweep:-Math.PI}}),
-    motion([0,3,4],[0,3,4],{segments:8,arc:{center:[0,3,0],normal:[0,1,0],sweep:2*Math.PI}}),
-    motion([0,3,4],[0,9,4],{segments:8,arc:{center:[0,3,0],normal:[0,1,0],sweep:2*Math.PI}}),
+    segment(0, 8, start, end, { kind:0, op:-1, line:4 }),
+    segment(8, 12, end, [4,2,-1,360], { line:17 }),
   ]);
-  const [arc, circle, helix] = timeline.moves;
-  close(arc.duration,5*Math.PI);
-  point(positionAt(arc,.5),[0,-5,2]);
-  point(positionAt(arc,1),[-5,0,2]);
-  close(circle.duration,8*Math.PI);
-  close(helix.duration,Math.hypot(8*Math.PI,6));
-  point(positionAt(helix,.25),[4,4.5,0]);
-  point(positionAt(helix,.5),[0,6,-4]);
-  assert.deepEqual(timeline.displayToMotion,[...Array(8).fill(0),...Array(8).fill(1),...Array(8).fill(2)]);
+  assert.ok(timeline.t0 instanceof Float64Array);
+  assert.ok(timeline.from instanceof Float64Array);
+  assert.ok(timeline.op instanceof Int32Array);
+  assert.ok(timeline.line instanceof Uint32Array);
+  assert.deepEqual(atTime(timeline, 2), { index:0, fraction:.25, time:2 });
+  point(jointsAt(timeline, atTime(timeline, 2)), [3,1.5,.75,90]);
+  point(jointsAt(timeline, atTime(timeline, 7.999999)), [11.9999985,5.99999925,2.999999625,359.999955]);
+  const boundary = atTime(timeline, 8);
+  assert.deepEqual(boundary, { index:1, fraction:0, time:8 });
+  assert.equal(timeline.line[boundary.index],17);
+  point(jointsAt(timeline, boundary), end);
+  point(jointsAt(timeline, atTime(timeline, 10)), [8,4,1,360]);
+  point(jointsAt(timeline, atTime(timeline, -1)), start);
+  point(jointsAt(timeline, atTime(timeline, 99)), [4,2,-1,360]);
 });
 
-test('a partial flat sweep affects only touched cells and evaluates a sloping cut at its deepest contact', () => {
-  const timeline = timelineFor([motion([.5,.5,0],[7.5,.5,-7])],{id:'flat',kind:'flat',diameter:2});
-  const field = new Heightfield([0,0,-10],[8,4,1],8);
-  const playback = new StockPlayback(field,timeline.moves);
-  playback.advance(atTime(timeline,timeline.total/2));
-  assert.equal(field.heights[6],1);
-  assert.equal(field.heights[2],-3);
-  assert.equal(field.heights[3],-3.5);
-  assert.equal(field.heights[4],-3.5);
-  assert.equal(field.heights[9],-1);
-  assert.equal(field.heights[16],1);
-  field.dirty.clear();
-  playback.advance(atTime(timeline,timeline.total));
-  assert.equal(field.heights[6],-7);
-  assert.ok(!field.dirty.has(2));
-  assert.ok(field.dirty.has(6));
-  assert.ok(!field.dirty.has(16));
+test('leading, inter-segment and trailing gaps hold the neighboring pose at full timeline precision', () => {
+  const timeline = timelineFor([
+    segment(3, 4.125, [0,0,0,0], [1,1,1,0]),
+    segment(6, 8, [1,1,1,0], [2,2,2,0], { op:-1, tool:-1, line:0 }),
+  ], { total:9.123456789123456 });
+  assert.deepEqual(atTime(timeline, 0), { index:0, fraction:0, time:0 });
+  assert.deepEqual(atTime(timeline, 5), { index:0, fraction:1, time:5 });
+  assert.deepEqual(atTime(timeline, 6), { index:1, fraction:0, time:6 });
+  assert.deepEqual(atTime(timeline, 9.2), { index:1, fraction:1, time:timeline.total });
+  assert.equal(timeline.tool[1],-1);
+  assert.equal(timeline.line[1],0);
+  assert.deepEqual(atTime(timelineFor([]), 1), { index:-1, fraction:0, time:0 });
 });
 
-test('ball and bull noses leave their rounded radial profiles during a plunge', () => {
-  const heights = (tool) => {
-    const field = new Heightfield([0,0,-5],[7,7,2],7);
-    field.sweep([3.5,3.5,1],[3.5,3.5,-2],cutterProfile(tool),4);
-    assert.equal(field.heights[3*7+3],-2);
-    assert.equal(field.operations[3*7+3],4);
-    assert.equal(field.heights[3*7+6],2);
-    return field.heights;
-  };
-  close(heights({kind:'ball',diameter:4})[3*7+4],-Math.sqrt(3));
-  const bull = heights({kind:'bullnose',diameter:5,cornerRadius:1});
-  close(bull[3*7+4],-2);
-  close(bull[3*7+5],-1-Math.sqrt(.75));
+test('signed arcs and helices replace XYZ interpolation while preserving named rotary joints', () => {
+  const joints = ['A','Z','x','y'];
+  const timeline = timelineFor([
+    segment(0, 2, [0,2,5,0], [90,2,-5,0], {
+      kind:2, arc:{ center:[0,0,0], normal:[0,0,1], sweep:-Math.PI },
+    }),
+    segment(2, 6, [90,4,0,3], [450,4,0,9], {
+      kind:3, arc:{ center:[0,3,0], normal:[0,1,0], sweep:2*Math.PI },
+    }),
+  ], { joints });
+  assert.deepEqual(timeline.jointIndex,{ a:0, z:1, x:2, y:3 });
+  point(jointsAt(timeline, atTime(timeline, 1)), [45,2,0,-5]);
+  point(jointsAt(timeline, atTime(timeline, 3)), [180,0,4,4.5]);
+  point(jointsAt(timeline, atTime(timeline, 4)), [270,-4,0,6]);
+  point(jointsAt(timeline, atTime(timeline, 6)), [450,4,0,9]);
 });
 
-test('split cuts and bounded checkpoint replay agree with forward sweeps, including arcs and rapids', () => {
-  const { moves, total } = timelineFor([
-    motion([2.5,2.5,0],[8.5,2.5,-2]),
-    motion([8.5,2.5,-2],[9.5,9.5,-4],{kind:'rapid'}),
-    motion([9.5,6.5,-4],[3.5,6.5,-5],{segments:16,arc:{center:[6.5,6.5,-4],normal:[0,0,1],sweep:Math.PI}}),
-    motion([3.5,6.5,-5],[2.5,2.5,-5]),
-  ],{id:'bull',kind:'bullnose',diameter:3,cornerRadius:1});
-  const timeline = { moves, total };
-  const make = () => new StockPlayback(new Heightfield([0,0,-7],[12,12,1],12),moves,2);
-  const direct = make(), split = make();
-  const target = atTime(timeline,total);
-  direct.advance(target);
-  for (let i = 1; i <= 53; i++) split.advance(atTime(timeline,total*i/53));
-  const compare = () => {
-    direct.field.heights.forEach((height,i) => close(height,split.field.heights[i],1e-5));
-    assert.deepEqual(direct.field.operations,split.field.operations);
-  };
-  compare();
-  const middle = atTime(timeline,moves[2].start+moves[2].duration*.4);
-  const progress = split.advance(middle,1);
-  assert.equal(progress.index,2);
-  close(progress.fraction,1/16);
-  assert.ok(split.checkpoints.has(2));
-  const fresh = make();
-  fresh.advance(middle);
-  assert.equal(split.advance(middle),middle);
-  fresh.field.heights.forEach((height,i) => close(height,split.field.heights[i],1e-5));
-  assert.equal(fresh.field.heights[10*12+9],1);
-  split.advance(target);
-  compare();
+test('machine view applies the signed rotation about a work-space pivot and part view applies its inverse', () => {
+  const timeline = timelineFor([
+    segment(0, 2, [10,4,2,0], [10,4,2,180]),
+  ], {
+    kinematics:{
+      kind:'xyza',
+      workFromPart:[1,0,0,10, 0,1,0,3, 0,0,1,5, 0,0,0,1],
+      rotary:[rotary('A',[1,0,0],[10,2,3],-1)],
+    },
+  });
+  const joints = jointsAt(timeline, atTime(timeline, 1));
+  const machine = poseAt(timeline, joints);
+  point(machine.tip,[10,4,2]);
+  point(machine.axis,[0,0,1]);
+  point(machine.partMatrix,[1,0,0,10, 0,0,1,4, 0,-1,0,2, 0,0,0,1]);
+  const part = poseAt(timeline, joints, 'part');
+  point(part.tip,[0,0,0]);
+  point(part.axis,[0,-1,0]);
+  point(part.partMatrix,identity);
 });
 
-test('opposite-side sweeps narrow the same stock column, and seeking an exact end is idempotent', () => {
-  const one = motion([1.5,1.5,0],[1.5,1.5,-3]);
-  const two = motion([1.5,1.5,-6],[1.5,1.5,-2],{op:'reverse'});
-  const timeline = buildTimeline([
-    {id:'op',motions:[one]},
-    {id:'reverse',motions:[two],toolAxis:[0,0,-1]},
-  ],[],[]);
-  const field = new Heightfield([0,0,-5],[3,3,0],3);
-  const stock = new StockPlayback(field,timeline.moves,1);
-  const end = atTime(timeline,timeline.total);
-  stock.advance(end);
-  assert.equal(field.heights[4],-3);
-  assert.equal(field.underside[4],3);
-  assert.equal(field.operations[4],1);
-  field.dirty.clear();
-  stock.advance(end);
-  assert.equal(field.dirty.size,0);
-  stock.advance(atTime(timeline,timeline.moves[0].end));
-  assert.equal(field.heights[4],-3);
-  assert.equal(field.underside[4],5);
+test('additional named rotary joints compose in manifest order', () => {
+  const timeline = timelineFor([
+    segment(0, 1, [0,0,-1,90,90], [0,0,-1,90,90]),
+  ], {
+    joints:['x','y','z','b','a'],
+    kinematics:{
+      kind:'xyzab', workFromPart:identity,
+      rotary:[rotary(), rotary('B',[0,1,0])],
+    },
+  });
+  const joints = jointsAt(timeline, atTime(timeline, .5));
+  const part = poseAt(timeline, joints, 'part');
+  point(part.tip,[1,0,0]);
+  point(part.axis,[-1,0,0]);
 });
 
-test('finish detail increases the sample density and bounds checkpoint storage for a dense path', () => {
-  const bounds = [[0,0,-8],[114,84,1]];
-  const preview = new Heightfield(...bounds);
-  const finish = new Heightfield(...bounds,stockResolutions.finish);
-  assert.ok(finish.dx < preview.dx/5 && finish.dy < preview.dy/5);
-
-  const tool = {id:'ball',kind:'ball',diameter:4};
-  const path = [motion([40,12,0],[40,12,-1],{segments:8,arc:{center:[24,12,0],normal:[0,0,1],sweep:2*Math.PI}})];
-  const { moves } = timelineFor(path,tool);
-  const dense = Array(24_000).fill(moves[0]);
-  const playback = new StockPlayback(finish,dense);
-  const bytes = finish.heights.byteLength + finish.underside.byteLength + finish.operations.byteLength;
-  assert.ok(Math.floor(dense.length/playback.interval)*bytes <= 16*1024*1024);
-  assert.ok(playback.chords[0] > new StockPlayback(preview,moves).chords[0]);
+test('identity three-axis kinematics leave the part and tool poses the same in both views', () => {
+  const timeline = timelineFor([segment(0, 1, [0,0,0,0], [2,4,6,0])]);
+  const joints = jointsAt(timeline, atTime(timeline, .5));
+  const expected = { partMatrix:identity, tip:[1,2,3], axis:[0,0,1] };
+  assert.deepEqual(poseAt(timeline, joints), expected);
+  assert.deepEqual(poseAt(timeline, joints, 'part'), expected);
 });

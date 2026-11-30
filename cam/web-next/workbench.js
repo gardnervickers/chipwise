@@ -1,7 +1,6 @@
 import { api } from './api.js';
 import { allOps } from './ui.js';
 import { defaultPostOptions, postPathOptionKeys } from './views.js';
-import { buildTimeline } from './simulation.js';
 
 const sessionKey = 'chipwise.cam.open-job.v1';
 
@@ -16,11 +15,11 @@ export class Workbench extends EventTarget {
     super();
     this.s = {
       job:null, step:'setup', previousStep:'paths',
-      materials:[], machines:[], tools:[], posts:[], operationKinds:[], features:[], paths:[], moves:[], cursor:0,
-      timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0},
+      materials:[], machines:[], tools:[], posts:[], operationKinds:[], features:[], paths:[], moves:[],
+      playhead:{index:-1,fraction:0,time:0},
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
-      simulation:{ stock:true, tool:true, trail:false }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
+      simulation:{ stock:true, tool:true, trail:false, view:'machine' }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Operation',
       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
       materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),
@@ -89,8 +88,8 @@ export class Workbench extends EventTarget {
     this.resumeView = resumeView;
     Object.assign(this.s, {
       job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
-      importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
-      timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
+      importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], features:[],
+      simulation:{...this.s.simulation,view:'machine'}, simProgress:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
       geometryPick:null, selectionActive:false, selectionMode:'Faces',
@@ -167,6 +166,7 @@ export class Workbench extends EventTarget {
       const newer = event.rev != null && event.rev > this.revFloor;
       const planning = event.type === 'rev' && event.state === 'planning';
       const progressEvent = event.type === 'verify';
+      const simulationEvent = event.type === 'sim' || (event.type === 'phase' && event.phase === 'simulating');
       const verifying = progressEvent && Number.isFinite(event.pct) && event.pct < 100;
       if (newer || planning || (verifying && this.s.verified)) {
         this.markStale(event.rev,planning);
@@ -183,7 +183,10 @@ export class Workbench extends EventTarget {
         this.s.planning = false;
         if (event.pct === 100) this.scheduleSync(15);
       }
-      if (event.type === 'phase' || progressEvent) this.emit('phase');
+      if (simulationEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
+        this.s.simProgress = {rev:event.rev, setup:event.setup, resolution:event.resolution, pct:event.pct};
+      }
+      if (event.type === 'phase' || progressEvent || simulationEvent) this.emit('phase');
       if (event.type === 'rev') {
         if (event.state === 'error' && this.s.loading && event.message) return this.failImport(event.message);
         this.scheduleSync(15);
@@ -283,15 +286,6 @@ export class Workbench extends EventTarget {
     s.paths = paths;
     // Verification still refers to tessellated display segments.
     s.moves = paths.flatMap(({moves}) => moves);
-    const machine = s.job.settings.machine;
-    const timeline = buildTimeline(paths,allOps(s.job),s.tools,machine,s.machines.find(({id}) => id === machine?.profileId));
-    const index = Math.min(s.playhead.index,Math.max(0,timeline.moves.length-1));
-    const move = timeline.moves[index];
-    const fraction = move ? s.playhead.fraction : 0;
-    s.timeline = timeline;
-    s.playhead = {index,fraction,time:move ? move.start + move.duration*fraction : 0};
-    s.cursor = index;
-    s.toolPosition = null;
     this.emit('paths');
   }
 
@@ -310,17 +304,6 @@ export class Workbench extends EventTarget {
       }
       s.verification = result;
       s.verified = result.current === true && s.job.readiness?.state !== 'working';
-      const key = `${epoch}:${rev}`;
-      if (s.verified && result.deviationMesh && this.deviationRev !== key && this.deviationPending !== key) {
-        this.deviationPending = key;
-        // Re-verification can hide the mesh temporarily. Its revision and geometry are unchanged.
-        const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev;
-        this.dispatchEvent(new CustomEvent('mesh',{detail:{
-          layer:'Deviation',bytes:api.deviation(result.deviationMesh),guard,
-          applied:() => { if (guard()) this.deviationRev = key; },
-          settled:() => { if (this.deviationPending === key) this.deviationPending = null; },
-        }}));
-      }
       this.emit('verification');
     });
     const geometryKey = `${epoch}:${s.job.planRevision ?? rev}`;
