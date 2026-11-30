@@ -2,7 +2,7 @@
 
 import pytest
 
-from scripts.check import CAM_FAST_STEP, fast_plan
+from scripts.check import CAM_FAST_STEP, fast_plan, rust_input
 
 
 @pytest.fixture
@@ -13,6 +13,13 @@ def metadata():
         "chipwise-camcheck": ["chipwise-sim"],
         "chipwise-ops-test": ["chipwise-camcheck"],
         "chipwise-feeds": [],
+        "chipwise-tools": [],
+        "chipwise-cutter": ["chipwise-tools"],
+        "chipwise-contact": [],
+        "chipwise-report": [],
+        "chipwise-part-insight": [],
+        "chipwise-cam": ["chipwise-feeds"],
+        "chipwise-cam-server": ["chipwise-cam", "chipwise-report", "chipwise-sim"],
     }
     root = "/chipwise"
     return {
@@ -34,7 +41,7 @@ def test_sim_change_selects_transitive_reverse_dependents_and_camcheck(metadata)
     plan = plan_for("crates/chipwise-sim/src/lib.rs", metadata)
     assert plan["Rust formatting"] == ("cargo", "fmt", "--check", "-p", "chipwise-sim")
     assert plan["Rust tests"] == (
-        "cargo", "test", "--locked", "--release", "-p", "chipwise-camcheck",
+        "cargo", "test", "--locked", "--release", "-p", "chipwise-cam-server", "-p", "chipwise-camcheck",
         "-p", "chipwise-ops-test", "-p", "chipwise-sim",
     )
     assert CAM_FAST_STEP in plan
@@ -64,6 +71,36 @@ def test_acceptance_input_change_selects_baseline_diff_without_cargo_metadata(pa
     plan = plan_for(path, None)
     assert CAM_FAST_STEP in plan
     assert "Rust tests" not in plan
+
+
+@pytest.mark.parametrize("path", ["cam/acceptance/check_ngc.py", "cam/acceptance/challenges.json"])
+def test_posted_program_checker_inputs_select_cam_tests(path, metadata):
+    assert rust_input(path)
+    plan = plan_for(path, metadata)
+    assert plan["Rust tests"] == (
+        "cargo", "test", "--locked", "--release", "-p", "chipwise-cam", "-p", "chipwise-cam-server",
+    )
+    assert "Rust formatting" not in plan
+    assert CAM_FAST_STEP not in plan
+
+
+@pytest.mark.parametrize(("path", "reader"), [
+    ("cam/tools/default-library.json", "chipwise-part-insight"),
+    ("tests/fixtures/native-face-apply-normalization.json", "chipwise-tools"),
+    ("tests/fixtures/native-face-apply-normalization.json", "chipwise-cutter"),
+    ("crates/chipwise-tools/tests/fixtures/fusion-shop-library.json", "chipwise-cutter"),
+    ("crates/chipwise-geom/tests/fixtures/mesh/mold.json.gz", "chipwise-contact"),
+    ("crates/chipwise-feeds/src/tables/builtin_profiles.json", "chipwise-cam"),
+    ("crates/chipwise-report/tests/fixtures/manifold/job.json", "chipwise-report"),
+    ("crates/chipwise-report/tests/fixtures/not-ready/verify.json", "chipwise-report"),
+    ("mymill_feeds/profiles/materials/aluminum.yaml", "chipwise-cam-server"),
+    ("mymill_feeds/data/generic_drilling_speeds.yaml", "chipwise-cam-server"),
+    ("crates/chipwise-camcheck/src/lib.rs", "chipwise-cam-server"),
+    ("crates/chipwise-geom/src/plane2d/LICENSE.camlib.md", "chipwise-cam-server"),
+])
+def test_asset_change_selects_reader_tests(path, reader, metadata):
+    assert rust_input(path)
+    assert reader in plan_for(path, metadata)["Rust tests"]
 
 
 def test_unrelated_feeds_change_selects_fixtures_and_python_with_native_prerequisite(metadata):

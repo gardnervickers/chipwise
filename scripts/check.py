@@ -17,6 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 FEEDS = "chipwise-feeds"
 CAMCHECK = "chipwise-camcheck"
+CAM_SERVER = "chipwise-cam-server"
 
 
 @dataclass(frozen=True)
@@ -135,31 +136,67 @@ def rust_workspace_input(path):
     }
 
 
-# These files live outside the crate directories returned by Cargo metadata.
-# Include the fixtures and assets read by Rust at build time or during tests.
+# Files and directories read outside the consuming crate. Trailing slashes
+# match directories, while the other entries match exact paths.
 RUST_ASSETS = (
     ("tests/fixtures/rust-feeds/", (FEEDS,)),
     ("tests/fixtures/mill-config/", ("chipwise-tools",)),
+    ("tests/fixtures/native-face-apply-normalization.json", ("chipwise-cutter", "chipwise-tools")),
+    ("crates/chipwise-tools/tests/fixtures/fusion-shop-library.json", ("chipwise-cutter",)),
+    ("crates/chipwise-geom/tests/fixtures/mesh/mold.json.gz", ("chipwise-contact",)),
+    ("crates/chipwise-feeds/src/tables/builtin_profiles.json", ("chipwise-cam",)),
     ("mymill_feeds/profiles/machines/", ("chipwise-tools",)),
     ("cam/tools/", ("chipwise-tools", "chipwise-cutter", "chipwise-cam")),
-    ("cam/samples/", ("chipwise-cam", "chipwise-cam-server", "chipwise-part-insight")),
-    ("cam/fixtures/", ("chipwise-cam", "chipwise-cam-server")),
+    ("cam/tools/default-library.json", ("chipwise-part-insight",)),
+    ("cam/samples/", ("chipwise-cam", CAM_SERVER, "chipwise-part-insight")),
+    ("cam/fixtures/", ("chipwise-cam", CAM_SERVER)),
+    ("cam/acceptance/check_ngc.py", ("chipwise-cam", CAM_SERVER)),
+    ("cam/acceptance/challenges.json", ("chipwise-cam", CAM_SERVER)),
     ("cam/gcode-fixtures/", ("chipwise-gcode", "chipwise-gcode-cli")),
     ("cam/report/", ("chipwise-report",)),
-    ("cam/web-next/", ("chipwise-cam-server",)),
+    ("cam/web-next/", (CAM_SERVER,)),
+    ("cam/vendor/camlib/fixtures/operations/parallel.json", ("chipwise-cam",)),
+    ("cam/vendor/camlib/fixtures/operations/roughing-adaptive.json", ("chipwise-cam",)),
 )
+
+
+def server_fingerprint_input(path):
+    # The server hashes each package's manifests, build script, sources and
+    # schema for its plan cache, plus the pinned vendor and catalog inputs.
+    # See crates/chipwise-cam-server/src/build_fingerprint.rs.
+    parts = path.split("/")
+    return (
+        path.startswith(("cam/vendor/", "mymill_feeds/profiles/", "mymill_feeds/data/"))
+        or path in {"cam/tools/default-library.json", "cam/upstream-sources.json"}
+        or (len(parts) >= 3 and parts[0] == "crates"
+            and (parts[2] in {"src", "schema"}
+                 or (len(parts) == 3 and parts[2] in {"Cargo.toml", "build.rs"})))
+    )
+
+
+def rust_asset_packages(path):
+    packages = {
+        name
+        for asset, names in RUST_ASSETS
+        if path == asset or (asset.endswith("/") and path.startswith(asset))
+        for name in names
+    }
+    if server_fingerprint_input(path):
+        packages.add(CAM_SERVER)
+    return packages
 
 
 def docs_file(path):
     # The G-code contract is read by a Rust test.
-    return path.endswith(".md") and path != "crates/chipwise-gcode/CONTRACT.md"
+    return (path.endswith(".md") and path != "crates/chipwise-gcode/CONTRACT.md"
+            and not server_fingerprint_input(path))
 
 
 def rust_input(path):
     return (rust_workspace_input(path) or vendoring_input(path)
             or path in {".rustfmt.toml", "rustfmt.toml"}
             or (path.startswith("crates/") and path != "crates/layers.toml")
-            or any(path.startswith(prefix) for prefix, _ in RUST_ASSETS))
+            or bool(rust_asset_packages(path)))
 
 
 def workspace_packages(metadata):
@@ -173,25 +210,25 @@ def crate_changes(files, metadata):
     roots = {name: Path(package["manifest_path"]).parent.relative_to(root)
              for name, package in packages.items()}
     changed = set(packages) if any(map(rust_workspace_input, files)) else set()
+    affected = set()
     for path in files:
         changed.update(name for name, directory in roots.items()
                        if PurePosixPath(path).is_relative_to(directory))
-        for prefix, names in RUST_ASSETS:
-            if path.startswith(prefix):
-                changed.update(name for name in names if name in packages)
+        affected.update(rust_asset_packages(path) & packages.keys())
+    affected.update(changed)
     if any(map(vendoring_input, files)):
         for name, package in packages.items():
             if any(dependency.get("path") and Path(dependency["path"]).is_relative_to(root / "cam/vendor")
                    for dependency in package["dependencies"]):
-                changed.add(name)
+                affected.add(name)
 
     reverse = {name: set() for name in packages}
     for name, package in packages.items():
         for dependency in package["dependencies"]:
             if dependency["name"] in reverse and dependency.get("source") is None:
                 reverse[dependency["name"]].add(name)
-    tests = set(changed)
-    pending = list(changed)
+    tests = set(affected)
+    pending = list(affected)
     while pending:
         for dependent in reverse[pending.pop()] - tests:
             tests.add(dependent)
@@ -207,7 +244,7 @@ def crate_changes(files, metadata):
             pending.extend(dep["name"] for dep in packages[name]["dependencies"]
                            if dep.get("kind") != "dev" and dep.get("source") is None
                            and dep["name"] in packages)
-    return changed, tests, changed & runtime
+    return changed, tests, affected & runtime
 
 
 def rust_packages(names):
