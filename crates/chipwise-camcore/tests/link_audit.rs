@@ -1096,7 +1096,7 @@ fn audit_catches_a_skipped_fixture_sweep_between_clear_poses() {
 }
 
 #[test]
-#[ignore = "measures the shared resolver and StandardLinker on the mold window at two orientations"]
+#[ignore = "measures the shared resolver and StandardLinker on the mold window"]
 fn link_mold_window_timing() {
     let original = mold();
     let window = Region2::rectangle(Point2::new(35.0, 23.0), Point2::new(41.0, 29.0)).unwrap();
@@ -1108,19 +1108,24 @@ fn link_mold_window_timing() {
         extend: 0.0,
     };
     let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
-    for (name, rotation) in [
-        ("up", DQuat::IDENTITY),
-        (
-            "tilted",
-            DQuat::from_axis_angle(Vec3::new(1.0, 2.0, -0.5).normalize(), 30_f64.to_radians()),
-        ),
+    let tilt = DQuat::from_axis_angle(Vec3::new(1.0, 2.0, -0.5).normalize(), 30_f64.to_radians());
+    // Tilt the chart around the window center at the mold top so the
+    // inclined approach still targets the same patch on the upright mold.
+    let pivot = Vec3::new(38.0, 26.0, original.bounds().max.z);
+    for (name, mold_rotation, chart_rotation, translation) in [
+        ("up", DQuat::IDENTITY, DQuat::IDENTITY, Vec3::ZERO),
+        ("tilted", tilt, tilt, Vec3::ZERO),
+        ("tilted-chart", DQuat::IDENTITY, tilt, pivot - tilt * pivot),
     ] {
-        let part = original.transformed(&rotate(rotation)).unwrap();
+        let part = original.transformed(&rotate(mold_rotation)).unwrap();
         let bvh = Bvh::new(&part);
         let scene = part_scene(&part);
         let mut env = env(&bvh, &scene, &assembly);
         env.tolerance = chipwise_geom::tolerance::ToleranceBudget::finishing();
-        let chart = plane(rotation);
+        let chart = PlaneChart::new(
+            Rigid::<ChartFrame, Part>::from_rotation_translation(chart_rotation, translation)
+                .unwrap(),
+        );
         let mut job = job("mold window timing", &chart, &pattern);
         job.region = Some(&window);
         job.collision_response = CollisionResponse::Trim;
