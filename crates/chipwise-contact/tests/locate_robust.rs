@@ -88,10 +88,9 @@ fn rejected_inputs_and_empty_mesh() {
     ));
     query.t_max = 3.0;
     query.direction = Unit3::X;
-    assert!(matches!(
-        locator.locate(&query),
-        Err(ContactError::Unsupported { .. })
-    ));
+    let miss = locator.locate(&query).unwrap();
+    assert!(!miss.touched);
+    assert_eq!(miss.tip, guide - 4.0 * Vec3::X);
     query.guide = Vec3::NAN;
     assert!(matches!(
         locator.locate(&query),
