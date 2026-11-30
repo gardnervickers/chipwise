@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Curve3, Point3, Unit3, Vec3};
 use crate::{
-    Clearance, CycleKind, Feed, HoleCycle, MachineEvent, MoveKind, MoveTag, Pose, Span, Toolpath,
-    ToolpathDocument,
+    Clearance, CompensationChange, CycleKind, Feed, HoleCycle, MachineEvent, Move, MoveKind,
+    MoveTag, Pose, Span, Toolpath, ToolpathDocument,
 };
 
 /// Limits for validating part-frame toolpaths, with the finishing budget by default.
@@ -93,6 +93,8 @@ pub enum ValidationCode {
     ToolChangeMismatch,
     /// Part face identifiers are out of order or repeated.
     UnsortedSource,
+    /// An invalid controller wear transition or motion during compensation.
+    InvalidWearCompensation,
     /// Two consecutive samples have identical tip and tool axis.
     DuplicatePose,
     /// Two consecutive tool axes are opposite, leaving their interpolation ambiguous.
@@ -342,10 +344,39 @@ impl Validator {
         }
     }
 
+    fn wear_motion(&mut self, motion: &Move, axis: Unit3, active: &mut bool) {
+        if let Some(change) = motion.tag.wear {
+            let is_off = change == CompensationChange::Off;
+            let lateral = match motion.curve {
+                Curve3::Line { from, to } => norm((to - from).cross(axis.get())),
+                _ => 0.0,
+            };
+            if motion.kind != MoveKind::Lead || lateral <= self.opts.continuity {
+                self.error(
+                    ValidationCode::InvalidWearCompensation,
+                    "Start and cancel wear compensation on linear leads with lateral travel.",
+                );
+            }
+            if is_off != *active {
+                self.error(
+                    ValidationCode::InvalidWearCompensation,
+                    "Wear compensation needs one start and one cancellation per interval.",
+                );
+            }
+            *active = !is_off;
+        } else if *active && !matches!(motion.kind, MoveKind::Lead | MoveKind::Cut | MoveKind::Ramp)
+        {
+            self.error(
+                ValidationCode::InvalidWearCompensation,
+                "Cancel wear compensation before leaving the cutting pass.",
+            );
+        }
+    }
+
     fn span(&mut self, span: &Span, path: &Toolpath) {
         // All axes and normals are Unit3 and share its construction and serde checks.
         match span {
-            Span::ConstantAxis { moves, .. } => {
+            Span::ConstantAxis { axis, moves } => {
                 if moves.is_empty() {
                     self.error(
                         ValidationCode::EmptyMoves,
@@ -353,6 +384,7 @@ impl Validator {
                     );
                 }
                 let mut previous = None;
+                let mut wear = false;
                 for (i, motion) in moves.iter().enumerate() {
                     let start = motion.curve.start();
                     self.item(i, start);
@@ -368,8 +400,15 @@ impl Validator {
                     self.curve(&motion.curve);
                     self.feed(motion.feed, Some(motion.kind));
                     self.tag(&motion.tag);
+                    self.wear_motion(motion, *axis, &mut wear);
                     let end = motion.curve.end();
                     previous = end.is_finite().then_some(end);
+                }
+                if wear {
+                    self.error(
+                        ValidationCode::InvalidWearCompensation,
+                        "Cancel wear compensation on a linear exit lead before the fixed-axis span ends.",
+                    );
                 }
             }
             Span::Simultaneous { samples, .. } => {
@@ -384,6 +423,12 @@ impl Validator {
                     self.point("sample tip", sample.tip);
                     self.feed(sample.feed, Some(sample.kind));
                     self.tag(&sample.tag);
+                    if sample.tag.wear.is_some() {
+                        self.error(
+                            ValidationCode::InvalidWearCompensation,
+                            "Wear compensation requires a fixed tool axis.",
+                        );
+                    }
                     if let Some(contact) = &sample.contact {
                         self.point("contact point", contact.point);
                     }
@@ -903,6 +948,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn wear_transitions_require_linear_leads_and_enclose_only_cutting_moves() {
+        let points = [Point3::ZERO, Point3::X, Point3::X + Point3::Y, Point3::Y];
+        let mut moves: Vec<_> = points
+            .windows(2)
+            .zip([
+                (MoveKind::Lead, Some(CompensationChange::Left)),
+                (MoveKind::Cut, None),
+                (MoveKind::Lead, Some(CompensationChange::Off)),
+            ])
+            .map(|(pair, (kind, wear))| Move {
+                curve: Curve3::Line {
+                    from: pair[0],
+                    to: pair[1],
+                },
+                kind,
+                feed: Feed::PerMinute(100.0),
+                tag: MoveTag {
+                    wear,
+                    ..MoveTag::default()
+                },
+            })
+            .collect();
+        let validate = |moves: &[Move]| {
+            Toolpath {
+                op: OpId("wear".into()),
+                tool: ToolId("tool-1".into()),
+                spans: vec![Span::ConstantAxis {
+                    axis: Unit3::Z,
+                    moves: moves.to_vec(),
+                }],
+                tolerance: Default::default(),
+            }
+            .validate(&ValidateOptions::default())
+        };
+        assert!(validate(&moves).is_ok());
+        let assert_refused = |moves: &[Move], item| {
+            let errors = validate(moves).unwrap_err();
+            assert!(
+                errors.iter().any(|error| {
+                    error.code == ValidationCode::InvalidWearCompensation
+                        && error.span == Some(0)
+                        && error.item == Some(item)
+                }),
+                "{errors:?}"
+            );
+        };
+        moves[1].kind = MoveKind::Link;
+        assert_refused(&moves, 1);
+        moves[1].kind = MoveKind::Cut;
+        for index in [0, 2] {
+            let mut invalid = moves.clone();
+            let from = invalid[index].curve.start();
+            let to = invalid[index].curve.end();
+            invalid[index].curve = Curve3::Arc {
+                from,
+                to,
+                center: (from + to) * 0.5,
+                normal: Unit3::Z,
+            };
+            assert_refused(&invalid, index);
+        }
+        moves[2].tag.wear = None;
+        assert_refused(&moves, 2);
     }
 
     #[test]
