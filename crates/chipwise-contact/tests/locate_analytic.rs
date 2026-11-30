@@ -4,7 +4,7 @@ mod locate_support;
 
 use chipwise_contact::{ContactFeature, LocateQuery, Locator, locate::Contact};
 use chipwise_cutter::{Cutter, CutterShape, SegmentRole};
-use chipwise_geom::{Bvh, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{Bvh, Point3, TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use locate_support::{LENGTH, TAPER, cases, mesh};
 
 const Z: f64 = 7.0;
@@ -110,6 +110,38 @@ fn every_cutter_at_horizontal_and_sloped_edges_and_facets() {
             expect_t(result, expected, EXACT, case.name);
         }
     }
+}
+
+#[test]
+fn tilted_offset_ball_keeps_the_highest_witness_after_a_lower_hit() {
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 4.0 }, LENGTH).unwrap();
+    let allowance = 0.015;
+    let rotation = DQuat::from_rotation_y(0.37);
+    let axis = Unit3::new(rotation * Vec3::Z).unwrap();
+    let guide = Point3::new(-2.7, 1.2, 5.5);
+    let at = |point| guide + rotation * point;
+    let vertices = [
+        Point3::new(0.0, 0.0, 1.0),
+        Point3::new(1.8, 0.0, 1.2),
+        Point3::new(1.8, 0.0, 2.2),
+    ];
+    // Both outer vertices are higher than the axial hit, but the first
+    // lies beyond the sphere at that height. The last lands above it.
+    let part = mesh(
+        vertices.map(at).to_vec(),
+        vec![[0, 0, 0], [1, 1, 1], [2, 2, 2]],
+    );
+    let bvh = Bvh::new(&part);
+    let locator = Locator::new(&bvh, &cutter, allowance, &ToleranceBudget::finishing()).unwrap();
+    let contact = locator
+        .locate(&LocateQuery::axial(guide, axis, 0.0, 9.0))
+        .unwrap();
+    let radius = 2.0 + allowance;
+    let height = 2.2 - 2.0 + (radius * radius - 1.8_f64.powi(2)).sqrt();
+    expect_t(contact, height, EXACT, "retained offset sphere witness");
+    assert_eq!(contact.triangle, Some(2));
+    assert_eq!(contact.feature, ContactFeature::Vertex(2));
+    assert!(contact.cc_point.distance(at(vertices[2])) <= EXACT);
 }
 
 #[test]

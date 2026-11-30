@@ -300,6 +300,10 @@ fn resolve_inner(
         has_filters,
         regions: &regions,
         keep_policy_normals: options.smoothing.is_some() && job.policy.needs_contact_normal(),
+        reuse_clearance_margins: env
+            .scene
+            .obstacles()
+            .all(|obstacle| obstacle.source.signed_distance_is_lipschitz()),
         cutter_bands: if regions.values().any(SelectionRegion::has_footprints) {
             env.assembly.cutter().profile().bounding_cylinders()
         } else {
@@ -687,6 +691,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
     keep_policy_normals: bool,
+    reuse_clearance_margins: bool,
     cutter_bands: Vec<BoundingCylinder>,
 }
 
@@ -1042,12 +1047,14 @@ impl PassResolver<'_, '_, '_> {
             off_contact: Vec::new(),
             last_recovered: false,
             last_contact_guide: None,
+            last_clearance_margin: f64::NEG_INFINITY,
             before: work.split_before,
             min_length: self.selection_min_length(),
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
         let mut unresolved_policy = None;
+        let mut clearance_anchor: Option<PoseMargins> = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
@@ -1147,7 +1154,6 @@ impl PassResolver<'_, '_, '_> {
                 axis_request = Some(request);
                 decision = Some(actual);
             }
-            let report = self.pose_report(&sample, Stage::Clearance)?;
             let avoid = if AVOID {
                 self.avoid_pose(&sample, Stage::Clearance)?
             } else {
@@ -1156,7 +1162,26 @@ impl PassResolver<'_, '_, '_> {
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
-            if avoid.is_some() || !self.pose_clear(&report) {
+            let (mut clearance_margin, report) = match clearance_anchor
+                .filter(|_| avoid.is_none())
+                .and_then(|anchor| anchor.clear_at(pose(&sample), env))
+            {
+                Some(margin) => (margin, None),
+                None => {
+                    let report = self.pose_report(&sample, Stage::Clearance)?;
+                    if self.reuse_clearance_margins && self.pose_clear(&report) {
+                        clearance_anchor = Some(PoseMargins {
+                            pose: pose(&sample),
+                            clearance: report.clearance.lower_bound,
+                            gouge: report.gouge.lower_bound,
+                        });
+                    }
+                    (report.clearance.lower_bound, Some(report))
+                }
+            };
+            if let Some(report) =
+                report.filter(|report| avoid.is_some() || !self.pose_clear(report))
+            {
                 let reason = if avoid.is_some() {
                     SplitReason::Avoid
                 } else {
@@ -1203,6 +1228,7 @@ impl PassResolver<'_, '_, '_> {
                     explicit_projection_rad =
                         explicit_projection_rad.max(outcome.machine_error_rad);
                     recovered = true;
+                    clearance_margin = f64::NEG_INFINITY;
                 } else {
                     pieces.split(reason);
                     continue;
@@ -1241,12 +1267,26 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let checked =
-                    swept_clearance(env.scene, env.assembly, motion, sweep).map_err(|err| {
-                        PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
-                    })?;
-                stats::sweep_evaluations(checked.evaluations);
-                let blocked = bad_parameter(checked.status);
+                let mut certified = false;
+                if self.reuse_clearance_margins && !modified {
+                    stats::record(|work| work.bounded_path_checks += 1);
+                    certified = endpoint_clearance(
+                        pieces.last_clearance_margin,
+                        clearance_margin,
+                        motion.displacement_bound(0.0, 1.0),
+                        sweep.required_margin,
+                    );
+                }
+                let blocked = if certified {
+                    None
+                } else {
+                    let checked =
+                        swept_clearance(env.scene, env.assembly, motion, sweep).map_err(|err| {
+                            PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
+                        })?;
+                    stats::sweep_evaluations(checked.evaluations);
+                    bad_parameter(checked.status)
+                };
                 let blocked = if modified
                     && blocked.is_none()
                     && !chord_admissible(env, previous.axis, sample.axis)
@@ -1333,6 +1373,7 @@ impl PassResolver<'_, '_, '_> {
             }
             pieces.off_contact.push(lift);
             pieces.last_recovered = recovered;
+            pieces.last_clearance_margin = clearance_margin;
             pieces.last_contact_guide = query
                 .filter(|_| lift.is_none())
                 .map(|(point, projection)| (point.guide, projection));
@@ -1906,6 +1947,42 @@ fn chord_admissible(env: &PlanEnv<'_>, from: Unit3, to: Unit3) -> bool {
     })
 }
 
+fn endpoint_clearance(a: f64, b: f64, travel: f64, required_margin: f64) -> bool {
+    // A closed obstacle's signed clearance can decrease by at most the
+    // assembly's material-point travel. Combine the two one-sided bounds
+    // in the same way as the adaptive sweep.
+    if !travel.is_finite() || a.is_nan() || b.is_nan() {
+        return false;
+    }
+    if a == f64::INFINITY || b == f64::INFINITY {
+        return true;
+    }
+    let one_sided = a.max(b) - travel;
+    let bound = one_sided.max(a.midpoint(b) - travel / 2.0);
+    let pad = 16.0 * f64::EPSILON * a.abs().max(b.abs()).min(f64::MAX).max(travel);
+    bound - pad >= required_margin
+}
+
+#[derive(Clone, Copy)]
+struct PoseMargins {
+    pose: ToolPose,
+    clearance: f64,
+    gouge: f64,
+}
+
+impl PoseMargins {
+    fn clear_at(self, pose: ToolPose, env: &PlanEnv<'_>) -> Option<f64> {
+        let motion = LinearMove::new(self.pose, pose, env.assembly).ok()?;
+        let travel = motion.displacement_bound(0.0, 1.0);
+        let lower = |margin: f64| {
+            let pad = 16.0 * f64::EPSILON * margin.abs().min(f64::MAX).max(travel);
+            margin - travel - pad
+        };
+        let clearance = lower(self.clearance);
+        (clearance >= 0.0 && lower(self.gouge) >= -env.tolerance.total()).then_some(clearance)
+    }
+}
+
 fn witness(contact: &LocateContact) -> Option<Contact> {
     contact.cc_normal.map(|normal| Contact {
         point: contact.cc_point,
@@ -1924,6 +2001,7 @@ struct Pieces {
     off_contact: Vec<Option<f64>>,
     last_recovered: bool,
     last_contact_guide: Option<(Point3, GuideCast)>,
+    last_clearance_margin: f64,
     before: Option<SplitReason>,
     min_length: f64,
 }
@@ -1964,6 +2042,7 @@ impl Pieces {
         let mut off_contact = std::mem::take(&mut self.off_contact);
         self.last_recovered = false;
         self.last_contact_guide = None;
+        self.last_clearance_margin = f64::NEG_INFINITY;
         if off_contact.iter().all(Option::is_none) {
             off_contact.clear();
         }

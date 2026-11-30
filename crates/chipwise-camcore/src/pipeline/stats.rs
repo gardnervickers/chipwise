@@ -69,7 +69,7 @@ pub struct PlanWork {
     pub swept_checks: usize,
     /// Sum of pose evaluations reported by swept queries.
     pub sweep_evaluations: usize,
-    /// Endpoint-travel certificates requested by the linker without a sweep report.
+    /// Endpoint-travel certificate attempts without a full sweep report.
     pub bounded_path_checks: usize,
     /// Outer iterations of the optional axis smoothing solver.
     pub smoothing_iterations: usize,

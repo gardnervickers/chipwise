@@ -337,7 +337,12 @@ These fields are additive in the serialized result.
    the orientation share. Probe each edge at one-quarter, one-half, and
    three-quarters and bisect until the projected policy matches spherical
    interpolation within its allocation. The default is half the
-   orientation share. An edge next to a blended corner reserves extra
+   orientation share. A contact-normal probe locates once at the
+   interpolated axis and measures the policy residual there. A probe
+   within budget needs no fixed-point solve. When refinement is needed,
+   the midpoint's measured result seeds its solve and becomes the
+   boundary of the two child intervals. Each accepted interval checks
+   all three probes. An edge next to a blended corner reserves extra
    room if needed for the endpoint residual. A localized jump in a
    contact-normal policy splits the guide with `PolicyDiscontinuity`.
    The two sides keep their independently certified chords.
@@ -349,13 +354,16 @@ These fields are additive in the serialized result.
 3. For located passes, descend along the chosen projection direction
    from a support bound above the part and stock to the guide's depth floor.
    A contact-dependent policy uses the locator's witness normal or tip.
-   At a new point, normal-based policies start with the chart axis or an
-   available neighboring estimate. Point and curve policies can start from
+   At a new guide vertex, the solver starts with the previous converged
+   axis from that pass when available. A new normal-based pass starts
+   with the chart axis. Point and curve policies can start from
    the guide-to-target request. Each iteration locates, requests an axis, and
    applies the cone and machine limits. The solve stops when the change at
-   assembly reach fits one eighth of the orientation share. A reversing
-   update takes a half step and reapplies the limits. After at most 24
-   evaluations, the smallest measured residual wins, with ties resolved
+   assembly reach fits one eighth of the orientation share at vertices,
+   or the interval allocation when refining a probe. A reversing
+   update takes a half step and reapplies the limits. Repeated axes at
+   the same guide point reuse their measured result. After at most 24
+   updates, the smallest measured residual wins, with ties resolved
    by evaluation order. The residual is charged to the guide's orientation
    allocation. The guide projects the tool tip. Even when the cutter
    normal turns continuously along the ball-center locus, the tip
@@ -379,7 +387,13 @@ These fields are additive in the serialized result.
    `Unresolved` interval, carrying the reason and any reported height jump
    for the linker.
 4. Check pose gouge and assembly clearance, then require a clear swept
-   certificate for each retained chord. Certify swept gouge as well for
+   certificate for each retained chord. When every obstacle certifies a
+   1-Lipschitz signed distance, the existing endpoint margins and the
+   assembly's material-point travel bound can prove clearance for the
+   whole chord. The latest full pose report can also certify gouge and
+   clearance at a nearby pose after subtracting the same travel bound.
+   A changed pose or an inconclusive chord bound uses the swept
+   query. Certify swept gouge as well for
    explicit poses, `CheckOnly` passes and changed chords. `Trim` drops
    blocked poses or chords and splits the pass at those positions.
    `Fail` returns a location-bearing error.
@@ -826,7 +840,7 @@ Stage wall times are informational. Selection time covers region derivation
 and avoid scene preparation. Clearance and smoothing time include the
 selection predicates they evaluate. `swept_checks` and `sweep_evaluations`
 count the queries and evaluations reported by the contact sweep API. The
-linker's separate endpoint-travel certificates report query count under
+resolver and linker's endpoint-travel certificate attempts count under
 `bounded_path_checks`. `locate_calls` includes point casts and the query
 count from each adaptive attempt, including failed recovery probes. Work
 inside custom planner callbacks contributes to the stage time. Built-in queries routed

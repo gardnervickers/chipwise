@@ -13,11 +13,23 @@ use super::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, orientation::sler
 
 const ROUND_OFF_RAD: f64 = 1.0e-12;
 const MAX_CONTACT_ITERATIONS: usize = 24;
+pub(super) const CONTACT_CONVERGENCE_FRACTION: f64 = 0.125;
 
+#[derive(Clone, Copy)]
 pub(super) struct PolicySolution {
     pub axis: Unit3,
     pub selection: Selection,
     pub residual_mm: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Solve {
+    Converge(Option<Unit3>),
+    Probe(Unit3),
+    Resume {
+        trial: PolicySolution,
+        target_mm: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +39,7 @@ pub(super) enum GuideCast {
     CheckOnly,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Selection {
     pub decision: AxisDecision,
     pub request: AxisRequest,
@@ -204,7 +217,7 @@ pub(super) fn iterate(
     env: &PlanEnv<'_>,
     locator: Option<&Locator<'_>>,
     mut point: PassPoint,
-    seed: Option<Unit3>,
+    solve: Solve,
     projection: GuideCast,
 ) -> Result<PolicySolution, PlanError> {
     let Some(locator) = locator.filter(|_| job.policy.needs_contact()) else {
@@ -226,34 +239,59 @@ pub(super) fn iterate(
         )
         .map(|selected| selected.decision.final_axis)
     };
-    let mut axis = match seed {
-        Some(axis) => constrain(axis)?,
-        None if job.policy.needs_contact_normal() => constrain(point.chart_normal)?,
-        None => {
+    let mut axis = match solve {
+        Solve::Converge(Some(axis)) | Solve::Probe(axis) => constrain(axis)?,
+        Solve::Resume { trial, .. } => trial.axis,
+        Solve::Converge(None) if job.policy.needs_contact_normal() => {
+            constrain(point.chart_normal)?
+        }
+        Solve::Converge(None) => {
             select(job, env, point.guide, request(job, env, &point)?, None)?
                 .decision
                 .final_axis
         }
     };
-    let threshold = 0.125 * env.tolerance.share(ToleranceStage::Orientation);
+    let threshold = match solve {
+        Solve::Resume { target_mm, .. } => target_mm,
+        _ => CONTACT_CONVERGENCE_FRACTION * env.tolerance.share(ToleranceStage::Orientation),
+    };
     let mut previous_step = None;
     let mut best: Option<PolicySolution> = None;
+    let mut recent: [Option<PolicySolution>; 2] = [None; 2];
+    let mut evaluations = usize::from(matches!(solve, Solve::Resume { .. }));
     for iteration in 1..=MAX_CONTACT_ITERATIONS {
-        stats::record(|work| {
-            work.contact_policy_iterations += 1;
-            work.max_contact_policy_iterations = work.max_contact_policy_iterations.max(iteration);
-        });
-        let contact = cast(job, env, locator, point.guide, axis, projection)?;
-        with_contact(&mut point, &contact);
-        let selected = select(job, env, point.guide, request(job, env, &point)?, None)?;
-        let next = selected.decision.final_axis;
-        let residual_mm = displacement(env.assembly.reach(), axis.angle_to(&next));
-        let solution = PolicySolution {
-            axis,
-            selection: selected,
-            residual_mm,
+        let prior = recent
+            .iter()
+            .copied()
+            .flatten()
+            .chain(best)
+            .find(|trial| trial.axis == axis);
+        let solution = if let (1, Solve::Resume { trial, .. }) = (iteration, solve) {
+            trial
+        } else if let Some(trial) = prior {
+            trial
+        } else {
+            evaluations += 1;
+            stats::record(|work| {
+                work.contact_policy_iterations += 1;
+                work.max_contact_policy_iterations =
+                    work.max_contact_policy_iterations.max(evaluations);
+            });
+            let contact = cast(job, env, locator, point.guide, axis, projection)?;
+            with_contact(&mut point, &contact);
+            let selection = select(job, env, point.guide, request(job, env, &point)?, None)?;
+            PolicySolution {
+                axis,
+                residual_mm: displacement(
+                    env.assembly.reach(),
+                    axis.angle_to(&selection.decision.final_axis),
+                ),
+                selection,
+            }
         };
-        if residual_mm <= threshold {
+        let next = solution.selection.decision.final_axis;
+        let residual_mm = solution.residual_mm;
+        if residual_mm <= threshold || matches!(solve, Solve::Probe(_)) {
             return Ok(solution);
         }
         if best
@@ -265,6 +303,7 @@ pub(super) fn iterate(
         if iteration == MAX_CONTACT_ITERATIONS {
             break;
         }
+        recent = [Some(solution), recent[0]];
         let step = next.get() - axis.get();
         // A reversing update overshot along the previous update direction.
         // Half steps retain the ordinary fixed-point speed on monotone fields.

@@ -12,7 +12,9 @@ use crate::{
 
 use super::{
     OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, SplitReason, Stage,
-    precedence::{GuideCast, displacement, iterate},
+    precedence::{
+        CONTACT_CONVERGENCE_FRACTION, GuideCast, PolicySolution, Solve, displacement, iterate,
+    },
     stats,
 };
 
@@ -235,6 +237,15 @@ struct PolicyAxis {
     residual_mm: f64,
 }
 
+impl From<PolicySolution> for PolicyAxis {
+    fn from(solution: PolicySolution) -> Self {
+        Self {
+            axis: solution.axis,
+            residual_mm: solution.residual_mm,
+        }
+    }
+}
+
 struct Joint {
     incoming: Tangent,
     outgoing: Tangent,
@@ -384,21 +395,26 @@ pub(super) fn orient_guide(
     let Some(&last_tangent) = tangents.last() else {
         return Err(tangent_error(job, vertices[0]));
     };
-    let joints = vertices
-        .iter()
-        .enumerate()
-        .map(|(i, &vertex)| {
+    let orientation_share = env.tolerance.share(ToleranceStage::Orientation);
+    let convergence = orientation_share * CONTACT_CONVERGENCE_FRACTION;
+    let mut joints = Vec::<Joint>::with_capacity(vertices.len());
+    for (i, &vertex) in vertices.iter().enumerate() {
+        let seed = joints
+            .last()
+            .filter(|previous| previous.out_axis.residual_mm <= convergence)
+            .map(|previous| previous.out_axis.axis);
+        joints.push(
             sampler.joint(
                 vertex,
                 i.checked_sub(1)
                     .map(|previous| tangents[previous][1])
                     .unwrap_or(tangents[0][0]),
                 tangents.get(i).map_or(last_tangent[1], |next| next[0]),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                seed,
+            )?,
+        );
+    }
 
-    let orientation_share = env.tolerance.share(ToleranceStage::Orientation);
     for (i, pair) in joints.windows(2).enumerate() {
         let [from, to] = [&pair[0], &pair[1]];
         let residual = from.residual_mm.max(to.residual_mm);
@@ -443,7 +459,7 @@ pub(super) fn orient_guide(
                 .ok_or_else(|| tangent_error(job, at))?;
             let key = Probe {
                 fraction,
-                direction: sampler.evaluate(at, tangent, None)?,
+                direction: sampler.evaluate(at, tangent, Solve::Converge(None))?.into(),
             };
             sampler.refine(edge, previous, key, 0)?;
             previous = key;
@@ -512,24 +528,28 @@ impl PolicySampler<'_, '_, '_> {
         vertex: Vertex,
         mut incoming: Tangent,
         mut outgoing: Tangent,
+        seed: Option<Unit3>,
     ) -> Result<Joint, PlanError> {
         let left = part_tangent(self.job, vertex, incoming)?;
         let right = part_tangent(self.job, vertex, outgoing)?;
         let smooth = left.angle_to(&right) <= SMOOTH_TURN_RAD;
-        let in_axis = if smooth {
+        let in_axis: PolicyAxis = if smooth {
             let tangent = incoming
                 .interpolate(outgoing, 0.5)
                 .ok_or_else(|| tangent_error(self.job, vertex))?;
             incoming = tangent;
             outgoing = tangent;
-            self.evaluate(vertex, tangent, None)?
+            self.evaluate(vertex, tangent, Solve::Converge(seed))?
+                .into()
         } else {
-            self.evaluate(vertex, incoming, None)?
+            self.evaluate(vertex, incoming, Solve::Converge(seed))?
+                .into()
         };
         let out_axis = if smooth {
             in_axis
         } else {
-            self.evaluate(vertex, outgoing, None)?
+            self.evaluate(vertex, outgoing, Solve::Converge(Some(in_axis.axis)))?
+                .into()
         };
         let share = self.env.tolerance.share(ToleranceStage::Orientation);
         let split = displacement(self.reach, in_axis.axis.angle_to(&out_axis.axis)) > share;
@@ -622,8 +642,8 @@ impl PolicySampler<'_, '_, '_> {
         &mut self,
         vertex: Vertex,
         tangent: Tangent,
-        seed: Option<Unit3>,
-    ) -> Result<PolicyAxis, PlanError> {
+        solve: Solve,
+    ) -> Result<PolicySolution, PlanError> {
         self.env
             .cancellation
             .check(&self.job.op, Stage::AxisPolicy)?;
@@ -633,16 +653,13 @@ impl PolicySampler<'_, '_, '_> {
             self.env,
             self.locator,
             point,
-            seed,
+            solve,
             self.projection.cast(point, vertex),
         )?;
         let selection = solved.selection;
         self.max_projection_rad = self.max_projection_rad.max(selection.machine_error_rad);
         self.exact_projection_mm = self.exact_projection_mm.max(selection.exact_mm);
-        Ok(PolicyAxis {
-            axis: solved.axis,
-            residual_mm: solved.residual_mm,
-        })
+        Ok(solved)
     }
 
     fn refine(
@@ -655,33 +672,45 @@ impl PolicySampler<'_, '_, '_> {
         let fractions = PROBES.map(|t| (end.fraction - start.fraction).mul_add(t, start.fraction));
         let [left, middle, right] = fractions.map(|fraction| edge.vertex(fraction));
         let [incoming, outgoing] = edge.tangents;
-        let mut evaluate = |vertex, fraction| {
-            let tangent = incoming
+        let contact = self.locator.is_some() && self.job.policy.needs_contact_normal();
+        let interpolated =
+            PROBES.map(|fraction| slerp(start.direction.axis, end.direction.axis, fraction));
+        let tangent = |vertex, fraction| {
+            incoming
                 .interpolate(outgoing, fraction)
-                .ok_or_else(|| tangent_error(self.job, vertex))?;
-            self.evaluate(
-                vertex,
-                tangent,
-                slerp(
-                    start.direction.axis,
-                    end.direction.axis,
-                    (fraction - start.fraction) / (end.fraction - start.fraction),
-                ),
-            )
+                .ok_or_else(|| tangent_error(self.job, vertex))
         };
-        let directions = [
-            evaluate(left, fractions[0])?,
-            evaluate(middle, fractions[1])?,
-            evaluate(right, fractions[2])?,
+        let tangents = [
+            tangent(left, fractions[0])?,
+            tangent(middle, fractions[1])?,
+            tangent(right, fractions[2])?,
         ];
+        let vertices = [left, middle, right];
+        let mut measured = [None; 3];
+        let mut probe = |sampler: &mut Self, i: usize| {
+            if let Some(trial) = measured[i] {
+                return Ok(trial);
+            }
+            let axis = interpolated[i];
+            let solve = if contact {
+                axis.map_or(Solve::Converge(None), Solve::Probe)
+            } else {
+                Solve::Converge(axis)
+            };
+            let trial = sampler.evaluate(vertices[i], tangents[i], solve)?;
+            measured[i] = Some(trial);
+            Ok::<_, PlanError>(trial)
+        };
         let mut deviation = start.direction.residual_mm.max(end.direction.residual_mm);
-        for (fraction, requested) in PROBES.into_iter().zip(directions) {
-            let error = slerp(start.direction.axis, end.direction.axis, fraction).map_or(
-                f64::INFINITY,
-                |axis| {
-                    displacement(self.reach, axis.angle_to(&requested.axis)) + requested.residual_mm
-                },
-            );
+        let order = if contact { [1, 0, 2] } else { [0, 1, 2] };
+        for i in order {
+            if contact && deviation > edge.reserve {
+                break;
+            }
+            let trial = probe(self, i)?;
+            let error = interpolated[i].map_or(f64::INFINITY, |axis| {
+                displacement(self.reach, axis.angle_to(&trial.axis)) + trial.residual_mm
+            });
             deviation = deviation.max(error);
         }
         let a = edge.vertex(start.fraction);
@@ -703,27 +732,64 @@ impl PolicySampler<'_, '_, '_> {
         } else {
             let at_limit =
                 depth == MAX_POLICY_DEPTH || middle.point == a.point || middle.point == to;
-            if self.locator.is_some() && self.job.policy.needs_contact_normal() {
-                let samples = [
-                    start.direction,
-                    directions[0],
-                    directions[1],
-                    directions[2],
-                    end.direction,
+            // An interpolated trial already within the policy allocation can
+            // anchor a child interval. Solve only the midpoint that needs a
+            // new anchor and reuse its measured contact for the first update.
+            let resume = |trial| Solve::Resume {
+                trial,
+                target_mm: edge.reserve,
+            };
+            let mut mid = probe(self, 1)?;
+            if contact && mid.residual_mm > edge.reserve {
+                mid = self.evaluate(middle, tangents[1], resume(mid))?;
+            }
+            let width = a.point.distance(to);
+            let localized = width <= self.env.tolerance.share(ToleranceStage::Contact) / 8.0;
+            let short = width <= self.env.tolerance.total();
+            let unsolved = |residual_mm| residual_mm > edge.reserve;
+            let all_anchors_unsolved = [
+                start.direction.residual_mm,
+                mid.residual_mm,
+                end.direction.residual_mm,
+            ]
+            .into_iter()
+            .all(unsolved);
+            if contact && (localized || (short && (at_limit || all_anchors_unsolved))) {
+                let left_trial = probe(self, 0)?;
+                let right_trial = probe(self, 2)?;
+                let requested = [
+                    start.direction.axis,
+                    left_trial.selection.decision.final_axis,
+                    mid.axis,
+                    right_trial.selection.decision.final_axis,
+                    end.direction.axis,
                 ];
-                let width = a.point.distance(to);
-                let localized = width <= self.env.tolerance.share(ToleranceStage::Contact) / 8.0;
-                let jump = samples.windows(2).any(|pair| {
-                    displacement(self.reach, pair[0].axis.angle_to(&pair[1].axis)) > edge.reserve
+                let jump = requested.windows(2).any(|pair| {
+                    displacement(self.reach, pair[0].angle_to(&pair[1])) > edge.reserve
                 });
-                let unresolved = |sample: &PolicyAxis| sample.residual_mm > edge.reserve;
+                let residuals = [
+                    start.direction.residual_mm,
+                    left_trial.residual_mm,
+                    mid.residual_mm,
+                    right_trial.residual_mm,
+                    end.direction.residual_mm,
+                ];
                 // Search wider intervals for usable subpieces before dropping
                 // an interval whose endpoint and interior solves all failed.
-                let short = width <= self.env.tolerance.total();
-                if (short && samples.iter().all(unresolved))
-                    || ((localized || (at_limit && short))
-                        && (jump || samples.iter().any(unresolved)))
-                {
+                let localized_gap = (localized || (at_limit && short))
+                    && (jump || residuals.into_iter().any(unsolved));
+                let unresolved_interval = !localized_gap
+                    && short
+                    && residuals.into_iter().all(unsolved)
+                    && unsolved(
+                        self.evaluate(left, tangents[0], resume(left_trial))?
+                            .residual_mm,
+                    )
+                    && unsolved(
+                        self.evaluate(right, tangents[2], resume(right_trial))?
+                            .residual_mm,
+                    );
+                if localized_gap || unresolved_interval {
                     // Omit the uncertified chord. Accepted intervals on either
                     // side retain their own one-sided contact solutions.
                     if self.split_before != Some(SplitReason::PolicyDiscontinuity)
@@ -746,7 +812,7 @@ impl PolicySampler<'_, '_, '_> {
             }
             let mid = Probe {
                 fraction: fractions[1],
-                direction: directions[1],
+                direction: mid.into(),
             };
             self.refine(edge, start, mid, depth + 1)?;
             self.refine(edge, mid, end, depth + 1)?;
