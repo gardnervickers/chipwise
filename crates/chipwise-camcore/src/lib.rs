@@ -7,3 +7,5 @@
 
 pub mod axis;
 pub mod chart;
+pub mod pattern;
+pub mod pipeline;
