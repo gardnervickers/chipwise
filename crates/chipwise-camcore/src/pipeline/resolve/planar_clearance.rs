@@ -159,6 +159,32 @@ impl Level {
         self.footprint_clear(segment, 0.0)
     }
 
+    /// Bound a short coaxial analytic segment by the capsule around its
+    /// chord, widened by a two-way deviation allowance. The returned ball
+    /// also covers the translation of open-mesh burial probes.
+    pub(super) fn curve_clear(&self, curve: Curve3) -> Option<(Point3, f64)> {
+        let from = curve.start();
+        let to = curve.end();
+        let deviation = match curve {
+            Curve3::Line { .. } => 0.0,
+            Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. } => {
+                if normal != self.axis && normal != -self.axis {
+                    return None;
+                }
+                let sweep = curve.sweep()?;
+                if !sweep.is_finite() || sweep > std::f64::consts::PI {
+                    return None;
+                }
+                let center = project(self.axes, center);
+                let [a, b] = [from, to].map(|p| project(self.axes, p).distance(center));
+                a.max(b) * sweep * sweep / 8.0 + (a - b).abs() + HEIGHT_BIN_MM
+            }
+        };
+        let segment = [from, to].map(|point| project(self.axes, point));
+        self.footprint_clear(segment, deviation)
+            .then(|| (from.midpoint(to), from.distance(to) * 0.5 + deviation))
+    }
+
     pub(super) fn orbit_clear(&self, curve: Curve3) -> bool {
         let (center, normal) = match curve {
             Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. } => {

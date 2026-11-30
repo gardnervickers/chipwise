@@ -1079,19 +1079,7 @@ impl PassResolver<'_, '_, '_> {
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
-        let mut prefetched = guide
-            .filter(|_| {
-                check_only
-                    && matches!(job.collision_response, CollisionResponse::Fail)
-                    && located.samples.len() >= 8
-                    && rayon::current_num_threads() > 1
-            })
-            .map(|guide| self.prefetch_checks(&located, guide))
-            .unwrap_or_default()
-            .into_iter();
-        let mut previous_index = None;
-        let fixed_poses = located.explicit
-            && matches!(job.collision_response, super::CollisionResponse::Fail)
+        let fixed_path = matches!(job.collision_response, super::CollisionResponse::Fail)
             && work.split_before.is_none()
             && work.split_after.is_none()
             && located.splits.iter().all(Option::is_none)
@@ -1101,6 +1089,25 @@ impl PassResolver<'_, '_, '_> {
                     .iter()
                     .all(|sample| sample.axis == first.axis)
             });
+        let fixed_poses = fixed_path && located.explicit;
+        let path_axis = located.samples.first().map_or(Unit3::Z, |sample| sample.axis);
+        let planar_guide = if fixed_path && check_only && !FILTER && !AVOID {
+            self.planar_clearance.for_path(env, &located.samples)
+        } else {
+            None
+        };
+        let mut prefetched = guide
+            .filter(|_| {
+                planar_guide.is_none()
+                    && check_only
+                    && matches!(job.collision_response, CollisionResponse::Fail)
+                    && located.samples.len() >= 8
+                    && rayon::current_num_threads() > 1
+            })
+            .map(|guide| self.prefetch_checks(&located, guide))
+            .unwrap_or_default()
+            .into_iter();
+        let mut previous_index = None;
         let bounded = if fixed_poses && !FILTER && !AVOID {
             self.bound_explicit_path(&located.samples)?
         } else {
@@ -1332,7 +1339,23 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let blocked = if let Some((result, work)) = prefetched_sweep
+                let certified = !modified
+                    && previous.axis == path_axis
+                    && sample.axis == path_axis
+                    && planar_guide.as_ref().is_some_and(|level| {
+                        let curve = curve.unwrap_or(Curve3::Line {
+                            from: previous.tip,
+                            to: sample.tip,
+                        });
+                        level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
+                            !level.has_open_boundary
+                                || self.checker.open_probes_clear(midpoint, sample.axis, travel)
+                        })
+                    });
+                let blocked = if certified {
+                    stats::record(|work| work.planar_path_chords += 1);
+                    None
+                } else if let Some((result, work)) = prefetched_sweep
                     && previous_index == i.checked_sub(1)
                     && !modified
                 {
