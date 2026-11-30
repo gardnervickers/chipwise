@@ -513,7 +513,6 @@ fn parallel_lead_lean_relocates_contact_on_five_axes() {
 }
 
 #[test]
-#[ignore = "camcore cannot interpolate LeadLean across a faceted sphere contact-normal transition"]
 fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
     let bvh = Bvh::new(&case.part);
@@ -544,7 +543,6 @@ fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
 }
 
 #[test]
-#[ignore = "camcore cannot interpolate LeadLean across a faceted sphere contact-normal transition"]
 fn dome_lead_lean_interpolates_across_a_contact_feature() {
     let case = dome(ToolKind::BallEndmill);
     let chart = chart(DQuat::IDENTITY, 1.16);
@@ -568,7 +566,6 @@ fn dome_lead_lean_interpolates_across_a_contact_feature() {
 }
 
 #[test]
-#[ignore = "camcore's four-iteration LeadLean contact solve fails at an apex guide vertex"]
 fn dome_lead_lean_converges_on_a_projected_apex_guide() {
     struct ApexGuide;
 
@@ -1132,7 +1129,6 @@ fn waterline_lead_lean_resolves_guides_on_five_axes() {
 }
 
 #[test]
-#[ignore = "camcore's four-iteration LeadLean contact solve fails on a dome waterline"]
 fn waterline_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
     let bvh = Bvh::new(&case.part);
