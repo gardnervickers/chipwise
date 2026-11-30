@@ -131,6 +131,51 @@ fn row_axis(x: f64) -> Unit3 {
 }
 
 #[test]
+fn orientation_tolerance_includes_the_locators_certified_bound() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let start = Point3::new(-3.0, 0.0, -1.0);
+    let end = Point3::new(3.0, 0.0, -1.0);
+    let path = Polyline3::new(vec![start, end]).unwrap();
+    let pattern = guide(path.points());
+    let job = op(&chart, &pattern, &TurnAlongRow);
+    let result = resolve(&job, &env(&bvh, &scene, &assembly, &Admissible::All)).unwrap();
+
+    // TurnAlongRow varies the angle linearly along a great circle. Its
+    // endpoint slerp is the requested field, so the policy residual is zero
+    // up to roundoff and the locator has effectively the full budget.
+    let axes = [row_axis(start.x), row_axis(end.x)];
+    let part_radius = part
+        .vertices()
+        .iter()
+        .map(|p| p.distance(start))
+        .fold(0.0, f64::max);
+    let expected = Locator::new(&bvh, assembly.cutter(), job.allowance, &BUDGET)
+        .unwrap()
+        .sample_guide(
+            &Guide {
+                path: &path,
+                axes: GuideAxes::PerVertex(&axes),
+                projection: GuideProjection::ToolAxis,
+                t_min: 0.0,
+                t_max: part_radius + path.length() + job.clearance_margin + job.allowance,
+            },
+            &AdaptiveOptions::default(),
+            &BUDGET,
+        )
+        .unwrap()
+        .stats
+        .max_orientation_deviation;
+    assert!(expected > 1.0e-6, "fixture must produce a meaningful bound");
+    let recorded = result.tolerance.used(ToleranceStage::Orientation);
+    assert!(
+        (recorded - expected).abs() < 1.0e-12,
+        "Orientation records {recorded} mm, but the locator certified {expected} mm"
+    );
+}
+
+#[test]
 fn located_intermediate_axes_must_remain_in_the_machine_set() {
     let (part, assembly, chart) = (flat_part(), ball(), chart());
     let bvh = Bvh::new(&part);
