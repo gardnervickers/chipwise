@@ -7,12 +7,15 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod simulation;
+
 const USAGE: &str = "\
 Usage:
   chipwise-gcode interpret <file.ngc> [--machine <file>] [--json]
   chipwise-gcode check <file.ngc> --limits <file> [--machine <file>] [--json]
   chipwise-gcode compare <file.ngc> --planned <file> [--tol <file>] [--machine <file>] [--json]
-  chipwise-gcode verify <file.ngc> --limits <file> --planned <file> [--tol <file>] [--machine <file>] [--json]";
+  chipwise-gcode verify <file.ngc> --limits <file> --planned <file> [--tol <file>] [--machine <file>] [--json]
+  chipwise-gcode sim <file.ngc> --machine <profile> --stock <box or JSON> [--part <STL or STEP>] [--json]";
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -20,6 +23,7 @@ enum Command {
     Check,
     Compare,
     Verify,
+    Sim,
 }
 
 struct Args {
@@ -29,6 +33,8 @@ struct Args {
     limits: Option<PathBuf>,
     planned: Option<PathBuf>,
     tolerances: Option<PathBuf>,
+    stock: Option<PathBuf>,
+    part: Option<PathBuf>,
     json: bool,
 }
 
@@ -57,6 +63,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         Some("check") => Command::Check,
         Some("compare") => Command::Compare,
         Some("verify") => Command::Verify,
+        Some("sim") => Command::Sim,
         Some("--help" | "-h" | "help") => return Ok(None),
         _ => return Err(format!("unknown command {}", command.to_string_lossy())),
     };
@@ -65,6 +72,8 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut limits = None;
     let mut planned = None;
     let mut tolerances = None;
+    let mut stock = None;
+    let mut part = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -75,6 +84,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             Some("--limits") => read_path(&mut limits, args.next(), "--limits")?,
             Some("--planned") => read_path(&mut planned, args.next(), "--planned")?,
             Some("--tol") => read_path(&mut tolerances, args.next(), "--tol")?,
+            Some("--stock") => read_path(&mut stock, args.next(), "--stock")?,
+            Some("--part") => read_path(&mut part, args.next(), "--part")?,
             _ if arg.as_encoded_bytes().starts_with(b"-") => {
                 return Err(format!("unknown option {}", arg.to_string_lossy()));
             }
@@ -84,9 +95,11 @@ fn parse_args() -> Result<Option<Args>, String> {
     let source = source.ok_or("a program file is required")?;
     let needs_limits = matches!(command, Command::Check | Command::Verify);
     let needs_plan = matches!(command, Command::Compare | Command::Verify);
+    let sim = matches!(command, Command::Sim);
     for (required, supplied, option) in [
         (needs_limits, limits.is_some(), "--limits"),
         (needs_plan, planned.is_some(), "--planned"),
+        (sim, stock.is_some(), "--stock"),
     ] {
         match (required, supplied) {
             (true, false) => return Err(format!("{option} is required for this command")),
@@ -97,6 +110,12 @@ fn parse_args() -> Result<Option<Args>, String> {
     if tolerances.is_some() && !needs_plan {
         return Err("--tol requires a comparison".into());
     }
+    if sim && machine.is_none() {
+        return Err("--machine is required for simulation".into());
+    }
+    if !sim && part.is_some() {
+        return Err("--part requires simulation".into());
+    }
     Ok(Some(Args {
         command,
         source,
@@ -104,6 +123,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         limits,
         planned,
         tolerances,
+        stock,
+        part,
         json,
     }))
 }
@@ -247,6 +268,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if matches!(args.command, Command::Sim) {
+        return run_simulation(&args);
+    }
     match run(&args) {
         Ok(report) => {
             if let Err(error) = write_report(&report, args.json) {
@@ -260,4 +284,46 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn run_simulation(args: &Args) -> ExitCode {
+    let result = simulation::run(
+        &args.source,
+        args.machine.as_deref().expect("simulation machine"),
+        args.stock.as_deref().expect("simulation stock"),
+        args.part.as_deref(),
+    );
+    let (report, errors) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).expect("simulation report")
+        );
+    } else {
+        let summary = &report["summary"];
+        println!(
+            "{:.2} s, {:.3} mm³ remaining, {:.3} mm maximum excess, {:.3} mm maximum gouge, {} collisions",
+            report["total"].as_f64().unwrap_or_default(),
+            summary["remainingMm3"].as_f64().unwrap_or_default(),
+            summary["leftoverMaxMm"].as_f64().unwrap_or_default(),
+            summary["gougeMaxMm"].as_f64().unwrap_or_default(),
+            summary["collisions"].as_u64().unwrap_or_default(),
+        );
+        for problem in report["problems"].as_array().into_iter().flatten() {
+            let severity = problem["severity"].as_str().unwrap_or("warning");
+            let message = problem["text"].as_str().unwrap_or_default();
+            if let Some(line) = problem["line"].as_u64() {
+                println!("Line {line} {severity}: {message}");
+            } else {
+                println!("{severity}: {message}");
+            }
+        }
+    }
+    ExitCode::from(u8::from(errors))
 }

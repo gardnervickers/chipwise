@@ -1,0 +1,298 @@
+//! Ray intersection with an axially symmetric solid translated along a line.
+//!
+//! Let s be the coordinate on the dexel and f the fraction of the translation.
+//! Points in the solid satisfy an axial slab and a quadratic radial inequality.
+//! For each s the allowed f interval is bounded by the segment ends and the two
+//! axial faces. A quadratic takes its minimum at one of those bounds or at its
+//! stationary point, so each candidate reduces to a one-dimensional inequality.
+
+use chipwise_kinematics::{Point, Pose, add, dot, scale, sub};
+
+use crate::tool::{Layer, Radius};
+
+const EPSILON: f64 = 1e-10;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Range {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Range {
+    pub fn new(low: f64, high: f64) -> Self {
+        Self { low, high }
+    }
+
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let overlap = Self::new(self.low.max(other.low), self.high.min(other.high));
+        (overlap.high > overlap.low + EPSILON).then_some(overlap)
+    }
+
+    fn contains(self, value: f64) -> bool {
+        value >= self.low - EPSILON && value <= self.high + EPSILON
+    }
+
+    fn affine(mut self, origin: f64, direction: f64, limits: Self) -> Option<Self> {
+        if direction.abs() <= EPSILON {
+            return limits.contains(origin).then_some(self);
+        }
+        let left = (limits.low - origin) / direction;
+        let right = (limits.high - origin) / direction;
+        self.low = self.low.max(left.min(right));
+        self.high = self.high.min(left.max(right));
+        (self.high >= self.low).then_some(self)
+    }
+
+    /// Keep values where a*x² + b*x + c <= 0.
+    fn quadratic(self, a: f64, b: f64, c: f64) -> [Option<Self>; 2] {
+        if a.abs() < EPSILON {
+            return [self.affine(c, b, Self::new(f64::NEG_INFINITY, 0.0)), None];
+        }
+        let discriminant = b.mul_add(b, -4.0 * a * c);
+        if discriminant <= 0.0 {
+            return [if a < 0.0 { Some(self) } else { None }, None];
+        }
+        let root = discriminant.sqrt();
+        let q = -0.5 * (b + root.copysign(b));
+        let p = q / a;
+        let r = c / q;
+        let (low, high) = (p.min(r), p.max(r));
+        if a > 0.0 {
+            [self.intersect(Self::new(low, high)), None]
+        } else {
+            [
+                self.intersect(Self::new(f64::NEG_INFINITY, low)),
+                self.intersect(Self::new(high, f64::INFINITY)),
+            ]
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sweep {
+    start: Point,
+    delta: Point,
+    axis: Point,
+    slab: Range,
+    radius: Radius,
+    pub min: Point,
+    pub max: Point,
+}
+
+impl Sweep {
+    pub fn new(from: Pose, to: Pose, axis: Point, layer: Layer) -> Self {
+        let bottom = add(from.tip, scale(axis, layer.low));
+        let top = add(from.tip, scale(axis, layer.high));
+        let delta = sub(to.tip, from.tip);
+        let envelope = |i: usize| layer.max_radius * (1.0 - axis[i] * axis[i]).max(0.0).sqrt();
+        Self {
+            start: from.tip,
+            delta,
+            axis,
+            slab: Range::new(layer.low, layer.high),
+            radius: layer.radius,
+            min: std::array::from_fn(|i| bottom[i].min(top[i]) + delta[i].min(0.0) - envelope(i)),
+            max: std::array::from_fn(|i| bottom[i].max(top[i]) + delta[i].max(0.0) + envelope(i)),
+        }
+    }
+
+    pub fn ray(&self, p: Point, direction: usize, limits: Range) -> Option<Range> {
+        let mut e = [0.0; 3];
+        e[direction] = 1.0;
+        let polynomial = Polynomial::new(self, p, e);
+        if polynomial.hs.abs() > 1.0 - EPSILON
+            && matches!(self.radius, Radius::Linear { slope, .. } if slope.abs() <= EPSILON)
+        {
+            // An axial ray has one radial footprint. Clip the time range to
+            // the cylinder's disk, then project the moving axial caps.
+            let hits = Range::new(0.0, 1.0).quadratic(
+                polynomial.iff,
+                2.0 * polynomial.if0,
+                polynomial.i00,
+            );
+            let mut bounds = Range::new(f64::INFINITY, f64::NEG_INFINITY);
+            for hit in hits.into_iter().flatten() {
+                for f in [hit.low, hit.high] {
+                    for cap in [self.slab.low, self.slab.high] {
+                        let coordinate = (cap - polynomial.h0 - polynomial.hf * f) / polynomial.hs;
+                        bounds.low = bounds.low.min(coordinate);
+                        bounds.high = bounds.high.max(coordinate);
+                    }
+                }
+            }
+            return limits.intersect(bounds);
+        }
+        if polynomial.iff.abs() <= EPSILON
+            && polynomial.hf.abs() <= EPSILON
+            && polynomial.if0.abs() <= EPSILON
+            && polynomial.isf.abs() <= EPSILON
+        {
+            // Stationary silhouettes, including an axially translated cylinder
+            // projected onto a transverse plane.
+            return polynomial
+                .on_ray(0.0, 0.0, limits)
+                .into_iter()
+                .flatten()
+                .next();
+        }
+        let mut result: Option<Range> = None;
+        let mut consider = |first, slope| {
+            for interval in polynomial
+                .on_ray(first, slope, limits)
+                .into_iter()
+                .flatten()
+            {
+                result = Some(match result {
+                    Some(bounds) => {
+                        Range::new(bounds.low.min(interval.low), bounds.high.max(interval.high))
+                    }
+                    None => interval,
+                });
+            }
+        };
+        consider(0.0, 0.0);
+        consider(1.0, 0.0);
+        if polynomial.hf.abs() > EPSILON {
+            for face in [self.slab.low, self.slab.high] {
+                consider(
+                    (face - polynomial.h0) / polynomial.hf,
+                    -polynomial.hs / polynomial.hf,
+                );
+            }
+        }
+        if polynomial.iff > EPSILON {
+            consider(
+                -polynomial.if0 / polynomial.iff,
+                -polynomial.isf / polynomial.iff,
+            );
+        }
+        // The linear frustum and clipped sphere layers are convex, as is their
+        // Minkowski sum with a segment. Their union on the ray is one interval.
+        result.filter(|range| range.high > range.low + EPSILON)
+    }
+
+    pub fn first_contact(&self, point: Point) -> Option<f64> {
+        let poly = Polynomial::new(self, point, [0.0; 3]);
+        Range::new(0.0, 1.0)
+            .affine(poly.h0, poly.hf, self.slab)?
+            .quadratic(poly.iff, 2.0 * poly.if0, poly.i00)
+            .into_iter()
+            .flatten()
+            .map(|range| range.low)
+            .reduce(f64::min)
+    }
+}
+
+struct Polynomial {
+    slab: Range,
+    h0: f64,
+    hs: f64,
+    hf: f64,
+    i00: f64,
+    is0: f64,
+    if0: f64,
+    iss: f64,
+    isf: f64,
+    iff: f64,
+}
+
+impl Polynomial {
+    fn new(sweep: &Sweep, p: Point, direction: Point) -> Self {
+        let n = sweep.axis;
+        let p = sub(p, sweep.start);
+        let d = scale(sweep.delta, -1.0);
+        let h0 = dot(p, n);
+        let hs = dot(direction, n);
+        let hf = dot(d, n);
+        let (p, e, d, r0, rs, rf) = match sweep.radius {
+            Radius::Linear { at_low, slope } => (
+                sub(p, scale(n, h0)),
+                sub(direction, scale(n, hs)),
+                sub(d, scale(n, hf)),
+                at_low + slope * (h0 - sweep.slab.low),
+                slope * hs,
+                slope * hf,
+            ),
+            Radius::Sphere { radius, center } => {
+                (sub(p, scale(n, center)), direction, d, radius, 0.0, 0.0)
+            }
+        };
+        Self {
+            slab: sweep.slab,
+            h0,
+            hs,
+            hf,
+            i00: dot(p, p) - r0 * r0,
+            is0: dot(e, p) - rs * r0,
+            if0: dot(d, p) - rf * r0,
+            iss: dot(e, e) - rs * rs,
+            isf: dot(e, d) - rs * rf,
+            iff: dot(d, d) - rf * rf,
+        }
+    }
+
+    fn on_ray(&self, first: f64, slope: f64, limits: Range) -> [Option<Range>; 2] {
+        let Some(limits) = limits
+            .affine(first, slope, Range::new(0.0, 1.0))
+            .and_then(|range| {
+                range.affine(
+                    self.h0 + self.hf * first,
+                    self.hs + self.hf * slope,
+                    self.slab,
+                )
+            })
+        else {
+            return [None, None];
+        };
+        let a = self.iss + slope * (2.0 * self.isf + slope * self.iff);
+        let b = 2.0 * (self.is0 + slope * self.if0 + first * (self.isf + slope * self.iff));
+        let c = self.i00 + first * (2.0 * self.if0 + first * self.iff);
+        limits.quadratic(a, b, c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::Component;
+
+    fn flat(a: Point, b: Point, axis: Point) -> Sweep {
+        Sweep::new(
+            Pose { tip: a, axis },
+            Pose { tip: b, axis },
+            axis,
+            Layer {
+                low: 0.0,
+                high: 2.0,
+                radius: Radius::Linear {
+                    at_low: 1.0,
+                    slope: 0.0,
+                },
+                max_radius: 1.0,
+                component: Component::Cutter,
+            },
+        )
+    }
+
+    #[test]
+    fn linear_cutter_reaches_between_the_end_poses() {
+        let sweep = flat([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let range = sweep
+            .ray([5.0, 0.0, 1.0], 1, Range::new(-10.0, 10.0))
+            .unwrap();
+        assert!((range.low + 1.0).abs() < 1e-10);
+        assert!((range.high - 1.0).abs() < 1e-10);
+        assert!((sweep.first_contact([5.0, 0.0, 1.0]).unwrap() - 0.4).abs() < 1e-10);
+    }
+
+    #[test]
+    fn drilling_at_an_oblique_angle_has_continuous_axial_sweep() {
+        let axis = [0.0, 0.6, 0.8];
+        let sweep = flat([0.0; 3], scale(axis, 4.0), axis);
+        let range = sweep
+            .ray([0.0, 1.8, 0.0], 2, Range::new(-10.0, 10.0))
+            .unwrap();
+        assert!((range.low - (2.4 - 1.0 / 0.6)).abs() < 1e-10);
+        assert!((range.high - (2.4 + 1.0 / 0.6)).abs() < 1e-10);
+    }
+}

@@ -1,0 +1,347 @@
+use serde_json::Value;
+use std::{
+    f64::consts::{PI, TAU},
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const CYLINDER_RADIUS: f64 = 15.;
+const CYLINDER_LENGTH: f64 = 40.;
+const BALL_RADIUS: f64 = 2.;
+const BALL_CENTER_RADIUS: f64 = 16.;
+const HELIX_START: f64 = 4.;
+const HELIX_LENGTH_X: f64 = 32.;
+const HELIX_ANGLE: f64 = 2. * TAU;
+const HELIX_PITCH: f64 = HELIX_LENGTH_X / HELIX_ANGLE;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn fixture(name: &str) -> PathBuf {
+    root().join("cam/gcode-fixtures/linuxcnc/rotary").join(name)
+}
+
+fn simulate(program: &Path, stock: &str, part: Option<&Path>) -> Value {
+    simulate_with_profile(program, &fixture(stock), part, "pm728vt")
+}
+
+fn simulate_with_profile(
+    program: &Path,
+    stock: &Path,
+    part: Option<&Path>,
+    profile: &str,
+) -> Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chipwise-gcode"));
+    command
+        .arg("sim")
+        .arg(program)
+        .arg("--machine")
+        .arg(profile)
+        .arg("--stock")
+        .arg(stock)
+        .arg("--json");
+    if let Some(part) = part {
+        command.arg("--part").arg(part);
+    }
+    let output = command.output().unwrap();
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "sim {} returned {}: {error}\n{}\n{}",
+            program.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout),
+        )
+    })
+}
+
+fn summary(report: &Value, key: &str) -> f64 {
+    report["summary"][key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("missing summary {key}: {report}"))
+}
+
+fn assert_volume(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= expected * 0.03,
+        "Removed {actual:.3} mm³, expected {expected:.3} mm³ within 3%"
+    );
+}
+
+fn marker(program: &Path, phrase: &str) -> u64 {
+    (fs::read_to_string(program)
+        .unwrap()
+        .lines()
+        .position(|line| line.contains(phrase))
+        .unwrap()
+        + 1) as u64
+}
+
+#[test]
+fn indexed_pockets_remove_stock_from_all_four_faces() {
+    let report = simulate(&fixture("indexed.ngc"), "indexed-stock.json", None);
+    let remaining = summary(&report, "remainingMm3");
+    let stock = 40. * 20. * 20.;
+    let pocket = 4. * 4. + 4. * 4. * 3. + PI * 3_f64.powi(2);
+    assert_volume(stock - remaining, 4. * pocket);
+    assert_eq!(summary(&report, "collisions"), 0.);
+    assert_eq!(report["problems"], serde_json::json!([]));
+}
+
+#[test]
+fn inverse_time_and_units_per_minute_remove_the_same_two_turn_helix() {
+    let stock = PI * CYLINDER_RADIUS.powi(2) * CYLINDER_LENGTH;
+    let expected = helical_removal(BALL_CENTER_RADIUS);
+    let [g94, g93] = ["helix-g94.ngc", "helix-g93.ngc"]
+        .map(|filename| simulate(&fixture(filename), "helix-stock.json", None));
+    for report in [&g94, &g93] {
+        assert_volume(stock - summary(report, "remainingMm3"), expected);
+        assert_eq!(summary(report, "collisions"), 0.);
+        assert_eq!(summary(report, "windingTurns"), 2.);
+        assert_eq!(report["problems"], serde_json::json!([]));
+    }
+    assert_eq!(
+        g94["summary"]["remainingMm3"],
+        g93["summary"]["remainingMm3"]
+    );
+    let g94_time = g94["total"].as_f64().expect("G94 program duration");
+    let g93_time = g93["total"].as_f64().expect("G93 program duration");
+    assert!(g94_time > 106.666);
+    assert!(
+        g94_time + 1e-8 >= g93_time && g94_time - g93_time < 0.05,
+        "G94 {g94_time:.6} s and G93 {g93_time:.6} s exceed the expected acceleration difference"
+    );
+}
+
+#[test]
+fn gouges_and_leftovers_are_classified_against_the_nominal_groove() {
+    let temporary = TemporaryDirectory::new();
+    let part = temporary.0.join("one-mm-helix.stl");
+    write_nominal_part(&part);
+
+    let deep = fixture("helix-gouge.ngc");
+    let report = simulate(&deep, "helix-stock.json", Some(&part));
+    assert_volume(
+        PI * CYLINDER_RADIUS.powi(2) * CYLINDER_LENGTH - summary(&report, "remainingMm3"),
+        helical_removal(BALL_CENTER_RADIUS - 0.5),
+    );
+    let gouge = summary(&report, "gougeMaxMm");
+    assert!((0.30..=0.60).contains(&gouge), "{report}");
+    let cut_line = marker(&deep, "(deep helical cut)");
+    let entry_line = marker(&deep, "(deep entry)");
+    let gouges = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["kind"] == "gouge")
+        .collect::<Vec<_>>();
+    assert!(!gouges.is_empty(), "{report}");
+    assert!(
+        gouges.iter().all(|problem| {
+            [cut_line, entry_line].contains(&problem["line"].as_u64().unwrap_or(0))
+                && problem["t"].as_f64().is_some_and(|t| t > 0.)
+                && problem["op"] == "Deep helical groove"
+        }),
+        "{report}"
+    );
+    assert!(
+        gouges.iter().any(|problem| problem["line"] == cut_line),
+        "{report}"
+    );
+
+    let short = temporary.0.join("partial-helix.ngc");
+    let source = fs::read_to_string(fixture("helix-g94.ngc")).unwrap();
+    fs::write(&short, source.replace("X36 A720", "X28 A540")).unwrap();
+    let report = simulate(&short, "helix-stock.json", Some(&part));
+    assert!(summary(&report, "leftoverMaxMm") > 0.7, "{report}");
+    assert_eq!(summary(&report, "gougeMaxMm"), 0., "{report}");
+    assert!(
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["kind"] == "left"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_rapid_at_depth_reports_contact_on_the_index_line() {
+    let program = fixture("helix-rapid.ngc");
+    let report = simulate(&program, "helix-stock.json", None);
+    assert!(summary(&report, "collisions") > 0., "{report}");
+    let line = marker(&program, "(rotary rapid at depth)");
+    assert!(
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| {
+                problem["line"] == line
+                    && problem["t"].as_f64().is_some_and(|t| t > 0.)
+                    && problem["kind"] == "rapid_into_stock"
+                    && problem["op"] == "Rapid through stock"
+                    && problem["volumeMm3"].as_f64().is_some_and(|v| v > 0.)
+            }),
+        "{report}"
+    );
+}
+
+#[test]
+fn posted_three_axis_facing_still_verifies_without_stock_problems() {
+    let program = root().join("cam/gcode-fixtures/linuxcnc/facing/program.ngc");
+    // Align the 0.35 mm facing cut to two Z samples so lateral ray quadrature
+    // contributes the same removed thickness as the exact Z intersections.
+    let stock = serde_json::json!({
+        "min": [0, 0, -4.9], "max": [50, 16, 0], "initial": [-12, -8, 30, 0],
+        "spacing": 0.175,
+        "tools": [{
+            "id": "T1", "number": 1, "kind": "flat", "diameter": 32,
+            "cornerRadius": 0, "fluteLength": 4, "stickout": 12,
+            "shankDiameter": 32, "holder": []
+        }]
+    });
+    let stock = stock.to_string();
+    let report = simulate_with_profile(&program, Path::new(&stock), None, "generic-mill");
+    assert_volume(
+        50. * 16. * 4.9 - summary(&report, "remainingMm3"),
+        50. * 16. * 0.35,
+    );
+    assert_eq!(summary(&report, "windingTurns"), 0.);
+    assert_eq!(report["problems"], serde_json::json!([]));
+}
+
+/// Integrate the ball's tube in the Frenet frame along the helical centerline.
+/// The concave stock boundary clips the radial coordinate at each binormal
+/// coordinate. The two end caps together equal one ball intersecting the
+/// cylinder. Reversing both the axial and circumferential coordinates about
+/// a cap's center preserves the cylinder and interchanges the ball halves.
+fn helical_removal(center_radius: f64) -> f64 {
+    let speed = center_radius.hypot(HELIX_PITCH);
+    let curvature = center_radius / speed.powi(2);
+    let step = 2. * BALL_RADIUS / 10_000.;
+    let mut area = 0.;
+    let mut caps = 0.;
+    for i in 0..10_000 {
+        let v = -BALL_RADIUS + (f64::from(i) + 0.5) * step;
+        let u = (BALL_RADIUS.powi(2) - v.powi(2)).sqrt();
+        let hi = u.min(
+            (CYLINDER_RADIUS.powi(2) - (v * HELIX_PITCH / speed).powi(2)).sqrt() - center_radius,
+        );
+        if hi > -u {
+            area += hi + u + 0.5 * curvature * (hi.powi(2) - u.powi(2));
+        }
+        let hi = u.min((CYLINDER_RADIUS.powi(2) - v.powi(2)).sqrt() - center_radius);
+        if hi > -u {
+            // Primitive of the sphere's axial chord at fixed u and v.
+            let slice = |z: f64| z * (u.powi(2) - z.powi(2)).sqrt() + u.powi(2) * (z / u).asin();
+            caps += slice(hi) - slice(-u);
+        }
+    }
+    step * (area * speed * HELIX_ANGLE + caps)
+}
+
+/// The near radial intersection of each candidate ball with the cylindrical
+/// ray. A dense angular search around each turn gives a target mesh independent
+/// of the simulator's sweeps and ray grids.
+fn nominal_radius(x: f64, theta: f64) -> f64 {
+    let half_window = (BALL_RADIUS / BALL_CENTER_RADIUS).asin();
+    let mut radial = CYLINDER_RADIUS;
+    for turn in -1..=2 {
+        let center = theta + f64::from(turn) * TAU;
+        let lo = (center - half_window).max(0.);
+        let hi = (center + half_window).min(HELIX_ANGLE);
+        if lo > hi {
+            continue;
+        }
+        for i in 0..=40 {
+            let phi = lo + (hi - lo) * f64::from(i) / 40.;
+            let (sine, cosine) = (center - phi).sin_cos();
+            let transverse = (BALL_CENTER_RADIUS * sine).powi(2)
+                + (x - (HELIX_START + HELIX_PITCH * phi)).powi(2);
+            if transverse < BALL_RADIUS.powi(2) {
+                let hit = BALL_CENTER_RADIUS * cosine - (BALL_RADIUS.powi(2) - transverse).sqrt();
+                radial = radial.min(hit);
+            }
+        }
+    }
+    radial
+}
+
+fn write_nominal_part(path: &Path) {
+    const RINGS: usize = 201;
+    const AROUND: usize = 320;
+    let mut vertices = Vec::with_capacity(RINGS * AROUND + 2);
+    for ring in 0..RINGS {
+        let x = CYLINDER_LENGTH * ring as f64 / (RINGS - 1) as f64;
+        for sample in 0..AROUND {
+            let theta = TAU * sample as f64 / AROUND as f64;
+            let radius = nominal_radius(x, theta);
+            vertices.push([x, radius * theta.sin(), radius * theta.cos()]);
+        }
+    }
+    let start_center = vertices.len();
+    vertices.extend([[0., 0., 0.], [CYLINDER_LENGTH, 0., 0.]]);
+    let mut out = BufWriter::new(File::create(path).unwrap());
+    out.write_all(&[0; 80]).unwrap();
+    out.write_all(&((2 * RINGS * AROUND) as u32).to_le_bytes())
+        .unwrap();
+    for sample in 0..AROUND {
+        let next = (sample + 1) % AROUND;
+        for ring in 0..RINGS - 1 {
+            let a = ring * AROUND + sample;
+            let b = ring * AROUND + next;
+            let c = a + AROUND;
+            let d = b + AROUND;
+            write_triangle(&mut out, [vertices[a], vertices[c], vertices[b]]);
+            write_triangle(&mut out, [vertices[b], vertices[c], vertices[d]]);
+        }
+        let end = (RINGS - 1) * AROUND;
+        write_triangle(
+            &mut out,
+            [vertices[start_center], vertices[sample], vertices[next]],
+        );
+        write_triangle(
+            &mut out,
+            [
+                vertices[start_center + 1],
+                vertices[end + next],
+                vertices[end + sample],
+            ],
+        );
+    }
+    out.flush().unwrap();
+}
+
+fn write_triangle(out: &mut impl Write, vertices: [[f64; 3]; 3]) {
+    out.write_all(&[0; 12]).unwrap(); // Normals are derived from winding.
+    for component in vertices.into_iter().flatten() {
+        out.write_all(&(component as f32).to_le_bytes()).unwrap();
+    }
+    out.write_all(&[0; 2]).unwrap();
+}
+
+struct TemporaryDirectory(PathBuf);
+
+impl TemporaryDirectory {
+    fn new() -> Self {
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("chipwise-rotary-{}-{time}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

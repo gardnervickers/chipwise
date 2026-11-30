@@ -1,0 +1,21 @@
+{
+  "kind": "cylinder",
+  "min": [0, -15, -15],
+  "max": [40, 15, 15],
+  "radius": 15,
+  "initial": [4, 0, 30, 0],
+  "finishTolerance": 0.15,
+  "tools": [
+    {
+      "id": "T2",
+      "number": 2,
+      "kind": "ball",
+      "diameter": 4,
+      "cornerRadius": 2,
+      "fluteLength": 8,
+      "stickout": 16,
+      "shankDiameter": 4,
+      "holder": [{ "diameter": 20, "length": 22 }]
+    }
+  ]
+}

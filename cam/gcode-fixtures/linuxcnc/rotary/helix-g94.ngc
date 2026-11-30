@@ -1,0 +1,11 @@
+(Two turns in a diameter 30 mm by 40 mm cylindrical blank)
+G21 G90 G17 G54 G80 G94 G61.1
+T2 M6
+S4000 M3
+(OP 1: Helical groove)
+G0 X4 Y0 Z18 A0
+G1 Z14 F40
+G1 X36 A720 F18 (helical cut)
+G1 Z23 F100
+M5
+M30
