@@ -59,6 +59,9 @@ pub struct PlanWork {
     pub sweep_evaluations: usize,
     /// Motion bounds certificates used by the planner without a sweep report.
     pub bounded_path_checks: usize,
+    /// Explicit chords certified by the fixed-scene planar footprint.
+    #[serde(default)]
+    pub planar_path_chords: usize,
     /// Outer iterations of the optional axis smoothing solver.
     pub smoothing_iterations: usize,
     /// Inner passes of the smoothing solver's rate projection.
@@ -91,6 +94,7 @@ impl PlanWork {
             swept_checks,
             sweep_evaluations,
             bounded_path_checks,
+            planar_path_chords,
             smoothing_iterations,
             smoothing_rate_passes,
             link_candidates_tried,
@@ -110,6 +114,7 @@ impl PlanWork {
         self.swept_checks += swept_checks;
         self.sweep_evaluations += sweep_evaluations;
         self.bounded_path_checks += bounded_path_checks;
+        self.planar_path_chords += planar_path_chords;
         self.smoothing_iterations += smoothing_iterations;
         self.smoothing_rate_passes += smoothing_rate_passes;
         self.link_candidates_tried += link_candidates_tried;

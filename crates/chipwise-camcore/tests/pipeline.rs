@@ -441,6 +441,59 @@ fn explicit(tip: Point3) -> PoseSample {
 }
 
 #[test]
+fn planar_certificate_refuses_a_holder_crossing_between_clear_stations() {
+    use chipwise_tools::{Holder, HolderSegment};
+    let holder = Holder {
+        segments: vec![HolderSegment {
+            height: 2.0,
+            lower_diameter: 4.0,
+            upper_diameter: 4.0,
+        }],
+        ..Holder::default()
+    };
+    let cutter = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 1.0 }, 4.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 7.0,
+            shank_diameter: 1.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        Some(&holder),
+    )
+    .unwrap();
+    let part = flat_part();
+    let bvh = Bvh::new(&part);
+    let chart = chart();
+    let samples: Vec<_> = [-5.0, -4.0, 4.0, 5.0]
+        .into_iter()
+        .map(|x| explicit(Point3::new(x, 0.0, 1.0)))
+        .collect();
+    let pattern = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(0, 1.0),
+        samples,
+    }]);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let fixture = box_mesh(Point3::new(-0.2, 1.5, 8.2), Point3::new(0.2, 2.5, 9.8));
+    let mut scene = scene(&part);
+    assert!(resolve(&job, &env(&bvh, &scene, &cutter, &Admissible::All)).is_ok());
+    // The cutter and shank miss this fixture even at the centre of the
+    // chord. The holder, spanning Z 8–10, crosses its near face.
+    scene
+        .add_mesh(
+            "fixture at holder height",
+            ObstacleKind::Fixture,
+            &fixture,
+            0.0,
+        )
+        .unwrap();
+    let error = resolve(&job, &env(&bvh, &scene, &cutter, &Admissible::All)).unwrap_err();
+    assert_eq!(error.stage, Stage::Clearance);
+    assert!(matches!(error.kind, PlanErrorKind::CollisionUnresolved));
+}
+
+#[test]
 fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
     let (part, assembly, chart) = (flat_part(), ball(), chart());
     let jaw = box_mesh(Point3::new(-0.25, 0.25, 0.25), Point3::new(0.25, 1.0, 1.5));
@@ -787,7 +840,7 @@ fn explicit_cut_chord_checks_gouge_between_clear_poses() {
 }
 
 #[test]
-fn fixed_explicit_path_certifies_short_groups_and_falls_back_at_a_blocked_chord() {
+fn fixed_explicit_path_uses_planar_certificate_and_falls_back_at_a_blocked_chord() {
     use chipwise_camcore::pipeline::{PlanOptions, resolve_with_stats};
 
     let part = box_mesh(Point3::new(-0.1, -1.0, -1.0), Point3::new(0.1, 1.0, 0.4));
@@ -808,7 +861,7 @@ fn fixed_explicit_path_certifies_short_groups_and_falls_back_at_a_blocked_chord(
         .collect();
     let (resolved, stats) = run(clear.clone()).unwrap();
     assert_eq!(resolved.passes[0].samples.len(), clear.len());
-    assert!(stats.work.bounded_path_checks > 0);
+    assert_eq!(stats.work.planar_path_chords, clear.len() - 1);
     assert_eq!(stats.work.pose_clearance_checks, 0);
     assert_eq!(stats.work.swept_checks, 0);
 

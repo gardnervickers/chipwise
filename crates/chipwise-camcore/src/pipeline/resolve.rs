@@ -39,6 +39,7 @@ use super::{
 
 mod curves;
 mod explicit;
+mod planar_clearance;
 mod selection;
 
 const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
@@ -297,6 +298,7 @@ fn resolve_inner(
     let context = PassResolver {
         context,
         checker,
+        planar_clearance: planar_clearance::Levels::default(),
         stock_bounds,
         avoids: avoids.as_ref(),
         has_filters,
@@ -722,6 +724,7 @@ pub(super) struct ResolveCtx<'a, 'job, 'env> {
 pub(super) struct PassResolver<'a, 'job, 'env> {
     pub context: ResolveCtx<'a, 'job, 'env>,
     checker: ClearanceChecker<'a>,
+    planar_clearance: planar_clearance::Levels,
     stock_bounds: Option<Aabb3>,
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
     has_filters: bool,
@@ -1133,17 +1136,7 @@ impl PassResolver<'_, '_, '_> {
                 pieces.off_contact.push(None);
                 continue;
             }
-            let certified = if bounded.get(i.max(1) - 1) == Some(&true) {
-                true
-            } else if fixed_poses
-                && !FILTER
-                && !AVOID
-                && let Some(previous) = pieces.samples.last()
-            {
-                self.explicit_chord_clear(previous, &sample)?
-            } else {
-                false
-            };
+            let certified = bounded.get(i.max(1) - 1) == Some(&true);
             if certified {
                 // A continuous certificate includes the endpoints. Retain
                 // the input chords for the separate remaining-stock checks.

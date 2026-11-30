@@ -7,8 +7,9 @@ use std::ops::Range;
 
 const LEAF_SIZE: usize = 8;
 
+/// A deterministic spatial index over caller-supplied planar bounds.
 #[derive(Debug)]
-pub(super) struct BoundsIndex {
+pub struct BoundsIndex {
     entries: Vec<Entry>,
     nodes: Vec<Node>,
 }
@@ -32,7 +33,8 @@ enum Children {
 }
 
 impl BoundsIndex {
-    pub(super) fn new(bounds: impl IntoIterator<Item = Aabb2>) -> Self {
+    /// Indexes planar bounds in input order.
+    pub fn new(bounds: impl IntoIterator<Item = Aabb2>) -> Self {
         let mut entries: Vec<_> = bounds
             .into_iter()
             .enumerate()
@@ -71,7 +73,8 @@ impl BoundsIndex {
         root
     }
 
-    pub(super) fn visit_overlaps(&self, bounds: Aabb2, visit: impl FnMut(usize) -> bool) -> bool {
+    /// Visits the original indices of overlapping entries. Return false to stop.
+    pub fn visit_overlaps(&self, bounds: Aabb2, visit: impl FnMut(usize) -> bool) -> bool {
         self.visit_where(|b| b.intersects(&bounds), visit)
     }
 
