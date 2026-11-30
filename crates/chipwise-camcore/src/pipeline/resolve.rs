@@ -7,6 +7,7 @@ use chipwise_contact::{
     LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions, SweepStatus, ToolPose,
     gouge, swept_clearance, swept_gouge,
 };
+use chipwise_cutter::BoundingCylinder;
 use chipwise_geom::{
     Aabb3, Curve3, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     axis::{AxisDecision, AxisFreedom, PassPoint},
+    chart::StandardChart,
     pattern::{LiftedChartPath, Pass, PassInfo, PatternCtx, SegmentIntent},
     select::{
         SelectionRegion, derive_region,
@@ -56,7 +58,7 @@ pub enum SplitReason {
     SweepCollision,
     /// The pose or chord entered an avoid zone.
     Avoid,
-    /// The tool centre left the selected chart containment.
+    /// The tool centre or compensated cutter footprint left chart containment.
     OutsideContainment,
     /// A located witness is absent or lies on an unselected face.
     OffTarget,
@@ -210,6 +212,7 @@ pub fn resolve_with_options(
             env,
             &mut tolerance,
             pattern_deviation.max(pass_region.deviation_mm),
+            pass_region.has_footprints(),
         )?);
     }
 
@@ -228,6 +231,11 @@ pub fn resolve_with_options(
         stock_bounds,
         avoids: &avoids,
         regions: &regions,
+        cutter_bands: if regions.values().any(SelectionRegion::has_footprints) {
+            env.assembly.cutter().profile().bounding_cylinders()
+        } else {
+            Vec::new()
+        },
     };
     let locator = prepared
         .iter()
@@ -379,6 +387,7 @@ fn prepare(
     env: &PlanEnv<'_>,
     use_: &mut ToleranceUse,
     selection_deviation: f64,
+    tool_edge_containment: bool,
 ) -> Result<PreparedPass, PlanError> {
     let info = pass.info();
     let error =
@@ -403,7 +412,14 @@ fn prepare(
         Pass::Chart {
             path, projection, ..
         } => {
-            let limit = env.tolerance.share(ToleranceStage::Tessellation) - selection_deviation;
+            let mut limit = env.tolerance.share(ToleranceStage::Tessellation) - selection_deviation;
+            if tool_edge_containment
+                && matches!(job.chart.standard(), Some(StandardChart::Cylinder { .. }))
+            {
+                // A rotary chord moves the tip off its nominal level and can
+                // enlarge the projected cutter. Leave room for both errors.
+                limit *= 0.25;
+            }
             let lifted = path.lift(job.chart, info.depth, limit, &job.op, &env.cancellation)?;
             let guide = Polyline3::new(
                 lifted
@@ -529,6 +545,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     stock_bounds: Option<Aabb3>,
     pub(super) avoids: &'a AvoidScenes<'a>,
     regions: &'a BTreeMap<u64, SelectionRegion>,
+    cutter_bands: Vec<BoundingCylinder>,
 }
 
 impl PassResolver<'_, '_, '_> {

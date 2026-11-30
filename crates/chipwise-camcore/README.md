@@ -108,6 +108,13 @@ coordinates on either side of zero or one period. Part-frame loops are
 unwrapped edge by edge. A finite chart domain or explicit region supplies the
 working area for an exterior-only selection.
 
+Projection uses `ChartGeometry` for the inverse map, branch selection, and
+the analytic plane or cylinder description. Selection subdivides inverse
+cylinder edges, tiles complete facets and contours, and unions silhouettes.
+The shared chart API supplies point mappings and forward-lift bounds. A
+part-frame projection that reaches the cylinder axis or cannot safely
+tessellate a curved facet reports a geometry error.
+
 | Tool mode | Boundary offset in mm at the pass level | Allowed center location |
 | --- | --- | --- |
 | `Center` | Extra offset | Inside or on the shifted boundary |
@@ -122,8 +129,31 @@ those passes against every other constraint. Contour strategies can override
 the hook for their pass levels and motion intent. Use `CheckOnly` to follow
 an already compensated center line directly.
 
-The pre-contact footprint uses the cutter profile's maximum radius. The
-cylinder metric converts offsets to physical lengths at the nominal depth.
+Pattern generation offsets by the maximum radius of the cutter profile.
+For an axis normal to a plane, this is the exact radius of the full projected
+cutter. It also bounds a cutter pointing radially outward from a cylinder
+when the tip is on the nominal level and the cutter extends toward the
+spindle. For a ball, bull or tapered cutter it can be larger than the
+radius at the actual contact height. This makes an `Inside` pocket smaller
+and an `Outside` keep-out larger than a slice at that height would require.
+
+A single slice radius requires the boundary height and the actual tip height
+along an aligned cutter axis. A chart loop or a silhouette supplies no
+boundary height, and a projected part loop may span several heights. The
+nominal pass depth can be a locator floor, and tabs or authored poses can
+change tip height within a pass. The selection therefore applies to the
+projected cutter footprint across its full axial extent.
+
+Tilt projects some of the cutter's axial reach sideways. A rotary tip off
+its nominal level also changes the angular scale. For `Inside` and
+`Outside`, the resolver bounds the full cutter projection at the actual
+tip and axis and certifies its sweep against the boundary within the
+tessellation budget. A span that cannot be certified splits the pass.
+`Center` and `On` constrain the tip, and `On` uses only the authored offset.
+The edge certificate uses an analytic plane or cylinder and a uniform
+level metric.
+
+The cylinder metric converts offsets to physical lengths at the nominal depth.
 Offsets preserve circular arcs on isometric levels. An anisotropic
 cylindrical level tessellates circular segments within the budget when the
 scaling makes them elliptical. The framework derives the pattern region at
@@ -133,7 +163,7 @@ the operation depth and checks each pass at its own nominal depth.
 | --- | --- | --- |
 | Part faces | Subtract the silhouette expanded by cutter radius and clearance | Cutting surfaces maintain the specified clearance from both sides of the selected faces |
 | Closed solid volume | Subtract the silhouette expanded by cutter radius and clearance | Every surface of the assembly maintains the specified clearance from the solid |
-| Chart loop | Subtract the loop after applying its signed tool offset and adding clearance | Exclude that area from cutting passes |
+| Chart loop | Subtract the loop after applying its signed tool offset and adding clearance | Exclude that area from cutting passes. `Outside` also checks the actual projected cutter footprint. |
 
 Avoid zones belong to an operation. Fixtures belong to the setup clearance
 scene and protect the whole assembly. The resolver checks physical avoid

@@ -1,7 +1,5 @@
 //! Convert part-frame boundaries and mesh shadows into chart regions.
 
-use std::f64::consts::TAU;
-
 use chipwise_geom::{
     Aabb2, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, PointIn, Polyline3, SurfaceHint,
     TriMesh, Unit3, Vec2,
@@ -9,13 +7,14 @@ use chipwise_geom::{
     region::silhouette,
 };
 
-use crate::chart::Chart;
+use crate::chart::{ChartGeometry, StandardChart};
 
 pub(super) fn edge_loop(
-    chart: &dyn Chart,
+    chart: &dyn ChartGeometry,
     path: &Polyline3,
     tolerance: f64,
 ) -> Result<(Region2, f64), Plane2dError> {
+    let standard = projection_geometry(chart)?;
     let points = path.points();
     if points[0].distance(points[points.len() - 1]) > tolerance {
         return Err(Plane2dError::Topology(
@@ -30,6 +29,7 @@ pub(super) fn edge_loop(
         let to = chart.unwrap_near(chart.to_chart(pair[1])?, from);
         correction = correction.max(sample_edge(
             chart,
+            standard,
             [pair[0], pair[1]],
             [from, to],
             tolerance,
@@ -78,11 +78,12 @@ pub(super) struct Shadow {
 /// silhouette kernel. Each periodic facet is replicated as needed so an
 /// offset can continue through the seam before it is clipped to one turn.
 pub(super) fn shadow(
-    chart: &dyn Chart,
+    chart: &dyn ChartGeometry,
     triangles: impl IntoIterator<Item = [Point3; 3]>,
     pad: f64,
     tolerance: f64,
 ) -> Result<Shadow, Plane2dError> {
+    let standard = projection_geometry(chart)?;
     let periodic = chart.period().map_or(0.0, |period| period.y);
     let mut projected = Vec::new();
     let mut bounds = Aabb2::empty();
@@ -123,6 +124,7 @@ pub(super) fn shadow(
                 let mut edge = vec![coordinates[to]];
                 correction = correction.max(sample_edge(
                     chart,
+                    standard,
                     [b, a],
                     [coordinates[to], coordinates[from]],
                     tolerance,
@@ -132,6 +134,7 @@ pub(super) fn shadow(
             } else {
                 correction = correction.max(sample_edge(
                     chart,
+                    standard,
                     [a, b],
                     [coordinates[from], coordinates[to]],
                     tolerance,
@@ -139,14 +142,36 @@ pub(super) fn shadow(
                 )?);
             }
         }
-        angles.extend(ring.iter().map(|q| q.y.rem_euclid(periodic)));
+        let principal = Point2::new(0.0, periodic / 2.0);
+        angles.extend(ring.iter().map(|&q| chart.unwrap_near(q, principal).y));
         bounds = bounds.union(&Aabb2::from_points(&ring));
         let center = chart.unwrap_near(chart.to_chart((a + b + c) / 3.0)?, limits.center());
+        // A curved projected ring can be concave. Its fan is valid only
+        // when every boundary edge sees the center on the same side.
+        let mut positive = false;
+        let mut negative = false;
+        for edge in ring.windows(2) {
+            let [a, b] = [edge[0] - center, edge[1] - center];
+            let turn = a.perp_dot(b);
+            let roundoff = 64.0 * f64::EPSILON * a.length() * b.length();
+            positive |= turn > roundoff;
+            negative |= turn < -roundoff;
+        }
+        if positive && negative {
+            return Err(Plane2dError::Resolution(
+                "a curved cylinder facet needs finer tessellation for a certified silhouette",
+            ));
+        }
         projected.extend(ring.windows(2).map(|edge| [center, edge[0], edge[1]]));
     }
 
     let window = if periodic > 0.0 && !bounds.is_empty() {
-        let center = angle_center(&mut angles, periodic);
+        let center = chart
+            .unwrap_near(
+                Point2::new(0.0, angle_center(&mut angles, periodic)),
+                Point2::ZERO,
+            )
+            .y;
         let expansion = pad + 32.0 * tolerance + correction;
         let window = Aabb2 {
             min: Point2::new(bounds.min.x - expansion, center - periodic / 2.0),
@@ -190,6 +215,20 @@ pub(super) fn shadow(
     })
 }
 
+fn projection_geometry(chart: &dyn ChartGeometry) -> Result<StandardChart, Plane2dError> {
+    match (chart.standard(), chart.period().unwrap_or(Vec2::ZERO)) {
+        (Some(geometry @ StandardChart::Plane(_)), period) if period == Vec2::ZERO => Ok(geometry),
+        (Some(geometry @ StandardChart::Cylinder { .. }), period)
+            if period.is_finite() && period.x == 0.0 && period.y > 0.0 =>
+        {
+            Ok(geometry)
+        }
+        _ => Err(Plane2dError::Resolution(
+            "projecting part geometry requires an analytic plane or cylinder chart",
+        )),
+    }
+}
+
 fn angle_center(angles: &mut [f64], period: f64) -> f64 {
     angles.sort_unstable_by(f64::total_cmp);
     let mut lower = angles[angles.len() - 1] - period;
@@ -202,7 +241,7 @@ fn angle_center(angles: &mut [f64], period: f64) -> f64 {
         }
         lower = upper;
     }
-    center - (center / period).round() * period
+    center
 }
 
 fn union_facets(triangles: Vec<[Point2; 3]>, tolerance: f64) -> Result<Region2, Plane2dError> {
@@ -259,26 +298,44 @@ fn union_facets(triangles: Vec<[Point2; 3]>, tolerance: f64) -> Result<Region2, 
 /// The chart inverse makes straight edges curved on a cylinder. Sample with
 /// a bound on the second derivative of their angular coordinate.
 fn sample_edge(
-    chart: &dyn Chart,
+    chart: &dyn ChartGeometry,
+    standard: StandardChart,
     [a, b]: [Point3; 2],
     [from, to]: [Point2; 2],
     tolerance: f64,
     output: &mut Vec<Point2>,
 ) -> Result<f64, Plane2dError> {
-    let Some(period) = chart.period().map(|period| period.y).filter(|p| *p > 0.0) else {
+    let StandardChart::Cylinder {
+        origin,
+        radius,
+        radial,
+        circumferential,
+        ..
+    } = standard
+    else {
         output.push(to);
         return Ok(0.0);
     };
-    let radius = period / TAU;
-    let radial = |p: Point3, q: Point2| {
-        let basis = chart.lift(q, 0.0)?;
-        let normal = basis.normal.get();
-        Ok::<_, Plane2dError>(normal * (radius + (p - basis.point).dot(normal)))
+    let transverse = |p: Point3| {
+        let p = p - origin;
+        Vec2::new(p.dot(radial.get()), p.dot(circumferential.get()))
     };
-    let a_radial = radial(a, from)?;
-    let b_radial = radial(b, to)?;
+    let a_radial = transverse(a);
+    let b_radial = transverse(b);
     let delta = b_radial - a_radial;
     let span_squared = delta.length_squared();
+    let min_radius_squared = if span_squared == 0.0 {
+        a_radial.length_squared()
+    } else {
+        let nearest = a_radial + delta * (-a_radial.dot(delta) / span_squared).clamp(0.0, 1.0);
+        nearest.length_squared()
+    };
+    if !min_radius_squared.is_finite() || min_radius_squared <= 0.0 {
+        return Err(Plane2dError::Resolution(
+            "a projected edge reaches the cylinder axis",
+        ));
+    }
+    let period = chart.period().map_or(0.0, |period| period.y);
     let axial_roundoff = 64.0 * f64::EPSILON * from.x.abs().max(to.x.abs()).max(1.0);
     let arc_span = (from.y - to.y).abs();
     if arc_span <= 64.0 * f64::EPSILON * period
@@ -288,8 +345,7 @@ fn sample_edge(
         output.push(to);
         return Ok(0.0);
     }
-    let nearest = a_radial + delta * (-a_radial.dot(delta) / span_squared).clamp(0.0, 1.0);
-    let bound = radius * span_squared / (4.0 * nearest.length_squared());
+    let bound = radius * span_squared / (4.0 * min_radius_squared);
     let count = (bound / tolerance).sqrt().ceil().max(1.0);
     if !count.is_finite() || count > 65_536.0 {
         return Err(Plane2dError::Resolution(
@@ -302,4 +358,44 @@ fn sample_edge(
     }
     output.push(to);
     Ok(bound / (count * count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chart::CylinderChart;
+
+    #[test]
+    fn part_loop_through_cylinder_axis_has_no_certified_projection() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Z).unwrap();
+        let path = Polyline3::new(vec![
+            Point3::new(0.0, 0.0, 10.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(2.0, 1.0, 10.0),
+            Point3::new(0.0, 0.0, 10.0),
+        ])
+        .unwrap();
+        assert!(matches!(
+            edge_loop(&chart, &path, 1.0e-5),
+            Err(Plane2dError::Resolution(
+                "a projected edge reaches the cylinder axis"
+            ))
+        ));
+    }
+
+    #[test]
+    fn cylinder_silhouette_rejects_a_fan_that_overfills_a_curved_facet() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Y).unwrap();
+        let triangle = [
+            Point3::new(-0.13271, -0.03016, 0.36291),
+            Point3::new(-0.86029, 0.05817, 0.02785),
+            Point3::new(-0.81857, -0.37351, 1.10991),
+        ];
+        assert!(matches!(
+            shadow(&chart, [triangle], 0.0, 1.0e-5),
+            Err(Plane2dError::Resolution(
+                "a curved cylinder facet needs finer tessellation for a certified silhouette"
+            ))
+        ));
+    }
 }

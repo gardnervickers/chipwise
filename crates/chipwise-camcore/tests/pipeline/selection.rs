@@ -1,6 +1,6 @@
 use super::*;
 use chipwise_camcore::{
-    chart::{Chart as ChartMap, CylinderChart},
+    chart::{Chart as ChartMap, CylinderChart, StandardChart},
     pattern::ChartPath,
     pipeline::Projection,
     select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
@@ -49,9 +49,18 @@ fn containment_offsets_the_center_path_on_planes_and_across_the_cylinder_seam() 
     let bvh = Bvh::new(&part);
     let scene = scene(&part);
     let cutter = assembly(CutterShape::Flat { diameter: 1.0 });
-    let admissible = Admissible::Single(Unit3::Z);
-    let env = env(&bvh, &scene, &cutter, &admissible);
-    for chart in [&plane as &dyn ChartMap, &tilted, &cylinder] {
+    let tilt_axis = Unit3::new(DQuat::from_rotation_x(30.0_f64.to_radians()) * Vec3::Z).unwrap();
+    for (chart, admissible) in [
+        (&plane as &dyn ChartMap, Admissible::Single(Unit3::Z)),
+        (&tilted, Admissible::Single(tilt_axis)),
+        (&cylinder, Admissible::GreatCircle { normal: Unit3::X }),
+    ] {
+        let env = env(&bvh, &scene, &cutter, &admissible);
+        let radius_tolerance = if matches!(chart.standard(), Some(StandardChart::Cylinder { .. })) {
+            BUDGET.share(ToleranceStage::Tessellation)
+        } else {
+            1.0e-5
+        };
         for (tool, expected) in [
             (ToolContainment::Center, 2.25),
             (ToolContainment::Inside, 1.75),
@@ -66,7 +75,7 @@ fn containment_offsets_the_center_path_on_planes_and_across_the_cylinder_seam() 
                 }],
                 ..Selection::default()
             };
-            let mut job = op(&plane, &RegionContours, &Fixed(Unit3::Z));
+            let mut job = op(&plane, &RegionContours, &ChartNormal);
             job.chart = chart;
             job.depth = 0.0;
             job.projection = Projection::CheckOnly;
@@ -74,7 +83,7 @@ fn containment_offsets_the_center_path_on_planes_and_across_the_cylinder_seam() 
             let resolved = resolve(&selected.as_input(), &env).unwrap();
             let is_on_expected_circle = |tip| {
                 let uv = chart.unwrap_near(chart.to_chart(tip).unwrap(), center);
-                (uv.distance(center) - expected).abs() < 1.0e-5
+                (uv.distance(center) - expected).abs() < radius_tolerance
             };
             let pass = resolved
                 .passes
@@ -84,11 +93,68 @@ fn containment_offsets_the_center_path_on_planes_and_across_the_cylinder_seam() 
                         .iter()
                         .all(|sample| is_on_expected_circle(sample.tip))
                 })
-                .unwrap_or_else(|| panic!("no contour at radius {expected} for {tool:?}"));
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no contour at radius {expected} for {tool:?} on {:?}",
+                        chart.standard()
+                    )
+                });
             assert_eq!(
                 pass.samples.first().unwrap().tip,
                 pass.samples.last().unwrap().tip
             );
+        }
+    }
+}
+
+#[test]
+fn tilted_cutter_flutes_cannot_cross_compensated_inside_or_outside_boundaries() {
+    let part = box_mesh(Point3::splat(-52.0), Point3::splat(-51.0));
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let assembly = assembly(CutterShape::Flat { diameter: 1.0 });
+    let chart = chart();
+    let boundary = Region2::rectangle(Point2::splat(-5.0), Point2::splat(5.0)).unwrap();
+    let contour = &boundary.components()[0].outer;
+    for (mode, x0, x1, tilt) in [
+        (ToolContainment::Inside, 0.0, 4.45, 30.0_f64),
+        (ToolContainment::Outside, 9.0, 5.55, -30.0_f64),
+    ] {
+        let axis = Unit3::new(DQuat::from_rotation_y(tilt.to_radians()) * Vec3::Z).unwrap();
+        let admissible = Admissible::Single(axis);
+        let env = env(&bvh, &scene, &assembly, &admissible);
+        let policy = Fixed(axis);
+        let pass = guide(&[Point3::new(x0, 0.0, 0.0), Point3::new(x1, 0.0, 0.0)]);
+        let mut job = op(&chart, &pass, &policy);
+        job.projection = Projection::CheckOnly;
+        let selected = Selection {
+            containment: vec![Boundary {
+                geometry: BoundaryGeometry::Chart(contour.clone()),
+                tool: mode,
+                offset: 0.0,
+            }],
+            ..Selection::default()
+        };
+        let result = resolve(&job.with_selection(&selected).as_input(), &env).unwrap();
+        let outside = mode == ToolContainment::Outside;
+        let reach = 4.0 * axis.get().x.abs() + 0.5 * axis.get().z;
+        assert!(
+            result
+                .passes
+                .iter()
+                .any(|pass| { pass.split_after == Some(SplitReason::OutsideContainment) })
+        );
+        for pass in result.passes {
+            for pair in pass.samples.windows(2) {
+                for i in 0..=20 {
+                    let x = pair[0].tip.lerp(pair[1].tip, f64::from(i) / 20.0).x;
+                    if outside {
+                        assert!(x - reach >= 5.0);
+                    } else {
+                        assert!(x + reach <= 5.0);
+                    }
+                }
+            }
         }
     }
 }

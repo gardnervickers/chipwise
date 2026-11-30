@@ -1,17 +1,17 @@
 //! Sample predicates and chart-containment checks on resolved motion.
 
-use chipwise_contact::PoseCurve;
-use chipwise_geom::{FaceId, Point3, tolerance::ToleranceStage};
+use chipwise_contact::{PoseCurve, ToolPose};
+use chipwise_geom::{FaceId, Point2, Point3, tolerance::ToleranceStage};
 use chipwise_toolpath::{MoveTag, PoseSample};
 
 use crate::{
-    chart::OffsetModel,
-    select::{Target, obstacles::AvoidHit},
+    chart::StandardChart,
+    select::{SelectionRegion, Target, obstacles::AvoidHit},
 };
 
 use super::{
     PassInfo, PassResolver, PlanError, PlanErrorKind, ResolveCtx, SplitReason, Stage, WorkGuide,
-    guide_parameters, slerp,
+    guide_parameters, pose, slerp,
 };
 
 pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
@@ -91,12 +91,17 @@ impl PassResolver<'_, '_, '_> {
             }
         }
         let region = &self.regions[&depth.to_bits()];
-        if region.is_active(tip_only)
-            && !job.chart.to_chart(sample.tip).is_ok_and(|point| {
-                region.contains(job.chart, point, self.chart_band(depth), tip_only)
-            })
-        {
-            return Some(SplitReason::OutsideContainment);
+        if region.is_active(tip_only) {
+            let Ok(point) = job.chart.to_chart(sample.tip) else {
+                return Some(SplitReason::OutsideContainment);
+            };
+            if !region.contains(job.chart, point, self.chart_band(depth), tip_only)
+                || !self
+                    .footprint_state(region, point, pose(sample), depth, 0.0)
+                    .is_some_and(|(margin, _)| margin >= -self.part_band(depth))
+            {
+                return Some(SplitReason::OutsideContainment);
+            }
         }
         None
     }
@@ -185,7 +190,8 @@ impl PassResolver<'_, '_, '_> {
             return None;
         }
         let band = self.chart_band(depth);
-        let model = job.chart.offset_model();
+        let model = job.chart.standard();
+        let footprint_band = self.part_band(depth);
         let height_band = self
             .context
             .env
@@ -194,16 +200,29 @@ impl PassResolver<'_, '_, '_> {
         let mut pending = vec![(0.0_f64, 1.0_f64, 0)];
         while let Some((from, to, level)) = pending.pop() {
             let mid = from.midpoint(to);
-            let tip = motion.pose(mid).tip;
+            let pose = motion.pose(mid);
+            let tip = pose.tip;
             let travel = motion
                 .displacement_bound(from, mid)
                 .max(motion.displacement_bound(mid, to));
-            let clearance = if has_area {
-                job.chart.to_chart(tip).map_or(f64::NEG_INFINITY, |p| {
-                    region.signed_clearance(job.chart, p, tip_only)
-                })
+            let (clearance, footprint_certified) = if has_area {
+                let Ok(point) = job.chart.to_chart(tip) else {
+                    return Some(SplitReason::OutsideContainment);
+                };
+                let Some((margin, footprint_travel)) =
+                    self.footprint_state(region, point, pose, depth, travel)
+                else {
+                    return Some(SplitReason::OutsideContainment);
+                };
+                if margin < -footprint_band {
+                    return Some(SplitReason::OutsideContainment);
+                }
+                (
+                    region.signed_clearance(job.chart, point, tip_only),
+                    margin + footprint_band >= footprint_travel,
+                )
             } else {
-                f64::INFINITY
+                (f64::INFINITY, true)
             };
             if clearance < -band {
                 return Some(SplitReason::OutsideContainment);
@@ -220,7 +239,7 @@ impl PassResolver<'_, '_, '_> {
                 (true, None)
             };
             let chart_travel = match model {
-                Some(OffsetModel::Cylinder { radius }) if has_area => {
+                Some(StandardChart::Cylinder { radius, .. }) if has_area => {
                     let z = radial
                         .or_else(|| self.chart_depth(tip))
                         .unwrap_or(f64::NEG_INFINITY);
@@ -233,7 +252,8 @@ impl PassResolver<'_, '_, '_> {
                 }
                 _ => travel,
             };
-            let chart_certified = !has_area || clearance + band >= chart_travel;
+            let chart_certified =
+                !has_area || (clearance + band >= chart_travel && footprint_certified);
             if chart_certified && height_certified {
                 continue;
             }
@@ -255,21 +275,75 @@ impl PassResolver<'_, '_, '_> {
             || (tip_only && self.context.job.selection().height.is_some())
     }
 
-    fn chart_band(&self, depth: f64) -> f64 {
-        let part = self
+    // Bound the cutter at the resolved tip and axis, then the chart travel
+    // of each cutter point over the half chord using its material-motion bound.
+    fn footprint_state(
+        &self,
+        region: &SelectionRegion,
+        point: Point2,
+        pose: ToolPose,
+        depth: f64,
+        travel: f64,
+    ) -> Option<(f64, f64)> {
+        if !region.has_footprints() {
+            return Some((f64::INFINITY, 0.0));
+        }
+        let chart = self.context.job.chart;
+        let zero = chart.lift(point, 0.0).ok()?;
+        let normal = zero.normal.get();
+        let axis = pose.axis.get();
+        let sine = axis.cross(normal).length();
+        let cosine = axis.dot(normal);
+        let mut footprint = 0.0_f64;
+        let mut motion_stretch = 1.0_f64;
+        let cylinder = match chart.standard()? {
+            StandardChart::Cylinder { radius, .. } => {
+                Some((radius + (pose.tip - zero.point).dot(normal), radius + depth))
+            }
+            StandardChart::Plane(_) => None,
+        };
+        for band in &self.cutter_bands {
+            let tangent = band.r_max + sine * band.z_low.abs().max(band.z_high.abs());
+            let mut stretch = 1.0_f64;
+            if let Some((tip_radius, level_radius)) = cylinder {
+                // The component along the midpoint tip's radial normal bounds
+                // the distance from the axis along the segment to each tool point.
+                let min_radial = tip_radius + (band.z_low * cosine).min(band.z_high * cosine)
+                    - band.r_max * sine;
+                if min_radial <= 0.0 || tip_radius <= 0.0 || level_radius <= 0.0 {
+                    return None;
+                }
+                stretch = stretch.max(level_radius / min_radial.min(tip_radius));
+                motion_stretch = motion_stretch.max(if min_radial > travel {
+                    level_radius / (min_radial - travel)
+                } else {
+                    f64::INFINITY
+                });
+            }
+            footprint = footprint.max(tangent * stretch);
+        }
+        let margin = region.footprint_clearance(chart, point) - footprint;
+        Some((margin, travel * motion_stretch))
+    }
+
+    fn part_band(&self, depth: f64) -> f64 {
+        let share = self
             .context
             .env
             .tolerance
-            .share(ToleranceStage::Tessellation)
-            - self.regions[&depth.to_bits()].deviation_mm;
-        match self.context.job.chart.offset_model() {
-            Some(OffsetModel::Cylinder { radius }) if radius + depth > 0.0 => {
+            .share(ToleranceStage::Tessellation);
+        (share - self.regions[&depth.to_bits()].deviation_mm).max(1.0e-9)
+    }
+
+    fn chart_band(&self, depth: f64) -> f64 {
+        let part = self.part_band(depth);
+        match self.context.job.chart.standard() {
+            Some(StandardChart::Cylinder { radius, .. }) if radius + depth > 0.0 => {
                 let band = part * (radius / (radius + depth)).max(1.0);
                 if band.is_finite() { band } else { part }
             }
             _ => part,
         }
-        .max(1.0e-9)
     }
 
     fn chart_depth(&self, point: Point3) -> Option<f64> {

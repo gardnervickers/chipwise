@@ -11,7 +11,7 @@ use chipwise_geom::{
 
 use super::{AvoidGeometry, BoundaryGeometry, Target, ToolContainment, projection};
 use crate::{
-    chart::Chart,
+    chart::ChartGeometry,
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
 };
 
@@ -20,6 +20,7 @@ pub(crate) struct SelectionRegion {
     pub(crate) on: Vec<Contour2>,
     pub(crate) deviation_mm: f64,
     area: Vec<Rule>,
+    footprints: Vec<FootprintRule>,
     target: Option<Region2>,
     on_groups: Vec<Vec<Contour2>>,
 }
@@ -27,6 +28,17 @@ pub(crate) struct SelectionRegion {
 struct Rule {
     region: Region2,
     excluded: bool,
+}
+
+// Keep the uncompensated contour in the physical metric of this level.
+// A disc of radius r fits whenever the signed distance to the permitted
+// side, including the authored offset, is at least r.
+struct FootprintRule {
+    physical: Region2,
+    chart_bounds: Aabb2,
+    scale: Vec2,
+    shift: f64,
+    outside: bool,
 }
 
 impl SelectionRegion {
@@ -38,7 +50,7 @@ impl SelectionRegion {
 
     pub(crate) fn contains(
         &self,
-        chart: &dyn Chart,
+        chart: &dyn ChartGeometry,
         point: Point2,
         tolerance: f64,
         include_target: bool,
@@ -48,7 +60,7 @@ impl SelectionRegion {
 
     pub(crate) fn signed_clearance(
         &self,
-        chart: &dyn Chart,
+        chart: &dyn ChartGeometry,
         point: Point2,
         include_target: bool,
     ) -> f64 {
@@ -64,7 +76,25 @@ impl SelectionRegion {
         )
     }
 
-    fn area_clearance(&self, chart: &dyn Chart, point: Point2, include_target: bool) -> f64 {
+    pub(crate) fn has_footprints(&self) -> bool {
+        !self.footprints.is_empty()
+    }
+
+    pub(crate) fn footprint_clearance(&self, chart: &dyn ChartGeometry, point: Point2) -> f64 {
+        self.footprints.iter().fold(f64::INFINITY, |best, rule| {
+            let distance = periodic_clearance(chart, point, rule.chart_bounds, |q| {
+                rule.physical.signed_clearance(q * rule.scale)
+            });
+            best.min(if rule.outside { -distance } else { distance } + rule.shift)
+        })
+    }
+
+    fn area_clearance(
+        &self,
+        chart: &dyn ChartGeometry,
+        point: Point2,
+        include_target: bool,
+    ) -> f64 {
         let distance_to = |region: &Region2| {
             periodic_clearance(chart, point, region.bounds(), |q| {
                 region.signed_clearance(q)
@@ -105,6 +135,7 @@ pub(crate) fn derive_region(
         on: Vec::new(),
         deviation_mm: 0.0,
         area: Vec::new(),
+        footprints: Vec::new(),
         target: None,
         on_groups: Vec::new(),
     };
@@ -191,12 +222,8 @@ pub(crate) fn derive_region(
             return Err(invalid(format!("Supply a finite offset for {name}.")));
         }
         let shadow = match &boundary.geometry {
-            BoundaryGeometry::Chart(contour) => {
-                construction.contour(contour, delta).map(ShadowRegion::from)
-            }
-            BoundaryGeometry::Part(path) => {
-                construction.edge_loop(path, delta).map(ShadowRegion::from)
-            }
+            BoundaryGeometry::Chart(contour) => construction.contour(contour, delta),
+            BoundaryGeometry::Part(path) => construction.edge_loop(path, delta),
             BoundaryGeometry::TargetSilhouette => {
                 if let Some(subset) = &target {
                     let mesh = subset
@@ -231,6 +258,20 @@ pub(crate) fn derive_region(
             }
         }
         .map_err(|detail| geometry(&name, detail))?;
+        if matches!(
+            boundary.tool,
+            ToolContainment::Inside | ToolContainment::Outside
+        ) {
+            result.footprints.push(
+                construction
+                    .footprint(
+                        &shadow.source,
+                        boundary.offset,
+                        boundary.tool == ToolContainment::Outside,
+                    )
+                    .map_err(|detail| geometry(&name, detail))?,
+            );
+        }
         let shape = shadow.pattern;
 
         match boundary.tool {
@@ -287,9 +328,17 @@ pub(crate) fn derive_region(
         }
         let shape = match &zone.geometry {
             AvoidGeometry::Boundary { contour, tool } => {
-                let shape = construction
+                let shadow = construction
                     .contour(contour, zone.clearance + tool.delta(radius))
                     .map_err(|detail| geometry(&name, detail))?;
+                if *tool == ToolContainment::Outside {
+                    result.footprints.push(
+                        construction
+                            .footprint(&shadow.source, zone.clearance, true)
+                            .map_err(|detail| geometry(&name, detail))?,
+                    );
+                }
+                let shape = shadow.pattern;
                 result.area.push(Rule {
                     region: shape.clone(),
                     excluded: true,
@@ -363,26 +412,18 @@ fn check_faces(mesh: &TriMesh, faces: &[FaceId]) -> Result<(), String> {
 }
 
 struct Construction<'a> {
-    chart: &'a dyn Chart,
+    chart: &'a dyn ChartGeometry,
     options: OffsetOptions,
     depth: f64,
     deviation_mm: f64,
 }
 
 struct ShadowRegion {
+    source: Region2,
     pattern: Region2,
     // Extra coverage across the clipping window preserves sample membership
     // through a seam where the filled pattern region has a synthetic edge.
     sample: Option<Region2>,
-}
-
-impl From<Region2> for ShadowRegion {
-    fn from(pattern: Region2) -> Self {
-        Self {
-            pattern,
-            sample: None,
-        }
-    }
 }
 
 impl Construction<'_> {
@@ -416,20 +457,29 @@ impl Construction<'_> {
         Ok(result.region)
     }
 
-    fn contour(&mut self, contour: &Contour2, delta: f64) -> Result<Region2, Plane2dError> {
-        let region = Region2::from_contours(vec![contour.clone()], self.options.tolerance_mm)?;
-        self.offset(&region, delta)
+    fn contour(&mut self, contour: &Contour2, delta: f64) -> Result<ShadowRegion, Plane2dError> {
+        let source = Region2::from_contours(vec![contour.clone()], self.options.tolerance_mm)?;
+        let pattern = self.offset(&source, delta)?;
+        Ok(ShadowRegion {
+            source,
+            pattern,
+            sample: None,
+        })
     }
 
-    fn edge_loop(&mut self, path: &Polyline3, delta: f64) -> Result<Region2, Plane2dError> {
-        let (region, correction) =
+    fn edge_loop(&mut self, path: &Polyline3, delta: f64) -> Result<ShadowRegion, Plane2dError> {
+        let (source, correction) =
             projection::edge_loop(self.chart, path, self.options.tolerance_mm)?;
-        let output = self.offset(&region, delta)?;
-        let stretch = self.scale(region.bounds().center())?.max_element();
+        let pattern = self.offset(&source, delta)?;
+        let stretch = self.scale(source.bounds().center())?.max_element();
         self.deviation_mm = self
             .deviation_mm
-            .max((output.approximation().total_error_mm() + correction) * stretch);
-        Ok(output)
+            .max((pattern.approximation().total_error_mm() + correction) * stretch);
+        Ok(ShadowRegion {
+            source,
+            pattern,
+            sample: None,
+        })
     }
 
     fn shadow(
@@ -459,8 +509,41 @@ impl Construction<'_> {
                 .max((projected.correction_mm + region.approximation().total_error_mm()) * stretch);
         }
         Ok(ShadowRegion {
+            source: projected.region,
             pattern: region,
             sample,
+        })
+    }
+
+    fn footprint(
+        &mut self,
+        source: &Region2,
+        offset: f64,
+        outside: bool,
+    ) -> Result<FootprintRule, Plane2dError> {
+        if self.chart.standard().is_none() || !self.chart.uniform_metric() {
+            return Err(Plane2dError::Resolution(
+                "tool-edge containment requires an analytic plane or cylinder chart with a uniform level metric",
+            ));
+        }
+        let chart_bounds = source.bounds();
+        let scale = self.scale(if chart_bounds.is_empty() {
+            Point2::ZERO
+        } else {
+            chart_bounds.center()
+        })?;
+        let physical = scale_region(source, scale, self.options.tolerance_mm)?;
+        if scale.x != scale.y {
+            self.deviation_mm = self
+                .deviation_mm
+                .max(physical.approximation().total_error_mm() + self.options.tolerance_mm);
+        }
+        Ok(FootprintRule {
+            physical,
+            chart_bounds,
+            scale,
+            shift: if outside { -offset } else { offset },
+            outside,
         })
     }
 
@@ -518,7 +601,7 @@ fn contours(region: &Region2) -> impl Iterator<Item = &Contour2> {
 // Clipping a wrapping silhouette to one turn creates edges at the chart
 // seam. They close the area representation but do not describe tool traces.
 fn silhouette_contours(
-    chart: &dyn Chart,
+    chart: &dyn ChartGeometry,
     region: &Region2,
     tolerance: f64,
 ) -> Result<Vec<Contour2>, Plane2dError> {
@@ -621,7 +704,7 @@ fn map_contour(
     Contour2::new(segments, true, tolerance)
 }
 
-fn validate_periods(chart: &dyn Chart) -> Result<(), Plane2dError> {
+fn validate_periods(chart: &dyn ChartGeometry) -> Result<(), Plane2dError> {
     let period = chart.period().unwrap_or(Vec2::ZERO);
     if period.is_finite() && period.x == 0.0 && period.y >= 0.0 {
         Ok(())
@@ -633,7 +716,7 @@ fn validate_periods(chart: &dyn Chart) -> Result<(), Plane2dError> {
 }
 
 fn copy_to_bounds(
-    chart: &dyn Chart,
+    chart: &dyn ChartGeometry,
     region: &Region2,
     bounds: Aabb2,
     options: OffsetOptions,
@@ -681,7 +764,7 @@ fn copy_to_bounds(
 }
 
 fn periodic_clearance(
-    chart: &dyn Chart,
+    chart: &dyn ChartGeometry,
     point: Point2,
     bounds: Aabb2,
     distance: impl Fn(Point2) -> f64,
@@ -709,7 +792,7 @@ mod tests {
     use super::*;
     use crate::{
         axis::{Admissible, Fixed},
-        chart::{CylinderChart, PlaneChart},
+        chart::{Chart, CylinderChart, PlaneChart},
         pattern::{LineDirection, ParallelLines},
         pipeline::{CancellationToken, CollisionResponse, MoveFeeds, Projection},
         select::{Avoid, Boundary, Selection},

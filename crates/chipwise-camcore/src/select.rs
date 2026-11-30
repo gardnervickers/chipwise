@@ -75,9 +75,9 @@ pub enum BoundaryGeometry {
 pub enum ToolContainment {
     /// Keep the center in the filled contour.
     Center,
-    /// Keep the cutter footprint inside the filled contour.
+    /// Keep the projected cutter footprint inside the filled contour.
     Inside,
-    /// Keep the cutter footprint outside the filled contour.
+    /// Keep the projected cutter footprint outside the filled contour.
     Outside,
     /// Follow the boundary with the center.
     On,
