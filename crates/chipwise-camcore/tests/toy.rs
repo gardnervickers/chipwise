@@ -11,7 +11,7 @@ use chipwise_camcore::{
     pattern::{LineDirection, ParallelLines, TraceCurve},
     pipeline::{
         self, CancellationToken, CollisionResponse, DirectRetractLinker, MoveFeeds, OpInput,
-        PlanEnv, StockSource,
+        PlanEnv,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose, clearance};
@@ -22,6 +22,7 @@ use chipwise_geom::{
     glam::DQuat,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
+use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -105,14 +106,6 @@ impl Coupon {
     }
 }
 
-struct BoxStock(TriMesh);
-
-impl StockSource for BoxStock {
-    fn clearance_vertices(&self) -> &[Point3] {
-        self.0.vertices()
-    }
-}
-
 struct Fixture {
     part: TriMesh,
     stock: TriMesh,
@@ -174,7 +167,8 @@ fn plan_coupon(
         .add_mesh("raw box stock", ObstacleKind::Stock, &fixture.stock, 0.0)
         .unwrap();
     let admissible = Admissible::Single(axis);
-    let mut stock = BoxStock(fixture.stock.clone());
+    let stock =
+        AnalyticStock::new(StockBlank::Box(fixture.stock.bounds()), BUDGET.total()).unwrap();
     let mut env = PlanEnv {
         part: &fixture.part,
         part_bvh: &part_bvh,
@@ -182,7 +176,7 @@ fn plan_coupon(
         assembly,
         admissible: &admissible,
         tolerance: BUDGET,
-        stock: Some(&mut stock),
+        stock: Some(&stock),
         cancellation: CancellationToken::default(),
         progress: None,
     };
@@ -286,7 +280,7 @@ fn assert_leftover(coupon: Coupon, frame: Rigid<Part, Part>, path: &Toolpath) {
     }
 }
 
-fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>) {
+fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>, stock: &TriMesh) {
     let original = gates::segments(baseline);
     let rotated = gates::segments(path);
     assert_eq!(
@@ -294,10 +288,27 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
         rotated.len(),
         "rotation changed the sample count"
     );
+    // The stock query encloses a rotated box in a part-frame AABB. Only
+    // clearance endpoints rise by the excess support along the tool axis.
+    let tool_axis = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner().get();
+    let bounds = stock.bounds();
+    let box_top = bounds.center().dot(tool_axis) + bounds.extent().dot(tool_axis.abs()) / 2.0;
+    let stock_top = stock
+        .vertices()
+        .iter()
+        .map(|p| p.dot(tool_axis))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let rise = tool_axis * (box_top - stock_top);
     for (i, (a, b)) in original.iter().zip(&rotated).enumerate() {
         assert_eq!((a.kind, a.reposition), (b.kind, b.reposition), "motion {i}");
-        for (before, after) in [(a.from, b.from), (a.to, b.to)] {
-            let tip = frame.apply_point(PointIn::new(before.tip)).into_inner();
+        for (end, (before, after)) in [(a.from, b.from), (a.to, b.to)].into_iter().enumerate() {
+            let mut tip = frame.apply_point(PointIn::new(before.tip)).into_inner();
+            if matches!(
+                (a.kind, end),
+                (MoveKind::Rapid, _) | (MoveKind::Plunge, 0) | (MoveKind::Retract, 1)
+            ) {
+                tip += rise;
+            }
             let axis = frame.apply_unit(UnitIn::new(before.axis)).into_inner();
             assert!(
                 tip.distance(after.tip) <= BUDGET.total(),
@@ -353,7 +364,7 @@ fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
             );
             assert_leftover(coupon, frame, &path);
             if let Some(baseline) = &reference {
-                assert_rotated(baseline, &path, frame);
+                assert_rotated(baseline, &path, frame, &fixture.stock);
             } else {
                 reference = Some(path);
             }

@@ -8,8 +8,7 @@ mod resolve;
 mod smoothing;
 
 pub use env::{
-    CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, ProgressSink, StockSource,
-    Strategy,
+    CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, ProgressSink, Strategy,
 };
 pub use error::{PlanError, PlanErrorKind, Stage};
 pub use linker::{DirectRetractLinker, Linker};

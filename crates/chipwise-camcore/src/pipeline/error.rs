@@ -49,6 +49,8 @@ pub enum PlanErrorKind {
     },
     /// A pose or sweep did not meet or could not certify clearance.
     CollisionUnresolved,
+    /// No allowed entry could be certified for the start of this cut.
+    NoAdmissibleEntry,
     /// The underlying contact query failed.
     Contact(Box<ContactError>),
     /// Canonical toolpath validation failed.

@@ -8,9 +8,10 @@ use std::{
     },
 };
 
-use chipwise_contact::ClearanceScene;
+use chipwise_contact::{ClearanceScene, DistanceSource};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Bvh, Point3, TriMesh, plane2d::Region2, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, plane2d::Region2, tolerance::ToleranceBudget};
+use chipwise_stockview::StockView;
 use chipwise_toolpath::{Feed, MoveKind, OpId, ToolId, Toolpath};
 
 use crate::{
@@ -20,13 +21,6 @@ use crate::{
 };
 
 use super::{PlanError, PlanErrorKind, Stage};
-
-/// Placeholder for WP-13's `chipwise-stockview` stock view.
-pub trait StockSource: Send + Sync {
-    /// Part-frame vertices of a convex bound enclosing any remaining stock.
-    /// The direct linker uses this conservative enclosure for rapid traversal.
-    fn clearance_vertices(&self) -> &[Point3];
-}
 
 /// Shared cancellation flag for an operation.
 #[derive(Debug, Clone, Default)]
@@ -79,8 +73,8 @@ pub struct PlanEnv<'a> {
     pub admissible: &'a dyn AdmissibleAxes,
     /// Operation's error budget in millimetres.
     pub tolerance: ToleranceBudget,
-    /// Incoming stock, if supplied.
-    pub stock: Option<&'a mut dyn StockSource>,
+    /// Incoming in-process stock snapshot, if supplied.
+    pub stock: Option<&'a dyn StockView>,
     /// Polled by the planner.
     pub cancellation: CancellationToken,
     /// Optional callback for stage progress.
@@ -94,12 +88,41 @@ impl PlanEnv<'_> {
         }
     }
 
-    pub(super) fn bound_vertices(&self) -> impl Iterator<Item = Point3> + '_ {
-        let stock = self
-            .stock
-            .as_deref()
-            .map_or(&[][..], StockSource::clearance_vertices);
-        self.part.vertices().iter().chain(stock).copied()
+    // Read this once per stage. Constructing a stock distance source can
+    // build a BVH, whereas support tests only need its conservative bounds.
+    pub(super) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
+        let Some(stock) = self.stock else {
+            return Ok(None);
+        };
+        let source = stock.distance_source().map_err(|error| {
+            PlanError::new(
+                op,
+                stage,
+                None,
+                PlanErrorKind::CollisionUnresolved,
+                format!("Could not bound the incoming stock for clearance. {error}"),
+            )
+        })?;
+        Ok(source.bounds())
+    }
+
+    /// Part vertices and the corners of the incoming stock's conservative
+    /// AABB, obtained from `stock_bounds` for the current snapshot.
+    pub(super) fn bound_vertices(&self, stock: Option<Aabb3>) -> impl Iterator<Item = Point3> + '_ {
+        let stock_corners = stock.into_iter().flat_map(|bounds| {
+            let Aabb3 { min, max } = bounds;
+            [
+                min,
+                Point3::new(max.x, min.y, min.z),
+                Point3::new(min.x, max.y, min.z),
+                Point3::new(max.x, max.y, min.z),
+                Point3::new(min.x, min.y, max.z),
+                Point3::new(max.x, min.y, max.z),
+                Point3::new(min.x, max.y, max.z),
+                max,
+            ]
+        });
+        self.part.vertices().iter().copied().chain(stock_corners)
     }
 }
 

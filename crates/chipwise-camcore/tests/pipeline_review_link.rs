@@ -4,18 +4,20 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
         CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
-        PlanErrorKind, ResolvedPass, Stage, StockSource, plan, resolve,
+        PlanErrorKind, ResolvedPass, Stage, plan, resolve,
     },
 };
 use chipwise_contact::{
-    ClearanceScene, LinearMove, SweepOptions, SweepStatus, ToolPose, swept_clearance, swept_gouge,
+    ClearanceScene, LinearMove, ObstacleKind, SweepOptions, SweepStatus, ToolPose, swept_clearance,
+    swept_gouge,
 };
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Aabb3, Bvh, Curve3, FaceId, FaceInfo, Point3, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
     tolerance::ToleranceBudget,
 };
-use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 
 const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
 const CLEARANCE_MARGIN: f64 = 2.0;
@@ -205,14 +207,6 @@ fn linker_rejects_an_axial_plunge_that_gouges_an_overhang() {
     assert!((1.0..3.0).contains(&location.z), "{location:?}");
 }
 
-struct StockBox([Point3; 8]);
-
-impl StockSource for StockBox {
-    fn clearance_vertices(&self) -> &[Point3] {
-        &self.0
-    }
-}
-
 #[test]
 fn reposition_requires_a_clearance_plane_over_the_stock_enclosure() {
     let (chart, assembly) = (chart(), assembly(CutterShape::Ball { diameter: 1.0 }));
@@ -220,9 +214,13 @@ fn reposition_requires_a_clearance_plane_over_the_stock_enclosure() {
     let (bvh, scene) = (Bvh::new(&part), scene(&part));
     let min = Point3::splat(-1.0);
     let max = Point3::splat(1.0);
-    let mut stock = StockBox(corners(min, max));
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3::from_points([min, max])),
+        BUDGET.total(),
+    )
+    .unwrap();
     let mut env = env(&bvh, &scene, &assembly);
-    env.stock = Some(&mut stock);
+    env.stock = Some(&stock);
 
     let from = [-0.25, 0.0].map(|y| Point3::new(-3.0, y, 0.0));
     let to = [0.0, 0.25].map(|y| Point3::new(0.0, y, -3.0));
@@ -262,6 +260,93 @@ fn reposition_requires_a_clearance_plane_over_the_stock_enclosure() {
     assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
     assert_eq!(error.location, Some(first_top.tip));
     assert!(error.message.contains("no common clearance plane"));
+}
+
+#[test]
+fn stock_view_excludes_the_blocked_rapid_and_accepts_the_raised_traverse() {
+    let (chart, assembly) = (chart(), assembly(CutterShape::Ball { diameter: 1.0 }));
+    let part = box_mesh(Point3::new(-3.0, -1.0, -1.0), Point3::new(3.0, 1.0, 0.0));
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3::from_points([
+            Point3::new(-0.6, -0.5, 1.0),
+            Point3::new(0.6, 0.5, 3.0),
+        ])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let pattern = Rows(
+        [-2.0, 2.0]
+            .into_iter()
+            .enumerate()
+            .map(|(id, x)| {
+                row(
+                    id as u32,
+                    [-0.25, 0.25].map(|y| Point3::new(x, y, 0.25)),
+                    Unit3::Z,
+                )
+            })
+            .collect(),
+    );
+    let job = job(&chart, &pattern);
+    let mut env = env(&bvh, &scene, &assembly);
+    let without_stock = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    env.stock = Some(&stock);
+    let with_stock = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+
+    let rapid = |path: &Toolpath| {
+        let mut moves = path
+            .spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                _ => &[],
+            })
+            .filter(|motion| motion.kind == MoveKind::Rapid);
+        let Curve3::Line { from, to } = moves.next().expect("one rapid connector").curve else {
+            panic!("the direct traverse should be a line");
+        };
+        assert!(moves.next().is_none());
+        [from, to]
+    };
+    let [blocked_from, blocked_to] = rapid(&without_stock);
+    let [clear_from, clear_to] = rapid(&with_stock);
+    assert!(
+        stock
+            .occupied(blocked_from.lerp(blocked_to, 0.5))
+            .unwrap()
+            .inside
+    );
+    assert_eq!(clear_from.z, 3.0 + CLEARANCE_MARGIN);
+    assert_eq!(clear_to.z, clear_from.z);
+
+    // Independently verify both chords using the stock snapshot as an
+    // obstacle for the whole cutter assembly, including the cutting edge.
+    let mut stock_scene = ClearanceScene::new();
+    stock_scene
+        .add_source(
+            "remaining stock",
+            ObstacleKind::Fixture,
+            stock.distance_source().unwrap(),
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    let sweep = |from, to| {
+        let pose = |tip| ToolPose {
+            tip,
+            axis: Unit3::Z,
+        };
+        let motion = LinearMove::new(pose(from), pose(to), &assembly).unwrap();
+        swept_clearance(&stock_scene, &assembly, &motion, SweepOptions::default())
+            .unwrap()
+            .status
+    };
+    assert!(matches!(
+        sweep(blocked_from, blocked_to),
+        SweepStatus::Violation { .. }
+    ));
+    assert!(matches!(sweep(clear_from, clear_to), SweepStatus::Clear));
 }
 
 struct InvalidFeedLinker;

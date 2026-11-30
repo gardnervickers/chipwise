@@ -147,10 +147,12 @@ clearance and gouge certificates for its connectors. For an orientation
 change it emits a checked part-frame `Reposition` request. Machine lowering
 must still check the actual motion it chooses for the request. The
 placeholder can reject a traverse that needs a different route or entry.
-WP-15 owns production linking and ordering. The `StockSource` slot provides
-the convex enclosure of remaining stock. Set it whenever there is stock
-outside the part's support envelope for traverses. WP-13 replaces it with
-`chipwise-stockview`'s stock view.
+WP-15 owns production linking and ordering. Supply the incoming WP-13
+`StockView` snapshot to `PlanEnv::stock` whenever remaining stock can extend
+outside the part's support envelope. The direct linker uses the corners of
+the stock distance source's part-frame bounding box as a conservative
+enclosure. This can raise a traverse above the minimum clear height for an
+oblique mounting. A stock-bound query error stops clearance planning.
 
 ## Verification
 

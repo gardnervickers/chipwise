@@ -6,12 +6,13 @@ use chipwise_geom::{
     plane2d::{Containment, Region2, Seg2},
     tolerance::ToleranceBudget,
 };
+use chipwise_stockview::StockView;
 use chipwise_toolpath::{MoveKind, OpId, PoseSample};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     chart::Chart,
-    pipeline::{CancellationToken, PlanError, PlanErrorKind, Stage, StockSource},
+    pipeline::{CancellationToken, PlanError, PlanErrorKind, Stage},
 };
 
 /// Travel preference for the linker. The generator supplies points in that order.
@@ -98,7 +99,7 @@ pub struct PatternCtx<'a> {
     /// Error budget in mm.
     pub tolerance: &'a ToleranceBudget,
     /// Incoming stock, when supplied.
-    pub stock: Option<&'a dyn StockSource>,
+    pub stock: Option<&'a dyn StockView>,
     /// Default level offset in mm.
     pub depth: f64,
     /// Shared cancellation token for long generators.

@@ -1,7 +1,7 @@
 //! Linker boundary and the direct retract placeholder.
 
 use chipwise_contact::{PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge};
-use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_toolpath::{
     Clearance, InterpRule, Move, MoveKind, MoveTag, Pose, PoseSample, RepositionReason, Span,
     Toolpath, ValidationCode,
@@ -42,6 +42,7 @@ impl Linker for DirectRetractLinker {
     ) -> Result<Vec<Span>, PlanError> {
         let mut linker = Direct {
             job,
+            stock_bounds: env.stock_bounds(&job.op, Stage::Linking)?,
             env,
             spans: Vec::new(),
         };
@@ -120,6 +121,7 @@ impl Linker for DirectRetractLinker {
 struct Direct<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
+    stock_bounds: Option<Aabb3>,
     spans: Vec<Span>,
 }
 
@@ -251,7 +253,7 @@ impl Direct<'_, '_, '_> {
 
     fn support(&self, origin: Point3, axis: Unit3) -> f64 {
         self.env
-            .bound_vertices()
+            .bound_vertices(self.stock_bounds)
             .map(|p| (p - origin).dot(axis.get()))
             .fold(f64::NEG_INFINITY, f64::max)
     }

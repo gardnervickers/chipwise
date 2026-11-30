@@ -6,7 +6,7 @@ use chipwise_contact::{
     swept_gouge,
 };
 use chipwise_geom::{
-    Point2, Point3, Polyline3, Unit3,
+    Aabb3, Point2, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::{Contact, MoveTag, PoseSample};
@@ -93,7 +93,8 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
             "Supply a finite positive clearance margin.",
         ));
     }
-    if env.bound_vertices().any(|p| !p.is_finite()) {
+    let stock_bounds = env.stock_bounds(&job.op, Stage::Clearance)?;
+    if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,
             "Supply finite part and stock clearance bounds.",
@@ -105,7 +106,7 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
         region: job.region,
         cutter: env.assembly.cutter(),
         tolerance: &env.tolerance,
-        stock: env.stock.as_deref(),
+        stock: env.stock,
         depth: job.depth,
         cancellation: &env.cancellation,
     })?;
@@ -128,7 +129,11 @@ pub fn resolve(job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<ResolvedOperation
     };
     let checker = ClearanceChecker::new(env.scene, env.assembly, context.sweep)
         .map_err(|err| PlanError::contact(&job.op, Stage::Clearance, None, err))?;
-    let context = PassResolver { context, checker };
+    let context = PassResolver {
+        context,
+        checker,
+        stock_bounds,
+    };
     env.progress(0.3, Stage::AxisPolicy);
     let work: Vec<_> = prepared
         .into_par_iter()
@@ -360,6 +365,7 @@ struct ResolveCtx<'a, 'job, 'env> {
 struct PassResolver<'a, 'job, 'env> {
     context: ResolveCtx<'a, 'job, 'env>,
     checker: ClearanceChecker<'a>,
+    stock_bounds: Option<Aabb3>,
 }
 
 impl PassResolver<'_, '_, '_> {
@@ -453,7 +459,7 @@ impl PassResolver<'_, '_, '_> {
                 let above = if fixed {
                     let axis = first_axis.get();
                     let top = env
-                        .bound_vertices()
+                        .bound_vertices(self.stock_bounds)
                         .map(|p| (p - first).dot(axis))
                         .fold(0.0, f64::max);
                     let bottom = path
@@ -466,7 +472,7 @@ impl PassResolver<'_, '_, '_> {
                     // A support bound for all interpolated directions and all
                     // guide points. Distance from the first point is convex.
                     let radius = env
-                        .bound_vertices()
+                        .bound_vertices(self.stock_bounds)
                         .map(|p| p.distance(first))
                         .fold(0.0, f64::max);
                     let guide_radius = path
