@@ -432,6 +432,14 @@ conservative enclosure to the direct linker. The snapshot supplied to
 Direct bounds and pitch access on `StockView` would avoid building a distance
 source for enclosure setup.
 
+Multi-level strategies use `pipeline::plan_levels` with an initial shared
+stock snapshot, the ordered levels, and a planning callback. The callback
+receives the current stock for both the planning environment and the linker.
+The helper replays each completed path, passes the successor to the next
+level, and returns the canonical paths in execution order with the final
+stock. A planning error, commit error, or recorded replay collision stops
+the sequence.
+
 ### Options and candidate order
 
 `LinkOptions` is a serde value with defaults and rejects unknown fields.

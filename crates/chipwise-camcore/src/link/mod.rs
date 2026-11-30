@@ -13,12 +13,15 @@ pub use options::{
     ClearanceChoice, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode,
 };
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
 use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceUse};
 use chipwise_stockview::{
-    AnalyticStock, CommitOptions, DexelStock, StockBlank, StockError, StockView, ToolTable,
+    AnalyticStock, CommitOptions, StockBlank, StockError, StockView, ToolTable,
 };
 use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
 use serde::{Deserialize, Serialize};
@@ -232,7 +235,7 @@ impl<'a> StandardLinker<'a> {
         )
         .map_err(|err| contact_error(job, witness, err))?;
         let mut state = links::State::default();
-        let mut snapshot: Option<DexelStock> = None;
+        let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
         let mut simulate = self.stock.is_some();
         #[cfg(test)]
@@ -248,7 +251,7 @@ impl<'a> StandardLinker<'a> {
             let from = state.spans.len();
             {
                 let updated = snapshot
-                    .as_ref()
+                    .as_deref()
                     .map(StockView::distance_source)
                     .transpose()
                     .map_err(error)?;
@@ -294,10 +297,7 @@ impl<'a> StandardLinker<'a> {
             }
             if simulate {
                 env.cancellation.check(&job.op, Stage::Linking)?;
-                let source = snapshot
-                    .as_ref()
-                    .map(|stock| stock as &dyn StockView)
-                    .or(self.stock);
+                let source = snapshot.as_deref().or(self.stock);
                 if let Some(source) = source {
                     let path = Toolpath {
                         op: job.op.clone(),

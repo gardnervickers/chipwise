@@ -39,9 +39,9 @@ fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
 | `rest_regions`, `RestRegion` | Six-connected voxel components with nearest-part distance strictly greater than the supplied tolerance. Each result contains voxel bounds, volume, maximum and mean thickness, sorted closest-face IDs, and the centre of a deepest voxel. `finishing_rest_regions` uses the configured `finish_tolerance`. |
 | `engagement`, `EngagementDensity` | Static leading-surface engagement for a cutting `Profile`, tool `Pose`, and unit direction of tool travel. Configure circumferential, axial and optional path sample spacing. |
 | `Engagement`, `EngagementHeading`, `EngagementBand`, `BandResolution`, `AngleInterval` | Signed angular intervals and resolution per axial ring, max angular coverage, axial contact interval and extent, and equivalent radial immersion for lateral travel. |
-| `commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The table maps canonical `ToolId` strings to assemblies. Options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
+| `StockView::commit`, `DexelStock::commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The trait returns an `Arc<dyn StockView>` successor. The inherent method returns a concrete `DexelStock`. The table maps canonical `ToolId` strings to assemblies and the options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
 | `commit_with_engagement`, `EngagementSample` | A successor and ordered cutting-pose results against the moving stock. Each sample gives a source span and item, lowered move, time, pose and engagement. |
-| `CommitRecord`, `last_commit`, `history` | Accepted operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and simulator collision findings. History is returned in execution order. |
+| `CommitRecord`, `StockView::last_commit`, `DexelStock::history` | Latest replay record, when available, with the operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and collision findings. Dexel history is returned in execution order. |
 | `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock`. |
 | `StockError` | Non-exhaustive typed failures for invalid or oversized queries, invalid paths, missing tools or RPM, unsupported profiles, analytic commits and geometry/simulator failures. |
 
@@ -303,8 +303,9 @@ their existing semantics.
 3. Engagement takes a cutter `Profile` and sample density. Assemblies
    provide a profile for this API and the full stack for collision replay.
    `commit_with_engagement` adds stock history, move identity and time.
-4. Commit takes an assembly table and options and returns a new
-   `DexelStock`. An analytic snapshot can be converted explicitly.
+4. Commit takes an assembly table and options and returns an immutable
+   stock-view successor. The concrete dexel API retains its replay history.
+   An analytic snapshot can be converted explicitly.
    Historical occupancy, drop fields and the clearance adapter extend the
    sketch.
 

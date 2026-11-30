@@ -155,12 +155,21 @@ pub trait StockView: Send + Sync {
         density: EngagementDensity,
     ) -> Result<Engagement>;
     fn distance_source(&self) -> Result<StockDistance<'_>>;
+
+    /// Replay canonical motion and return a successor without changing this snapshot.
+    /// Report replay collisions on the successor through [Self::last_commit]
+    /// or return a commit error.
     fn commit(
         &self,
         toolpath: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
-    ) -> Result<DexelStock>;
+    ) -> Result<Arc<dyn StockView>>;
+
+    /// The replay record for the commit that produced this snapshot, if available.
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        None
+    }
 }
 
 const MAX_CELLS: usize = 64_000_000;
@@ -203,8 +212,12 @@ trait Model: Sync + Sized {
         _path: &Toolpath,
         _tools: &ToolTable,
         _options: CommitOptions,
-    ) -> Result<DexelStock> {
+    ) -> Result<Arc<dyn StockView>> {
         Err(StockError::AnalyticCommit)
+    }
+
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        None
     }
 }
 
@@ -363,7 +376,11 @@ impl<M: Model + Send> StockView for M {
         toolpath: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
-    ) -> Result<DexelStock> {
+    ) -> Result<Arc<dyn StockView>> {
         Model::commit(self, toolpath, tools, options)
+    }
+
+    fn last_commit(&self) -> Option<&CommitRecord> {
+        Model::last_commit(self)
     }
 }

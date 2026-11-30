@@ -3,6 +3,7 @@
 mod collision;
 mod env;
 mod error;
+mod levels;
 mod linker;
 mod orientation;
 mod precedence;
@@ -15,6 +16,7 @@ pub use env::{
     Strategy,
 };
 pub use error::{PlanError, PlanErrorKind, Stage};
+pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker};
 pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options};
