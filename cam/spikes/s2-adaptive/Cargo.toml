@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "s2"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+camlib = { path = "../../vendor/camlib" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Safe process CPU and peak RSS measurements for isolated benchmark workers.
+nix = { version = "=0.31.3", features = ["resource"] }
