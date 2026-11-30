@@ -323,6 +323,7 @@ enum InitialStock<'a> {
     Box,
     Cylinder(Sweep),
     Transferred(&'a StockTransfer<'a>),
+    Continued(&'a [Ray]),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -692,7 +693,7 @@ fn simulate_input(
     for axis in 0..3 {
         let (u, v) = axes(axis);
         let limits = Range::new(min[axis], max[axis]);
-        let mut grid_rays = sweep_grid(grid, axis, limits, initial, &sweeps, canceled)?;
+        let mut grid_rays = sweep_grid(grid, axis, limits, initial, &sweeps, 0, canceled)?;
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in grid_rays.iter().enumerate() {
             if index % 1024 == 0 {
@@ -876,6 +877,7 @@ fn sweep_grid(
     limits: Range,
     initial: InitialStock<'_>,
     sweeps: &[RecordedSweep],
+    source_offset: u32,
     canceled: &AtomicBool,
 ) -> Result<Vec<Ray>, String> {
     let (u, v) = axes(axis);
@@ -925,6 +927,7 @@ fn sweep_grid(
                     InitialStock::Box => Ray::new(Some(limits)),
                     InitialStock::Cylinder(cylinder) => Ray::new(cylinder.ray(point, axis, limits)),
                     InitialStock::Transferred(transfer) => transfer.ray(axis, point),
+                    InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
                 };
                 tile.rays.push(ray);
             }
@@ -952,7 +955,7 @@ fn sweep_grid(
                         && ray.has_material(limits)
                         && let Some(removed) = swept.ray(p, axis, limits)
                     {
-                        ray.remove(removed, source);
+                        ray.remove(removed, source + source_offset);
                     }
                 }
             }
@@ -1569,6 +1572,7 @@ fn fingerprint(
 
 mod mesh;
 mod metrics;
+pub mod planning;
 mod pose;
 mod query;
 pub use metrics::{DeviationMetrics, DeviationScope};
