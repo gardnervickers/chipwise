@@ -8,10 +8,11 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, TAU};
 use chipwise_camcore::{
     axis::{Admissible, AdmissibleAxes, ChartNormal, Fixed},
     chart::{Chart, CylinderChart, PlaneChart},
+    link::{EntryStyle, LinkOptions, StandardLinker},
     pattern::{LineDirection, ParallelLines, TraceCurve},
     pipeline::{
-        self, CancellationToken, CollisionResponse, DirectRetractLinker, MoveFeeds, OpInput,
-        PlanEnv, StockSource,
+        self, CancellationToken, CollisionResponse, DirectRetractLinker, Linker, MoveFeeds,
+        OpInput, PlanEnv, StockSource,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose, clearance};
@@ -22,6 +23,7 @@ use chipwise_geom::{
     glam::DQuat,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
+use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -148,6 +150,7 @@ fn plan_coupon(
     fixture: &Fixture,
     assembly: &Assembly,
     pool: &ThreadPool,
+    linker: &dyn Linker,
 ) -> Toolpath {
     let chart = plane_frame(frame);
     let axis = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
@@ -186,7 +189,7 @@ fn plan_coupon(
         cancellation: CancellationToken::default(),
         progress: None,
     };
-    pool.install(|| pipeline::plan(&job, &mut env, &DirectRetractLinker))
+    pool.install(|| pipeline::plan(&job, &mut env, linker))
         .unwrap()
 }
 
@@ -314,6 +317,23 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
 
 #[test]
 fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
+    let standard = StandardLinker::new(
+        LinkOptions {
+            // The synthetic legacy box may contain stock at the contact tip.
+            // Use a straight entry that fits the coupon's short passes.
+            entry: vec![EntryStyle::RampAlongPass {
+                ramp_angle: 35.0_f64.to_radians(),
+            }],
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
+        check_plane_coupons(linker);
+    }
+}
+
+fn check_plane_coupons(linker: &dyn Linker) {
     let assembly = ball();
     let one = pool(1);
     let batch = pool(4);
@@ -334,10 +354,10 @@ fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
         let mut reference = None;
         for frame in frames {
             let fixture = coupon_fixture(coupon, frame);
-            let path = plan_coupon(coupon, frame, &fixture, &assembly, &one);
+            let path = plan_coupon(coupon, frame, &fixture, &assembly, &one, linker);
             let first = serde_json::to_vec(&path).unwrap();
             for candidate in [&batch, &batch] {
-                let next = plan_coupon(coupon, frame, &fixture, &assembly, candidate);
+                let next = plan_coupon(coupon, frame, &fixture, &assembly, candidate, linker);
                 assert_eq!(
                     first,
                     serde_json::to_vec(&next).unwrap(),
@@ -364,6 +384,14 @@ fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
 #[test]
 fn cylinder_trace_crosses_the_seam_with_radial_admissible_axes() {
     let radius = 10.0;
+    let stock = cylinder_stock(radius, Rigid::<Part, Part>::identity());
+    let standard = StandardLinker::new(LinkOptions::default(), Some(&stock));
+    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
+        check_wrapped_trace(radius, linker);
+    }
+}
+
+fn check_wrapped_trace(radius: f64, linker: &dyn Linker) {
     let depth = -0.08;
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, radius, Unit3::Y).unwrap();
     let period = chart.period().unwrap().y;
@@ -402,7 +430,7 @@ fn cylinder_trace_crosses_the_seam_with_radial_admissible_axes() {
     };
     let run = |threads, env: &mut PlanEnv<'_>| {
         pool(threads)
-            .install(|| pipeline::plan(&job, env, &DirectRetractLinker))
+            .install(|| pipeline::plan(&job, env, linker))
             .unwrap()
     };
     let path = run(1, &mut env);
@@ -473,7 +501,14 @@ fn gates_reject_allowance_rapid_and_axis_mutations() {
     let frame = Rigid::<Part, Part>::identity();
     let fixture = coupon_fixture(coupon, frame);
     let assembly = ball();
-    let original = plan_coupon(coupon, frame, &fixture, &assembly, &pool(1));
+    let original = plan_coupon(
+        coupon,
+        frame,
+        &fixture,
+        &assembly,
+        &pool(1),
+        &DirectRetractLinker,
+    );
     let first_cut = gates::segments(&original)
         .into_iter()
         .find(|s| s.kind == MoveKind::Cut)
@@ -693,6 +728,23 @@ fn boss_mesh() -> TriMesh {
     ]);
     // The profile is clockwise in X/Z; Y is its positive face normal.
     prism(&ring, |p, v| Point3::new(p.x, v, p.y))
+}
+
+fn cylinder_stock(radius: f64, frame: Rigid<Part, Part>) -> AnalyticStock {
+    let point = |x| {
+        frame
+            .apply_point(PointIn::new(Point3::new(x, 0.0, 0.0)))
+            .into_inner()
+    };
+    AnalyticStock::new(
+        StockBlank::Cylinder {
+            start: point(-3.0),
+            end: point(3.0),
+            radius,
+        },
+        BUDGET.share(ToleranceStage::Tessellation),
+    )
+    .unwrap()
 }
 
 fn cylinder_mesh(radius: f64, count: usize) -> TriMesh {
