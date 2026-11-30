@@ -10,7 +10,8 @@ mod stock;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
-    ClearanceChoice, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode,
+    ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
+    OrderingMode, StockLinking,
 };
 
 use std::sync::{
@@ -178,6 +179,30 @@ impl<'a> StandardLinker<'a> {
             .first()
             .and_then(|pass| pass.samples.first())
             .map(|s| s.tip);
+        let probe = self.options.entry_probe.as_ref();
+        let inconclusive = || {
+            PlanError::new(
+                &job.op,
+                Stage::Linking,
+                witness,
+                PlanErrorKind::InvalidInput,
+                "The finishing entry probe was inconclusive.",
+            )
+        };
+        let rolling = self.options.stock_linking == StockLinking::Rolling;
+        let schedule = if probe.is_some() {
+            if rolling {
+                return Err(inconclusive());
+            }
+            let prefix =
+                order::stable_prefix_len(passes, &schedule, job, env, self.options.ordering)?;
+            if prefix == 0 {
+                return Err(inconclusive());
+            }
+            &schedule[..prefix]
+        } else {
+            &schedule
+        };
         let error = |error: StockError| {
             PlanError::new(
                 &job.op,
@@ -244,7 +269,12 @@ impl<'a> StandardLinker<'a> {
         let mut state = links::State::default();
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
-        let mut simulate = self.stock.is_some();
+        // Under fixed workholding and removal-only machining, remaining
+        // material is a subset of the incoming snapshot. Certifying the
+        // same motions against incoming stock therefore cannot hide a stock
+        // collision. Part and fixture checks and cutting-role rules still
+        // apply. Inter-operation and workbench replay are independent.
+        let mut simulate = self.stock.is_some() && rolling;
         #[cfg(test)]
         if self.test_fault == TestFault::SkipStockCommits {
             simulate = false;
@@ -254,7 +284,12 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        for chunk in schedule.chunks(BATCH_PIECES) {
+        let batch_size = if rolling {
+            BATCH_PIECES
+        } else {
+            schedule.len()
+        };
+        for chunk in schedule.chunks(batch_size) {
             let from = state.spans.len();
             {
                 let updated = snapshot
@@ -285,6 +320,7 @@ impl<'a> StandardLinker<'a> {
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
                     stock: stock.as_ref(),
+                    incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
                 };
@@ -297,7 +333,19 @@ impl<'a> StandardLinker<'a> {
                     } else {
                         pass
                     };
-                    state.piece(&checks, surface, pass, *item)?;
+                    state
+                        .piece(&checks, surface, pass, *item)
+                        .map_err(|error| {
+                            if let Some(probe) = probe
+                                && error.kind == PlanErrorKind::NoAdmissibleEntry
+                            {
+                                probe.refuse();
+                            }
+                            error
+                        })?;
+                }
+                if probe.is_some() {
+                    return Err(inconclusive());
                 }
                 if chunk.last() == schedule.last() {
                     state.finish(&checks, surface)?;

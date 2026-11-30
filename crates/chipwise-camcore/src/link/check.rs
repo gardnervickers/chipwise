@@ -11,7 +11,10 @@ use chipwise_contact::{
     swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
+use chipwise_geom::{
+    Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
+};
+use chipwise_stockview::{Grid2, StockView};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -149,6 +152,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
+    pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
@@ -156,6 +160,40 @@ pub(super) struct Checks<'a, 'job, 'env> {
 impl<'a> Checks<'a, '_, '_> {
     pub(super) fn error(&self, at: Point3, kind: PlanErrorKind, message: &str) -> PlanError {
         PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message)
+    }
+
+    pub(super) fn no_entry(&self, pose: ToolPose) -> PlanError {
+        let mut error = self.error(
+            pose.tip,
+            PlanErrorKind::NoAdmissibleEntry,
+            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+        );
+        if let Some(height) = self
+            .incoming_height_above(pose)
+            .filter(|&height| height >= 0.05)
+        {
+            error.message.push_str(&format!(
+                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+            ));
+        }
+        error
+    }
+
+    fn incoming_height_above(&self, pose: ToolPose) -> Option<f64> {
+        let stock = self.incoming_stock?;
+        let (u, v) = pose.axis.any_orthonormal_pair();
+        let frame = Rigid::from_axes(pose.tip, u, v, 1e-9).ok()?;
+        let cell = Grid2::new(
+            Aabb2 {
+                min: -Point2::ONE,
+                max: Point2::ONE,
+            },
+            [1, 1],
+        )
+        .ok()?;
+        // Only the stock column through the failing tip. This is an aid to
+        // choosing a roughing approach, and is never used to certify links.
+        stock.heightfield(&frame, cell).ok()?.heights_mm[0]
     }
 
     pub(super) fn contact(&self, at: Point3, error: chipwise_contact::ContactError) -> PlanError {
@@ -417,12 +455,15 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(matches!(result.status, SweepStatus::Clear))
     }
 
-    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+    pub(super) fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
         let bounds = Aabb3::from_points([pose.tip]);
         let z_min = self.bands.iter().map(|band| band.z_low).fold(0.0, f64::min);
-        if z_min >= self.stock_top(pose) + margin
+        z_min >= self.stock_top(pose) + margin
             || self.bands_disjoint(bounds, pose.axis, margin, false)
-        {
+    }
+
+    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+        if self.station_outside_bound(pose, margin) {
             return Ok(true);
         }
         if self.virtual_stock
