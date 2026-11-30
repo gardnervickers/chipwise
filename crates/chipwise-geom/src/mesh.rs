@@ -49,7 +49,7 @@ pub enum SurfaceHint {
         /// Sphere radius in millimetres.
         radius_mm: f64,
     },
-    /// Ring or horn torus.
+    /// Ring, horn, or spindle torus.
     Torus {
         /// Torus center.
         center: Point3,
@@ -111,7 +111,7 @@ impl SurfaceHint {
             } => {
                 finite(center)?;
                 positive("torus major radius", major_mm)?;
-                checked_range("torus minor radius", minor_mm, f64::from_bits(1), major_mm)
+                positive("torus minor radius", minor_mm)
             }
             Self::Freeform => Ok(()),
         }

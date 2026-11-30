@@ -252,8 +252,10 @@ pub struct Silhouette {
 ///
 /// Winding of individual triangles does not affect coverage. Degenerate
 /// projections have no area and contribute no boundary. This is a faceted
-/// outline. The chart origin is the mesh bounds center. An error is returned
-/// if the projection cannot be resolved at floating-point precision.
+/// outline. The coverage union can retain slivers where mismatched
+/// tessellation seams leave gaps in the projection. The chart origin is
+/// the mesh bounds center. An error is returned if the projection cannot
+/// be resolved at floating-point precision.
 pub fn silhouette(mesh: &TriMesh, direction: Unit3) -> Result<Silhouette, GeomError> {
     let origin = mesh.bounds().center();
     let (x, y) = direction.any_orthonormal_pair();

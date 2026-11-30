@@ -39,6 +39,12 @@ impl Bvh<'_> {
     /// Point tangencies and opposing coincident segments contribute no path.
     /// Each endpoint joins the first existing representative within `tol`
     /// mm, with representatives considered in coordinate order.
+    /// For sections of independently tessellated CAD faces, choose `tol` to
+    /// cover the kernel's face-seam mismatch. Gaps beyond that tolerance can
+    /// leave open paths even when the source CAD solid is closed. In the mold
+    /// fixture, exact welding and removal of zero-area triangles leave 1,968
+    /// boundary edges. The measured sections from Z = 28 to 34.9 mm have gaps
+    /// up to 0.004 mm at tolerances 0 and 0.001 mm and close at 0.005 mm.
     ///
     /// For consistently wound, outward-facing meshes, paths keep material on
     /// the left when viewed from the positive normal side. Outer boundaries

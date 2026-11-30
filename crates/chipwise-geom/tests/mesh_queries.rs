@@ -2,6 +2,8 @@
 mod coupons;
 #[path = "mesh_queries/oracle.rs"]
 mod oracle;
+#[path = "mesh_queries/winding.rs"]
+mod winding;
 
 use chipwise_geom::{
     Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, PointIn, SectionLoop, SurfaceHint,
@@ -347,12 +349,32 @@ fn open_mesh_sections_return_open_paths_and_fractional_winding() {
     assert_eq!(path.polyline.points().last().unwrap().z, 1.0);
     assert_eq!(path.faces.len(), path.polyline.points().len() - 1);
 
-    near(bvh.winding_number(Point3::ZERO), 5.0 / 6.0, 1e-14);
+    near(bvh.winding_number_exact(Point3::ZERO), 5.0 / 6.0, 1e-14);
     assert!(bvh.is_inside(Point3::ZERO));
     let above_hole = 1.01 * Point3::Z;
-    assert!((0.49..0.5).contains(&bvh.winding_number(above_hole)));
+    assert!((0.49..0.5).contains(&bvh.winding_number_exact(above_hole)));
     assert!(!bvh.is_inside(above_hole));
     assert!(bvh.signed_distance(above_hole, 5.0).unwrap() > 0.0);
+
+    // The missing cap crosses the winding threshold continuously through its
+    // opening. Probe both sides well within the approximation margin.
+    let below = (1.0 - 1e-8) * Point3::Z;
+    let above = (1.0 + 1e-8) * Point3::Z;
+    assert!(bvh.winding_number_exact(below) > 0.5);
+    assert!(bvh.winding_number_exact(above) < 0.5);
+    winding::assert_matches_exact(
+        &bvh,
+        [
+            Point3::ZERO,
+            above_hole,
+            below,
+            Point3::Z,
+            above,
+            Point3::new(1e5, 1e6, 1e7),
+        ]
+        .into_iter()
+        .chain(winding::surface_probes(&mesh, 5)),
+    );
 }
 
 #[test]
@@ -385,12 +407,38 @@ fn closed_coupons_have_integer_winding_away_from_boundary() {
     ] {
         assert!(mesh.is_closed());
         let bvh = Bvh::new(&mesh);
-        near(bvh.winding_number(inside), 1.0, 1e-13);
-        near(bvh.winding_number(outside), 0.0, 1e-13);
-        assert!(bvh.is_inside(inside));
-        assert!(!bvh.is_inside(outside));
-        assert!(bvh.signed_distance(inside, 20.0).unwrap() < 0.0);
-        assert!(bvh.signed_distance(outside, 20.0).unwrap() > 0.0);
+        near(bvh.winding_number_exact(inside), 1.0, 1e-13);
+        near(bvh.winding_number_exact(outside), 0.0, 1e-13);
+        near(bvh.winding_number(inside), 1.0, Bvh::DEFAULT_WINDING_ERROR);
+        near(bvh.winding_number(outside), 0.0, Bvh::DEFAULT_WINDING_ERROR);
+        winding::assert_matches_exact(
+            &bvh,
+            [inside, outside, Point3::new(-1e4, 1e5, 1e6)]
+                .into_iter()
+                .chain(winding::surface_probes(&mesh, 8)),
+        );
+    }
+}
+
+#[test]
+fn winding_accuracy_can_be_tightened_to_the_exact_sum() {
+    let mesh = coupons::torus(3.0, 1.0, 48, 24);
+    let bvh = Bvh::new(&mesh);
+    for point in [
+        Point3::new(4.0, 0.01, 0.001),
+        Point3::new(0.3, 1.7, 2.1),
+        Point3::new(3.0, 0.1, 0.1),
+        Point3::new(123.0, 45.0, 67.0),
+    ] {
+        let exact = bvh.winding_number_exact(point);
+        assert_eq!(bvh.winding_number_with_accuracy(point, 0.0).unwrap(), exact);
+        for max_error in [1e-6, 5e-4, Bvh::DEFAULT_WINDING_ERROR, 0.1] {
+            near(
+                bvh.winding_number_with_accuracy(point, max_error).unwrap(),
+                exact,
+                max_error,
+            );
+        }
     }
 }
 
