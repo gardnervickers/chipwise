@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "case_id": "trace/rectangle",
+  "tier": "fast",
+  "level": "l4",
+  "spacing_mm": 0.06,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.019267,
+    "leftover_volume_mm3": 0.0,
+    "faces": {
+      "top": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.009474,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      }
+    },
+    "per_operation": {
+      "trace": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.019267,
+          "leftover_volume_mm3": 0.0,
+          "leftover_location": null
+        },
+        "faces": {
+          "top": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.009474,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 13.182333
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 1.333174,
+    "cycle_time_s": 13.182333,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": 489.19,
+    "tolerance_used": {
+      "trace": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": 10,
+    "sweep_move_count": 11,
+    "sim_spacing_mm": 0.06,
+    "validation": [],
+    "expectations": {
+      "gouge/tolerance": {
+        "value": 0.0,
+        "location": null
+      },
+      "stock_removed": {
+        "value": 1.333174,
+        "location": null
+      },
+      "trace_depth/pass-0": {
+        "value": 0.0,
+        "location": {
+          "op_id": "trace",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.9,
+            -0.45,
+            0.18
+          ]
+        }
+      },
+      "trace_depth/pass-1": {
+        "value": 0.0,
+        "location": {
+          "op_id": "trace",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.9,
+            -0.45,
+            0.0
+          ]
+        }
+      },
+      "trace_length/pass-0": {
+        "value": 9.5,
+        "location": {
+          "op_id": "trace",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.9,
+            -0.45,
+            0.18
+          ]
+        }
+      },
+      "trace_length/pass-1": {
+        "value": 9.5,
+        "location": {
+          "op_id": "trace",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.9,
+            -0.45,
+            0.0
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.17,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/trace/top",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.17,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "trace_depth/pass-0",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "trace_length/pass-0",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "trace_depth/pass-1",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "trace_length/pass-1",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge/tolerance",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.05,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "stock_removed",
+      "metric": "observation",
+      "value": 1.333174,
+      "limit": 0.000108,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/tip",
+      "metric": "tip_deviation_mm",
+      "value": 0.0,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis",
+      "metric": "axis_lever_deviation_mm",
+      "value": 0.0,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis_angle",
+      "metric": "axis_deviation_rad",
+      "value": 0.0,
+      "limit": 0.001667,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/removed_volume_mm3",
+      "metric": "removed_volume_mm3",
+      "value": 0.0,
+      "limit": 1.597491,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_volume_mm3",
+      "metric": "leftover_volume_mm3",
+      "value": 0.0,
+      "limit": 1.597491,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_max_mm",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.125,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [],
+  "transforms": [],
+  "passed": true
+}
