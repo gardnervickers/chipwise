@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { features, machines, makeOp, materials, mockMesh, param, posts, sampleSizes, simFixtureMesh, tools } from './fixtures.mjs';
-import { makeSimFixture, simFixtureNames } from './fixtures/make-sim-fixture.mjs';
+import { headTableJointTipInPart, makeSimFixture, simFixtureNames, tcpFixtureNames } from './fixtures/make-sim-fixture.mjs';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const contentTypes = {
@@ -57,7 +57,8 @@ function fixtureFor(name, options = {}) {
 }
 
 function fixtureMesh(name, what, setup) {
-  return simFixtureMesh(name === multiSetupFixture ? 'pocket' : name,what,fixtureOffset(name,setup));
+  const shape = name === multiSetupFixture || tcpFixtureNames.includes(name) ? 'pocket' : name;
+  return simFixtureMesh(shape,what,fixtureOffset(name,setup));
 }
 
 async function body(req) {
@@ -109,11 +110,11 @@ async function makeJob(id, data) {
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
   if (simFixture) {
-    const {volume:{min,max}} = fixtureFor(simFixture).manifest;
+    const {volume:{min,max},kinematics} = fixtureFor(simFixture).manifest;
     file.name = simFixture + '.step';
     file.size = max.map((value,axis) => value-min[axis]);
     settings.stock = {mode:'offset',sides:0,top:0,bottom:0};
-    if (simFixture === 'rotary') settings.machine.rotary = [{name:'A',axis:[1,0,0],center:[0,0,0]}];
+    if (kinematics.rotary.length) settings.machine.rotary = kinematics.rotary;
     if (simFixture !== multiSetupFixture) setups.splice(1);
     for (const setup of setups) {
       const {ops} = fixtureFor(simFixture,{setup:setup.id}).manifest;
@@ -266,7 +267,7 @@ function recordsFor(record, active = ops(record.job), setupFrame) {
     for (const op of setupOps) byOp.set(op.id,manifest);
   }
   return active.map((op) => {
-    const {setup,segments,ops:simOps} = byOp.get(op.id);
+    const {setup,segments,joints,kinematics,tools,ops:simOps} = byOp.get(op.id);
     const index = simOps.findIndex(({id}) => id === op.id);
     const offset = fixtureOffset(record.simFixture,setupFrame == null ? setup : null);
     const local = (xyz) => xyz.slice(0,3).map((value,axis) => value-offset[axis]);
@@ -275,11 +276,17 @@ function recordsFor(record, active = ops(record.job), setupFrame) {
     const segmentOps = record.simFixture === 'stress' ? segments.op.slice(0,1024) : segments.op;
     const moves = segmentOps.flatMap((value,i) => {
       if (value !== index) return [];
-      const start = segments.from.slice(4*i,4*i+4), end = segments.to.slice(4*i,4*i+4);
+      const width = joints.length;
+      const start = segments.from.slice(width*i,width*(i+1)), end = segments.to.slice(width*i,width*(i+1));
+      const interp = segments.interp?.[i];
+      const programmed = {from:local(start),xyz:local(end)};
+      const partPoint = record.simFixture === 'head-table' && interp === 0 ?
+        (point) => local(headTableJointTipInPart(point,kinematics.rotary,tools[segments.tool[i]].gaugeLength)) : local;
       const arcIndex = segments.arc.index.indexOf(i);
       const arc = arcIndex < 0 ? undefined : {center:local(segments.arc.center.slice(3*arcIndex,3*arcIndex+3)),
         normal:segments.arc.normal.slice(3*arcIndex,3*arcIndex+3),sweep:segments.arc.sweep[arcIndex]};
-      return [{from:local(start),xyz:local(end),a:end[3],kind:segments.kind[i] === 0 ? 'rapid' : 'cut',
+      const rotary = kinematics.rotary.map(({name}) => [name,end[joints.indexOf(name.toLowerCase())]]);
+      return [{from:partPoint(start),xyz:partPoint(end),programmed,rotary,interp,kind:segments.kind[i] === 0 ? 'rapid' : 'cut',
         line:segments.line[i],feed:segments.kind[i] === 0 ? null : op.params.feed.value,arc}];
     });
     return {op,moves};
@@ -430,6 +437,7 @@ function postJob(record, input) {
     const program = `O${firstNumber+i}`;
     const coolant = {flood:'M8',mist:'M7',air:'M7',off:'M9'}[job.settings.coolantStatus.value];
     const lines = ['%',`(Program ${program})`,'(Chipwise canned UI fixture; not for machining)','G21 G17 G90 G94','G40 G49 G80',job.settings.wcs,coolant];
+    let interpolation = 0;
     for (const {op,moves} of recordsFor(record,setup.ops)) {
       const startLine = lines.length + 1;
       if (!record.simFixture) {
@@ -439,11 +447,16 @@ function postJob(record, input) {
       }
       const number = Number(op.toolId?.match(/^T(\d+)$/)?.[1]);
       if (Number.isInteger(number)) toolNumbers.add(number);
-      for (const {xyz,a,kind,arc,from} of moves) {
-        const [x,y,z] = xyz.map(formatted);
+      for (const move of moves) {
+        const {kind,arc,interp,rotary = [],programmed = move} = move;
+        if (interp != null && interp !== interpolation) {
+          lines.push(interp === 1 ? 'G43.4' : 'G43.5');
+          interpolation = interp;
+        }
+        const [x,y,z] = programmed.xyz.map(formatted);
         const g = arc ? arc.sweep < 0 ? 'G2' : 'G3' : kind === 'rapid' ? 'G0' : 'G1';
-        const axes = record.simFixture === 'rotary' ? ` A${formatted(a)}` : '';
-        const center = arc ? ` I${formatted(arc.center[0]-from[0])} J${formatted(arc.center[1]-from[1])}` : '';
+        const axes = rotary.map(([name,value]) => ` ${name}${formatted(value)}`).join('');
+        const center = arc ? ` I${formatted(arc.center[0]-programmed.from[0])} J${formatted(arc.center[1]-programmed.from[1])}` : '';
         lines.push(`${g} X${x} Y${y} Z${z}${axes}${center}${kind === 'rapid' ? '' : ' F'+op.params.feed.value}`);
       }
       sections.push({op:op.id,file:name,startLine,endLine:lines.length});

@@ -3,13 +3,19 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withWorkbench } from './browser.mjs';
-import { makeSimFixture } from './fixtures/make-sim-fixture.mjs';
+import { makeSimFixture, tcpFixtureNames } from './fixtures/make-sim-fixture.mjs';
 
 const screens = fileURLToPath(new URL('./screens/',import.meta.url));
 const sessionKey = 'chipwise.cam.open-job.v1';
 const button = (page,name) => page.getByRole('button',{name,exact:true});
 const closeTo = (a,b,delta = 1e-7) => Math.abs(a-b) < delta;
 const distance = (a,b) => Math.hypot(...a.map((value,i) => value-b[i]));
+const dot = (a,b) => a.reduce((sum,value,i) => sum+value*b[i],0);
+const cross = (a,b) => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const normalize = (xyz) => {
+  const norm = Math.hypot(...xyz);
+  return xyz.map((value) => value/norm);
+};
 const percentile = (values,p) => [...values].sort((a,b) => a-b)[Math.ceil(p*values.length)-1];
 const volumeAt = (page,resolution) => page.waitForFunction((r) => window.playbackWorkbench.viewport.volumeResolution === r,resolution);
 const softwareRenderer = (driver) => /swiftshader|llvmpipe|softpipe|lavapipe|software rasterizer/i.test(driver);
@@ -65,30 +71,74 @@ async function seek(page,time) {
 const tip = (page) => page.evaluate(() => window.playbackWorkbench.viewport.layers.Tool.position.toArray());
 const partFrame = (page) => page.evaluate(() => window.playbackWorkbench.viewport.partFrame.matrix.toArray());
 
-function maxTipSpeed({segments,joints}) {
-  const columns = ['x','y','z'].map((axis) => joints.indexOf(axis));
+function maxTipSpeed({segments,joints,kinematics,tools}) {
+  const names = joints.map((name) => name.toLowerCase());
+  const columns = ['x','y','z'].map((axis) => names.indexOf(axis));
+  const rotary = kinematics.rotary.map((joint) => {
+    const axis = joint.axis ?? ['x','y','z'].map((name) => Number(name === joint.parallelTo));
+    return {...joint, axis:normalize(axis), column:names.indexOf(joint.name.toLowerCase())};
+  });
+  const table = rotary.filter(({moves}) => moves !== 'head');
+  const head = rotary.filter(({moves}) => moves === 'head');
   let maximum = 0;
   const arcSlots = new Map(segments.arc.index.map((index,slot) => [index,slot]));
   for (let i = 0; i < segments.count; i++) {
-    const from = columns.map((column) => segments.from[joints.length*i+column]);
-    const to = columns.map((column) => segments.to[joints.length*i+column]);
-    let length = distance(from,to);
+    const start = i*joints.length;
+    const from = columns.map((column) => segments.from[start+column]);
+    const to = columns.map((column) => segments.to[start+column]);
+    let travel = distance(from,to);
+    // The linear or helical command is enclosed by a sphere. Rotary motion
+    // adds angular speed times the farthest possible point from each axis.
+    let center = from.map((value,j) => (value+to[j])/2);
+    let extent = travel/2;
     const arc = arcSlots.get(i);
     if (arc != null) {
-      const center = segments.arc.center.slice(3*arc,3*arc+3), normal = segments.arc.normal.slice(3*arc,3*arc+3);
-      const offset = from.map((value,j) => value-center[j]);
-      const axisOffset = offset.reduce((sum,value,j) => sum+value*normal[j],0);
+      const origin = segments.arc.center.slice(3*arc,3*arc+3);
+      const normal = normalize(segments.arc.normal.slice(3*arc,3*arc+3));
+      const offset = from.map((value,j) => value-origin[j]);
+      const axisOffset = dot(offset,normal);
       const radius = Math.hypot(...offset.map((value,j) => value-axisOffset*normal[j]));
-      const rise = to.reduce((sum,value,j) => sum+(value-from[j])*normal[j],0);
-      length = Math.hypot(radius*segments.arc.sweep[arc],rise);
+      const rise = dot(to.map((value,j) => value-from[j]),normal);
+      travel = Math.hypot(radius*segments.arc.sweep[arc],rise);
+      center = origin.map((value,j) => value+(axisOffset+rise/2)*normal[j]);
+      extent = Math.hypot(radius,rise/2);
     }
-    maximum = Math.max(maximum,length/(segments.t1[i]-segments.t0[i]));
+    const tcp = segments.interp?.[i] === 1;
+    const rotations = tcp ? table : head;
+    if (tcp && table.length) {
+      const matrix = kinematics.workFromPart;
+      center = [0,4,8].map((row) => dot(matrix.slice(row,row+3),center)+matrix[row+3]);
+    } else if (!tcp && head.length) {
+      const tool = tools[segments.tool[i]];
+      const gauge = tool?.gaugeLength ?? ((tool?.stickout ?? 0)+(tool?.holder ?? []).reduce((sum,{length}) => sum+length,0));
+      center = [0,0,-gauge];
+      extent = 0;
+    }
+    for (const {axis,center:pivot,column,sign} of rotations) {
+      const a = segments.from[start+column]*sign*Math.PI/180;
+      const b = segments.to[start+column]*sign*Math.PI/180;
+      const span = Math.abs(b-a);
+      const offset = center.map((value,j) => value-pivot[j]);
+      const projection = dot(offset,axis);
+      const radial = offset.map((value,j) => value-axis[j]*projection);
+      const perpendicular = Math.hypot(...radial);
+      travel += span*(perpendicular+extent);
+      // The rotated sphere center sweeps a circle about the axis. Center the
+      // next sphere at the midpoint angle and add the maximum chord length.
+      const angle = (a+b)/2, cos = Math.cos(angle), sin = Math.sin(angle);
+      const tangent = cross(axis,radial);
+      center = pivot.map((value,j) => value+axis[j]*projection+radial[j]*cos+tangent[j]*sin);
+      extent += 2*perpendicular*Math.sin(Math.min(Math.PI/2,span/4));
+    }
+    const duration = segments.t1[i]-segments.t0[i];
+    if (duration > 0) maximum = Math.max(maximum,travel/duration);
+    else assert.equal(travel,0,`Segment ${i+1} moves in zero time`);
   }
   return maximum;
 }
 
 async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
-  const start = name === 'pocket' ? 16 : name === 'rotary' ? 36 : 20;
+  const start = tcpFixtureNames.includes(name) ? 5 : name === 'pocket' ? 16 : name === 'rotary' ? 36 : 20;
   await seek(page,start);
   await page.locator('#speed').selectOption(String(rate));
   await page.evaluate(() => {
@@ -177,6 +227,17 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
   }
 
   const {draws,clicks,raf} = trace;
+  if (tcpFixtureNames.includes(name)) {
+    const {segments} = manifest;
+    const arc = segments.arc.index.find((index) => segments.interp[index] === 1);
+    assert.ok(draws.some(({time}) => time > segments.t0[arc] && time < segments.t1[arc]),
+      'Timed playback should traverse the TCP arc');
+    if (name === 'head-table') {
+      const boundary = segments.t0[segments.interp.indexOf(1)];
+      assert.ok(draws[0].time < boundary && draws.at(-1).time > boundary,
+        'Timed playback should cross the joint-to-TCP boundary');
+    }
+  }
   const firstDraw = (phase,resolution) => draws.find((entry) => entry.phase === phase && entry.resolution === resolution);
   const phaseLatency = (phase,resolution) => firstDraw(phase,resolution).finished - clicks.find((entry) => entry.phase === phase).now;
   for (const [phase,resolution] of [['pause',384],['resume',192]]) {
@@ -251,6 +312,88 @@ async function checkRotary(page,manifest) {
   await button(page,'Machine view').click();
 }
 
+async function checkTcpPlayback(page,manifest,name) {
+  const {segments,joints} = manifest;
+  const arc = segments.arc.index.find((i) => segments.interp[i] === 1);
+  assert.ok(arc >= 0,'TCP fixture must include an arc');
+  const midpoint = (segments.t0[arc]+segments.t1[arc])/2;
+  await page.locator('#view-display > summary').click();
+  await button(page,'Toolpath trail').click();
+  await page.locator('#view-layers > summary').click();
+  await button(page,'Origin').click();
+  for (const view of ['machine','part']) {
+    await button(page,view === 'machine' ? 'Machine view' : 'Part view').click();
+    await seek(page,midpoint);
+    assert.equal(await page.locator('#sim-interp').isVisible(),true);
+    assert.equal((await page.locator('#sim-interp').textContent()).trim(),'TCP');
+    const readout = await page.locator('#sim-joints').textContent();
+    for (const name of joints) assert.match(readout,new RegExp(`(?:^| +)${name.toUpperCase()} -?\\d`));
+    await checkScenePose(page,view);
+    if (name === 'head-table') {
+      // At this exact time the tool uses TCP, but the trail ends at the
+      // previous joint-mode segment's endpoint.
+      const firstTcp = segments.interp.indexOf(1);
+      assert.ok(firstTcp > 0);
+      await seek(page,segments.t1[firstTcp-1]-.001);
+      assert.equal(await page.locator('#sim-interp').isVisible(),false);
+      await checkScenePose(page,view);
+      await seek(page,segments.t0[firstTcp]);
+      assert.equal(await page.locator('#sim-interp').isVisible(),true);
+      await checkScenePose(page,view);
+    }
+    await seek(page,midpoint);
+    await page.locator('#view-camera > summary').click();
+    await button(page,'Fit (F)').click();
+    await page.waitForFunction(() => !window.playbackWorkbench.viewport.cameraDirty);
+    const clipped = await page.evaluate(async () => {
+      const {Vector3} = await import('/vendor/three.module.min.js');
+      const {viewport} = window.playbackWorkbench;
+      const {Tool} = viewport.layers;
+      const tip = Tool.position.clone();
+      const length = Tool.children[0].userData.length;
+      const base = tip.clone().add(new Vector3(0,0,length).applyQuaternion(Tool.quaternion));
+      return [tip,base].some((point) => {
+        point.project(viewport.camera);
+        return Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1;
+      });
+    });
+    assert.equal(clipped,false,`Fit should include the ${view}-frame tool assembly`);
+  }
+  await button(page,'Machine view').click();
+}
+
+async function checkScenePose(page,view) {
+  const scene = await page.evaluate(async (view) => {
+    const {s,viewport} = window.playbackWorkbench;
+    const {Vector3,Matrix4} = await import('/vendor/three.module.min.js');
+    const {poseAt,jointsAt} = await import('/simulation.js');
+    const {timeline,playhead} = s;
+    const axes = jointsAt(timeline,playhead);
+    const pose = poseAt(timeline,axes,view,playhead.index);
+    const partPose = poseAt(timeline,axes,'part',playhead.index);
+    const {Tool,Origin} = viewport.layers;
+    const trail = viewport.trail.geometry;
+    Origin.updateWorldMatrix(true,false);
+    return {
+      actualTip:Tool.position.toArray(),
+      actualAxis:new Vector3(0,0,1).applyQuaternion(Tool.quaternion).toArray(),
+      actualPart:viewport.partFrame.matrix.toArray(),
+      actualOrigin:Origin.matrixWorld.toArray(),
+      expectedPart:new Matrix4().set(...pose.partMatrix).toArray(),
+      expectedOrigin:new Matrix4().set(...pose.originMatrix).toArray(),
+      expectedTip:pose.tip,expectedAxis:pose.axis,
+      trailTip:[...trail.attributes.position.array.slice(3,6)],
+      expectedTrailTip:partPose.tip,trailCount:trail.drawRange.count,
+      originVisible:Origin.visible,
+    };
+  },view);
+  for (const key of ['Tip','Axis','Part','Origin']) {
+    assert.ok(distance(scene['actual'+key],scene['expected'+key]) < 1e-7,`${key} should match the rendered ${view} pose`);
+  }
+  assert.ok(scene.originVisible && scene.trailCount >= 2);
+  assert.ok(distance(scene.trailTip,scene.expectedTrailTip) < 1e-5,'Trail should reach the tool tip in part coordinates');
+}
+
 async function checkTransport(page,manifest) {
   const slider = page.locator('#program-position');
   const current = () => slider.evaluate((node) => node.valueAsNumber);
@@ -291,7 +434,7 @@ async function checkTransport(page,manifest) {
   assert.match(await line.textContent(),new RegExp(`^\\s*${last.line}\\s*G[0-3]\\b`));
 }
 
-export async function checkSimulationFixtures(browser,url,names = ['pocket','rotary','stress']) {
+export async function checkSimulationFixtures(browser,url,names = ['pocket','rotary',...tcpFixtureNames,'stress']) {
   const timing = [];
   const runs = names.map((name) => ({name,rate:25}));
   for (const {name,rate} of runs) {
@@ -312,6 +455,7 @@ export async function checkSimulationFixtures(browser,url,names = ['pocket','rot
         if (softwareRenderer(driver)) timing.push(await checkPlayback(page,manifest,name,500,driver,false));
         else runs.push({name,rate:500});
       } else if (name !== 'stress') {
+        if (tcpFixtureNames.includes(name)) await checkTcpPlayback(page,manifest,name);
         await checkScreens(page,manifest,name);
         await checkTransport(page,manifest);
       }

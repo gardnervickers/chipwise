@@ -11,15 +11,22 @@ const flat = {id:'T1',number:1,kind:'flat',diameter:6,cornerRadius:0,fluteLength
   shankDiameter:6,holder:[{diameter:13,length:10},{diameter:17,length:14}]};
 const ball = {...flat,id:'T2',number:2,kind:'ball',diameter:4,cornerRadius:2,fluteLength:9};
 
-function program(initial) {
+function program(initial, tools = [flat,ball]) {
   const segments = {count:0,t0:[],t1:[],kind:[],op:[],tool:[],line:[],from:[],to:[],arc:{index:[],center:[],normal:[],sweep:[]}};
   const ops = [];
-  let time = 0, from = initial, op, tool;
+  let time = 0, from = initial, op, tool, line = 8, interp = 0;
   function start(name, cutter, dwell = 0) {
     time += dwell;
     op = ops.length;
     tool = cutter;
-    ops.push({id:`op-${op+1}`,name,colorIndex:op,t0:time,t1:time,tool:[flat,ball][tool].id});
+    ops.push({id:`op-${op+1}`,name,colorIndex:op,t0:time,t1:time,tool:tools[tool].id});
+  }
+  function mode(next, start = from) {
+    segments.interp ??= new Array(segments.count).fill(0);
+    // The mock post emits its TCP command on a separate physical line.
+    if (next !== interp) line++;
+    interp = next;
+    from = start;
   }
   function move(to, seconds, kind = 1, arc) {
     const i = segments.count++;
@@ -29,7 +36,8 @@ function program(initial) {
     segments.kind.push(kind);
     segments.op.push(op);
     segments.tool.push(tool);
-    segments.line.push(i+8);
+    segments.line.push(line);
+    segments.interp?.push(interp);
     segments.from.push(...from);
     segments.to.push(...to);
     if (arc) {
@@ -39,11 +47,11 @@ function program(initial) {
       segments.arc.sweep.push(arc.sweep);
     }
     ops[op].t1 = time;
-    const result = {from,to,t0,t1:time,line:i+8};
+    const result = {from,to,t0,t1:time,line:line++};
     from = to;
     return result;
   }
-  return {ops,segments,start,move,total:() => time};
+  return {ops,segments,start,mode,move,total:() => time};
 }
 
 function pocket() {
@@ -140,6 +148,82 @@ function rotary() {
     }};
 }
 
+function turn(point, center, axis, angle) {
+  const i = (axis+1)%3, j = (axis+2)%3;
+  const u = point[i]-center[i], v = point[j]-center[j];
+  const cos = Math.cos(angle*radians), sin = Math.sin(angle*radians);
+  const result = point.slice();
+  result[i] = center[i]+cos*u-sin*v;
+  result[j] = center[j]+sin*u+cos*v;
+  return result;
+}
+
+export function headTableJointTipInPart(joints, [table,head], gaugeLength) {
+  const pivot = [joints[0]+head.center[0],joints[1]+head.center[1],joints[2]+gaugeLength+head.center[2]];
+  const work = turn(joints.slice(0,3),pivot,1,head.sign*joints[4]);
+  return turn(work,table.center,0,-table.sign*joints[3]);
+}
+
+function tcpPocket(second) {
+  const head = second === 'head';
+  const axes = [{name:'A',axis:[1,0,0],parallelTo:'x',moves:'table',center:[0,0,-8],sign:1,wrapped:false,min:-120,max:120}];
+  if (second === 'table') axes.push({
+    name:'C',axis:[0,0,1],parallelTo:'z',moves:'table',center:[2,-3,0],sign:-1,wrapped:false,min:-360,max:360,
+  });
+  if (head) axes.push({
+    name:'B',axis:[0,1,0],parallelTo:'y',moves:'head',center:[3,0,5],sign:1,wrapped:false,min:-90,max:90,
+  });
+  const joints = ['x','y','z',...axes.map(({name}) => name.toLowerCase())];
+  const kind = joints.join('');
+  const tools = head ? [{...flat,gaugeLength:51},ball] : [flat,ball];
+  const point = (x,y,z,a,b) => [x,y,z,a,...(second ? [b] : [])];
+  const initial = point(-30,-18,head ? 12 : 9,-14,-14);
+  const p = program(initial,tools);
+  const bounds = {min:[-36,-22,-16],max:[36,22,0]};
+  const rows = [-11,-6.6,-2.2,2.2,6.6,11];
+  p.start('TCP rough pocket',0);
+  if (head) {
+    const entry = point(-24,-12,9,8,9);
+    p.move(entry,12,0);
+    // This TCP start and the prior joint endpoint describe the same physical pose.
+    const xyz = headTableJointTipInPart(entry,axes,tools[0].gaugeLength);
+    p.mode(1,[...xyz,...entry.slice(3)]);
+  } else p.mode(1);
+  p.move(point(-21,rows[0],6,14,15),10,0);
+  const entry = p.move(point(-21,rows[0],-6,23,-12),12,3,{
+    center:[-21,rows[0]+1,6],normal:[0,0,1],sweep:2*Math.PI,
+  });
+  const passes = rows.map((y,index) => {
+    const side = index%2 ? -1 : 1;
+    if (index) p.move(point(-21*side,y,-6,18*side,22*side),3);
+    return p.move(point(21*side,y,-6,-24*side,-27*side),18);
+  });
+  p.move(point(-21,11,7,12,-16),4,0);
+  p.start('TCP finish pocket',1,3);
+  p.move(point(-21,11,-8,18,11),5);
+  const finish = [
+    p.move(point(21,11,-8,32,31),18),p.move(point(21,-11,-8,10,-8),10),
+    p.move(point(-21,-11,-8,-28,-32),18),p.move(point(-21,11,-8,-13,6),10),
+  ];
+  p.move(point(-21,11,10,6,18),4,0);
+  p.move(point(28,-17,13,29,-23),8,0);
+  const gougePass = finish[2];
+  const problems = [
+    {id:1,kind:'left',severity:'note',op:'op-1',xyz:[-21,-11,-6],depth:.23,t:entry.t1,line:entry.line,
+      detail:'Material left near the TCP helical entry.'},
+    {id:2,kind:'gouge',severity:'error',op:'op-2',xyz:[17,-13.5,-8],depth:.15,t:gougePass.t0+1.2,line:gougePass.line,
+      detail:'Floor gouge near the TCP finish wall.'},
+  ];
+  return {bounds,p,problems,tools,joints,kinematics:{kind,workFromPart,rotary:axes},
+    summary:{remainingMm3:.42,leftoverMaxMm:.23,gougeMaxMm:.15,collisions:0},
+    prepare(x,y) { return [sweepTime(passes,x,y,3),sweepTime(finish,x,y,2)]; },
+    sample(x,y,z,[rough,finished]) {
+      if (z >= -6 && rough < Infinity) return [rough,0,0];
+      if (z >= -8 && finished < Infinity) return [finished,1,x > 13 && x < 18 && y < -12 ? 3 : 0];
+      return [0,255,z > -6 && x < -21 && y < -11 ? 1 : 2];
+    }};
+}
+
 function stress() {
   const bounds = {min:[-48,-45,-44],max:[48,45,44]};
   const radius = 22, pointsPerTurn = 512, count = pointsPerTurn*407;
@@ -193,7 +277,11 @@ function stress() {
 }
 
 let denseFixture;
-const scenarios = {pocket,rotary,stress:() => denseFixture ??= stress()};
+export const tcpFixtureNames = ['tcp-a','tcp-ac','head-table'];
+const scenarios = {
+  pocket,rotary,stress:() => denseFixture ??= stress(),
+  'tcp-a':() => tcpPocket(),'tcp-ac':() => tcpPocket('table'),'head-table':() => tcpPocket('head'),
+};
 export const simFixtureNames = Object.keys(scenarios);
 export function makeSimFixture(name, {rev=7,setup='setup-1',resolution=192,jobId=name} = {}) {
   const fixture = scenarios[name]();
@@ -202,11 +290,12 @@ export function makeSimFixture(name, {rev=7,setup='setup-1',resolution=192,jobId
   const size = max.map((value,i) => value-min[i]);
   const dims = size.map((value) => Math.max(1,Math.round(value*resolution/Math.max(...size))));
   const search = new URLSearchParams({rev,setup,resolution});
-  const kinematics = {kind:fixture.rotary ? 'xyza' : 'xyz',workFromPart,rotary:fixture.rotary ? [
+  const kinematics = fixture.kinematics ?? {kind:fixture.rotary ? 'xyza' : 'xyz',workFromPart,rotary:fixture.rotary ? [
     {name:'A',axis:[1,0,0],center:[0,0,0],sign:1,wrapped:false,min:-99999,max:99999},
   ] : []};
   const scale = Math.max(timeScale,p.total()/65534);
-  const manifest = {rev,setup,source:'posted',joints:['x','y','z','a'],kinematics,tools:[flat,ball],ops:p.ops,segments:p.segments,
+  const manifest = {rev,setup,source:'posted',joints:fixture.joints ?? ['x','y','z','a'],kinematics,
+    tools:fixture.tools ?? [flat,ball],ops:p.ops,segments:p.segments,
     total:p.total(),timing:'feed',volume:{url:`/api/jobs/${encodeURIComponent(jobId)}/sim/volume?${search}`,dims,min,max,timeScale:scale},
     summary,problems};
   return {manifest,volume:() => {
