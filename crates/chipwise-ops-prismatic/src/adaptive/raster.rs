@@ -12,6 +12,7 @@ use chipwise_geom::{Aabb2, Point2, Vec2, plane2d::Region2};
 const MAX_NODES: usize = 8_000_000;
 const ANGLES: usize = 32;
 const VERIFY_ANGLES: usize = 96;
+const SWEEPS_PER_BLOCK: usize = 16;
 
 #[derive(Clone, Copy)]
 struct Capsule {
@@ -44,8 +45,28 @@ impl Capsule {
     }
 }
 
+struct SweepBlock {
+    bounds: Aabb2,
+    indices: [usize; SWEEPS_PER_BLOCK],
+    len: usize,
+}
+
+impl SweepBlock {
+    fn push(&mut self, index: usize, bounds: Aabb2) {
+        self.bounds = self.bounds.union(&bounds);
+        self.indices[self.len] = index;
+        self.len += 1;
+    }
+}
+
+struct Tile {
+    stock_clearance: f64,
+    centre_clearance: f64,
+    sweeps: Vec<SweepBlock>,
+}
+
 /// Supplies signed clearances in physical millimetres, positive on the
-/// material side and the legal centre side respectively. The centre bound
+/// material side and the legal centre side respectively. Both distances
 /// must be 1-Lipschitz in the scaled coordinates. For a periodic chart, the
 /// queries include adjacent images and do not treat the seam as a boundary.
 pub(super) trait SectionGeometry {
@@ -96,12 +117,13 @@ pub(super) struct Raster<'a> {
     cell_radius: f64,
     size: [i32; 2],
     signed: Vec<f64>,
-    // Short capsules are assigned to every intersecting bin. Queries within a
-    // cell recover exact material/air decisions near stamped boundaries.
+    // Coarse tiles cache fixed section bounds and short capsules in their
+    // original commit order. Few queries need the exact narrow phase.
     bin_spacing: Vec2,
     bins_x: i32,
     bins_y: i32,
-    bins: Vec<Vec<usize>>,
+    bins: Vec<Tile>,
+    tile_uncertainty: f64,
     sweeps: Vec<Capsule>,
     angles: [Vec2; ANGLES + 1],
     verify_angles: [Vec2; VERIFY_ANGLES + 1],
@@ -197,25 +219,30 @@ impl<'a> Raster<'a> {
             radius / scale.x,
             period.map_or(radius / scale.y, |p| p / f64::from(bins_y)),
         );
-        let mut signed = Vec::with_capacity(size[0] as usize * size[1] as usize);
-        let mut positive_nodes = 0;
-        for y in 0..size[1] {
-            for x in 0..size[0] {
-                let node = origin + Vec2::new(x.into(), y.into()) * spacing;
-                let value = section
-                    .stock_clearance(node)
-                    .clamp(-2.0 * pitch, 2.0 * pitch);
-                positive_nodes += usize::from(value > 0.0);
-                signed.push(value);
+        let mut bins = Vec::with_capacity(bins_x as usize * bins_y as usize);
+        for y in 0..bins_y {
+            for x in 0..bins_x {
+                let centre =
+                    origin + Vec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5) * bin_spacing;
+                bins.push(Tile {
+                    stock_clearance: section.stock_clearance(centre),
+                    centre_clearance: section.centre_clearance(centre),
+                    sweeps: Vec::new(),
+                });
             }
         }
+        // A tile centre bounds each signed distance throughout the tile by
+        // its physical half-diagonal, rounded outward for chart arithmetic.
+        let coordinate_bound = bounds.min.abs().max(bounds.max.abs()) * scale;
+        let tile_uncertainty = (bin_spacing * scale).length() * 0.5
+            + 32.0 * f64::EPSILON * (coordinate_bound.max_element() + radius);
         let arc = |i: usize, count: usize| {
             let angle = -FRAC_PI_2 + PI * i as f64 / count as f64;
             let (sin, cos) = angle.sin_cos();
             Vec2::new(cos, sin)
         };
         let step_angle = (1.0 - stepover / radius).clamp(-1.0, 1.0).acos();
-        Ok(Self {
+        let mut raster = Self {
             section: Box::new(section),
             scale,
             period,
@@ -231,16 +258,34 @@ impl<'a> Raster<'a> {
             pitch: (spacing * scale).max_element(),
             cell_radius: (spacing * scale).length() * 0.5,
             size,
-            signed,
+            signed: Vec::with_capacity(size[0] as usize * size[1] as usize),
             bin_spacing,
             bins_x,
             bins_y,
-            bins: vec![Vec::new(); bins_x as usize * bins_y as usize],
+            bins,
+            tile_uncertainty,
             sweeps: Vec::new(),
             angles: std::array::from_fn(|i| arc(i, ANGLES)),
             verify_angles: std::array::from_fn(|i| arc(i, VERIFY_ANGLES)),
-            positive_nodes,
-        })
+            positive_nodes: 0,
+        };
+        raster.initialize_stock(2.0 * pitch);
+        Ok(raster)
+    }
+
+    fn initialize_stock(&mut self, band: f64) {
+        for y in 0..self.size[1] {
+            for x in 0..self.size[0] {
+                let node = self.node(x, y);
+                let value = match self.tile(node) {
+                    Some(tile) if tile.stock_clearance - self.tile_uncertainty >= band => band,
+                    Some(tile) if tile.stock_clearance + self.tile_uncertainty <= -band => -band,
+                    _ => self.section.stock_clearance(node).clamp(-band, band),
+                };
+                self.positive_nodes += usize::from(value > 0.0);
+                self.signed.push(value);
+            }
+        }
     }
 
     fn index(&self, x: i32, y: i32) -> Option<usize> {
@@ -269,6 +314,13 @@ impl<'a> Raster<'a> {
             return None;
         };
         Some((y * self.bins_x + x) as usize)
+    }
+
+    fn tile(&self, point: Point2) -> Option<&Tile> {
+        let bin = ((point - self.origin) / self.bin_spacing)
+            .floor()
+            .as_ivec2();
+        self.bin(bin.x, bin.y).map(|index| &self.bins[index])
     }
 
     fn wrap(&self, mut point: Point2) -> Point2 {
@@ -313,33 +365,48 @@ impl<'a> Raster<'a> {
 
     fn exact_material(&self, at: Point2) -> f64 {
         let point = self.wrap(at);
-        let mut stock = self.section.stock_clearance(point);
+        let Some(tile) = self.tile(point) else {
+            return self.section.stock_clearance(point);
+        };
+        let stock_lower_bound = tile.stock_clearance - self.tile_uncertainty;
+        // Away from the incoming boundary the sweep may be closer than any
+        // point of that boundary. Defer the exact section query in that case.
+        let defer = self.period.is_none() && stock_lower_bound > 0.0;
+        let mut stock = if defer {
+            tile.stock_clearance + self.tile_uncertainty
+        } else {
+            self.section.stock_clearance(point)
+        };
         if stock <= 0.0 {
             return stock;
         }
-        let bin = (point - self.origin) / self.bin_spacing;
-        let [x, y] = bin.floor().as_ivec2().to_array();
-        let Some(bin) = self.bin(x, y) else {
-            return stock;
-        };
         let lower = -2.0 * self.pitch;
         let physical = point * self.scale;
-        for &index in self.bins[bin].iter().rev() {
-            let capsule = self.sweeps[index];
-            let mut q = physical;
-            if let Some(period) = self.period {
-                let span = period * self.scale.y;
-                let mid = capsule.start.y + capsule.direction.y / 2.0;
-                q.y += ((mid - q.y) / span).round() * span;
+        for block in tile.sweeps.iter().rev() {
+            let offset = (block.bounds.min - physical).max(physical - block.bounds.max);
+            if self.period.is_none() && offset.max_element() > self.radius + stock {
+                continue;
             }
-            let distance2 = capsule.distance_squared(q);
-            let bound = self.radius + stock;
-            if distance2 < bound * bound {
-                stock = distance2.sqrt() - self.radius;
+            for &index in block.indices[..block.len].iter().rev() {
+                let capsule = self.sweeps[index];
+                let mut q = physical;
+                if let Some(period) = self.period {
+                    let span = period * self.scale.y;
+                    let mid = capsule.start.y + capsule.direction.y / 2.0;
+                    q.y += ((mid - q.y) / span).round() * span;
+                }
+                let distance2 = capsule.distance_squared(q);
+                let bound = self.radius + stock;
+                if distance2 < bound * bound {
+                    stock = distance2.sqrt() - self.radius;
+                }
+                if stock <= lower {
+                    return stock;
+                }
             }
-            if stock <= lower {
-                break;
-            }
+        }
+        if defer && stock > stock_lower_bound {
+            stock = stock.min(self.section.stock_clearance(point));
         }
         stock
     }
@@ -418,24 +485,58 @@ impl<'a> Raster<'a> {
         let last = ((max - self.origin) / self.bin_spacing).floor().as_ivec2();
         let index = self.sweeps.len();
         self.sweeps.push(capsule);
+        let bounds = Aabb2 {
+            min: capsule.start.min(capsule.end),
+            max: capsule.start.max(capsule.end),
+        };
         for y in first.y..=last.y {
             for x in first.x.max(0)..=last.x.min(self.bins_x - 1) {
                 if let Some(bin) = self.bin(x, y) {
-                    let bucket = &mut self.bins[bin];
-                    if bucket.last() != Some(&index) {
-                        bucket.push(index);
+                    let blocks = &mut self.bins[bin].sweeps;
+                    if let Some(block) = blocks.last()
+                        && block.indices[block.len - 1] == index
+                    {
+                        continue;
                     }
+                    if blocks
+                        .last()
+                        .is_none_or(|block| block.len == SWEEPS_PER_BLOCK)
+                    {
+                        blocks.push(SweepBlock {
+                            bounds,
+                            indices: [0; SWEEPS_PER_BLOCK],
+                            len: 0,
+                        });
+                    }
+                    blocks.last_mut().unwrap().push(index, bounds);
                 }
             }
         }
         removed
     }
 
+    /// A certified bound suffices when the exact clearance is outside the
+    /// range that affects a decision. Query the section in the boundary band.
+    fn centre_clearance(&self, at: Point2, low: f64, high: f64) -> f64 {
+        let point = self.wrap(at);
+        if let Some(tile) = self.tile(point) {
+            let clearance = tile.centre_clearance;
+            let lower = clearance - self.tile_uncertainty;
+            if lower >= high {
+                return lower;
+            }
+            let upper = clearance + self.tile_uncertainty;
+            if upper < low {
+                return upper;
+            }
+        }
+        self.section.centre_clearance(point)
+    }
+
     /// Reject any chord whose entire centre trajectory cannot be certified.
     /// Positive distances are from the exact boundary, not its raster image.
     pub(super) fn legal(&self, from: Point2, to: Point2) -> bool {
-        if self.section.centre_clearance(self.wrap(from)) < 0.0
-            || self.section.centre_clearance(self.wrap(to)) < 0.0
+        if self.centre_clearance(from, 0.0, 0.0) < 0.0 || self.centre_clearance(to, 0.0, 0.0) < 0.0
         {
             return false;
         }
@@ -444,7 +545,7 @@ impl<'a> Raster<'a> {
 
     fn legal_interval(&self, from: Point2, to: Point2, half_span: f64, depth: usize) -> bool {
         let middle = from.lerp(to, 0.5);
-        let margin = self.section.centre_clearance(self.wrap(middle));
+        let margin = self.centre_clearance(middle, 0.0, half_span);
         if margin >= half_span {
             return true;
         }
@@ -507,22 +608,16 @@ impl<'a> Raster<'a> {
     fn arc_load<const N: usize>(
         &self,
         at: Point2,
-        heading: Vec2,
-        samples: &[Vec2; N],
+        offsets: impl IntoIterator<Item = Vec2>,
         precise: bool,
     ) -> (f64, f64) {
-        let perp = heading.perp();
-        let value = |point: Vec2| {
-            self.material(
-                at + (heading * point.x + perp * point.y) * self.radius / self.scale,
-                precise,
-            )
-        };
-        let mut prior = value(samples[0]);
+        let mut samples = offsets
+            .into_iter()
+            .map(|offset| self.material(at + offset, precise));
+        let mut prior = samples.next().unwrap();
         let mut load = 0.0;
         let mut right = 0.0;
-        for (i, &direction) in samples[1..].iter().enumerate() {
-            let next = value(direction);
+        for (i, next) in samples.enumerate() {
             let fraction = match (prior > 0.0, next > 0.0) {
                 (true, true) => 1.0,
                 (false, false) => 0.0,
@@ -539,13 +634,29 @@ impl<'a> Raster<'a> {
         (load * increment, right * increment)
     }
 
+    fn arc_offsets<'b>(
+        &'b self,
+        heading: Vec2,
+        samples: &'b [Vec2],
+    ) -> impl Iterator<Item = Vec2> + 'b {
+        let perp = heading.perp();
+        samples
+            .iter()
+            .map(move |point| (heading * point.x + perp * point.y) * self.radius / self.scale)
+    }
+
     /// Peak sampled forward-arc engagement along the proposed chord in
     /// radians, before entering its sweep into the stock state.
     pub(super) fn engagement(&self, from: Point2, to: Point2) -> Option<f64> {
         self.engagement_with_early_exit(from, to, f64::INFINITY)
     }
 
-    fn engagement_with_early_exit(&self, from: Point2, to: Point2, limit: f64) -> Option<f64> {
+    pub(super) fn engagement_with_early_exit(
+        &self,
+        from: Point2,
+        to: Point2,
+        limit: f64,
+    ) -> Option<f64> {
         let delta = (to - from) * self.scale;
         let length = delta.length();
         if !length.is_finite() || length <= self.min_length {
@@ -556,9 +667,16 @@ impl<'a> Raster<'a> {
         let interior = (1..intervals).map(|i| i as f64 / intervals as f64);
         let positions = [1.0, 0.02].into_iter().chain(interior);
         let mut peak = 0.0_f64;
+        let mut offsets = [Vec2::ZERO; VERIFY_ANGLES + 1];
+        for (offset, point) in offsets
+            .iter_mut()
+            .zip(self.arc_offsets(heading, &self.verify_angles))
+        {
+            *offset = point;
+        }
         for t in positions {
             let load = self
-                .arc_load(from.lerp(to, t), heading, &self.verify_angles, true)
+                .arc_load::<{ VERIFY_ANGLES + 1 }>(from.lerp(to, t), offsets.iter().copied(), true)
                 .0;
             peak = peak.max(load);
             if peak > limit {
@@ -593,19 +711,20 @@ impl<'a> Raster<'a> {
         }
         let end = from + chord / self.scale;
         // Only winners need the recursive exact chord certificate.
-        let clearance = self.section.centre_clearance(self.wrap(end));
+        let lookahead = (4.0 * length).min(self.turn_radius);
+        let clearance = self.centre_clearance(end, 0.0, lookahead);
         if clearance < 0.0 {
             return None;
         }
-        let (load, right) = self.arc_load(end, tangent, &self.angles, false);
+        let (load, right) =
+            self.arc_load::<{ ANGLES + 1 }>(end, self.arc_offsets(tangent, &self.angles), false);
         let wrong_side = if self.climb { load - right } else { right };
         // In a narrow centre domain an otherwise good load can point into
         // a dead end too close to turn. Soft-score a short lookahead so a
         // legal cut at a wall can still win when there is no onward path.
-        let lookahead = (4.0 * length).min(self.turn_radius);
         let wall_penalty = if clearance < lookahead {
             let ahead = end + tangent * lookahead / self.scale;
-            let margin = self.section.centre_clearance(self.wrap(ahead));
+            let margin = self.centre_clearance(ahead, -lookahead, 0.0);
             (-margin / lookahead).clamp(0.0, 1.0) * 0.8
         } else {
             0.0
@@ -805,6 +924,46 @@ mod tests {
         let fault = centre + Point2::X * (radius / 12.0);
         assert!(raster.engagement(centre, fault).unwrap().to_degrees() > 178.0);
         assert!(raster.step(centre, None, true).is_none());
+    }
+
+    #[test]
+    fn tiled_sweeps_preserve_material_sign_and_boundary_distance() {
+        let stock = rectangle([-10.0, 10.0], [-10.0, 10.0]);
+        let domain = rectangle([-12.0, 12.0], [-12.0, 12.0]);
+        let radius = 2.0;
+        let mut raster = Raster::new(&stock, &domain, radius, 0.5, 0.8, true, 0.01).unwrap();
+        let tracks = [0.0, 8.5];
+        for y in tracks {
+            for k in 0..160 {
+                let x = f64::from(k) * 0.1 - 8.0;
+                raster.stamp(Point2::new(x, y), Point2::new(x + 0.1, y));
+            }
+        }
+        assert!(raster.bins.iter().any(|tile| tile.sweeps.len() > 1));
+
+        for iy in -101..=101 {
+            for ix in -101..=101 {
+                let point = Point2::new(f64::from(ix) * 0.1, f64::from(iy) * 0.1);
+                let dx = (point.x.abs() - 8.0).max(0.0);
+                let incoming = stock.signed_clearance(point);
+                let expected = if incoming <= 0.0 {
+                    incoming
+                } else {
+                    tracks
+                        .iter()
+                        .map(|&y| dx.hypot(point.y - y) - radius)
+                        .fold(incoming, f64::min)
+                };
+                let measured = raster.exact_material(point);
+                assert_eq!(measured > 1e-9, expected > 1e-9, "{point:?}");
+                if expected.abs() < raster.pitch {
+                    assert!(
+                        (measured - expected).abs() < 1e-9,
+                        "{point:?}: measured {measured}, expected {expected}",
+                    );
+                }
+            }
+        }
     }
 
     #[test]
