@@ -156,6 +156,7 @@ fn build(
 enum LevelMutation {
     Skip,
     CloseEdges,
+    RemoveRadialAllowance,
 }
 
 struct MutantLevels<'a> {
@@ -183,7 +184,15 @@ impl LevelFamily for MutantLevels<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        let mut section = self.source.section(ctx, level, params)?;
+        let params = if matches!(self.fault, LevelMutation::RemoveRadialAllowance) {
+            RoughingParams {
+                radial_allowance: 0.0,
+                ..*params
+            }
+        } else {
+            *params
+        };
+        let mut section = self.source.section(ctx, level, &params)?;
         if matches!(self.fault, LevelMutation::CloseEdges) {
             for edge in &mut section.edges {
                 edge.kind = EdgeKind::Closed;
@@ -801,6 +810,64 @@ fn treating_open_edges_as_closed_fails_air_entry_gate() {
     let failed = entry_gate(&origins, Point3::ZERO, Unit3::Z);
     assert!(!failed.pass, "{failed:?}");
     assert_eq!(failed.name, "open-and-enclosed-entry");
+}
+
+#[test]
+#[ignore = "WP-22 planner mutation and analytic wall allowance oracle"]
+fn dropping_radial_allowance_fails_the_exact_centre_domain_gate() {
+    let mut case = fixture::annulus(Point2::ZERO);
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
+    let levels = PlanarLevels { part: &case.part };
+    let no_allowance = MutantLevels {
+        source: &levels,
+        fault: LevelMutation::RemoveRadialAllowance,
+    };
+    let params = RoughingParams {
+        stepdown: 2.0,
+        ..parameters()
+    };
+    let reference = Adaptive {
+        params,
+        levels: &levels,
+        feed_mm_min: FEED,
+        entry_feed_mm_min: ENTRY_FEED,
+    };
+    let mutation = Adaptive {
+        levels: &no_allowance,
+        ..reference
+    };
+    let reference = build(
+        &case,
+        &chart,
+        &reference,
+        &stock,
+        Rigid::identity(),
+        params,
+        None,
+    )
+    .unwrap();
+    let mutation = build(
+        &case,
+        &chart,
+        &mutation,
+        &stock,
+        Rigid::identity(),
+        params,
+        None,
+    )
+    .unwrap();
+    case.operations.push(operation(reference));
+    let origins = motion(&case, Level::L3).unwrap().origins;
+    assert!(geometry_gates(&origins, Point3::ZERO, Unit3::Z)[0].pass);
+
+    case.operations[0] = operation(mutation);
+    let origins = motion(&case, Level::L3).unwrap().origins;
+    let [gate, _] = geometry_gates(&origins, Point3::ZERO, Unit3::Z);
+    assert!(!gate.pass, "{gate:?}");
+    assert_eq!(gate.name, "exact-centre-domain");
+    assert_eq!(gate.location.unwrap().op_id.as_deref(), Some(OP));
 }
 
 #[test]
