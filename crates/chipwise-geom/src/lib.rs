@@ -1,8 +1,22 @@
-//! Math, frames, 2D and 3D curves, polygons, meshes, BVH, and sampling.
-//!
-//! Owned by WP-01.
+//! Geometry and arc-length sampling in millimetres and radians.
+//! Bare three-dimensional points and vectors are in the right-handed part
+//! frame by convention. Use typed frames when crossing coordinate systems.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bounds;
+pub mod curve;
+pub mod error;
+pub mod frame;
+pub mod polyline;
 pub mod tolerance;
+pub mod vector;
+
+pub use bounds::{Aabb2, Aabb3};
+pub use curve::Curve3;
+pub use error::GeomError;
+pub use frame::{Chart, Frame, InFrame, Part, PointIn, Rigid, Tool, UnitIn, VecIn, Work};
+pub use glam;
+pub use polyline::{Polyline2, Polyline3};
+pub use vector::{Point2, Point3, Unit2, Unit3, Vec2, Vec3};

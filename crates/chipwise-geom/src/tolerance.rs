@@ -78,24 +78,70 @@ impl fmt::Display for ToleranceInputError {
 impl std::error::Error for ToleranceInputError {}
 
 /// The allowed total deviation and the portion allocated to each stage.
+///
+/// On the wire, `shares` is an object with one field per stage, all required.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "BudgetData")]
+#[serde(try_from = "BudgetData", into = "BudgetData")]
 pub struct ToleranceBudget {
     total: f64,
     shares: [f64; 5],
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BudgetData {
     total: f64,
-    shares: [f64; 5],
+    shares: StageValues,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageValues {
+    tessellation: f64,
+    contact: f64,
+    orientation: f64,
+    fitting: f64,
+    post: f64,
+}
+
+impl From<[f64; 5]> for StageValues {
+    fn from([tessellation, contact, orientation, fitting, post]: [f64; 5]) -> Self {
+        Self {
+            tessellation,
+            contact,
+            orientation,
+            fitting,
+            post,
+        }
+    }
+}
+
+impl From<StageValues> for [f64; 5] {
+    fn from(values: StageValues) -> Self {
+        [
+            values.tessellation,
+            values.contact,
+            values.orientation,
+            values.fitting,
+            values.post,
+        ]
+    }
+}
+
+impl From<ToleranceBudget> for BudgetData {
+    fn from(budget: ToleranceBudget) -> Self {
+        Self {
+            total: budget.total,
+            shares: budget.shares.into(),
+        }
+    }
 }
 
 impl TryFrom<BudgetData> for ToleranceBudget {
     type Error = ToleranceInputError;
 
     fn try_from(data: BudgetData) -> Result<Self, Self::Error> {
-        Self::new(data.total, data.shares)
+        Self::new(data.total, data.shares.into())
     }
 }
 
@@ -206,10 +252,15 @@ impl std::error::Error for ToleranceExceeded {}
 
 /// Measured tolerance use, as the maximum deviation of each stage.
 ///
-/// The default has zero deviation in every stage.
+/// The default has zero deviation in every stage. On the wire, omitted stages
+/// in the `used` object also default to zero.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToleranceUse {
-    #[serde(deserialize_with = "deserialize_deviations")]
+    #[serde(
+        serialize_with = "serialize_stages",
+        deserialize_with = "deserialize_deviations"
+    )]
     used: [f64; 5],
 }
 
@@ -275,10 +326,33 @@ impl ToleranceUse {
     }
 }
 
+fn serialize_stages<S: serde::Serializer>(
+    stages: &[f64; 5],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    StageValues::from(*stages).serialize(serializer)
+}
+
 fn deserialize_deviations<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<[f64; 5], D::Error> {
-    let deviations = <[f64; 5]>::deserialize(deserializer)?;
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct MeasuredStages {
+        tessellation: f64,
+        contact: f64,
+        orientation: f64,
+        fitting: f64,
+        post: f64,
+    }
+    let MeasuredStages {
+        tessellation,
+        contact,
+        orientation,
+        fitting,
+        post,
+    } = MeasuredStages::deserialize(deserializer)?;
+    let deviations = [tessellation, contact, orientation, fitting, post];
     let mut usage = ToleranceUse::default();
     for (stage, deviation) in ToleranceStage::ALL.into_iter().zip(deviations) {
         usage.record(stage, deviation).map_err(de::Error::custom)?;
@@ -408,7 +482,60 @@ mod tests {
         let decoded: (ToleranceBudget, ToleranceUse, [ToleranceStage; 5]) =
             serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, value);
+        assert!(json.contains(r#""shares":{"tessellation":0.003"#));
+        assert!(json.contains(r#""used":{"tessellation":0.0"#));
         assert!(json.ends_with(r#"["tessellation","contact","orientation","fitting","post"]]"#));
+
+        let exceeded = ToleranceExceeded {
+            stage: Some(ToleranceStage::Post),
+            used: 0.002,
+            allowed: 0.001,
+        };
+        let json = serde_json::to_string(&exceeded).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ToleranceExceeded>(&json).unwrap(),
+            exceeded
+        );
+    }
+
+    #[test]
+    fn serde_freezes_the_ordered_budget_and_usage_objects() {
+        let budget = r#"{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001,"post":0.001}}"#;
+        let used = r#"{"used":{"tessellation":0.0,"contact":0.0,"orientation":0.0,"fitting":0.0,"post":0.0}}"#;
+        assert_eq!(
+            serde_json::to_string(&ToleranceBudget::finishing()).unwrap(),
+            budget
+        );
+        assert_eq!(
+            serde_json::to_string(&ToleranceUse::default()).unwrap(),
+            used
+        );
+        assert_eq!(
+            serde_json::from_str::<ToleranceBudget>(budget).unwrap(),
+            ToleranceBudget::finishing()
+        );
+        assert_eq!(
+            serde_json::from_str::<ToleranceUse>(r#"{"used":{}}"#).unwrap(),
+            ToleranceUse::default()
+        );
+    }
+
+    #[test]
+    fn serde_checks_outer_and_inner_fields_and_stage_values() {
+        for budget in [
+            r#"{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001}}"#,
+            r#"{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001,"post":0.001,"wrong":0.0}}"#,
+            r#"{"total":0.01,"shares":{"tessellation":0.003,"contact":0.003,"orientation":0.002,"fitting":0.001,"post":0.001},"wrong":0.0}"#,
+        ] {
+            assert!(serde_json::from_str::<ToleranceBudget>(budget).is_err());
+        }
+        for usage in [
+            r#"{"used":{"wrong":0.0}}"#,
+            r#"{"used":{},"wrong":0.0}"#,
+            r#"{"used":{"contact":-0.001}}"#,
+        ] {
+            assert!(serde_json::from_str::<ToleranceUse>(usage).is_err());
+        }
     }
 
     #[test]
@@ -447,8 +574,11 @@ mod tests {
         }
         assert_eq!(usage, ToleranceUse::default());
         assert!(
-            serde_json::from_str::<ToleranceBudget>(r#"{"total":4,"shares":[1,1,1,1,1]}"#).is_err()
+            serde_json::from_str::<ToleranceBudget>(
+                r#"{"total":4,"shares":{"tessellation":1,"contact":1,"orientation":1,"fitting":1,"post":1}}"#,
+            )
+            .is_err()
         );
-        assert!(serde_json::from_str::<ToleranceUse>(r#"{"used":[0,-1,0,0,0]}"#).is_err());
+        assert!(serde_json::from_str::<ToleranceUse>(r#"{"used":{"contact":-1}}"#).is_err());
     }
 }

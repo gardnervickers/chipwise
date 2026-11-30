@@ -10,6 +10,7 @@ exclude = [
 resolver = "3"
 
 [workspace.dependencies]
+glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
