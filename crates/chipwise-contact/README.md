@@ -290,3 +290,175 @@ Use `ClearanceChecker` when a planner needs both gouge and collision checks.
 For swept motion, `SweepStatus::Clear` certifies the full move. Pose reports
 carry sampled witnesses and conservative bounds. See the clearance module
 documentation for the surface rules and the kinematics and stock interfaces.
+
+## WP-11 level sections
+
+`LevelContact` applies allowance once, in the programmed tool frame, and
+queries the full offset solid, including the sides, shoulders, and implicit
+top cap. For a unit axis `u` and perpendicular unit direction `d`, the tip is
+`g + t d`. The result is the sorted union of closed contact intervals over the
+requested travel range. Only intervals with strictly penetrating interior
+contribute. Isolated contact and a flat cutter resting exactly at floor height
+are free. A finite interval ends at contact, or on the exterior of its
+numerical bracket. A clipped interval may end at a travel limit inside
+material. The penetration sign uses a roundoff guard. The travel refinement
+tolerance, exposed by `LevelContact::numerical_tolerance()`, is at most
+1e-6 mm and uses at most one quarter of the contact share. The rotary chart
+uses a separate angular travel bracket sized at one percent of the share
+and reports the larger of its axial and angular refinement tolerances.
+Penetration and travel refinement measure different quantities. At a
+grazing floor, lowering the programmed tip by 1e-6 mm can block a fibre
+whose endpoints still use physical contact.
+
+### Translating fibres
+
+The BVH gathers overlapping triangle bounds in packets of nearby parallel
+fibres. A triangle is then tested in the local frame with travel along X.
+Line and outer-arc bands enclose convex filled slabs. Intersecting a convex
+triangle with a translated convex slab gives one interval of travel. The
+directional vertex, edge and facet equations provide both support parameters,
+including the artificial caps of each slab. To test strict overlap, project
+the triangle perpendicular to travel. At each height the smallest absolute
+lateral coordinate lies either on the axis or along an edge. The full
+segment of the axis inside the projected triangle participates, including
+when both of its endpoints lie beyond the slab. Checking that segment, the
+clipped edges, and their stationary radial gaps gives the exact maximum
+overlap in the open slab, up to roundoff. A triangle confined to a physical
+shoulder plane can penetrate only inside the smaller radius of the adjoining
+slabs. A proven overlap with a missing support is unresolved. For circular recesses, a chord and a tangent give
+outer and inner frusta. A sampled disc or an inner frustum supplies feasible
+travel. Subdivide a slab whose outer range extends beyond the feasible union
+by more than its travel refinement allocation. This preserves disjoint
+intervals from concave meridians. A failed bracket remains in
+`Fibre::unresolved`.
+
+For a closed shell with outward-facing triangles, an interior cutter point
+classifies each gap in the surface intervals, including the gaps at both
+range limits. If it is inside, the cutter still intersects material even
+when it crosses no triangle. This uses the BVH generalized winding threshold
+of 0.5, which is insensitive to small seams away from the threshold and
+covers the measured mold fixture. A deliberately open surface still
+contributes its two-sided triangle intervals. It has no unique solid
+interior. Any additional material classification follows the same winding
+threshold and can depend on the missing boundary. The planar gap test assumes
+the interior probe cannot cross a winding transition inside one surface gap.
+Tessellation and any physical difference caused by gaps in the supplied
+surface remain outside the numerical travel bound.
+
+### Charts and rotary fibres
+
+- `PlanarLevel` uses the chart's X and Y directions and a signed position
+  along its +Z. The axis is the part-frame image of +Z. Arbitrary tilted
+  frames use the same solver in both directions.
+- `CylinderLevel` uses axial millimetres `x` and arc length `s` at the level
+  radius `R`. Its period is `2πR`. The seam radial and right-hand rotation
+  about the supplied rotary axis define the lift. The tool points radially
+  outward. Fixed-`s` fibres translate along the rotary axis and use the
+  planar narrow phase. Fixed-`x` fibres rotate the tool.
+
+The rotary chart caches triangles projected into an axial, tangent and
+radial frame. A fibre reuses only triangles within the cutter's
+axial reach. The rotary axial coordinate stays fixed. For a span of
+half-angle `δ ≤ π/2`, the remaining coordinates move by sine and sag terms.
+For a band with radial reach `r` and `B = max |R + z|`, the midpoint bounds
+are `ΔY ≤ B sin δ + r (1 − cos δ)` and
+`ΔZ ≤ r sin δ + B (1 − cos δ)`. For a triangle at invariant axial
+separation `D`, these motion bounds can use the tighter tangential reach
+`sqrt(r² − D²)`. Penetration witnesses must lie inside the physical end
+caps over the full span. Line frusta, outer-arc tangents and
+inner-arc secants enclose the meridian over each tested axial slab. The
+solver first tests separating support planes across the swept band. It
+then clips the triangle to the enlarged slab and verifies an affine radial
+separator at every corner. The minimum radial norm minus the affine radius
+proposes that separator or an intersection witness. A fixed triangle point
+certifies blockage only when its full bounded orbit lies in the tool interior. On a closed shell a
+surface-free span uses one winding query for burial because an interior
+probe cannot cross a triangle. On an open shell the burial certificate
+also uses winding slack from the swept boundary edges.
+
+The WP-12 fallback uses signed distance with the motion bound
+`ρ |Δs|/R`, where `ρ = hypot(max(|R + z_low|, |R + z_high|), r_max)`.
+A ball nose with a cylindrical shank can use the existing sphere and
+cylinder distance certificates. The solver bisects inconclusive spans
+and accepts a bracket between opposite certified phases once it fits the
+travel tolerance. It keeps the free-side endpoint. Separate work limits for
+pieces of the turn keep an inconclusive span from consuming the rest of a
+fibre's refinement budget. Uncertified spans retain their own ranges.
+
+### Loop extraction and certification
+
+The builder weaves exact blocked transitions from two families of grid
+fibres. It subdivides mixed cells, reuses shared edge crossings, and probes
+the centre of a small saddle to choose its connectivity. A cell's maximum
+distance from its corners to its chord bounds the deviation of a boundary
+arc connecting its two crossings inside that cell. On a planar chart
+additional straight fibres can certify the same arc inside a rectangle
+around the contact chord. On a periodic chart, a chord spanning opposite
+edges can use two parallel fibres bounding a strip. Barrier fibres must
+have a uniform phase, with consistent phases at the cell edges. The
+certificate includes endpoint error and the bound from the rectangle or
+strip. Other charts can use the cell bound alone.
+
+The maximum initial grid spacing is the smaller of `initial_spacing` and
+`min_feature / 2`. A component or hole whose projection has width greater
+than this spacing in either chart coordinate meets an initial fibre. This
+guarantees an intersection with the grid for a disc wider than that
+spacing, independent of its position. A smaller feature is discovered if
+it crosses one of the initial or adaptive fibres. A homogeneous cell can
+hide a component or a lobe wholly within the cell, including a feature that
+only grazes the grid. The chord certificate applies to resolved arcs under
+the feature assumption that homogeneous cells contain no such hidden
+boundaries. A later chart can supply a whole-cell occupancy certificate via
+`cell_status`. Choose the feature scale for pockets, bridges and cusps that
+the strategy needs to resolve. Uncertain fibre spans, inconsistent topology
+and exceeded refinement limits are returned as `UnresolvedSpot` bounds.
+The builder retries an inconclusive adaptive cut while preserving its parent
+edges. An unmatched chain leaves disjoint closed loops available. Planar
+regions are withheld when any spot remains unresolved.
+
+Each loop has blocked material to its left. Planar outer boundaries are
+CCW and holes are CW. `parent` indexes the immediate enclosing boundary.
+The rectangular planar domain clips both regions. Domain edges represent
+clipping. The planar complement is assembled directly from the shared
+contact chords and the remaining domain edges. Periodic loops retain continuous lifted chart coordinates,
+including those crossing the seam. A winding loop ends exactly one signed
+period from its start for a simple winding boundary. Oppositely directed
+winding boundaries enclose a band. A contractible loop inside such a band
+can reference the lower-X winding boundary. Periodic regions are represented
+by the loops and their phases, since `Region2` represents planar topology.
+
+The part-frame `Polyline3` and its matching tool axes close exactly.
+The cylinder's tip lift adds at most `(Δs)²/(8R)` to a developed chord's
+bound, from the second derivative of the circle. The reported maximum
+includes this lift and endpoint error against the supplied mesh. Record it
+in the Contact share of the `ToleranceBudget`. Tessellation and downstream
+tool-axis interpolation use their own shares. A chord bound permits small
+signed excursions on either side. Waterline still checks the swept path and
+any further fitting or interpolation before emitting machining moves.
+
+### API and consumers
+
+| Entry point | Contract |
+| --- | --- |
+| `LevelContact::new` / `LevelContact::from_profile` | Prepare the retained part and the allowance-expanded cutter. |
+| `LevelContact::blocked_fibres` | Batch complete translating intervals in guide order. Inspect `unresolved` as well as `blocked`. |
+| `LevelContact::blocked_at` | Classify one full-envelope pose. |
+| `PlanarLevel::new` / `CylinderLevel::new` | Prepare chart lift and fibre queries for one level. |
+| `LevelChart` | Provide two orthogonal chart fibre directions, point occupancy and the tool pose. Supply period and lift bound for a periodic chart. |
+| `build_level` | Extract chart and part-frame loops, explicit nesting, planar regions and diagnostics. A periodic domain spans one complete period in Y. |
+| `build_level_stack` / `build_level_stack_with_domains` | Build charts in parallel in input order. The latter accepts each cylinder's own period and domain. |
+
+- **WP-22** can implement a `LevelFamily` on these charts, use the planar
+  `free` region for the centre domain, and construct the periodic
+  `ChartRegion` from continuous lifts, winding, and a chart-point phase
+  query. Stock and shell metrics enter through `AdaptiveSection`.
+- **WP-25** can build the protected planar sections as a stack, intersect the
+  free centre domain with stock and the operation extent, and refine or
+  reject unresolved levels before planning contact-sensitive passes.
+- **WP-26** can use the directed loops, nesting and chart lift at each
+  waterline, including explicitly selected flat heights. Choose a domain
+  outside the intended cut so its clipping edges stay out of the waterline
+  paths.
+
+Release timings and invocation are in the
+[WP-11 timing fixture](tests/fixtures/level/timing.md).
