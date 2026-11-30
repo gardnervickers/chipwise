@@ -306,3 +306,41 @@ fixtures, and the final focused hole and feed-assignment tests passed.
 - **Lab listing.** The strategy-local coupons produce tracked camcheck
   evidence. The Lab's built-in case registry still needs an extension point
   to discover a strategy without adding a harness dependency on it.
+
+## Pass 2: real plan time (review findings)
+
+Reviewer findings on pass 1:
+
+1. **The timing gate measures cache hits.** Warm per-operation times are
+   0.0 ms because the operation cache returns the stored result. The gate
+   must measure planning work. Cold per-operation times are 0.3 to 4.9 s on
+   the bracket and 1.5 to 1.9 s on the manifold, and the bracket cold job is
+   27.7 s. The requirement is well under 1 s per sample hole operation with
+   no cache, against the incoming stock; target under 100 ms.
+2. **Sample tolerance was loosened to 0.35 mm** to avoid the stock boundary
+   triangle budget. Samples must plan at the job default (0.10 mm).
+
+Do:
+
+1. Profile one cold bracket hole operation (`--profile ci`, timing spans or
+   `nix shell nixpkgs#perf`). Break time down by stage: hole recognition and
+   selection, stock snapshot/boundary rebuild, scene build, cycle planning,
+   link checks, validation. Report the table before and after.
+2. Fix it. A hole strategy needs stock only at the hole mouths and along
+   short R-plane transfers: query the stock view locally (column heights /
+   dexel or ray queries at the hole positions, swept checks against the
+   existing stock representation) instead of meshing a full committed stock
+   boundary per operation. If the chain forces a full boundary rebuild for
+   every operation, make that lazy or incremental in the owning crate with
+   behaviour preserved (other operations' canonical and posted bytes
+   unchanged), and list the change. Revert the sparse-box boundary
+   compression in `chipwise-sim` if it is no longer needed; if it stays,
+   justify it in Status.
+3. Gate: a fast (not ignored) test that plans a hole operation cold (cache
+   bypassed or cleared) on a coupon with committed prior stock and asserts
+   under 50 ms; the sample test asserts each cold hole operation under 1 s
+   (warn above 250 ms) at 0.10 mm tolerance. Record cold times per
+   operation in `workbench-samples.json`; drop or relabel the warm-job
+   number so it is not mistaken for plan time.
+4. Rerun focused tests and `scripts/check.sh --fast`. Update Status (replace
+   the timing tables) and Upstream gaps. Commit; do not push.
