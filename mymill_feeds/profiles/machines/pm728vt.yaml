@@ -12,3 +12,15 @@ power_scale: 0.9
 torque_scale: 0.9
 surface_speed_scale: 0.9
 chipload_scale: 0.9
+# Unwrapped A coordinates for offline simulation. Measure the installed
+# pivot and confirm the physical sign when registering a rotary setup.
+rotary:
+  name: A
+  axis: [1, 0, 0]
+  center: [0, 0, 0]
+  sign: 1
+  wrapped: false
+  min: -999999
+  max: 999999
+  max_velocity: 180
+  max_acceleration: 600

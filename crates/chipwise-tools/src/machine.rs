@@ -31,6 +31,10 @@ pub struct Machine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_rapid_mm_min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub linear_motion: Option<LinearMotion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotary: Option<RotaryAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_changer: Option<ToolChanger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spindle_taper: Option<String>,
@@ -62,6 +66,61 @@ pub struct Travel {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+}
+
+/// Linear joint limits in machine carriage coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxisMotion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Millimeters per second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_velocity: Option<f64>,
+    /// Millimeters per second squared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_acceleration: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinearMotion {
+    pub x: AxisMotion,
+    pub y: AxisMotion,
+    pub z: AxisMotion,
+}
+
+/// Physical table rotation in work coordinates. Limits and rates use degrees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RotaryAxis {
+    #[serde(default = "a_name")]
+    pub name: String,
+    #[serde(default = "x_axis")]
+    pub axis: [f64; 3],
+    #[serde(default)]
+    pub center: [f64; 3],
+    #[serde(default = "one")]
+    pub sign: f64,
+    #[serde(default)]
+    pub wrapped: bool,
+    pub min: f64,
+    pub max: f64,
+    /// Degrees per second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_velocity: Option<f64>,
+    /// Degrees per second squared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_acceleration: Option<f64>,
+}
+
+fn a_name() -> String {
+    "A".into()
+}
+
+fn x_axis() -> [f64; 3] {
+    [1.0, 0.0, 0.0]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -273,6 +332,66 @@ pub fn validate_machine(machine: &Machine) -> Vec<Issue> {
             check_positive(&mut issues, field, label, Some(value));
         }
     }
+    if let Some(motion) = machine.linear_motion {
+        for (key, axis) in [("x", motion.x), ("y", motion.y), ("z", motion.z)] {
+            check_motion(
+                &mut issues,
+                &format!("linear_motion.{key}"),
+                axis.min,
+                axis.max,
+                axis.max_velocity,
+                axis.max_acceleration,
+            );
+        }
+    }
+    if let Some(rotary) = &machine.rotary {
+        check_motion(
+            &mut issues,
+            "rotary",
+            Some(rotary.min),
+            Some(rotary.max),
+            rotary.max_velocity,
+            rotary.max_acceleration,
+        );
+        if !matches!(rotary.name.as_str(), "A" | "B" | "C") {
+            issues.push(Issue::error(
+                None,
+                "rotary.name",
+                "The rotary joint must be named A, B or C.",
+                "Use the controller's rotary axis name.",
+            ));
+        }
+        if rotary.axis.iter().any(|coordinate| !coordinate.is_finite())
+            || rotary.axis.iter().all(|coordinate| *coordinate == 0.0)
+        {
+            issues.push(Issue::error(
+                None,
+                "rotary.axis",
+                "The rotary axis direction must be finite and nonzero.",
+                "Enter the rotary axis direction in work coordinates.",
+            ));
+        }
+        if rotary
+            .center
+            .iter()
+            .any(|coordinate| !coordinate.is_finite())
+        {
+            issues.push(Issue::error(
+                None,
+                "rotary.center",
+                "The rotary center must contain finite coordinates.",
+                "Enter a point on the rotary axis in work coordinates.",
+            ));
+        }
+        if !matches!(rotary.sign, -1.0 | 1.0) {
+            issues.push(Issue::error(
+                None,
+                "rotary.sign",
+                "The rotary sign must be 1 or -1.",
+                "Match the sign of a positive command to the direction of physical rotation.",
+            ));
+        }
+    }
     if let Some(changer) = &machine.tool_changer {
         if changer.capacity == Some(0) {
             issues.push(Issue::error(
@@ -312,6 +431,38 @@ pub fn validate_machine(machine: &Machine) -> Vec<Issue> {
         }
     }
     issues
+}
+
+fn check_motion(
+    issues: &mut Vec<Issue>,
+    prefix: &str,
+    min: Option<f64>,
+    max: Option<f64>,
+    velocity: Option<f64>,
+    acceleration: Option<f64>,
+) {
+    if min.into_iter().chain(max).any(|value| !value.is_finite())
+        || matches!((min, max), (Some(min), Some(max)) if min > max)
+    {
+        issues.push(Issue::error(
+            None,
+            &format!("{prefix}.limits"),
+            "Joint travel limits must be finite and in increasing order.",
+            "Enter the permitted coordinate range for this joint.",
+        ));
+    }
+    check_positive(
+        issues,
+        &format!("{prefix}.max_velocity"),
+        "Maximum joint velocity",
+        velocity,
+    );
+    check_positive(
+        issues,
+        &format!("{prefix}.max_acceleration"),
+        "Maximum joint acceleration",
+        acceleration,
+    );
 }
 
 fn check_positive(issues: &mut Vec<Issue>, field: &str, label: &str, value: Option<f64>) {

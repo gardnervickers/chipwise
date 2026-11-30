@@ -307,6 +307,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-kinematics"
+version = "0.1.0"
+dependencies = [
+ "chipwise-tools",
+]
+
+[[package]]
 name = "chipwise-part-insight"
 version = "0.1.0"
 dependencies = [
