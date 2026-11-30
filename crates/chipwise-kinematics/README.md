@@ -1,0 +1,198 @@
+# Chipwise kinematics and TCP lowering
+
+`lower` accepts canonical part-frame toolpaths, a `MachineModel`, a `Setup`,
+lowering options and an optional fixed-obstacle clearance provider. Its output
+is ordered and deterministic. The same model and setup can replay it through
+`chipwise_sim::lowered::joint_moves` before a post is involved.
+
+## Machine and setup
+
+A profile starts with a `chipwise_tools::Machine` JSON or YAML record. Use
+`MachineModel::from_machine` for a parsed record, `MachineModel::from_json` for
+JSON, or `profiles::named` for any of the six generic fixtures listed in
+`profiles::NAMES`. A profile must provide TCP modal codes. Linear travel,
+velocity and acceleration use mm, mm/s and mm/s². Rotary travel, velocity
+and acceleration use degrees, degrees/s and degrees/s². `rotaries` lists
+table stages followed by head stages, innermost first on each side. Each
+stage stores its unit direction at zero angles, sign, side and pivot. The
+optional `continuous_rotaries` array in the machine record names joints with
+no physical travel bounds. Other joints use inclusive `min` and `max`.
+Controller address wrapping is a separate setting.
+
+Lowering iterates the installed joints. The current `Machine` and simulator
+contract exposes three Cartesian coordinates and up to two installed
+rotaries through the shared XYZABC layout. Additional independent linear
+joints would need a shared machine and simulator representation.
+
+`Setup::work_from_part` maps part coordinates to zero-angle work coordinates.
+It uses the row-major legacy transform. `work_offset` is the linear
+machine-minus-work offset before tool length compensation. Gauge lengths
+are keyed by canonical tool ID. `start_joints`, when supplied, specifies
+initial TCP tip coordinates and unwrapped rotary angles. An operation starts
+from that state or the preceding operation. When the first canonical pose
+is already the incoming pose, lowering preserves the incoming winding. A
+gap in pose is bridged by a `Start` reposition after any leading events.
+Without any initial state, the first canonical pose is the entry point and
+zero angles are the reference for selecting its winding.
+
+## Controller and simulator contract
+
+- The TCP program frame is the **PART frame**. `TcpMove.from` and `to`
+  use XYZABC slots, with XYZ giving the canonical part-frame tool tip in
+  millimetres. These are the coordinates accepted by `JointMove::new_tcp`.
+  A post that emits axis-aligned work coordinates must apply
+  `work_from_part` to XYZ and arc centers as points, and apply its rotation
+  to arc normals as directions. Lowering tests principal planes in the part
+  frame. After a non-identity rotation, re-check each retained arc or helix
+  against the principal planes of the emitted work frame before writing it
+  as a controller arc.
+- Rotary slots hold physical unwrapped angles in degrees. Emit words for the
+  installed axes and preserve winding across the address seam. Arc centers
+  and normals use the same frame as XYZ. A normal and positive right-handed
+  sweep give the arc direction, including when the normal has a negative
+  principal sign. Helical rise is implicit in the endpoints.
+- Tip and rotary coordinates interpolate linearly on a straight move.
+  On an arc or helix, the tip traces the specified curve and rotaries are
+  fixed. Pivot offsets and gauge compensation enter the carriage calculation
+  through the shared FK and explicit-angle TCP inverse.
+- `feed` is the original tip feed in mm/min or mm/rev, or the rapid marker.
+  Use `motion` for the controller primitive and `semantic` for the seven
+  canonical motion intents. A fed traverse can be a linear move with
+  non-cutting semantics. `start_s` and `duration_s` describe the estimated
+  timeline, including gaps for dwells. Rate limiting changes this estimate.
+  The post can emit the programmed feed unchanged.
+- `tool` and `op` index first-use tool and input-order operation tables.
+  Source span and move/sample/hole indices are zero-based. A subdivided
+  move retains the original arrival source and tag. Events retain their
+  execution order and payloads. Use either the original canned cycle or its
+  expanded moves when posting a cycle.
+
+## Admissible axes and inverse branches
+
+`Admissible` describes part-frame unit directions. A fixed spindle gives a
+`Single`; a freely rotating perpendicular spindle gives a `GreatCircle`.
+`Cone` describes an inclusive spherical latitude band, with equal tilt
+limits representing a latitude circle. Its optional azimuth tuple gives a
+reference direction and inclusive start and end angles in radians. Azimuth
+increases right-handedly about the cone pole. A fixed-axis circle or tilted
+patch can be clipped to an azimuth window. A `Union` combines these sets.
+
+Projection returns the nearest direction and its true angular error in
+radians. At an unrestricted pole, the first vector from
+`Unit3::any_orthonormal_pair` supplies the tie direction. At a restricted
+pole, projection uses the low azimuth. A union preserves the first equal
+minimum. These rules follow the camcore axis contract. Empty sets have
+infinite projection error. `for_machine` is exact for all bundled machines
+under arbitrary rigid setup rotations. A general nonmeridional two-rotary
+chain with restricted swivel can have curved boundaries that the standard
+set variants cannot express. In that case `for_machine` gives a containing
+latitude band, and `project_for_machine` uses the exact inverse and analytic
+travel boundary sweeps. Lowering always corroborates admissibility with IK.
+
+`MachineModel::inverse` enumerates distinct inverse branches modulo a turn
+using the shared kinematics. Each independent constrained angle records
+its feasible integer turns. Free pole axes are flagged separately with a
+representative near the supplied reference, and coupled parallel-axis
+continua use the representative from the shared travel-aware inverse.
+The returned joints include the physical Cartesian TCP inverse, including
+the supplied gauge length.
+
+## Winding, refinement and timing
+
+Lowering validates the canonical toolpath and checks rotary reach before
+emission. `lower_with_control` also reports fractions for validation,
+selection and emission, and polls an optional cancellation flag. It
+selects the inverse branch and limited winding over each operation's
+motion graph. The primary cost is the number of rewinds. The
+secondary cost is the sum of absolute rotary travel divided by joint rate.
+Continuous joints use the nearest equivalent winding relative to each
+predecessor and can accumulate turns. Cutting edges stay on a continuous
+inverse branch. A branch may merge through a pole if the swivel stays
+parked. A rewind retracts at the preceding pose, unwinds with its tip
+parked, then returns to that pose before resuming the interrupted move.
+The retract, unwind and transfer use rapid. The return is a linear
+approach with `Lead` semantic and the interrupted arriving sample's
+unmodified feed. A sample with rapid feed keeps a rapid approach.
+`rewind_by_op` overrides the default `allow_rewind`.
+
+Within the pole cone, which defaults to one degree, lowering holds the
+swivel at the incoming angle when the predicted tool direction satisfies
+the orientation share. Simultaneous chords with both samples outside
+the cone are checked for an interior approach to either pole. At an
+interior pass, lowering establishes the swivel at cone entry and holds
+it through closest approach and exit. The `singular_hold` flag marks
+affected motion. A hold that exceeds the orientation share returns a
+localized `Singular` error, including when raw IK could follow a
+continuous path by moving the swivel inside the cone. Selecting a
+different inverse for a clearance reposition is permitted.
+
+For simultaneous motion, the intended tool axis follows shortest-arc
+slerp. The second derivative of the actual-minus-intended unit vector
+is bounded by the square of the summed rotary angular spans plus the
+square of the slerp angle. Uniform samples and the interpolation remainder
+`bound * spacing² / 8` bound the deviation between samples. The chord bound
+is converted to an angle, then multiplied by the configured lever in mm.
+Segments are bisected and their midpoints re-solved on a connected branch
+and winding until this bound fits the orientation share. A zero lever
+keeps the same conservative angular threshold as a 1 mm lever, while the
+reported linear orientation effect is zero. Splitting keeps every tip
+on its original chord. Fixed-axis motion keeps its rotary commands.
+
+An arc or helix in a TCP program principal plane is kept with its literal
+center and sweep if its endpoint radii agree to roundoff. Oblique or
+non-controller curves use straight chords sized by the tessellation share.
+`Lowered` records the maximum certified angular and linear orientation
+deviation and the maximum tessellation deviation.
+
+A move's time is the largest of its tip length divided by programmed tip
+speed, the rotary travel divided by the corresponding rates, and the
+sampled carriage derivative divided by the corresponding linear rates.
+The carriage derivative bound pads the sampled secants using a curvature
+bound. Rapids use available maximum rates. Acceleration is profile
+metadata for later smoothing or controller timing. Absolute linear travel
+uses the shared TCP inverse plus work offset and gauge compensation along
+the zero-angle spindle. The trace checks samples and bounds intervening
+extrema. Lowering records `LinearTravelSkipped` when either absolute
+reference is missing. Without a gauge length, relative carriage timing
+uses a zero gauge. Feed per revolution uses the active spindle event.
+
+## Cycles, clearance and consumers
+
+A cycle keeps its original hole and cycle data and its fixed rotary
+commands. It links holes in a plane perpendicular to the tool axis at
+the higher of the neighboring return levels and approaches the next R
+plane axially. Its expanded moves include the programmed cut, applicable
+pecks, chip-break lifts, boring withdrawal and fine-bore shift. Bottom
+dwell advances the timeline. Rigid tapping preserves pitch and reversal
+intent for the post.
+
+A reposition retracts along the incoming tool axis to the requested
+plane, cylinder or sphere. It turns at a parked part-frame tip, transfers
+on the clearance side and approaches along the outgoing direction.
+For radial clearance it uses outside tangent segments if the direct
+chord would cross inside. With a `PoseClearance` provider, lowering sweeps
+the actual TCP trace and bisects only intervals the provider cannot
+certify. The deterministic search polls cancellation and caps each
+clearance candidate at 20 bisection levels and 131,072 interval queries.
+Each interval bound is its tip travel plus the full assembly
+radius times the summed rotary angular travel in radians. The caller
+supplies a radius covering the complete checked assembly. If clearance
+is blocked or unresolved, lowering retries with bounded outward offsets
+before reporting `RepositionBlocked`.
+
+Without a provider, generated `Start` and `Rewind` clearance uses only
+the geometric withdrawal from `rewind_distance_mm`. Lowering does not
+check it against the part. A machine-component checker can use the same
+reposition command chain in a later stage.
+
+- **WP-16** consumes the TCP primitives, feed, physical angles, timing and
+  cycle intent. The post and readback agree on any conversion from the
+  part-frame coordinates described above.
+- **WP-14b** can use `Admissible` and the profile's rotary and linear rate
+  and acceleration data when smoothing orientation.
+- **WP-12** can implement `PoseClearance` for `ClearanceChecker` by
+  forwarding `pose_margin` and `path_clear` to its existing methods.
+- **WP-30** can supply explicit indexed repositions with its clearance
+  geometry and inspect the resolved reason and motion chain.
+- **Camcore** can re-export `Admissible`, `Projection` and `AzimuthRange`
+  and retain its `AdmissibleAxes` trait with a forwarding implementation.

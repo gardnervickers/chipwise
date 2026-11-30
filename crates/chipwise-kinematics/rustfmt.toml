@@ -1,0 +1,2 @@
+# Match the original kinematics source style while retaining the crate edition.
+style_edition = "2024"

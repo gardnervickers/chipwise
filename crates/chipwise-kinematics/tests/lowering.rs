@@ -1,0 +1,1158 @@
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+
+use chipwise_geom::{
+    Curve3, Point3, Unit3, Vec3,
+    tolerance::{ToleranceStage, ToleranceUse},
+};
+use chipwise_kinematics::{
+    Joints, Kinematics, LowerControl, LowerOptions, LowerStage, LoweredItem, LoweringError,
+    PoseClearance, Setup, TcpMotion, TcpMove, lower, lower_with_control, profiles,
+};
+use chipwise_toolpath::{
+    Clearance, CycleKind, Feed, HoleCycle, HoleTarget, InterpRule, Move, MoveKind, MoveTag, OpId,
+    Pose, PoseSample, RepositionReason, Span, ToolId, Toolpath,
+};
+
+const FIVE_AXIS: [&str; 3] = ["xyzac-table-table", "xyzbc-head-table", "xyzbc-head-head"];
+const FEED: Feed = Feed::PerMinute(600.0);
+const POSITION_EPS: f64 = 1e-6;
+
+fn path(spans: Vec<Span>) -> Toolpath {
+    Toolpath {
+        op: OpId("acceptance".into()),
+        tool: ToolId("ball".into()),
+        spans,
+        tolerance: ToleranceUse::default(),
+    }
+}
+
+fn simultaneous(samples: Vec<PoseSample>) -> Span {
+    Span::Simultaneous {
+        samples,
+        rule: InterpRule::TipLinearAxisSlerp,
+    }
+}
+
+fn cut(tip: Point3, axis: Unit3) -> PoseSample {
+    PoseSample {
+        tip,
+        axis,
+        kind: MoveKind::Cut,
+        feed: FEED,
+        contact: None,
+        tag: MoveTag::default(),
+    }
+}
+
+fn ac_joints(tip: Point3, a: f64, c: f64) -> Joints {
+    [tip.x, tip.y, tip.z, a, 0.0, c]
+}
+
+fn ac_axis(machine: &dyn Kinematics, a: f64, c: f64) -> Unit3 {
+    Unit3::new(machine.forward(ac_joints(Point3::ZERO, a, c)).axis.into()).unwrap()
+}
+
+fn tip([x, y, z, ..]: Joints) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn motion(items: &[LoweredItem]) -> impl Iterator<Item = &TcpMove> {
+    items.iter().filter_map(|item| match item {
+        LoweredItem::Move(move_) => Some(move_),
+        _ => None,
+    })
+}
+
+fn precession(machine: &dyn Kinematics, degrees: u32) -> Toolpath {
+    let samples = (0..=degrees / 5)
+        .map(|index| {
+            cut(
+                Point3::new(f64::from(index) / 5.0, 0.0, 0.0),
+                ac_axis(machine, 20.0, f64::from(index * 5)),
+            )
+        })
+        .collect();
+    path(vec![simultaneous(samples)])
+}
+
+#[test]
+fn continuous_winding_and_single_limited_rewind_preserve_the_cut() {
+    for name in ["xyzac-table-table", "xyzac-tight"] {
+        let machine = profiles::named(name).unwrap();
+        let setup = Setup {
+            start_joints: Some(ac_joints(Point3::ZERO, 20.0, 0.0)),
+            ..Setup::default()
+        };
+        let kinematics = machine.kinematics(&setup).unwrap();
+        let path = precession(kinematics.as_ref(), 405);
+        let Span::Simultaneous { samples, .. } = &path.spans[0] else {
+            unreachable!();
+        };
+        let options = LowerOptions {
+            allow_rewind: true,
+            axis_lever: 5.0,
+            ..LowerOptions::default()
+        };
+        let lowered = lower(
+            std::slice::from_ref(&path),
+            &machine,
+            &setup,
+            &options,
+            None,
+        )
+        .unwrap();
+        let cuts: Vec<_> = motion(&lowered.items).collect();
+        assert!(cuts.iter().all(|move_| {
+            move_.semantic == MoveKind::Cut
+                && move_.from[3].signum() == move_.to[3].signum()
+                && (move_.from[3].abs() - 20.0).abs() < 0.1
+                && (move_.to[3].abs() - 20.0).abs() < 0.1
+                && (move_.to[5] - move_.from[5]).abs() < 10.0
+        }));
+        assert!(tip(cuts.last().unwrap().to).distance(samples.last().unwrap().tip) < POSITION_EPS);
+        let rewinds: Vec<_> = lowered
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                LoweredItem::Reposition(reposition)
+                    if reposition.reason == RepositionReason::Rewind =>
+                {
+                    Some(reposition)
+                }
+                _ => None,
+            })
+            .collect();
+        if name == "xyzac-table-table" {
+            assert!(rewinds.is_empty());
+            assert!((cuts.last().unwrap().to[5] - 405.0).abs() < 1e-8);
+            continue;
+        }
+
+        assert_eq!(rewinds.len(), 1);
+        let expanded = &rewinds[0].expanded;
+        assert!(expanded.len() >= 3);
+        assert!(expanded.iter().all(|move_| move_.flags.rewind));
+        assert_eq!(expanded[0].semantic, MoveKind::Retract);
+        assert!(tip(expanded[0].from).distance(tip(expanded.last().unwrap().to)) < POSITION_EPS);
+        assert!(expanded.iter().any(|move_| {
+            tip(move_.from).distance(tip(move_.to)) < POSITION_EPS
+                && (move_.from[5] - move_.to[5]).abs() > 179.0
+        }));
+        for move_ in lowered.moves() {
+            for angles in [move_.from, move_.to] {
+                assert!(angles[3].abs() <= 30.0 + 1e-8);
+                assert!(angles[5].abs() <= 200.0 + 1e-8);
+            }
+        }
+        let disallowed = LowerOptions {
+            rewind_by_op: [(path.op.0.clone(), false)].into(),
+            ..options
+        };
+        let error = lower(&[path], &machine, &setup, &disallowed, None).unwrap_err();
+        assert_winding_failure(error);
+    }
+}
+
+#[test]
+fn selects_an_entire_feasible_winding_before_emitting_moves() {
+    let machine = profiles::named("xyzac-tight").unwrap();
+    let setup = Setup::default();
+    let kinematics = machine.kinematics(&setup).unwrap();
+    // The solution nearest zero eventually runs out of C travel. The other
+    // inverse branch can make the full sweep with no mid-cut transition.
+    let path = precession(kinematics.as_ref(), 350);
+    let options = LowerOptions {
+        allow_rewind: false,
+        axis_lever: 5.0,
+        ..LowerOptions::default()
+    };
+    let lowered = lower(&[path], &machine, &setup, &options, None).unwrap();
+    assert!(
+        lowered
+            .items
+            .iter()
+            .all(|item| matches!(item, LoweredItem::Move(_)))
+    );
+    let moves: Vec<_> = lowered.moves().collect();
+    assert!(moves.iter().all(|move_| move_.to[3] < 0.0));
+    assert!((moves.last().unwrap().to[5] - moves[0].from[5] - 350.0).abs() < 1e-8);
+}
+
+#[test]
+fn sampled_pole_holds_azimuth_or_reports_the_conflicting_sample() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup {
+        start_joints: Some(ac_joints(Point3::ZERO, 3.0, 20.0)),
+        ..Setup::default()
+    };
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let options = LowerOptions {
+        axis_lever: 20.0,
+        ..LowerOptions::default()
+    };
+    let make_pass = |angles: &[(f64, f64)]| {
+        path(vec![simultaneous(
+            angles
+                .iter()
+                .enumerate()
+                .map(|(i, &(a, c))| {
+                    cut(
+                        Point3::new(i as f64, 0.0, 0.0),
+                        ac_axis(kinematics.as_ref(), a, c),
+                    )
+                })
+                .collect(),
+        )])
+    };
+    let pass = make_pass(&[
+        (3.0, 20.0),
+        (0.5, 20.0),
+        (0.0, 20.0),
+        (-0.5, 20.0),
+        (-3.0, 20.0),
+    ]);
+    let lowered = lower(&[pass], &machine, &setup, &options, None).unwrap();
+    let moves: Vec<_> = motion(&lowered.items).collect();
+    assert!(moves.iter().any(|move_| move_.flags.singular_hold));
+    assert!(
+        moves.iter().all(|move_| {
+            (move_.from[5] - 20.0).abs() < 1e-7 && (move_.to[5] - 20.0).abs() < 1e-7
+        })
+    );
+    assert!(moves.last().unwrap().to[3] < 0.0);
+
+    let blocked = make_pass(&[(3.0, 20.0), (0.5, 110.0)]);
+    let LoweringError::Singular { at, .. } =
+        lower(&[blocked], &machine, &setup, &options, None).unwrap_err()
+    else {
+        panic!("an incompatible hold must report a singular sample");
+    };
+    assert_eq!(at.span, 0);
+    assert_eq!(at.index, 1);
+    assert_location(at.tip, Point3::X);
+}
+
+fn cone_direction(tilt_deg: f64, azimuth: f64) -> Unit3 {
+    let (sin_tilt, cos_tilt) = tilt_deg.to_radians().sin_cos();
+    let (sin_azimuth, cos_azimuth) = azimuth.sin_cos();
+    Unit3::new(Vec3::new(
+        cos_azimuth * sin_tilt,
+        sin_azimuth * sin_tilt,
+        cos_tilt,
+    ))
+    .unwrap()
+}
+
+#[test]
+fn unprojected_axis_reports_the_arriving_sample() {
+    let machine = profiles::named("xyzac-tight").unwrap();
+    let tip = Point3::new(1.0, -2.0, 3.0);
+    let input = path(vec![simultaneous(vec![
+        cut(Point3::ZERO, cone_direction(25.0, 0.3)),
+        cut(tip, cone_direction(31.0, 0.4)),
+    ])]);
+    let error = lower(
+        &[input],
+        &machine,
+        &Setup::default(),
+        &LowerOptions::default(),
+        None,
+    )
+    .unwrap_err();
+    let LoweringError::UnreachableOrientation { at } = error else {
+        panic!("unprojected orientation received the wrong error: {error:?}");
+    };
+    assert_eq!((at.op, at.span, at.index), (0, 0, 1));
+    assert_location(at.tip, tip);
+}
+
+fn slerp(a: Unit3, b: Unit3, fraction: f64) -> Unit3 {
+    let angle = a.angle_to(&b);
+    if angle <= 1e-12 {
+        return a;
+    }
+    Unit3::new(a.get() * ((1.0 - fraction) * angle).sin() + b.get() * (fraction * angle).sin())
+        .unwrap()
+}
+
+#[test]
+fn dense_tool_axis_and_tip_resampling_respects_the_budget_on_every_family() {
+    let options = LowerOptions {
+        axis_lever: 12.0,
+        ..LowerOptions::default()
+    };
+    let mut random = seed(845_861);
+    for name in FIVE_AXIS.into_iter().chain(["xyzac-tight"]) {
+        let machine = profiles::named(name).unwrap();
+        let tight = name == "xyzac-tight";
+        let mut subdivided = false;
+        for _ in 0..4 {
+            let setup = random_mounting(&mut random);
+            let kinematics = machine.kinematics(&setup).unwrap();
+            for _ in 0..8 {
+                let tilt = |r| {
+                    if tight {
+                        8.0 + 17.0 * r
+                    } else {
+                        70.0 + 10.0 * r
+                    }
+                };
+                let axis0 = mounted_axis(
+                    &setup,
+                    cone_direction(tilt(random()), 0.5 * (random() - 0.5)),
+                );
+                let axis1 = mounted_axis(
+                    &setup,
+                    cone_direction(tilt(random()), 1.9 + 0.5 * (random() - 0.5)),
+                );
+                assert!(tight || axis0.angle_to(&axis1).to_degrees() > 60.0);
+                let samples = [
+                    cut(Point3::new(-4.0, 2.5, 10.0), axis0),
+                    cut(Point3::new(7.0, -1.5, 8.0), axis1),
+                ];
+                let input = path(vec![simultaneous(samples.to_vec())]);
+                let lowered = lower(&[input], &machine, &setup, &options, None)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                subdivided |= lowered.moves().any(|mv| mv.flags.subdivided);
+                assert_dense_chord(&lowered, kinematics.as_ref(), &samples, &options);
+            }
+        }
+        assert!(subdivided, "{name} never subdivided a two-rotary move");
+    }
+}
+
+#[test]
+fn nonsampled_pole_crossings_and_near_misses_obey_the_hold() {
+    let options = LowerOptions {
+        axis_lever: 20.0,
+        ..LowerOptions::default()
+    };
+    let mut random = seed(1_732_565);
+    for name in ["xyzac-table-table", "xyzbc-head-head"] {
+        let machine = profiles::named(name).unwrap();
+        let setup = random_mounting(&mut random);
+        let kinematics = machine.kinematics(&setup).unwrap();
+        let pole = mounted_axis(&setup, Unit3::Z);
+        let start = Point3::new(1.0, -4.0, 12.0);
+        let end = Point3::new(11.0, 2.0, 9.0);
+        let meridian = |tilt| mounted_axis(&setup, cone_direction(tilt, 0.39));
+        let samples = [cut(start, meridian(3.0)), cut(end, meridian(-7.0))];
+        assert!(
+            samples
+                .iter()
+                .all(|sample| sample.axis.angle_to(&pole) > options.pole_cone_rad)
+        );
+        assert!(slerp(samples[0].axis, samples[1].axis, 0.3).angle_to(&pole) < 1e-12);
+        let input = path(vec![simultaneous(samples.to_vec())]);
+        let lowered = lower(&[input], &machine, &setup, &options, None)
+            .unwrap_or_else(|error| panic!("{name}: exact pole crossing failed: {error}"));
+        assert!(lowered.moves().any(|mv| mv.flags.singular_hold));
+        assert_dense_chord(&lowered, kinematics.as_ref(), &samples, &options);
+
+        let near_axis = |x: f64| {
+            mounted_axis(
+                &setup,
+                Unit3::new(Vec3::new(
+                    x.to_radians().tan(),
+                    0.4_f64.to_radians().tan(),
+                    1.0,
+                ))
+                .unwrap(),
+            )
+        };
+        let samples = [cut(start, near_axis(3.0)), cut(end, near_axis(-7.0))];
+        assert!(
+            samples
+                .iter()
+                .all(|sample| sample.axis.angle_to(&pole) > options.pole_cone_rad)
+        );
+        let near = slerp(samples[0].axis, samples[1].axis, 0.3).angle_to(&pole);
+        assert!((0.3_f64.to_radians()..options.pole_cone_rad).contains(&near));
+        let input = path(vec![simultaneous(samples.to_vec())]);
+        match lower(&[input], &machine, &setup, &options, None) {
+            Ok(lowered) => {
+                assert!(lowered.moves().any(|mv| mv.flags.singular_hold));
+                assert_dense_chord(&lowered, kinematics.as_ref(), &samples, &options);
+            }
+            Err(LoweringError::Singular { at }) => {
+                assert_eq!((at.op, at.span, at.index), (0, 0, 1));
+                let travel = end - start;
+                let fraction = (at.tip - start).dot(travel) / travel.length_squared();
+                assert!((0.0..1.0).contains(&fraction));
+                assert_location(at.tip, start.lerp(end, fraction));
+                let bad_axis = slerp(samples[0].axis, samples[1].axis, fraction);
+                assert!(bad_axis.angle_to(&pole) <= options.pole_cone_rad + 1e-10);
+                assert!(
+                    machine
+                        .inverse(
+                            &setup,
+                            chipwise_kinematics::Pose {
+                                tip: at.tip.to_array(),
+                                axis: bad_axis.get().to_array()
+                            },
+                            [0.0; 6],
+                            0.0
+                        )
+                        .is_ok()
+                );
+            }
+            Err(error) => panic!("{name}: unexpected near-pole result: {error}"),
+        }
+    }
+}
+
+fn assert_dense_chord(
+    lowered: &chipwise_kinematics::Lowered,
+    kinematics: &dyn Kinematics,
+    samples: &[PoseSample; 2],
+    options: &LowerOptions,
+) {
+    let [start, end] = samples;
+    let chord = end.tip - start.tip;
+    let budget = options.tolerance.share(ToleranceStage::Orientation);
+    let mut measured_rad: f64 = 0.0;
+    let mut previous = start.tip;
+    assert!(
+        lowered
+            .items
+            .iter()
+            .all(|item| matches!(item, LoweredItem::Move(_)))
+    );
+    for move_ in lowered.moves() {
+        assert_eq!((move_.source.span, move_.source.index), (0, 1));
+        assert_eq!(move_.feed, FEED);
+        assert_location(tip(move_.from), previous);
+        previous = tip(move_.to);
+        for step in 0..=225 {
+            let fraction = f64::from(step) / 225.0;
+            let state = std::array::from_fn(|idx| {
+                move_.from[idx] + fraction * (move_.to[idx] - move_.from[idx])
+            });
+            let part = tip(state);
+            let carried = kinematics.joints_for_tip(part.into(), state, 0.0);
+            let actual = kinematics.forward(carried);
+            let t = (part - start.tip).dot(chord) / chord.length_squared();
+            assert_location(part, start.tip.lerp(end.tip, t));
+            assert_location(Point3::from(actual.tip), part);
+            let actual_axis = Unit3::new(actual.axis.into()).unwrap();
+            let intended_axis = slerp(start.axis, end.axis, t);
+            measured_rad = measured_rad.max(intended_axis.angle_to(&actual_axis));
+        }
+    }
+    assert_location(previous, end.tip);
+    assert!(
+        measured_rad * options.axis_lever <= budget + 1e-10,
+        "{measured_rad}"
+    );
+    assert!(measured_rad <= lowered.max_orientation_deviation_rad + 1e-9);
+    assert!(lowered.max_orientation_deviation_mm <= budget + 1e-10);
+}
+
+fn random_mounting(random: &mut impl FnMut() -> f64) -> Setup {
+    let axis = Vec3::new(0.25 + random(), random() - 0.5, random() - 0.5)
+        .normalize()
+        .to_array();
+    let angle = 0.2 + random() * 2.8;
+    let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|basis| chipwise_kinematics::rotate(basis.to_array(), axis, angle));
+    let [tx, ty, tz] = std::array::from_fn(|_| 60.0 * (random() - 0.5));
+    Setup {
+        work_from_part: [
+            x[0], y[0], z[0], tx, x[1], y[1], z[1], ty, x[2], y[2], z[2], tz, 0.0, 0.0, 0.0, 1.0,
+        ],
+        ..Setup::default()
+    }
+}
+
+fn mounted_axis(setup: &Setup, work_axis: Unit3) -> Unit3 {
+    let m = setup.work_from_part;
+    let axis = work_axis.get();
+    Unit3::new(Vec3::new(
+        axis.dot(Vec3::new(m[0], m[4], m[8])),
+        axis.dot(Vec3::new(m[1], m[5], m[9])),
+        axis.dot(Vec3::new(m[2], m[6], m[10])),
+    ))
+    .unwrap()
+}
+
+fn seed(mut state: u64) -> impl FnMut() -> f64 {
+    move || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (state >> 11) as f64 / ((1_u64 << 53) as f64)
+    }
+}
+
+#[test]
+fn tip_feed_is_unchanged_when_rotary_rates_lengthen_a_move() {
+    let machine = profiles::named("xyzac-tight").unwrap();
+    let setup = Setup::default();
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let samples = vec![
+        cut(Point3::ZERO, ac_axis(kinematics.as_ref(), 20.0, 10.0)),
+        cut(
+            Point3::new(0.01, 0.0, 0.0),
+            ac_axis(kinematics.as_ref(), 22.0, 60.0),
+        ),
+    ];
+    let lowered = lower(
+        &[path(vec![simultaneous(samples)])],
+        &machine,
+        &setup,
+        &LowerOptions {
+            axis_lever: 5.0,
+            ..LowerOptions::default()
+        },
+        None,
+    )
+    .unwrap();
+    let mut total = 0.0;
+    let mut limited = false;
+    for move_ in lowered.moves() {
+        assert_eq!(move_.feed, FEED);
+        assert!(move_.duration_s > 0.0);
+        for joint in kinematics
+            .joints()
+            .iter()
+            .filter(|joint| joint.name.is_rotary())
+        {
+            let Some(rate) = joint.max_velocity else {
+                continue;
+            };
+            let i = joint.name.index();
+            let min_duration = (move_.to[i] - move_.from[i]).abs() / rate;
+            assert!(move_.duration_s + 1e-12 >= min_duration);
+        }
+        limited |= move_.flags.rate_limited;
+        total += move_.duration_s;
+    }
+    assert!(limited);
+    assert!(total > 0.01 / 10.0);
+    assert!((lowered.total_time_s - total).abs() < 1e-12);
+}
+
+#[test]
+fn tcp_carriage_rate_caps_a_rapid_with_a_stationary_programmed_tip() {
+    let machine = profiles::named("xyza-table").unwrap();
+    let setup = Setup {
+        work_offset: Some([0.0; 3]),
+        gauge_lengths: [("ball".into(), 40.0)].into(),
+        ..Setup::default()
+    };
+    let point = Point3::new(0.0, 300.0, 10.0);
+    let input = path(vec![Span::Reposition {
+        from: Pose {
+            tip: point,
+            axis: Unit3::Z,
+        },
+        to: Pose {
+            tip: point,
+            axis: Unit3::Y,
+        },
+        via: Clearance::Plane {
+            point: Point3::ZERO,
+            normal: Unit3::new(Vec3::Y + Vec3::Z).unwrap(),
+        },
+        reason: RepositionReason::OrientationChange,
+    }]);
+    let lowered = lower(&[input], &machine, &setup, &LowerOptions::default(), None).unwrap();
+    let spin = lowered
+        .moves()
+        .find(|move_| (move_.from[3] - move_.to[3]).abs() > 1.0)
+        .unwrap();
+    assert_eq!(tip(spin.from), point);
+    assert_eq!(tip(spin.to), point);
+    assert!(matches!(spin.motion, TcpMotion::Rapid));
+    assert_eq!(spin.feed, Feed::Rapid);
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let from = kinematics.joints_for_tip(point.into(), spin.from, 40.0);
+    let to = kinematics.joints_for_tip(point.into(), spin.to, 40.0);
+    let cartesian_bound = (to[1] - from[1]).abs().max((to[2] - from[2]).abs()) / 300.0;
+    assert!(cartesian_bound > (spin.to[3] - spin.from[3]).abs() / 100.0);
+    assert!(spin.duration_s >= cartesian_bound - 1e-12);
+}
+
+#[test]
+fn checks_linear_travel_only_with_work_offset_and_gauge() {
+    let machine = profiles::named("xyz").unwrap();
+    let mut setup = Setup {
+        work_offset: Some([0.0; 3]),
+        ..Setup::default()
+    };
+    let end = Point3::new(1e5, 0.0, 0.0);
+    let path = constant_axis(Unit3::Z, Curve3::line(Point3::ZERO, end).unwrap());
+    let options = LowerOptions::default();
+    let unchecked = lower(
+        std::slice::from_ref(&path),
+        &machine,
+        &setup,
+        &options,
+        None,
+    )
+    .unwrap();
+    assert!(!unchecked.findings.is_empty());
+    setup.gauge_lengths.insert(path.tool.0.clone(), 100.0);
+    let LoweringError::TravelExceeded { at, .. } =
+        lower(&[path], &machine, &setup, &options, None).unwrap_err()
+    else {
+        panic!("a destination outside linear joint travel must be reported");
+    };
+    assert_eq!(at.span, 0);
+    assert_eq!(at.index, 0);
+    assert_location(at.tip, end);
+}
+
+#[test]
+fn linear_travel_detects_an_interior_arc_excursion_with_valid_endpoints() {
+    let machine = profiles::named("xyz").unwrap();
+    let setup = Setup {
+        work_offset: Some([10.0, 0.0, 0.0]),
+        gauge_lengths: [("ball".into(), 34.0)].into(),
+        ..Setup::default()
+    };
+    let center = Point3::new(475.0, 10.0, 0.0);
+    let arc = Curve3::arc_from_center(
+        center - 20.0 * Vec3::Y,
+        center + 20.0 * Vec3::Y,
+        center,
+        Unit3::Z,
+        0.0,
+    )
+    .unwrap();
+    // Carriage X is 485 mm at both endpoints and 505 mm at the midpoint.
+    let error = lower(
+        &[constant_axis(Unit3::Z, arc)],
+        &machine,
+        &setup,
+        &LowerOptions::default(),
+        None,
+    )
+    .unwrap_err();
+    let LoweringError::TravelExceeded { at, .. } = error else {
+        panic!("the arc interior exceeds travel: {error:?}");
+    };
+    assert_eq!((at.op, at.span, at.index), (0, 0, 0));
+}
+
+#[test]
+fn machine_travel_restores_the_tool_length_above_the_programmed_tip() {
+    let machine = profiles::named("xyz").unwrap();
+    let start = Point3::new(0.0, 0.0, 480.0);
+    let line = Curve3::line(start, start + Vec3::X).unwrap();
+    let input = constant_axis(Unit3::Z, line);
+    let mut setup = Setup {
+        work_offset: Some([0.0, 0.0, 10.0]),
+        gauge_lengths: [("ball".into(), 5.0)].into(),
+        ..Setup::default()
+    };
+    let options = LowerOptions::default();
+    let lowered = lower(
+        std::slice::from_ref(&input),
+        &machine,
+        &setup,
+        &options,
+        None,
+    )
+    .unwrap();
+    assert_eq!(tip(lowered.moves().next().unwrap().from), start);
+    setup.gauge_lengths.insert("ball".into(), 20.0);
+    let error = lower(&[input], &machine, &setup, &options, None).unwrap_err();
+    let LoweringError::TravelExceeded {
+        at,
+        joint,
+        position,
+    } = error
+    else {
+        panic!("the longer tool moves the gauge point outside carriage travel: {error:?}");
+    };
+    assert_eq!(joint, "z");
+    assert_eq!(position, 510.0);
+    assert_location(at.tip, start);
+}
+
+fn constant_axis(axis: Unit3, curve: Curve3) -> Toolpath {
+    path(vec![Span::ConstantAxis {
+        axis,
+        moves: vec![Move {
+            curve,
+            kind: MoveKind::Cut,
+            feed: FEED,
+            tag: MoveTag::default(),
+        }],
+    }])
+}
+
+#[test]
+fn principal_arcs_keep_exact_geometry_and_the_three_axis_timing() {
+    for (name, axis, end_direction, a) in [
+        ("xyz", Unit3::Z, Vec3::Y, 0.0),
+        ("xyza-table", Unit3::Y, Vec3::NEG_Z, 90.0),
+    ] {
+        let machine = profiles::named(name).unwrap();
+        let center = Point3::new(3.125, -4.25, 1.5);
+        let from = center + Vec3::X * 2.0;
+        let to = center + end_direction * 2.0;
+        let curve = Curve3::arc_from_center(from, to, center, axis, 0.0).unwrap();
+        let lowered = lower(
+            &[constant_axis(axis, curve)],
+            &machine,
+            &Setup::default(),
+            &LowerOptions::default(),
+            None,
+        )
+        .unwrap();
+        let moves: Vec<_> = motion(&lowered.items).collect();
+        assert_eq!(moves.len(), 1);
+        let move_ = moves[0];
+        let TcpMotion::Arc {
+            center: actual_center,
+            normal,
+            sweep,
+        } = move_.motion
+        else {
+            panic!("{name}: principal-plane arc was not retained");
+        };
+        assert_eq!(
+            actual_center.map(f64::to_bits),
+            center.to_array().map(f64::to_bits)
+        );
+        assert_eq!(normal, axis.get().to_array());
+        assert_eq!(sweep.to_bits(), curve.sweep().unwrap().to_bits());
+        assert_eq!(tip(move_.from), from);
+        assert_eq!(tip(move_.to), to);
+        assert!((move_.from[3] - a).abs() < 1e-8);
+        assert_eq!(&move_.from[3..], &move_.to[3..]);
+        assert_eq!(move_.feed, FEED);
+        assert!((move_.duration_s - curve.length() / 10.0).abs() < 1e-12);
+
+        let helix_end = to + axis.get() * 3.0;
+        let helix = Curve3::helix(from, helix_end, center, axis, 0, 1e-9).unwrap();
+        let lowered = lower(
+            &[constant_axis(axis, helix)],
+            &machine,
+            &Setup::default(),
+            &LowerOptions::default(),
+            None,
+        )
+        .unwrap();
+        let moves: Vec<_> = lowered.moves().collect();
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].motion, move_.motion);
+        assert_eq!(tip(moves[0].to), helix_end);
+        assert!((moves[0].duration_s - helix.length() / 10.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn oblique_arcs_and_helices_stay_inside_the_tessellation_share() {
+    let machine = profiles::named("xyzbc-head-head").unwrap();
+    let options = LowerOptions::default();
+    let axis = Unit3::new(Vec3::new(0.2, 0.3, 1.0)).unwrap();
+    let (x, y) = axis.any_orthonormal_pair();
+    let center = Point3::new(3.0, -2.0, 4.0);
+    let start = center + x.get() * 10.0;
+    let end = center + y.get() * 10.0;
+    let arc = Curve3::arc_from_center(start, end, center, axis, 1e-9).unwrap();
+    let helix = Curve3::helix(start, end + axis.get() * 6.0, center, axis, 0, 1e-9).unwrap();
+    let tolerance = options.tolerance.share(ToleranceStage::Tessellation);
+    for curve in [arc, helix] {
+        let lowered = lower(
+            &[constant_axis(axis, curve)],
+            &machine,
+            &Setup::default(),
+            &options,
+            None,
+        )
+        .unwrap();
+        let param = |point: Point3| {
+            let offset = point - center;
+            offset.dot(y.get()).atan2(offset.dot(x.get())) / curve.sweep().unwrap()
+        };
+        let moves: Vec<_> = motion(&lowered.items).collect();
+        assert!(moves.len() > 1);
+        assert!(tip(moves[0].from).distance(curve.start()) < POSITION_EPS);
+        assert!(tip(moves.last().unwrap().to).distance(curve.end()) < POSITION_EPS);
+        for move_ in moves {
+            assert!(matches!(move_.motion, TcpMotion::Linear));
+            let a = tip(move_.from);
+            let b = tip(move_.to);
+            let midpoint = curve.point_at(curve.length() * param(a).midpoint(param(b)));
+            assert!(a.midpoint(b).distance(midpoint) <= tolerance + 1e-9);
+        }
+    }
+}
+
+#[test]
+fn tilted_cycle_keeps_rotaries_stationary_and_traverses_above_both_holes() {
+    let machine = profiles::named("xyzbc-head-table").unwrap();
+    let axis = cone_direction(25.0, 0.6);
+    let holes = vec![
+        HoleTarget {
+            top: Point3::new(-5.0, 0.0, 0.0),
+            depth: 8.0,
+            retract: 2.0,
+        },
+        HoleTarget {
+            top: Point3::new(14.0, 1.0, 8.0),
+            depth: 4.0,
+            retract: 3.0,
+        },
+    ];
+    let cycle = HoleCycle {
+        kind: CycleKind::Drill,
+        feed: FEED,
+        dwell_s: None,
+        peck: None,
+        reentry: None,
+        lift: None,
+        shift: None,
+        shift_angle: None,
+        pitch: None,
+    };
+    let input = path(vec![Span::Cycle {
+        axis,
+        cycle,
+        holes: holes.clone(),
+    }]);
+    let lowered = lower(
+        &[input],
+        &machine,
+        &Setup::default(),
+        &LowerOptions::default(),
+        None,
+    )
+    .unwrap();
+    let [LoweredItem::Cycle(result)] = lowered.items.as_slice() else {
+        panic!("canned cycle intent was discarded");
+    };
+    let return_tip = |hole: HoleTarget| hole.top + axis.get() * hole.retract;
+    let min_level = return_tip(holes[0])
+        .dot(axis.get())
+        .max(return_tip(holes[1]).dot(axis.get()));
+    let rotations = &result.expanded[0].from[3..];
+    let mut traverses = 0;
+    let mut bottoms = Vec::new();
+    for move_ in &result.expanded {
+        assert_eq!(&move_.from[3..], rotations);
+        assert_eq!(&move_.to[3..], rotations);
+        let a = tip(move_.from);
+        let b = tip(move_.to);
+        if (b - a).cross(axis.get()).length() > POSITION_EPS {
+            traverses += 1;
+            assert!(a.dot(axis.get()) >= min_level - POSITION_EPS);
+            assert!(b.dot(axis.get()) >= min_level - POSITION_EPS);
+        }
+        if move_.semantic == MoveKind::Plunge {
+            bottoms.push(b);
+            assert_eq!(move_.feed, FEED);
+        }
+    }
+    assert_eq!(traverses, 1);
+    assert_eq!(bottoms.len(), holes.len());
+    for (bottom, hole) in bottoms.into_iter().zip(&holes) {
+        assert!(bottom.distance(hole.top - axis.get() * hole.depth) < POSITION_EPS);
+    }
+    assert!(tip(result.expanded.last().unwrap().to).distance(return_tip(holes[1])) < POSITION_EPS);
+}
+
+struct TallBox {
+    impossible: bool,
+}
+
+const CHECKED_RADIUS: f64 = 30.0;
+
+impl PoseClearance for TallBox {
+    fn pose_margin(&self, tip: Point3, _: Unit3) -> f64 {
+        if self.impossible {
+            -1.0
+        } else {
+            (tip.x.abs() - 1.0).max(tip.z - 9.0)
+        }
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        assert_eq!(poses.len(), bounds.len() + 1);
+        for (i, (p, bound)) in poses.windows(2).zip(bounds).enumerate() {
+            let a = p[0].0;
+            let b = p[1].0;
+            let angle = p[0].1.angle_to(&p[1].1);
+            let travel = a.distance(b) + CHECKED_RADIUS * angle;
+            assert!(bound.is_finite() && *bound >= travel - 1e-9);
+            if self.impossible || segment_hits_box(a, b) {
+                return Err(i);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn segment_hits_box(a: Point3, b: Point3) -> bool {
+    let dx = b.x - a.x;
+    if dx.abs() <= 1e-12 {
+        return a.x.abs() < 1.0 && a.z.min(b.z) < 9.0;
+    }
+    let edge0 = (-1.0 - a.x) / dx;
+    let edge1 = (1.0 - a.x) / dx;
+    let start = edge0.min(edge1).max(0.0);
+    let end = edge0.max(edge1).min(1.0);
+    start <= end && a.lerp(b, start).z.min(a.lerp(b, end).z) < 9.0
+}
+
+#[test]
+fn reposition_raises_the_sweep_and_parks_the_tip_during_the_turn() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup::default();
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let from = Pose {
+        tip: Point3::new(-10.0, 0.0, 0.0),
+        axis: ac_axis(kinematics.as_ref(), 15.0, 0.0),
+    };
+    let to = Pose {
+        tip: Point3::new(10.0, 0.0, 0.0),
+        axis: ac_axis(kinematics.as_ref(), 22.0, 0.0),
+    };
+    let input = path(vec![Span::Reposition {
+        from,
+        to,
+        via: Clearance::Plane {
+            point: Point3::new(0.0, 0.0, 3.0),
+            normal: Unit3::Z,
+        },
+        reason: RepositionReason::OrientationChange,
+    }]);
+    let options = LowerOptions {
+        clearance_radius_mm: CHECKED_RADIUS,
+        ..LowerOptions::default()
+    };
+    let obstacle = TallBox { impossible: false };
+    for checker in [None, Some(&obstacle as &dyn PoseClearance)] {
+        let lowered = lower(
+            std::slice::from_ref(&input),
+            &machine,
+            &setup,
+            &options,
+            checker,
+        )
+        .unwrap();
+        let [LoweredItem::Reposition(reposition)] = lowered.items.as_slice() else {
+            panic!("reposition intent was discarded");
+        };
+        assert_eq!(reposition.reason, RepositionReason::OrientationChange);
+        let moves = &reposition.expanded;
+        let blocks: Vec<_> = moves
+            .iter()
+            .map(|move_| (tip(move_.from), tip(move_.to)))
+            .collect();
+        assert!(blocks.first().unwrap().0.distance(from.tip) < POSITION_EPS);
+        assert!(blocks.last().unwrap().1.distance(to.tip) < POSITION_EPS);
+        assert!(
+            blocks
+                .windows(2)
+                .all(|pair| pair[0].1.distance(pair[1].0) < POSITION_EPS)
+        );
+        let turn = moves
+            .iter()
+            .find(|move_| move_.from[3..] != move_.to[3..])
+            .unwrap();
+        assert_eq!(tip(turn.from), tip(turn.to));
+        if checker.is_some() {
+            assert!(blocks.iter().all(|&(a, b)| !segment_hits_box(a, b)));
+            assert!(tip(turn.from).z >= 9.0 - POSITION_EPS);
+        } else {
+            assert!((tip(turn.from).z - 3.0).abs() < POSITION_EPS);
+            assert!(blocks.iter().any(|&(a, b)| segment_hits_box(a, b)));
+        }
+    }
+
+    let impossible = TallBox { impossible: true };
+    let LoweringError::RepositionBlocked { at, .. } =
+        lower(&[input], &machine, &setup, &options, Some(&impossible)).unwrap_err()
+    else {
+        panic!("an impassable obstacle must block the reposition");
+    };
+    assert_eq!(at.span, 0);
+    assert_eq!(at.index, 0);
+    assert_location(at.tip, from.tip);
+}
+
+#[test]
+fn radial_reposition_intersects_the_clearance_with_each_tool_ray() {
+    let machine = profiles::named("xyza-table").unwrap();
+    let setup = Setup::default();
+    let from = Pose {
+        tip: Point3::new(-2.0, 0.0, 0.0),
+        axis: Unit3::Z,
+    };
+    let to = Pose {
+        tip: Point3::new(2.0, 0.0, 0.0),
+        axis: Unit3::Y,
+    };
+    for via in [
+        Clearance::Cylinder {
+            point: Point3::ZERO,
+            axis: Unit3::X,
+            radius: 5.0,
+        },
+        Clearance::Sphere {
+            center: Point3::ZERO,
+            radius: 5.0,
+        },
+    ] {
+        let input = path(vec![Span::Reposition {
+            from,
+            to,
+            via,
+            reason: RepositionReason::OrientationChange,
+        }]);
+        let lowered = lower(&[input], &machine, &setup, &LowerOptions::default(), None).unwrap();
+        let [LoweredItem::Reposition(reposition)] = lowered.items.as_slice() else {
+            panic!("radial reposition intent was discarded");
+        };
+        let moves = &reposition.expanded;
+        let lift = if matches!(via, Clearance::Cylinder { .. }) {
+            5.0
+        } else {
+            (25.0_f64 - 4.0).sqrt()
+        };
+        assert_location(tip(moves[0].to), from.tip + lift * from.axis.get());
+        assert_location(
+            tip(moves.last().unwrap().from),
+            to.tip + lift * to.axis.get(),
+        );
+        // Between retract and approach, a straight chord across the radial
+        // surface would cut through the requested clearance envelope.
+        for move_ in &moves[1..moves.len() - 1] {
+            for step in 0..=32 {
+                let p = tip(move_.from).lerp(tip(move_.to), f64::from(step) / 32.0);
+                let radius = match via {
+                    Clearance::Cylinder { .. } => p.y.hypot(p.z),
+                    Clearance::Sphere { .. } => p.length(),
+                    Clearance::Plane { .. } => unreachable!(),
+                };
+                assert!(radius >= 5.0 - 1e-9, "{via:?}: {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_lowering_is_byte_identical() {
+    let machine = profiles::named("xyzac-tight").unwrap();
+    let setup = Setup {
+        start_joints: Some(ac_joints(Point3::ZERO, 20.0, 0.0)),
+        ..Setup::default()
+    };
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let input = precession(kinematics.as_ref(), 405);
+    let options = LowerOptions {
+        allow_rewind: true,
+        axis_lever: 5.0,
+        ..LowerOptions::default()
+    };
+    let bytes = || {
+        let lowered = lower(
+            std::slice::from_ref(&input),
+            &machine,
+            &setup,
+            &options,
+            None,
+        )
+        .unwrap();
+        serde_json::to_vec(&lowered).unwrap()
+    };
+    assert_eq!(bytes(), bytes());
+}
+
+#[test]
+fn progress_callback_can_cancel_before_emitting_the_plan() {
+    let machine = profiles::named("xyz").unwrap();
+    let input = constant_axis(Unit3::Z, Curve3::line(Point3::ZERO, Point3::X).unwrap());
+    let cancel = AtomicBool::new(false);
+    let reports = RefCell::new(Vec::new());
+    let progress = |op, stage, fraction| {
+        reports.borrow_mut().push((op, stage, fraction));
+        if stage == LowerStage::Select && fraction == 1.0 {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    };
+    let control = LowerControl {
+        cancel: Some(&cancel),
+        progress: Some(&progress),
+    };
+    let result = lower_with_control(
+        &[input],
+        &machine,
+        &Setup::default(),
+        &LowerOptions::default(),
+        None,
+        &control,
+    );
+    assert!(matches!(result, Err(LoweringError::Canceled)));
+    let reports = reports.borrow();
+    assert_eq!(reports.first(), Some(&(0, LowerStage::Validate, 0.0)));
+    assert_eq!(reports.last(), Some(&(0, LowerStage::Select, 1.0)));
+    assert!(reports.iter().all(|&(op, stage, fraction)| {
+        op == 0 && stage != LowerStage::Emit && (0.0..=1.0).contains(&fraction)
+    }));
+}
+
+#[test]
+#[ignore = "50,000-point throughput measurement, not a correctness gate"]
+fn throughput_fifty_thousand_samples() {
+    let count = 50_000;
+    let samples = (0..count)
+        .map(|i| {
+            let phase = i as f64 / 1000.0;
+            cut(
+                Point3::new(i as f64 / 2000.0, 0.0, 0.0),
+                cone_direction(17.0 + 4.0 * phase.cos(), 0.7 * phase.sin()),
+            )
+        })
+        .collect();
+    let input = path(vec![simultaneous(samples)]);
+    let options = LowerOptions {
+        axis_lever: 10.0,
+        ..LowerOptions::default()
+    };
+    for name in FIVE_AXIS.into_iter().chain(["xyzac-tight"]) {
+        let machine = profiles::named(name).unwrap();
+        let start = Instant::now();
+        let lowered = lower(
+            std::slice::from_ref(&input),
+            &machine,
+            &Setup::default(),
+            &options,
+            None,
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        let moves = lowered.moves().count();
+        assert!(moves >= count - 1);
+        println!(
+            "{name}: {:.0} samples/s ({:.3} s, {moves} moves)",
+            count as f64 / elapsed.as_secs_f64(),
+            elapsed.as_secs_f64()
+        );
+    }
+}
+
+fn assert_location(actual: Point3, expected: Point3) {
+    assert!(
+        actual.distance(expected) < POSITION_EPS,
+        "{actual:?} != {expected:?}"
+    );
+}
+
+fn assert_winding_failure(error: LoweringError) {
+    let LoweringError::WindingExhausted { at } = error else {
+        panic!("an exhausted winding must be reported when rewinds are disabled: {error:?}");
+    };
+    assert_eq!(at.op, 0);
+    assert_eq!(at.op_id, OpId("acceptance".into()));
+    assert_eq!(at.span, 0);
+    assert!(at.index > 0);
+    assert_location(at.tip, Point3::new(f64::from(at.index) / 5.0, 0.0, 0.0));
+}

@@ -1,0 +1,44 @@
+{
+  "name": "xyz",
+  "min_rpm": 100,
+  "max_rpm": 18000,
+  "peak_torque_rpm": 4000,
+  "max_feed_mm_min": 12000,
+  "spindle_power_kw": 5,
+  "max_rapid_mm_min": 18000,
+  "axes": [
+    "X",
+    "Y",
+    "Z"
+  ],
+  "rotaries": [],
+  "tcp": {
+    "on": [
+      "G43.4",
+      "G43.5"
+    ],
+    "off": [
+      "G49"
+    ]
+  },
+  "linear_motion": {
+    "x": {
+      "min": -500,
+      "max": 500,
+      "max_velocity": 300,
+      "max_acceleration": 1000
+    },
+    "y": {
+      "min": -500,
+      "max": 500,
+      "max_velocity": 300,
+      "max_acceleration": 1000
+    },
+    "z": {
+      "min": -500,
+      "max": 500,
+      "max_velocity": 300,
+      "max_acceleration": 1000
+    }
+  }
+}
