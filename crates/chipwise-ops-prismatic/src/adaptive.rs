@@ -15,8 +15,11 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_cutter::CutterShape;
+use rayon::prelude::*;
 
 use crate::facing::CutDirection;
+
+const LEVELS_PER_BATCH: usize = 4;
 
 /// Dimensions and cutting limits of a roughing operation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,7 +41,8 @@ pub struct RoughingParams {
 }
 
 /// Incremental stock-aware clearing. The level family supplies the stock
-/// section, protected envelope and tool-axis lift.
+/// section, protected envelope and tool-axis lift. Sections and lifts can be
+/// evaluated concurrently against the same committed stock.
 pub struct Adaptive<'a> {
     /// Programmed geometry and load limits.
     pub params: RoughingParams,
@@ -109,20 +113,27 @@ impl Pattern for Adaptive<'_> {
         };
         let top = first.top;
         let mut passes = Vec::new();
-        for level in schedule {
-            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            if level.top - level.depth > cutter.flute_length() + ctx.tolerance.total() {
-                return Err(error(
-                    ctx,
-                    PlanErrorKind::InvalidInput,
-                    "A roughing level exceeds the usable flute length. Reduce the stepdown.",
-                ));
+        // Each level reads the same committed incoming stock and owns its
+        // raster. Bound concurrent scratch and keep error and pass order
+        // independent of the number of workers.
+        for batch in schedule.chunks(LEVELS_PER_BATCH) {
+            let results: Vec<_> = batch
+                .par_iter()
+                .map(|&level| self.generate_level(ctx, level, top))
+                .collect();
+            for result in results {
+                for mut pass in result? {
+                    let id = u32::try_from(passes.len()).map_err(|err| {
+                        error(ctx, PlanErrorKind::ToleranceNotAchievable, err.to_string())
+                    })?;
+                    match &mut pass {
+                        Pass::Chart { info, .. }
+                        | Pass::Guide { info, .. }
+                        | Pass::Poses { info, .. } => info.id = id,
+                    }
+                    passes.push(pass);
+                }
             }
-            let section = self.levels.section(ctx, level, &params)?;
-            if section.removable.components().is_empty() {
-                continue;
-            }
-            traversal::clear_level(self, ctx, level, top, &section, &mut passes)?;
         }
         if passes.is_empty() {
             return Err(error(
@@ -130,6 +141,30 @@ impl Pattern for Adaptive<'_> {
                 PlanErrorKind::RegionEmpty,
                 "The incoming stock and retained part leave no usable roughing passes.",
             ));
+        }
+        Ok(passes)
+    }
+}
+
+impl Adaptive<'_> {
+    fn generate_level(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        top: f64,
+    ) -> Result<Vec<Pass>, PlanError> {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        if level.top - level.depth > ctx.cutter.flute_length() + ctx.tolerance.total() {
+            return Err(error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "A roughing level exceeds the usable flute length. Reduce the stepdown.",
+            ));
+        }
+        let section = self.levels.section(ctx, level, &self.params)?;
+        let mut passes = Vec::new();
+        if !section.removable.components().is_empty() {
+            traversal::clear_level(self, ctx, level, top, &section, &mut passes)?;
         }
         Ok(passes)
     }
