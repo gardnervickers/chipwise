@@ -239,6 +239,7 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
 impl<'de, From: Frame, To: Frame> Deserialize<'de> for Rigid<From, To> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct TransformData {
             rotation: DQuat,
             translation: Vec3,

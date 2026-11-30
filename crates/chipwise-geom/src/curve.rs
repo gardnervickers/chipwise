@@ -13,7 +13,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 /// endpoint radius in either direction. The nominal path starts at the stored
 /// start; a linear correction brings its other end to the stored endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Curve3 {
     /// A straight segment.
     Line {

@@ -261,3 +261,18 @@ proptest! {
         prop_assert!(v.distance(expected_y) <= 1e-9);
     }
 }
+
+#[test]
+fn serde_rejects_unknown_fields() {
+    let arc = r#"{"arc":{"from":[1.0,0.0,0.0],"to":[0.0,1.0,0.0],"center":[0.0,0.0,0.0],"normal":[0.0,0.0,1.0],"extra":1}}"#;
+    assert!(serde_json::from_str::<chipwise_geom::Curve3>(arc).is_err());
+    let aabb = r#"{"min":[0.0,0.0,0.0],"max":[1.0,1.0,1.0],"extra":1}"#;
+    assert!(serde_json::from_str::<chipwise_geom::Aabb3>(aabb).is_err());
+    let rigid = r#"{"rotation":[0.0,0.0,0.0,1.0],"translation":[0.0,0.0,0.0],"extra":1}"#;
+    assert!(
+        serde_json::from_str::<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Work>>(
+            rigid
+        )
+        .is_err()
+    );
+}

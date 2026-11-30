@@ -98,13 +98,20 @@ fn geometry_members_follow_geom_serde_and_radius_contract() {
 
     let mut wire = serde_json::to_value(&moves[2]).unwrap();
     wire["curve"]["arc"]["extra"] = json!(1);
-    let decoded: chipwise_toolpath::Move = serde_json::from_value(wire).unwrap();
-    assert_eq!(decoded, moves[2]);
+    let error = serde_json::from_value::<chipwise_toolpath::Move>(wire).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `extra`"),
+        "{error}"
+    );
 
     let bounds = path.bounds();
     let mut wire = serde_json::to_value(bounds).unwrap();
     wire["extra"] = json!(1);
-    assert_eq!(bounds, serde_json::from_value(wire).unwrap());
+    let error = serde_json::from_value::<chipwise_geom::Aabb3>(wire).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `extra`"),
+        "{error}"
+    );
 }
 
 #[test]

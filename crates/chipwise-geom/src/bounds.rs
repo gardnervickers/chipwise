@@ -8,6 +8,7 @@ macro_rules! aabb {
     ($name:ident, $point:ident, $vec:ident, $docs:literal) => {
         #[doc = $docs]
         #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
         pub struct $name {
             /// The componentwise minimum corner.
             pub min: $point,
