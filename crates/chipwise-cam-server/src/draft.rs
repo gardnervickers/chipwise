@@ -726,13 +726,6 @@ impl Draft {
                 "tools.maxStickout",
                 "Maximum permitted tool stickout",
             ),
-            (
-                settings["simulation"]["tolerance"]
-                    .as_f64()
-                    .is_some_and(|value| value != 0.02),
-                "simulation.tolerance",
-                "Configurable simulation tolerance",
-            ),
         ];
         for (active, field, label) in rules {
             if active {

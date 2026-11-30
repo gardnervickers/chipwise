@@ -30,7 +30,8 @@ use crate::{
     ApiError, JsonInput, MAX_STEP_BYTES, check_filename,
     draft::Draft,
     geometry, output, presentation,
-    sessions::{App, JobState, log_timing, problem_key},
+    sessions::{App, JobState, Session, log_timing, problem_key},
+    simulation::{DEFAULT_RESOLUTION, SetupSimulation},
 };
 
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -60,6 +61,8 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
         .route("/api/jobs/{id}/setups", post(setup))
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
+        .route("/api/jobs/{id}/sim", get(simulation))
+        .route("/api/jobs/{id}/sim/volume", get(simulation_volume))
         .route(
             "/api/jobs/{id}/verify/problems/{problem}/accept",
             post(accept),
@@ -876,31 +879,150 @@ async fn verify(
 }
 
 #[derive(Deserialize)]
-struct DeviationQuery {
+struct SimulationQuery {
     rev: Option<u64>,
+    setup: Option<String>,
+    resolution: Option<i64>,
+}
+
+impl SimulationQuery {
+    fn resolution(&self) -> usize {
+        self.resolution
+            .map_or(DEFAULT_RESOLUTION, |value| value.clamp(32, 384) as usize)
+    }
+}
+
+async fn with_simulation<T: Send + 'static>(
+    app: &App,
+    job: Arc<Session>,
+    query: SimulationQuery,
+    response: impl FnOnce(u64, &str, &SetupSimulation, &Value) -> Result<T, String> + Send + 'static,
+    include_problems: bool,
+) -> Result<T, ApiError> {
+    let (rev, setup, planned, part, draft, snapshot, cache) = {
+        let state = job.lock()?;
+        check_rev(&state, query.rev)?;
+        let plan = state.require_plan()?;
+        let setup = geometry::display_setup(&plan, query.setup.as_deref())
+            .map_err(ApiError::invalid)?["id"]
+            .as_str()
+            .expect("setup ID")
+            .to_owned();
+        (
+            state.rev,
+            setup,
+            plan,
+            state.part.clone().expect("planned part"),
+            state.draft.clone(),
+            state.snapshot(&job.id),
+            app.simulation_cache(&job.id, state.rev),
+        )
+    };
+    let permit = app.simulation_permit().await;
+    let work_job = job.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        check_rev(&*work_job.lock()?, Some(rev))?;
+        let simulation = cache
+            .get(rev, &setup, &part, &planned, &draft, &snapshot)
+            .map_err(ApiError::invalid)?;
+        let problems = if include_problems {
+            let report = work_job.lock()?.verification.clone();
+            let mut report = report.unwrap_or_else(|| {
+                let evidence = output::simulation_evidence(
+                    &part,
+                    &planned,
+                    &draft,
+                    &snapshot,
+                    &cache,
+                    rev,
+                    |_| {},
+                );
+                output::format_verification(
+                    &part,
+                    &planned,
+                    &draft,
+                    rev,
+                    &work_job.deviation_url(rev),
+                    &evidence,
+                )
+            });
+            work_job.lock()?.apply_acceptances(&mut report);
+            json!(
+                output::verification_response(&report)["problems"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|problem| problem["setup"] == setup)
+                    .collect::<Vec<_>>()
+            )
+        } else {
+            Value::Null
+        };
+        response(rev, &setup, &simulation, &problems).map_err(ApiError::invalid)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    check_rev(&*job.lock()?, Some(rev))?;
+    Ok(result)
+}
+
+async fn simulation(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<SimulationQuery>,
+) -> Result<Response, ApiError> {
+    let job = app.find(&id)?;
+    let resolution = query.resolution();
+    let bytes = with_simulation(
+        &app,
+        job,
+        query,
+        move |rev, setup, simulation, problems| {
+            let url = format!(
+                "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
+            );
+            serde_json::to_vec(&simulation.manifest(rev, setup, url, resolution, problems))
+                .map_err(|error| error.to_string())
+        },
+        true,
+    )
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+async fn simulation_volume(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<SimulationQuery>,
+) -> Result<Response, ApiError> {
+    let job = app.find(&id)?;
+    let resolution = query.resolution();
+    let bytes = with_simulation(
+        &app,
+        job,
+        query,
+        move |rev, _, simulation, _| simulation.volume(rev, resolution),
+        false,
+    )
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
 async fn deviation(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
-    Query(query): Query<DeviationQuery>,
+    Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (planned, part) = {
-        let state = job.lock()?;
-        check_rev(&state, query.rev)?;
-        (
-            state.require_plan()?,
-            state.part.clone().expect("planned part"),
-        )
-    };
-    let bytes = tokio::task::spawn_blocking(move || {
-        let simulation = chipwise_cam::simulation_preview(&planned);
-        geometry::deviation(&part, &planned, &simulation)
-    })
-    .await
-    .map_err(ApiError::internal)?
-    .map_err(ApiError::invalid)?;
+    let bytes = with_simulation(
+        &app,
+        job,
+        query,
+        |_, _, simulation, _| geometry::deviation(&simulation.stock),
+        false,
+    )
+    .await?;
     Ok(glb(bytes))
 }
 

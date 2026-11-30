@@ -12,6 +12,7 @@ use crate::{
     draft::Draft,
     geometry,
     presentation::{DiagnosticLabels, rounded},
+    simulation::Simulations,
 };
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
@@ -31,15 +32,100 @@ pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
         .map(|fingerprint| format!("region:{fingerprint}"))
 }
 
-pub fn verification(
+pub(crate) fn simulation_evidence(
+    part: &Part,
+    planned: &Planned,
+    draft: &Draft,
+    snapshot: &Value,
+    simulations: &Simulations,
+    rev: u64,
+    progress: impl Fn(u8) + Sync,
+) -> Value {
+    let mut evidence = chipwise_cam::simulate_with_progress(planned, |pct| progress(pct / 3));
+    let setups = evidence["setups"]
+        .as_array_mut()
+        .expect("native setup reports");
+    let count = setups.len().max(1);
+    for (index, setup) in setups.iter_mut().enumerate() {
+        let id = setup["setup"].as_str().unwrap_or_default().to_owned();
+        let result = simulations.get(rev, &id, part, planned, draft, snapshot);
+        let scoped_review = setup["leftover"]["status"] == "compared";
+        let issues = setup["problems"].as_array_mut().expect("native findings");
+        match result {
+            Ok(simulation) => {
+                let scoped_review = scoped_review && simulation.has_axial_stock_model();
+                // Keep plan-time refusals and workholding findings. The posted
+                // simulation owns stock contacts and target comparisons. An
+                // axial plan also supplies the existing material review scope.
+                issues.retain(|issue| {
+                    if issue["kind"] == "left" {
+                        return scoped_review
+                            && review_region_has_excess(issue, &simulation.issues);
+                    }
+                    issue["with"] != "posted G-code"
+                        && issue["what"] != "stock comparison"
+                        && !(issue["kind"] == "gouge"
+                            && issue["op"].as_str().is_some_and(str::is_empty))
+                        && !(issue["contact_body"] == "stock" && issue["line"].is_number())
+                });
+                for issue in issues.iter_mut() {
+                    if issue["kind"] == "left" {
+                        issue["t"] = json!(simulation.stock_review_time());
+                    } else if let Some(line) = issue["line"].as_u64() {
+                        issue["t"] = json!(simulation.time_at_line(line as usize));
+                    }
+                }
+                issues.extend(
+                    simulation
+                        .issues
+                        .iter()
+                        .filter(|issue| !scoped_review || issue["kind"] != "left")
+                        .cloned(),
+                );
+                setup["leftover"] =
+                    json!({"status":"compared", "tolerance_mm":simulation.tolerance});
+            }
+            Err(message) => {
+                issues.push(json!({
+                    "kind":"limit", "severity":"error", "t":0., "line":null,
+                    "message":format!("Posted simulation unavailable: {message}"),
+                }));
+                setup["leftover"]["status"] = json!("unavailable");
+            }
+        }
+        progress(30 + (65 * (index + 1) / count) as u8);
+    }
+    evidence
+}
+
+fn review_region_has_excess(review: &Value, posted: &[Value]) -> bool {
+    let center: Option<Vec3> = serde_json::from_value(review["xyz"].clone()).ok();
+    let size: Option<Vec3> = serde_json::from_value(review["regionSize"].clone()).ok();
+    let Some((center, size)) = center.zip(size) else {
+        return false;
+    };
+    posted
+        .iter()
+        .filter(|issue| issue["kind"] == "left")
+        .any(|issue| {
+            let bounds = serde_json::from_value::<Bounds>(issue["bounds"].clone());
+            bounds.is_ok_and(|bounds| {
+                (0..3).all(|axis| {
+                    center[axis] + size[axis] / 2. >= bounds.min[axis] - 0.001
+                        && center[axis] - size[axis] / 2. <= bounds.max[axis] + 0.001
+                })
+            })
+        })
+}
+
+pub(crate) fn format_verification(
     part: &Part,
     planned: &Planned,
     draft: &Draft,
     rev: u64,
     deviation_mesh: &str,
-    progress: impl Fn(u8) + Sync,
+    simulation: &Value,
 ) -> Value {
-    let simulation = chipwise_cam::simulate_with_progress(planned, progress);
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
     let features = feature_anchors(part, planned);
     let faces = face_anchors(part, planned);
@@ -144,14 +230,14 @@ pub fn verification(
                 });
             let mut problem = json!({
                 "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
-                "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
+                "setup":setup_id, "op":issue["op"], "line":issue["line"], "t":issue["t"], "moveIndex":move_index,
                 "xyz":xyz, "depth":issue["depth"],
                 "text":labels.text(region_text.as_deref().unwrap_or(message)),
                 "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
                 "contactStatus":issue["status"],
                 "nearestFeature":nearest_feature.map(|feature| json!({"id":feature.id,"name":feature.name})),
                 "nearestOp":nearest_op,
-                "accepted":issue["accepted"],
+                "accepted":issue["accepted"] == true,
             });
             if kind == "left"
                 && issue["blocksPost"] != true
@@ -166,6 +252,8 @@ pub fn verification(
                 "stockReview",
                 "residualCells",
                 "regionCount",
+                "volumeMm3",
+                "code",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -215,7 +303,7 @@ pub fn verification(
             .unwrap_or("Operation verification was incomplete");
         problems.push(json!({
             "id":problems.len() + 1, "kind":"limit", "severity":"error",
-            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text),
+            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
             "accepted":false,
             "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},
         }));
@@ -435,7 +523,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         let locations: Vec<_> = members.iter().map(|problem| json!({
             "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
             "nearestOp":problem["nearestOp"],
-            "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
+            "op":problem["op"], "line":problem["line"], "t":problem["t"], "moveIndex":problem["moveIndex"],
             "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
             "accepted":problem["accepted"], "fix":problem["fix"],
             "bounds":problem["bounds"], "regionSize":problem["regionSize"],

@@ -46,9 +46,9 @@ pub fn posts() -> Value {
 
 #[path = "output/verification.rs"]
 mod verification;
-pub use verification::verification;
 pub(crate) use verification::{
-    blocks_post, can_accept, region_review_key, stock_review, verification_response,
+    blocks_post, can_accept, format_verification, region_review_key, simulation_evidence,
+    stock_review, verification_response,
 };
 
 pub struct Posted {

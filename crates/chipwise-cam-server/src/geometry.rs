@@ -39,6 +39,17 @@ impl Frame {
             self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()
         })
     }
+
+    /// Map a point in this setup's stock frame to another setup's stock frame.
+    pub(crate) fn transform_into(self, other: Self) -> chipwise_kinematics::Transform {
+        let shift = other.work(self.origin);
+        std::array::from_fn(|i| match (i / 4, i % 4) {
+            (3, 3) => 1.,
+            (3, _) => 0.,
+            (row, 3) => shift[row],
+            (row, col) => dot(other.rows[row], self.rows[col]),
+        })
+    }
 }
 
 fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
@@ -78,7 +89,10 @@ pub(crate) fn feature_count(part: &Part) -> usize {
         .len()
 }
 
-fn display_setup<'a>(planned: &'a Planned, setup: Option<&str>) -> Result<&'a Value, String> {
+pub(crate) fn display_setup<'a>(
+    planned: &'a Planned,
+    setup: Option<&str>,
+) -> Result<&'a Value, String> {
     let setups = values(&planned.plan["setups"]);
     if let Some(id) = setup {
         return setups
@@ -834,143 +848,47 @@ pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option
     display_model_point(planned, setup_model_point(planned, setup, xyz)?)
 }
 
-/// The stock mesh uses the verifier's sampled upper heightfield. The colours
-/// compare it against the projected part surface at the sample centres.
-pub(crate) fn deviation(
+/// Build the signed-distance mesh in the same setup coordinates as /mesh.
+pub(crate) fn simulation_mesh(
     part: &Part,
     planned: &Planned,
-    simulation: &Value,
-) -> Result<Vec<u8>, String> {
-    let setup = display_setup(planned, None)?;
-    let frame = Frame::from_setup(setup)?;
-    let value = values(&simulation["setups"])
-        .iter()
-        .find(|entry| entry["setup"] == setup["id"])
-        .ok_or("no stock simulation for the display setup")?;
-    let stock = &value["stock"];
-    let bounds: Bounds = read(stock, "simulation bounds")?;
-    let [nx, ny] = [
-        read::<usize>(&stock["width"], "stock width")?,
-        read(&stock["height"], "stock height")?,
-    ];
-    let heights: Vec<f64> = read(&stock["heights_mm"], "stock heights")?;
-    if nx == 0 || ny == 0 || nx.checked_mul(ny) != Some(heights.len()) {
-        return Err("stock heightfield dimensions do not match".into());
-    }
-    let samples = Samples {
-        bounds,
-        size: [nx, ny],
-        spacing: [
-            (bounds.max[0] - bounds.min[0]) / nx as f64,
-            (bounds.max[1] - bounds.min[1]) / ny as f64,
-        ],
-    };
-    let tolerance = value["leftover"]["tolerance_mm"].as_f64().unwrap_or(0.1);
+    setup: &str,
+) -> Result<chipwise_sim::part::PartMesh, String> {
+    let frame = display_frame(planned, Some(setup))?;
     let vertices = part_positions(part)?
         .into_iter()
         .map(|point| frame.work(point))
-        .collect::<Vec<_>>();
+        .collect();
     let indices = part_indices(part)?;
-    let targets = samples.target_heights(&vertices, &indices)?;
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    let mut colors = Vec::new();
-    for (index, (&z, target)) in heights.iter().zip(targets).enumerate() {
-        if target.is_none() && z <= bounds.min[2] + tolerance {
-            continue;
-        }
-        let [x, y] = samples.point(index % nx, index / nx, 0.);
-        let [dx, dy] = samples.spacing;
-        let color = match z - target.unwrap_or(bounds.min[2]) {
-            delta if delta > tolerance => [0.10, 0.39, 1.0],
-            delta if delta < -tolerance => [1.0, 0.13, 0.13],
-            _ => [0.07, 0.73, 0.23],
-        };
-        quad(
-            &mut positions,
-            &mut indices,
-            [
-                [x, y, z],
-                [x + dx, y, z],
-                [x + dx, y + dy, z],
-                [x, y + dy, z],
-            ],
-        );
-        colors.extend([color; 4]);
+    if !indices.len().is_multiple_of(3) {
+        return Err("invalid STEP mesh indices".into());
     }
+    let triangles = indices
+        .chunks_exact(3)
+        .map(|chunk| [chunk[0], chunk[1], chunk[2]])
+        .collect();
+    chipwise_sim::part::PartMesh::new(vertices, triangles)
+}
+
+pub(crate) fn deviation(simulation: &chipwise_sim::stock::Simulation) -> Result<Vec<u8>, String> {
+    let (positions, triangles, classes) = simulation.mesh();
+    let positions: Vec<_> = positions
+        .into_iter()
+        .map(|point| point.map(f64::from))
+        .collect();
+    let indices: Vec<_> = triangles.into_iter().flatten().collect();
+    let colors: Vec<_> = classes
+        .into_iter()
+        .map(|class| match class {
+            1 => [0.10, 0.39, 1.0],
+            3 => [1.0, 0.13, 0.13],
+            4 => [1.0, 0.63, 0.13],
+            _ => [0.07, 0.73, 0.23],
+        })
+        .collect();
     let mut glb = Glb::default();
     glb.triangles(&positions, &indices, Some(&colors), Value::Null)?;
     glb.finish()
-}
-
-struct Samples {
-    bounds: Bounds,
-    size: [usize; 2],
-    spacing: [f64; 2],
-}
-
-impl Samples {
-    fn point(&self, x: usize, y: usize, offset: f64) -> [f64; 2] {
-        std::array::from_fn(|axis| {
-            self.bounds.min[axis] + ([x, y][axis] as f64 + offset) * self.spacing[axis]
-        })
-    }
-
-    fn target_heights(
-        &self,
-        vertices: &[Vec3],
-        indices: &[u32],
-    ) -> Result<Vec<Option<f64>>, String> {
-        let [nx, ny] = self.size;
-        let mut target = vec![None::<f64>; nx * ny];
-        let vertex = |index: u32| {
-            vertices
-                .get(index as usize)
-                .copied()
-                .ok_or("invalid STEP mesh index")
-        };
-        for triangle in indices.chunks_exact(3) {
-            let [a, b, c] = [
-                vertex(triangle[0])?,
-                vertex(triangle[1])?,
-                vertex(triangle[2])?,
-            ];
-            let area = signed_area(a, b, c);
-            if area.abs() < 1e-10 {
-                continue;
-            }
-            let [[x0, x1], [y0, y1]] = std::array::from_fn(|axis| {
-                let coordinate =
-                    |value| ((value - self.bounds.min[axis]) / self.spacing[axis]) as usize;
-                [
-                    coordinate(a[axis].min(b[axis]).min(c[axis])).min(self.size[axis] - 1),
-                    coordinate(a[axis].max(b[axis]).max(c[axis])).min(self.size[axis] - 1),
-                ]
-            });
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    let [px, py] = self.point(x, y, 0.5);
-                    let p = [px, py, 0.];
-                    let weights = [
-                        signed_area(p, b, c),
-                        signed_area(a, p, c),
-                        signed_area(a, b, p),
-                    ]
-                    .map(|value| value / area);
-                    if weights.iter().all(|w| *w >= -1e-8) {
-                        let z = dot(weights, [a[2], b[2], c[2]]);
-                        let cell = &mut target[y * nx + x];
-                        *cell = Some(cell.map_or(z, |height| height.max(z)));
-                    }
-                }
-            }
-        }
-        Ok(target)
-    }
-}
-
-fn signed_area(a: Vec3, b: Vec3, c: Vec3) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
 fn quad(vertices: &mut Vec<Vec3>, indices: &mut Vec<u32>, points: [Vec3; 4]) {

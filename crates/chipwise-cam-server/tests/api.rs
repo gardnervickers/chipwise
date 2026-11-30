@@ -609,6 +609,107 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
+async fn posted_simulation_manifest_and_volume() {
+    let job = Job::cube().await;
+    let snapshot = job.plan(1).await;
+    let setup = snapshot["setups"][0]["id"].as_str().unwrap();
+    let manifest = get(&job.path(&format!("/sim?rev=1&setup={setup}&resolution=20"))).await;
+    assert_eq!(manifest["rev"], 1);
+    assert_eq!(manifest["setup"], setup);
+    assert_eq!(manifest["source"], "posted");
+    assert_eq!(manifest["joints"], json!(["x", "y", "z", "a"]));
+    assert_eq!(manifest["kinematics"]["kind"], "xyz");
+    assert_eq!(
+        manifest["kinematics"]["workFromPart"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    let segments = &manifest["segments"];
+    let count = segments["count"].as_u64().unwrap() as usize;
+    assert!(count > 0);
+    for key in ["t0", "t1", "kind", "op", "tool", "line"] {
+        assert_eq!(segments[key].as_array().unwrap().len(), count, "{key}");
+    }
+    for key in ["from", "to"] {
+        let joints = segments[key].as_array().unwrap();
+        assert_eq!(joints.len(), count * 4);
+        assert!(joints.chunks_exact(4).all(|j| j[3].as_f64() == Some(0.)));
+    }
+    let mut end = 0.;
+    for i in 0..count {
+        let t0 = segments["t0"][i].as_f64().unwrap();
+        let t1 = segments["t1"][i].as_f64().unwrap();
+        assert!(t0 >= end && t1 >= t0);
+        assert!(segments["line"][i].as_u64().unwrap() > 0);
+        end = t1;
+    }
+    let total = manifest["total"].as_f64().unwrap();
+    assert!(total >= end);
+    let volume = &manifest["volume"];
+    let dims: [usize; 3] = serde_json::from_value(volume["dims"].clone()).unwrap();
+    assert_eq!(dims.into_iter().max(), Some(32));
+    let url = volume["url"].as_str().unwrap();
+    assert!(url.ends_with("&resolution=32"));
+    let response = request("GET", url, "", Body::empty(), None).await;
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    let bytes = response_bytes(response, StatusCode::OK).await;
+    let voxels = dims.into_iter().product::<usize>();
+    assert_eq!(bytes.len(), 4 * voxels);
+    let mut retained = 0;
+    let mut removed = 0;
+    let mut classes = [0; 5];
+    let time_scale = volume["timeScale"].as_f64().unwrap();
+    for i in 0..voxels {
+        let time = u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+        let op = bytes[2 * voxels + i];
+        let class = bytes[3 * voxels + i] as usize;
+        classes[class] += 1;
+        match time {
+            0 => assert_eq!((op, class), (255, 0)),
+            65535 => {
+                retained += 1;
+                assert_eq!(op, 255);
+                assert!(matches!(class, 1 | 2));
+            }
+            _ => {
+                removed += 1;
+                assert!(f64::from(time) * time_scale <= total + 1e-9);
+                assert!(op == 255 || (op as usize) < manifest["ops"].as_array().unwrap().len());
+                assert!(matches!(class, 0 | 3 | 4));
+            }
+        }
+    }
+    assert!(retained > 0 && removed > 0 && classes[2] > 0);
+    assert_eq!(
+        response_bytes(
+            request("GET", url, "", Body::empty(), None).await,
+            StatusCode::OK
+        )
+        .await,
+        bytes
+    );
+    let verified = job.verify(1).await;
+    let expected: Vec<_> = verified["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["setup"] == setup)
+        .collect();
+    assert_eq!(manifest["problems"], json!(expected));
+    assert_eq!(
+        request("GET", &job.path("/sim?rev=0"), "", Body::empty(), None)
+            .await
+            .status(),
+        StatusCode::CONFLICT,
+    );
+}
+
+#[tokio::test]
 async fn sample_plan_verify_post_and_download() {
     let job = Job::sample("bracket").await;
     let events = request(
@@ -2361,7 +2462,9 @@ async fn challenge_chamfers() {
     assert!(hole["dia"].as_f64().is_some_and(|diameter| diameter > 0.));
     let modeled = ops(&snapshot)
         .find(|op| {
-            op["kind"] == "chamfer" && op["status"] == "generated" && op["targets"]["edges"].is_array()
+            op["kind"] == "chamfer"
+                && op["status"] == "generated"
+                && op["targets"]["edges"].is_array()
         })
         .expect("generated modeled chamfer with reachable edges");
     let modeled_id = modeled["id"].as_str().unwrap().to_owned();
@@ -2379,7 +2482,11 @@ async fn challenge_chamfers() {
     assert_eq!(op["status"], "generated", "{op}");
     let resolved = op["resolvedTargets"]["edges"].as_array().unwrap();
     assert!(resolved.len() > 1);
-    assert!(resolved.iter().all(|id| edges.iter().any(|row| row["id"] == *id)));
+    assert!(
+        resolved
+            .iter()
+            .all(|id| edges.iter().any(|row| row["id"] == *id))
+    );
     let regions = op["regions"].as_array().unwrap();
     assert!(regions.len() > 1);
     assert!(regions.iter().all(|region| region["name"].is_string()

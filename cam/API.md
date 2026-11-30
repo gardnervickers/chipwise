@@ -106,15 +106,15 @@ The workbench JSON carries the native `engine` job, workbench settings, fixture 
 | `GET /api/materials`, `/api/machines`, `/api/tools`, `/api/posts` | | Picker arrays keyed by `id` with a display `name` |
 | `GET /api/operation-kinds` | | Operation picker rows with `id`, `name`, `nativeKind`, `editableParams`, and supported strategies where applicable. Unsupported kinds include `available:false` and `reason`. |
 
-Verify problems include `id,kind,severity,setup,op,line,moveIndex,attemptedMoveIndex,xyz,what,with,depth,text,accepted,fix` when available. Kinds are `collision`, `fixture`, `holder`, `rapid_into_stock`, `gouge`, `left`, and `limit`. Severity is `error`, `warning`, or `note`. `blocksPost:true` denotes a reviewable warning that gates readiness and export. Locations use the display work frame in millimetres. Displayed coordinates and depths have up to three decimal places. Display move indexes are zero-based. Program lines are one-based and refer to the verification reference post. For a specific download, use the post checks and toolpath line map for that file. A finding for a rolled-back motion can carry `attemptedMoveIndex` in the setup's motion sequence.
+Verify problems include `id,kind,severity,setup,op,t,line,moveIndex,attemptedMoveIndex,xyz,what,with,depth,text,accepted,fix` when available. Kinds are `collision`, `fixture`, `holder`, `rapid_into_stock`, `gouge`, `left`, and `limit`. Severity is `error`, `warning`, or `note`. `blocksPost:true` denotes a reviewable warning that gates readiness and export. Locations use the display work frame in millimetres. Displayed coordinates and depths have up to three decimal places. Display move indexes are zero-based. Program lines are one-based and refer to the verification reference post. For a specific download, use the post checks and toolpath line map for that file. A finding for a rolled-back motion can carry `attemptedMoveIndex` in the setup's motion sequence.
 
-When a problem has `fix:{label,patch}`, send an Add op patch containing `kind` and `setup` to `POST /ops` at the current revision. For edit patches, send the fields other than `op` to `PATCH /ops/{op}`. A facing gouge can set `params.floor_z_mm`, and an attributed collision can set `enabled:false` to defer the affected operation. Accept records review of a current note or one remaining-stock region. Acceptances use the native region fingerprint and survive revisions with matching regional evidence. A completed stock comparison retires decisions for regions that have changed or disappeared. Undo or restoring a saved job can recover its review decisions. Groups expose each location's dimensions, depth, position, and review state. Older setup-wide decisions still apply when their original checked-stock hash matches. Decisions based on the former region summaries require a fresh review. The deviation mesh shows sampled stock heights.
+When a problem has `fix:{label,patch}`, send an Add op patch containing `kind` and `setup` to `POST /ops` at the current revision. For edit patches, send the fields other than `op` to `PATCH /ops/{op}`. A facing gouge can set `params.floor_z_mm`, and an attributed collision can set `enabled:false` to defer the affected operation. Accept records review of a current note or one remaining-stock region. Acceptances use the native region fingerprint and survive revisions with matching regional evidence. A completed stock comparison retires decisions for regions that have changed or disappeared. Undo or restoring a saved job can recover its review decisions. Groups expose each location's dimensions, depth, position, and review state. Older setup-wide decisions still apply when their original checked-stock hash matches. Decisions based on the former region summaries require a fresh review. The deviation mesh shows a closed surface of the final volumetric stock.
 
 `problemGroups` collects matching findings in one setup under `{id,setup,kind,severity,text,count,locations}`. Matching `left` findings share a single row in `problems`, with the group `id` and `count`. Stock groups include `maxThickness` in mm when available. An engine-aggregated region also supplies `regionCount` for the underlying stock patches and retains a single location ID for review. Each location carries `problem` (the individual finding ID), `accepted`, and any available `xyz`, `bounds:{min,max}`, `depth`, `op`, `line`, `moveIndex`, `attemptedMoveIndex`, and `fix`. Optional `nearestFeature` and `nearestOp` name and ID pairs give display context based on recognized feature anchors and nearby cutting paths. Use individual location IDs for acceptance and navigation. Bounds use the display frame. `deviationTolerance` reports the display setup's checked comparison threshold in mm.
 
 During path generation the swept verifier checks the tool assembly against authored fixture prisms and the evolving stock, including material left in the retained part. The final stock comparison checks the STEP target for gouging and leftover material. Collision findings can include `what` naming the cutter, shank, neck or holder, `with` naming the contact object, and `contactStatus` distinguishing confirmed violations from unresolved contact. This verification uses the stock envelope for tool contacts with the retained part.
 
-The material review uses the final stock after scheduled cuts. It excludes authorized tabs, intentionally protected keep-out stock and hole locations, offcuts outside a verified through-profile, and margin cells that a checked opposing setup clears across their entire footprint and depth. It groups adjoining confirmed excess with overlapping heights and the same machining intent. Each region has its own finding with a centre in `xyz`, approximate bounding dimensions in `regionSize`, and maximum confirmed excess in `depth`. The text names the associated or nearby feature or face when available. `leftoverCount` in verification, readiness and native simulation counts outstanding regions. `residualCells` counts the confirmed excess cells in each region for diagnostics.
+The material review uses the final stock after scheduled cuts. For axial plans the heightfield planner supplies the machining intent and the posted volume checks that stock remains in the review region. The intent scope excludes authorized tabs, intentionally protected keep-out stock and hole locations, offcuts outside a verified through-profile, and margin cells that a checked opposing setup clears across their entire footprint and depth. It groups adjoining confirmed excess with overlapping heights and the same machining intent. Each region has its own finding with a centre in `xyz`, approximate bounding dimensions in `regionSize`, and maximum confirmed excess in `depth`. The text names the associated or nearby feature or face when available. `leftoverCount` in verification, readiness and native simulation counts outstanding regions. `residualCells` counts the confirmed excess cells in each region for diagnostics.
 
 Post accepts `split:"perSetup"` or `"single"`. The default per-setup filenames are `<part>-setup1.ngc`, `<part>-setup2.ngc`, and so on. `fileName` overrides the stem. A combined `single` file uses `<stem>.ngc`. Program numbers start at `O1001` unless `programNumber` supplies a different starting value. Common options are `comments`, `lineNumbers`, and `arcs`. Plugin options are described by each post's `optionsSchema`. `files` entries include `name`, `program`, `lines`, and an immutable preview URL. Each section identifies its operation and inclusive physical line range in a file. The LinuxCNC setup header states the program number, work offset, touch-off, stock dimensions, material, and coolant. With comments enabled, each operation section starts with its numbered display name and loaded cutter description. Checked setup comments also carry tool geometry and stickout, programmed RPM and feed, modeled chip load, and the stock allowance when verified facing, roughing and outside contour cover it. Checks report `pass`, `note`, `fail`, or `info`, including LinuxCNC interpretation and motion comparison against the plan. A blocked revision may return a preview. Export requires `export.eligible:true`; otherwise read `blockedReasons` and `limitations`. URL contents are immutable while retained. The server keeps the last eight post results per job.
 
@@ -125,6 +125,57 @@ LinuxCNC `options.units` defaults to `"mm"` (G21) and also accepts `"inch"` (G20
 `programTools` and `toolNumbers` describe the same cutter inventory from the post's actual tool assignments. `setupTools` also records the length registers and controller-managed changes per setup. A preloaded tool is included through its length assignment. The workbench compares the inventory with the sheet for that exact artifact.
 
 The three setup sheet formats use the same [report model](report/README.md). Each request reads the current job revision with its verification and most recent post. Pass `?post=<postKey>` to select the exact posted artifact for the current revision. Jobs without a current post still have a draft sheet, and the sheet identifies blockers. The printable HTML links to the matching text route.
+
+## Posted simulation
+
+`GET /api/jobs/{id}/sim?rev=R&setup=S&resolution=N` replays an in-memory post using the current job and its saved post options. The default setup is the first setup. Resolution counts voxels along the longest side, defaults to 192, and is clamped to 32–384. It controls the output sampling grid. Stock removal uses its own dexel spacing, the coarser of 0.2 mm and the longest stock side divided by 256. The manifest and volume share the same replay. A later setup inherits the previous setup’s final stock across supported cardinal remounts. The report records a stock-box fallback if the transfer is unavailable. A superseded revision returns **409** and a plan still in progress returns **425**.
+
+Coordinates match `/mesh?what=part&setup=S`. The joint buffer uses work coordinates in mm and degrees. Use the names in `joints` to index it. An XYZ machine supplies `a = 0` and `kinematics.kind = "xyz"`. `kinematics.workFromPart` is the row-major 4×4 part-to-work matrix at rotary zero. Each rotary entry gives the name, axis, fixed centre, sign, wrap flag, and travel bounds. The rotary table maps a part point to work coordinates by rotating `workFromPart · p - center` around `axis` by `sign · a`, then adding `center`. The work-frame tip is `[x,y,z]` and the tool axis points along +Z toward the holder. Apply the inverse transform to both for part-frame playback.
+
+The response has the following layout. The example abbreviates the parallel segment buffers.
+
+```json
+{
+  "rev": 7, "setup": "setup-1", "source": "posted",
+  "joints": ["x", "y", "z", "a"],
+  "kinematics": {
+    "kind": "xyza",
+    "workFromPart": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+    "rotary": [
+      {"name":"A","axis":[1,0,0],"center":[0,0,0],"sign":1,"wrapped":false,"min":-999999,"max":999999}
+    ]
+  },
+  "tools": [
+    {"id":"T7","number":7,"kind":"flat","diameter":6,"cornerRadius":0,"fluteLength":18,
+     "stickout":26,"shankDiameter":6,"holder":[{"diameter":20,"length":30}]}
+  ],
+  "ops": [{"id":"op-3","name":"Rough pocket","colorIndex":0,"t0":0.0,"t1":312.4,"tool":"T7"}],
+  "segments": {
+    "count": 0, "t0": [], "t1": [], "kind": [], "op": [], "tool": [], "line": [],
+    "from": [], "to": [], "arc": {"index":[],"center":[],"normal":[],"sweep":[]}
+  },
+  "total": 4521.7, "timing": "trapezoid",
+  "volume": {
+    "url":"/api/jobs/example/sim/volume?rev=7&setup=setup-1&resolution=192",
+    "dims":[192,144,77],"min":[-20,-15,-8],"max":[20,15,8],"timeScale":0.069
+  },
+  "summary": {
+    "remainingMm3":0,"leftoverMaxMm":0.31,"gougeMaxMm":0.0,"collisions":0,
+    "maxTipFeedRatio":1.0,"windingTurns":2.0
+  },
+  "problems": []
+}
+```
+
+Tool kinds are `flat`, `ball`, `bullnose`, `drill`, `chamfer`, and `tap`. Lengths are in mm. The holder cylinders begin at stickout and extend toward the spindle in array order. Each segment has a start and end time in seconds, numeric kind (0 rapid, 1 linear feed, 2 clockwise arc, 3 counterclockwise arc), zero-based indices into `ops` and `tools` (-1 for none), and a one-based physical G-code line (0 for none). `from` and `to` hold `count × joints.length` values. Arc metadata gives the segment index, XYZ centre and unit normal in work coordinates, and signed sweep in radians. XYZ follow the arc with helical rise along the normal while rotary joints interpolate linearly in segment fraction. Other motions interpolate all joints linearly. Treat successive `t0` and `t1` values as continuous except across dwell and tool-change gaps. The block time incorporates available axis limits under an exact-stop assumption. Clients can use a linear fraction across that time. `timing` is `"trapezoid"` when moved joints have acceleration limits or `"feed"` when the result uses a fallback. `windingTurns` is the greatest absolute unwrapped A position divided by 360. Verification findings have the existing problem shape with `t` in seconds and `line` where a source block is known.
+
+`GET /api/jobs/{id}/sim/volume` with the same query returns `application/octet-stream`. For `N = nx × ny × nz`, the file is exactly `4N` bytes. Voxel centres are at `min + (i + 0.5) × (max - min) / dims`, with X fastest, then Y, then Z. The planes are:
+
+1. `Uint16[N]` little-endian removal time. 0 is air, 65535 is stock retained at the end, and all other values are seconds divided by `timeScale`.
+2. `Uint8[N]` operation index of the removal. 255 means no represented operation.
+3. `Uint8[N]` class. 0 is air or ordinary removed stock, 1 is excess remaining stock outside the part by more than the finish tolerance, 2 is retained stock within tolerance or inside the part, 3 is a gouge deeper than tolerance, and 4 is stock hit by the holder, shank, or a rapid.
+
+Draw a voxel while its time value is nonzero and `t < value × timeScale`, with 65535 retained throughout. The default finish tolerance is 0.02 mm. `GET /api/jobs/{id}/verify/stock?rev=R&setup=S` returns the final stock GLB in the same frame.
 
 ## Plan timing
 
@@ -177,6 +228,6 @@ The API saves the complete authoring payload. Active unsupported machining const
 | Hole cycles | Spot, drill, tap, counterbore, and helical bore use feature geometry. R planes follow the entry surface, pecks start at R, and links clear obstructing fixtures. Drilled flat bottoms can suggest a following helical cleanup. A compatible thread mill is offered as a tapping alternative. The job reports modeled bore depth, tip travel, and full-diameter depth. |
 | Pencil, rest rough and rest pocket | The picker reports the missing native capability for each strategy. A kind becomes selectable when the native catalog supplies it. |
 | Cycle time and arc feed | Operation and setup sheet totals share the native estimate, including dwell and configured tool-change time. Playback shows motion time. Arc edge feeds omit circles below machining tolerance. |
-| `simulation.tolerance` | Saved. The checked stock comparison currently uses its native tolerance. |
+| `simulation.tolerance` | Finish tolerance in mm for the posted volumetric stock comparison. |
 | `post.options.g28` | Defaults to `true`, emitting `G91 G28 Z0` followed by `G90` before each `M6`. Use `false` to omit the retract. The route uses the controller's commissioned stored G28 Z. |
 | `post.options.pathMode/blendTolerance/naiveCamTolerance` | LinuxCNC defaults to blend mode with `G64 P0.01 Q0.01`. Exact mode emits `G61.1`. Both tolerances are entered in millimetres. The Post panel shows effective settings under More and the server preserves saved values when the request omits them. |

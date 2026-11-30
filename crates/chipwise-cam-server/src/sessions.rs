@@ -22,13 +22,16 @@ use crate::{
     draft::Draft,
     output, part_cache,
     plan_cache::{PlanCache, PlanKeys},
-    presentation, write_atomic,
+    presentation,
+    simulation::Simulations,
+    write_atomic,
 };
 
 const RETAINED_PARTS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
 const RETAINED_POSTS: usize = 8;
+const RETAINED_SIMULATION_JOBS: usize = 2;
 
 pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
@@ -46,9 +49,32 @@ pub(crate) struct App {
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     planners: Arc<Semaphore>,
     verifiers: Arc<Semaphore>,
+    simulations: Mutex<VecDeque<(String, u64, Arc<Simulations>)>>,
 }
 
 impl App {
+    pub(crate) async fn simulation_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.verifiers
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("verifier open")
+    }
+
+    pub(crate) fn simulation_cache(&self, id: &str, rev: u64) -> Arc<Simulations> {
+        let mut cache = self.simulations.lock().expect("simulation cache");
+        let entry = cache
+            .iter()
+            .position(|(cached_id, cached_rev, _)| cached_id == id && *cached_rev == rev)
+            .and_then(|index| cache.remove(index))
+            .unwrap_or_else(|| (id.into(), rev, Arc::default()));
+        let result = entry.2.clone();
+        cache.retain(|(cached_id, _, _)| cached_id != id);
+        cache.push_front(entry);
+        cache.truncate(RETAINED_SIMULATION_JOBS);
+        result
+    }
+
     pub fn open(workspace: Option<PathBuf>) -> io::Result<Arc<Self>> {
         let workspace = workspace
             .map(|path| {
@@ -63,6 +89,7 @@ impl App {
             parts: Mutex::default(),
             planners: Arc::new(Semaphore::new(1)),
             verifiers: Arc::new(Semaphore::new(1)),
+            simulations: Mutex::default(),
         }))
     }
 
@@ -450,6 +477,8 @@ impl App {
         state.verification_pct = 0;
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
+        let simulations = self.simulation_cache(&job.id, rev);
+        let snapshot = state.snapshot(&job.id);
         let cache = self.plan_cache.clone();
         drop(state);
 
@@ -476,7 +505,17 @@ impl App {
                 let started = Instant::now();
                 let progress = |pct| progress_job.verify_progress(rev, pct);
                 progress(5);
-                let result = output::verification(&part, &plan, &draft, rev, &mesh_url, progress);
+                let evidence = output::simulation_evidence(
+                    &part,
+                    &plan,
+                    &draft,
+                    &snapshot,
+                    &simulations,
+                    rev,
+                    progress,
+                );
+                let result =
+                    output::format_verification(&part, &plan, &draft, rev, &mesh_url, &evidence);
                 log_timing(rev, "verification", started);
                 if let Some((cache, keys)) = cache_write {
                     let started = Instant::now();
