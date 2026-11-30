@@ -14,6 +14,8 @@ use serde_json::json;
 use super::*;
 use crate::{NO_TOOLPATHS, OperationTargets, Planner, analyse_step};
 
+mod surface;
+
 const SAMPLE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
 const MOLD: &[u8] = include_bytes!("../../../../cam/samples/mold.step");
 
