@@ -196,14 +196,9 @@ impl Planned {
 
     /// Resolve an edited target selection against the same setup geometry as this plan.
     /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
-    pub fn validate_target_edit(
-        &self,
-        mut job: Job,
-        id: &str,
-        bounds: Bounds,
-    ) -> Result<(), String> {
+    pub fn validate_target_edit(&self, mut job: Job, id: &str, part: &Part) -> Result<(), String> {
         let mut geometry = (*self.setup_geometry).clone();
-        normalize_operations(&mut geometry, &mut job, bounds)?;
+        normalize_operations(&mut geometry, &mut job, part)?;
         let target = geometry["setups"]
             .as_array()
             .into_iter()
@@ -262,6 +257,9 @@ pub fn operation_catalog() -> Value {
                 "surface_finish_ra",
                 "floor_z_mm",
                 "cut_direction",
+                "containment",
+                "slope_from_deg",
+                "slope_to_deg",
             ],
         ),
         (
@@ -274,6 +272,9 @@ pub fn operation_catalog() -> Value {
                 "surface_finish_ra",
                 "floor_z_mm",
                 "cut_direction",
+                "containment",
+                "slope_from_deg",
+                "slope_to_deg",
             ],
         ),
         (
@@ -571,7 +572,7 @@ fn plan_inner(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let mut outcomes = normalize_operations(&mut geometry, &mut job, part.bbox)?;
+    let mut outcomes = normalize_operations(&mut geometry, &mut job, part)?;
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?;
     let shortest_stickout = job
@@ -896,7 +897,7 @@ fn remove_internal_mesh(target: &mut Value) {
 fn normalize_operations(
     plan: &mut Value,
     job: &mut Job,
-    part: Bounds,
+    part: &Part,
 ) -> Result<HashMap<String, Value>, String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
@@ -988,7 +989,7 @@ fn normalize_operations(
         document["work_offset_number"] = json!(setup.offset_number()?);
         document["work_offset_source"] = json!(offset_source);
         document["workholding"] = json!({"value":workholding,"source":source});
-        fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part)?;
+        fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part.bbox)?;
         let frame = GeometryFrame {
             side: setup.side.clone(),
             origin_model: serde_json::from_value(document["origin_model"].clone())
@@ -996,10 +997,15 @@ fn normalize_operations(
         };
         let transform = plan::setup_transform(document)?;
 
-        let ops = document["operations"]
-            .as_array_mut()
+        let templates = document
+            .as_object_mut()
+            .and_then(|setup| setup.remove("operations"))
+            .and_then(|operations| match operations {
+                Value::Array(templates) => Some(templates),
+                _ => None,
+            })
             .ok_or("setup has no operations")?;
-        let templates = std::mem::take(ops);
+        let surface = operation_targets::SurfaceTargets::new(part, document);
         let roughing = templates.iter().find(|op| op["kind"] == "roughing");
         let mut entries = Vec::new();
         let mut auto_deburr = job
@@ -1047,7 +1053,7 @@ fn normalize_operations(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
-            apply_workbench_targets(&mut geometry, &operation, &templates);
+            apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -1069,7 +1075,7 @@ fn normalize_operations(
                     .as_ref()
                     .is_some_and(|geometry| geometry.get("template").is_some());
             let mut geometry = match if selected {
-                operation_targets::geometry(&operation, &templates)
+                operation_targets::geometry(&operation, &templates, &surface)
             } else {
                 settings::reframe_geometry(&operation, &frame, &transform)
                     .and_then(|source| user_geometry(&operation.kind, &source, roughing))
@@ -1084,12 +1090,13 @@ fn normalize_operations(
                 }
                 Err(error) => json!({"refusal": error}),
             };
-            apply_workbench_targets(&mut geometry, &operation, &templates);
+            apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
         }
         entries.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        let mut ops = Vec::with_capacity(entries.len());
         for (operation, mut geometry) in entries {
             geometry["params"]["rigidTap"] = settings::rigid_tap_param(job.rigid_tapping());
             let status = if operation.enabled {
@@ -1104,6 +1111,7 @@ fn normalize_operations(
             ops.push(geometry);
             job.operations.push(operation);
         }
+        document["operations"] = Value::Array(ops);
     }
     let mut stale: Vec<_> = authored.into_values().collect();
     stale.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1216,7 +1224,12 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
     Ok(geometry)
 }
 
-fn apply_workbench_targets(geometry: &mut Value, operation: &Operation, templates: &[Value]) {
+fn apply_workbench_targets(
+    geometry: &mut Value,
+    operation: &Operation,
+    templates: &[Value],
+    surface: &operation_targets::SurfaceTargets<'_>,
+) {
     let Some(targets) = operation
         .overrides
         .get(operation_targets::WORKBENCH_TARGETS)
@@ -1230,11 +1243,15 @@ fn apply_workbench_targets(geometry: &mut Value, operation: &Operation, template
         geometry["refusal"] = json!(refusal);
         return;
     }
-    if let Some(selection) = targets.get("selection") {
+    let legacy_features = targets["features"].as_array().filter(|ids| !ids.is_empty());
+    let legacy_selection = legacy_features
+        .filter(|_| operation_targets::surface_kind(&operation.kind))
+        .map(|features| json!({"features":features}));
+    if let Some(selection) = targets.get("selection").or(legacy_selection.as_ref()) {
         let resolved = serde_json::from_value(selection.clone())
             .map_err(|error| format!("Invalid operation targets: {error}"))
             .and_then(|selection| {
-                operation_targets::retarget(operation, geometry, templates, selection)
+                operation_targets::retarget(operation, geometry, templates, selection, surface)
             });
         match resolved {
             Ok(selected) => *geometry = selected,
@@ -1242,10 +1259,7 @@ fn apply_workbench_targets(geometry: &mut Value, operation: &Operation, template
         }
         return;
     }
-    let Some(selected) = targets["features"]
-        .as_array()
-        .filter(|selected| !selected.is_empty())
-    else {
+    let Some(selected) = legacy_features else {
         return;
     };
     let Some(features) = geometry["features"].as_array() else {

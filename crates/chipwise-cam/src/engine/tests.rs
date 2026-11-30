@@ -55,6 +55,271 @@ fn production_registry_plans_the_mold_waterline_finish() {
 }
 
 #[test]
+fn parallel_finish_replays_only_the_authored_mold_dome_faces() {
+    let part = analyse_step(MOLD).unwrap();
+    let mesh = environment::part_mesh(&part).unwrap();
+    let center = Point2::new(-28.0, 0.0);
+    let dome_faces: Vec<_> = mesh
+        .faces()
+        .iter()
+        .filter_map(|face| {
+            let mut points = mesh
+                .face_triangle_ranges(face.id)
+                .iter()
+                .flat_map(|range| range.clone())
+                .flat_map(|i| mesh.triangles()[i as usize])
+                .map(|i| mesh.vertices()[i as usize])
+                .peekable();
+            points.peek()?;
+            points
+                .all(|p| p.z >= 25.0 - 1e-5 && p.truncate().distance(center) < 19.0)
+                .then_some(u64::from(face.id.0))
+        })
+        .collect();
+    assert!(dome_faces.len() >= 2, "{dome_faces:?}");
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    for op in &mut job.operations {
+        op.enabled = false;
+    }
+    let id = job
+        .add_operation(
+            "parallel_finish",
+            "top",
+            OperationTargets {
+                faces: dome_faces.clone(),
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"stepover_mm": 0.6})).unwrap(),
+        )
+        .unwrap();
+    let mut registry = NextRegistry::default();
+    registry.register("parallel_finish", MoldDomeReplay);
+    let planned = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    let path = registry.plan_operation(&planned, &id).unwrap();
+    assert!(path.cutting_length() > 20.0);
+    let tool_id = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap()
+        .calculated
+        .as_ref()
+        .unwrap()["tool"]
+        .as_str()
+        .unwrap();
+    assert_eq!(tool_id, path.tool.0);
+    let tool = crate::effective_tool_library(&planned.job).unwrap()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == tool_id)
+        .unwrap()
+        .clone();
+    let tool_radius = tool["diameter"].as_f64().unwrap() * 0.5;
+    for span in &path.spans {
+        if let chipwise_toolpath::Span::ConstantAxis { moves, .. } = span {
+            for motion in moves
+                .iter()
+                .filter(|motion| motion.kind == chipwise_toolpath::MoveKind::Cut)
+            {
+                assert!(!motion.tag.source.is_empty());
+                assert!(
+                    motion
+                        .tag
+                        .source
+                        .iter()
+                        .all(|id| dome_faces.contains(&u64::from(*id)))
+                );
+                for tip in [motion.curve.start(), motion.curve.end()] {
+                    assert!(
+                        tip.truncate().distance(center) <= 18.0 + tool_radius + 0.05,
+                        "{tip}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// Reproduce stock left around the boss by roughing. The app adapter still
+// receives the full mold for contact and protection and uses its real tool.
+struct MoldDomeReplay;
+
+impl NextPlanner for MoldDomeReplay {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        _: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        use chipwise_camcheck::{Case, ToolDefinition};
+        use chipwise_camcore::select::Target;
+        use chipwise_gate::{GateRun, Slice};
+        use chipwise_sim::stock::StockShape;
+
+        let mesh = environment::part_mesh(input.part).unwrap();
+        let setup = setup_mount(input.resolved_setup).unwrap();
+        let library = import_library(&crate::effective_tool_library(input.job).unwrap()).unwrap();
+        let operation = input.operation;
+        let mut case = Case::from_mesh(
+            "wp26/mold-dome",
+            "Mold dome with local stock after roughing",
+            mesh,
+            StockShape::Box {
+                min: [-35.0, -7.0, 30.70],
+                max: [-21.0, 7.0, 31.25],
+            },
+        );
+        case.tolerance_mm = input.job.finish_tolerance_mm;
+
+        next_surface::FinishingPlanner.plan(input, &|op, link_options| {
+            let Target::Faces(faces) = &op.selection().target else {
+                panic!("the app failed to attach the resolved mold dome faces");
+            };
+            let tool = tool_definition(&library, operation, &op.tool.0).unwrap();
+            let mut case = case.clone();
+            case.tools.push(ToolDefinition {
+                holder: library.holder_for(&tool).cloned(),
+                definition: tool,
+                tool_number: 1,
+            });
+            // The blend at the foot of the dome is outside this coverage gate.
+            // Scope leftover to the flat cap and retain the full part for gouge.
+            let cap = faces
+                .iter()
+                .copied()
+                .find(|&face| {
+                    case.part
+                        .face_triangle_ranges(face)
+                        .iter()
+                        .flat_map(|range| range.clone())
+                        .flat_map(|i| case.part.triangles()[i as usize])
+                        .all(|i| (case.part.vertices()[i as usize].z - 31.0).abs() < 1e-5)
+                })
+                .expect("mold dome cap");
+            case.face_sets.insert("cap".into(), [cap].into());
+            let report = GateRun::run(&Slice {
+                case: &case,
+                operation: op,
+                machine: "xyz",
+                dialect: "iso-tcp",
+                setup: setup.clone(),
+                target_faces: &["cap".into()],
+                spacing_mm: 0.22,
+                link_options,
+                assembly: None,
+            });
+            if let Some(failure) = report.failure {
+                return Err(input_error(operation, failure.to_string()));
+            }
+            let metrics = report.metrics.unwrap();
+            eprintln!(
+                "mold dome replay: gouge {:.6} mm, {} collisions",
+                metrics.gouge_max_mm,
+                metrics.collisions.len()
+            );
+            Ok(PlannedOperation {
+                path: report.canonical.unwrap(),
+                allowance: op.allowance,
+            })
+        })
+    }
+}
+
+#[test]
+fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
+    let part = analyse_step(MOLD).unwrap();
+    let registry = NextRegistry::default();
+    let mut planner = Planner::default();
+    let base = planner
+        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .unwrap();
+    let id = &base
+        .job
+        .operations
+        .iter()
+        .find(|op| op.kind == "parallel_finish")
+        .unwrap()
+        .id;
+
+    let upward = |id: u64| {
+        part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|face| {
+                face["id"].as_u64() == Some(id)
+                    && face["kind"] == "plane"
+                    && face["direction"][2].as_f64().is_some_and(|z| z > 0.99)
+            })
+    };
+    let (edge, owners) = part
+        .edge_faces()
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .find(|(_, owners)| owners.len() == 2 && owners.iter().any(|&id| upward(id as u64)))
+        .expect("mold edge with an upward incident face");
+    let feature = part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| {
+            feature["faces"]
+                .as_array()
+                .is_some_and(|faces| faces.iter().filter_map(Value::as_u64).any(upward))
+        })
+        .expect("mold feature with an upward face");
+    for (targets, mut expected) in [
+        (
+            OperationTargets {
+                edges: vec![edge.to_string()],
+                ..Default::default()
+            },
+            owners.into_iter().map(|id| id as u64).collect::<Vec<_>>(),
+        ),
+        (
+            OperationTargets {
+                features: vec![feature["id"].as_str().unwrap().into()],
+                ..Default::default()
+            },
+            feature["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .collect(),
+        ),
+    ] {
+        let mut job = base.job.clone();
+        let operation = job.operations.iter_mut().find(|op| &op.id == id).unwrap();
+        operation.set_targets(targets);
+        assert!(operation.targets.is_none());
+        base.validate_target_edit(job.clone(), id, &part).unwrap();
+        let selected = planner
+            .plan_preview_with_registry(&part, job, &registry)
+            .unwrap();
+        let target = selected.plan["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|setup| setup["operations"].as_array().unwrap())
+            .find(|target| target["id"] == *id)
+            .unwrap();
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(target["target_faces"], json!(expected));
+    }
+}
+
+#[test]
 fn saved_engine_fields_are_ignored_in_an_empty_program() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();

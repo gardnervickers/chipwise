@@ -289,7 +289,7 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
-async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
+async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let catalog = get("/api/operation-kinds").await;
     let parallel = catalog
         .as_array()
@@ -302,6 +302,13 @@ async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
             .as_array()
             .unwrap()
             .contains(&json!("floorZ"))
+    );
+
+    assert!(
+        parallel["editableParams"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("containment"))
     );
 
     let job = Job::cube().await;
@@ -326,13 +333,14 @@ async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
     assert_eq!(flat["status"], "unavailable", "{flat}");
     assert_eq!(flat["params"]["cutDirection"]["source"], "override");
 
+    let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
     let added = job
         .edit(
             "POST",
             "/ops",
             json!({
                 "kind":"parallel", "setup":selected["setups"][0]["id"], "targets":targets,
-                "after":id, "toolId":"em6", "params":{"floorZ":-1.07}
+                "after":id, "toolId":"em6", "params":{"floorZ":-1.07,"containment":containment}
             }),
             rev(&selected),
         )
@@ -341,13 +349,10 @@ async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
     assert!(uuid::Uuid::parse_str(finish_id).is_ok());
     let planned = job.plan(rev(&added)).await;
     let finish = op_by_id(&planned, finish_id);
-    assert_eq!(finish["status"], "refused", "{finish}");
-    assert!(
-        finish["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("whole setup surface")),
-        "{finish}"
-    );
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert_eq!(finish["targets"], targets);
+    assert_eq!(finish["params"]["containment"]["value"], containment);
+    assert_eq!(finish["params"]["containment"]["source"], "override");
     assert_eq!(finish["toolId"], "em6");
     assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
     assert_eq!(finish["params"]["floorZ"]["source"], "override");

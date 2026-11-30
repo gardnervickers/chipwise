@@ -45,7 +45,6 @@ fn analytic_plane_sets_the_flat_height() {
         flat_angle_tolerance: 0.01,
         stepover: 0.25,
         max_scallop: None,
-        slope: None,
     };
     let rows = pattern
         .fixed(Unit3::Z, 150.0)

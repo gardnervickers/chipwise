@@ -140,6 +140,18 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
+    /// Generate passes that can supply contact witnesses when selection needs
+    /// them. The resolver applies the selection to the resulting motion.
+    /// `region` is the caller's explicit region before selection derivation.
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _selection: &Selection,
+        _region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.generate(ctx)
+    }
+
     /// Append this pattern's stable identity and all generation parameters.
     /// The default opts the operation out of caching.
     fn fingerprint(&self, h: &mut FingerprintHasher) {
