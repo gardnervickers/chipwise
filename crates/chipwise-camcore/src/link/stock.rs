@@ -1,7 +1,7 @@
 use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Point3};
+use chipwise_geom::{Aabb3, Bvh, Point3};
 use chipwise_stockview::{StockError, StockView};
 
 use crate::pipeline::StockSource;
@@ -63,6 +63,10 @@ impl DistanceSource for BorrowedDistance<'_> {
         visit: &mut dyn FnMut(BoundaryTriangle),
     ) -> Result<(), ContactError> {
         self.0.boundary_candidates(bounds, visit)
+    }
+
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        self.0.boundary_bvh()
     }
 
     fn contains(&self, point: Point3) -> bool {
