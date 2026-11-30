@@ -88,8 +88,6 @@ pub(super) fn geometry(
     let cut = |motion: &Move| motion.kind == MoveKind::Cut;
     let previous = std::iter::once(None).chain(moves(path).map(Some));
     let mut min_radius = f64::INFINITY;
-    let mut side_orbits = 0;
-    let mut sweep = 0.0_f64;
     let mut last_level = f64::INFINITY;
     let mut min_first_air = f64::INFINITY;
 
@@ -97,7 +95,6 @@ pub(super) fn geometry(
     for (prior, motion) in previous.zip(moves(path)) {
         if !cut(motion) {
             prior_points = [None, None];
-            sweep = 0.0;
             continue;
         }
 
@@ -111,7 +108,6 @@ pub(super) fn geometry(
         });
         if !continuous {
             prior_points = [None, None];
-            sweep = 0.0;
         }
 
         for point in motion.curve.flatten(0.002) {
@@ -120,32 +116,12 @@ pub(super) fn geometry(
                 continue;
             }
             if let [Some(a), Some(b)] = prior_points {
-                let u = b - a;
-                let v = xy - b;
-                let cross = u.perp_dot(v);
-                let turn = cross.atan2(u.dot(v));
-                let r = if cross.abs() <= 1e-12 * u.length() * v.length() {
-                    if u.dot(v) >= 0.0 { f64::INFINITY } else { 0.0 }
-                } else {
-                    u.length() * v.length() * (xy - a).length() / (2.0 * cross.abs())
-                };
-                min_radius = min_radius.min(r);
-                if r < radius && near_blank_edge(b, stock) {
-                    if sweep.signum() != turn.signum() {
-                        sweep = 0.0;
-                    }
-                    sweep += turn.to_degrees();
-                    if sweep.abs() >= ORBIT_SWEEP_DEG {
-                        side_orbits += 1;
-                        sweep = 0.0;
-                    }
-                } else {
-                    sweep = 0.0;
-                }
+                min_radius = min_radius.min(turn_geometry(a, b, xy).0);
             }
             prior_points = [prior_points[1], Some(xy)];
         }
     }
+    let side_orbits = count_side_orbits(path, radius, stock);
     if min_radius < radius * 0.5 - LEVEL_EPSILON {
         failures.push(format!("cutting radius {min_radius:.4} mm is below R/2"));
     }
@@ -165,6 +141,61 @@ pub(super) fn geometry(
         min_first_air_mm: min_first_air.is_finite().then_some(min_first_air),
         failures,
     }
+}
+
+fn turn_geometry(a: Point2, b: Point2, c: Point2) -> (f64, f64, Option<Point2>) {
+    let u = b - a;
+    let v = c - b;
+    let cross = u.perp_dot(v);
+    let dot = u.dot(v);
+    let turn = cross.atan2(dot);
+    if cross.abs() <= 1e-12 * u.length() * v.length() {
+        return (if dot >= 0.0 { f64::INFINITY } else { 0.0 }, turn, None);
+    }
+    let w = c - a;
+    let radius = u.length() * v.length() * w.length() / (2.0 * cross.abs());
+    let center =
+        a + (u.perp() * w.length_squared() - w.perp() * u.length_squared()) / (2.0 * cross);
+    (radius, turn, Some(center))
+}
+
+fn count_side_orbits(path: &Toolpath, radius: f64, stock: Bounds) -> usize {
+    let mut orbits = 0;
+    let mut sweep = 0.0_f64;
+    let mut prior_points: [Option<Point2>; 2] = [None, None];
+    for motion in moves(path) {
+        // A helix used in place of an air approach is still an orbit.
+        if !motion.kind.is_cutting() {
+            prior_points = [None, None];
+            sweep = 0.0;
+            continue;
+        }
+        for point in motion.curve.flatten(0.002) {
+            let xy = point.truncate();
+            if prior_points[1].is_some_and(|last| last.distance(xy) < 1e-7) {
+                continue;
+            }
+            if let [Some(a), Some(b)] = prior_points {
+                let (r, turn, center) = turn_geometry(a, b, xy);
+                // Classify the orbit by its centre so it remains detected
+                // when part of its circumference extends past the band.
+                if r < radius && center.is_some_and(|center| near_blank_edge(center, stock)) {
+                    if sweep.signum() != turn.signum() {
+                        sweep = 0.0;
+                    }
+                    sweep += turn.to_degrees();
+                    if sweep.abs() >= ORBIT_SWEEP_DEG {
+                        orbits += 1;
+                        sweep = 0.0;
+                    }
+                } else {
+                    sweep = 0.0;
+                }
+            }
+            prior_points = [prior_points[1], Some(xy)];
+        }
+    }
+    orbits
 }
 
 fn check_schedule(
@@ -657,4 +688,35 @@ fn omitted_level_fails_the_stepdown_gate() {
     check_schedule(9.0, 1.0, 2.0, &[7.0, 3.0, 1.0], true, &mut failures);
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("expected 5.0000 mm"));
+}
+
+#[test]
+fn entry_orbit_is_classified_by_its_center() {
+    use chipwise_geom::Curve3;
+    use chipwise_toolpath::{Feed, OpId, ToolId};
+
+    let stock = Bounds {
+        min: [-57.0, -42.0, 0.0],
+        max: [57.0, 42.0, 37.0],
+    };
+    for (y, expected) in [(-36.0, 1), (-32.0, 0)] {
+        let center = Point3::new(0.0, y, 33.0);
+        let start = center + 3.0 * Point3::Y;
+        let end = start - 0.5 * Point3::Z;
+        let path = Toolpath {
+            op: OpId("side-entry".into()),
+            tool: ToolId("flat-12".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::helix(start, end, center, Unit3::Z, 0, 1e-8).unwrap(),
+                    kind: MoveKind::Ramp,
+                    feed: Feed::PerMinute(300.0),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        assert_eq!(count_side_orbits(&path, 6.0, stock), expected);
+    }
 }

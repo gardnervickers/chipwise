@@ -12,7 +12,11 @@ use chipwise_camcheck::{
     gate::{Gate, standard_gates},
     posted::{PostedCase, post_case},
 };
-use chipwise_geom::{Rigid, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_camcore::{pattern::PatternCtx, pipeline::PlanError};
+use chipwise_geom::{Rigid, Unit3, Vec3, plane2d::EdgeKind, tolerance::ToleranceBudget};
+use chipwise_ops_prismatic::adaptive::{
+    AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams,
+};
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde_json::json;
@@ -27,6 +31,94 @@ use crate::{
 mod oracles;
 
 const REPLAY_SPACING: f64 = 0.25;
+
+pub(super) struct ClosedEdges<'a>(pub(super) &'a dyn LevelFamily);
+
+impl LevelFamily for ClosedEdges<'_> {
+    fn uses_chart_lift(&self) -> bool {
+        self.0.uses_chart_lift()
+    }
+
+    fn levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+    ) -> Result<Vec<RoughingLevel>, PlanError> {
+        self.0.levels(ctx, params)
+    }
+
+    fn section(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        params: &RoughingParams,
+    ) -> Result<AdaptiveSection, PlanError> {
+        let mut section = self.0.section(ctx, level, params)?;
+        for edge in &mut section.edges {
+            edge.kind = EdgeKind::Closed;
+        }
+        Ok(section)
+    }
+}
+
+#[test]
+#[ignore = "WP-22 full mold plan with the stock-edge classifications mutated"]
+fn roughing_mold_all_closed_fails_air_entry_and_orbit_checks() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
+    let (mut job, id) = sample_job("mold", &part);
+    let mut registry = NextRegistry::default();
+    registry.register(
+        "roughing",
+        super::Planner {
+            close_stock_edges: true,
+        },
+    );
+    let mut planner = Planner::default();
+    let planned = planner
+        .plan_preview_with_registry(&part, job.clone(), &registry)
+        .unwrap();
+    let failure = registry.plan_operation(&planned, &id).unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("(Pattern) — No load-bounded roughing pass reaches material"),
+        "{failure}",
+    );
+
+    // The full schedule refuses the exterior-only floor. Limit the same
+    // mold and classifier mutation to the top two steps to replay its
+    // enclosed-style entry on the exterior component before that refusal.
+    let operation = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+    let stepdown = parameter(operation, "stepdown_mm").unwrap();
+    let bottom = parameter(operation, "bottom_allowance_mm")
+        .unwrap_or(job.prefs.finish_allowance.values().1);
+    operation
+        .overrides
+        .insert("stepdown_mm".into(), json!(stepdown));
+    operation
+        .overrides
+        .insert("floor_z_mm".into(), json!(-2.0 * stepdown - bottom));
+    let planned = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let path = registry.plan_operation(&planned, &id).unwrap();
+    let levels = oracles::cut_levels(path);
+    let geometry = oracles::geometry(&planned.job, operation, stock, path, &levels, 6.0, true);
+    eprintln!(
+        "Mold closed-edge mutation: {} side orbits, first cut air gap {:?}, {:?}",
+        geometry.side_orbits, geometry.min_first_air_mm, geometry.failures,
+    );
+    assert_eq!(levels.len(), 2, "{levels:?}");
+    assert!(geometry.min_first_air_mm.is_some_and(|gap| gap < 6.0));
+    assert!(geometry.side_orbits > 0, "{:?}", geometry.failures);
+}
 
 #[test]
 #[ignore = "STEP roughing plan, wall-clock limit and volumetric posted replay"]

@@ -8,7 +8,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{Rigid, Unit3, Vec3};
 use chipwise_ops_prismatic::{
-    adaptive::{Adaptive, PlanarLevels, RoughingParams, link_options},
+    adaptive::{Adaptive, LevelFamily, PlanarLevels, RoughingParams, link_options},
     facing::CutDirection,
     pocket::Pocket,
 };
@@ -19,7 +19,11 @@ use crate::{Operation, operation_settings, operation_targets::WORKBENCH_TARGETS}
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
-pub(super) struct Planner;
+#[derive(Default)]
+pub(super) struct Planner {
+    #[cfg(test)]
+    close_stock_edges: bool,
+}
 
 impl NextPlanner for Planner {
     fn plan(
@@ -117,16 +121,25 @@ impl NextPlanner for Planner {
         let chart = PlaneChart::new(frame);
         let axis = Fixed(unit(z)?);
         let part = environment::part_mesh(input.part).map_err(invalid)?;
-        let levels = PlanarLevels { part: &part };
+        let planar = PlanarLevels { part: &part };
+        let levels: &dyn LevelFamily = &planar;
+        #[cfg(test)]
+        let closed = tests::ClosedEdges(levels);
+        #[cfg(test)]
+        let levels: &dyn LevelFamily = if self.close_stock_edges {
+            &closed
+        } else {
+            levels
+        };
         let adaptive = Adaptive {
             params,
-            levels: &levels,
+            levels,
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
         };
         let pocket_pattern = Pocket {
             params,
-            levels: &levels,
+            levels,
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
         };
