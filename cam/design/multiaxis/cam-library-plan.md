@@ -812,6 +812,17 @@ The risk with building 2.5D first is that the interfaces get shaped by the easy 
 
 All six must pass the standard gates with no slice-specific code outside its own pattern or policy. Any interface change they force is made here, while only the toy strategies depend on it. Ported camlib 2D code enters only as patterns in chart space, so it cannot shape the stages below it. This gate is owned by WP-14 and WP-15 and adds roughly two to three weeks before wave 2.
 
+### First strategies (decided 2026-11-30)
+
+Gardner chose 2D profiling and 3D adaptive clearing as the first strategies on the new engine. Between them they exercise nearly every shared stage for fixed-axis work, which makes them a good second test of the framework after the generality gate:
+
+| Strategy | Packages on its path | What it proves |
+|---|---|---|
+| 2D profiling (WP-21) | WP-00 to WP-03, WP-12, WP-14, WP-15, WP-16 | charts, arc-preserving offsets, leads, tabs, compensation, arcs surviving lowering and post |
+| Adaptive 3D clearing (WP-25) | the above plus WP-10, WP-11, WP-13, spike S2 and the adaptive kernel half of WP-22 | stock view, level loops for any cutter, engagement control, stay-down links, entries, rest roughing |
+
+Suggested sequencing: profiling first because its path is shorter and it shakes out linking and post, with S2 and the adaptive kernel running in parallel so adaptive 3D follows directly. Both must pass their section 6 gates at Z-up and at one tilted fixed axis, so the first indexed cuts on the PM728 need only WP-30 on top. Pocketing, facing, holes and chamfer (the rest of prismatic parity) move behind these two.
+
 ### Wave 2: fixed-axis strategies (parallel)
 
 | ID | Package | Owns | Depends on | Size |
@@ -873,7 +884,8 @@ simulator S1 ────┴─ WP-13 ───────┘                 �
 | Milestone | Contents | What Gardner can do at that point |
 |---|---|---|
 | M1 Foundations | Waves 0 and 1, spikes | Nothing new in the app. The oracle harness runs and catches mutations. |
-| M2 Prismatic parity | WP-20 to WP-24, WP-50 for those kinds | Plan the bracket's 2.5D operations on the new engine, with identical verified results. |
+| M2 First strategies | WP-21, WP-25 with the adaptive kernel, WP-50 for those kinds | Profile and adaptively rough the samples on the new engine, verified in the simulator, at any fixed orientation. |
+| M2b Prismatic parity | WP-20, WP-22 pocket, WP-23, WP-24 | Plan the bracket's remaining 2.5D operations on the new engine, with identical verified results. |
 | M3 Indexed on the PM728 | WP-30, WP-16, part of WP-52 | Cut the four-flat block: 2.5D operations and holes at any A angle in one setup, verified in joint space. |
 | M4 3D parity | WP-25 to WP-28, WP-51 | All three samples on the new engine. camlib removed. |
 | M5 Continuous rotary | WP-31, WP-32, WP-53 | Wrapped engraving and pockets, rotary finishing of a lobe, on the PM728. |
@@ -909,7 +921,7 @@ M3 can be reached before M4. If the rotary matters more to Gardner than retiring
 
 ### 9.3 Decisions for Gardner
 
-1. **Order after the foundations.** Whatever the order, the generality gate in section 8 comes first: one thin strategy at every axis count before any breadth. After that, recommended: prismatic parity, then indexed on the PM728 (M2 then M3), then 3D parity. The alternative is to finish all 3-axis parity before any rotary work.
+1. **Order after the foundations.** Decided by Gardner on 2026-11-30: the first two real strategies are 2D profiling (WP-21) and adaptive clearing in 3D (WP-25, with the adaptive kernel from WP-22 and spike S2), in either order. See "First strategies" in section 8. The generality gate still comes before them. The order of everything after is open.
 2. **Port or rewrite the 2D code.** Decided by Gardner on 2026-11-30: port camlib's planar offset, pocket, contour, hole and entry code onto the new types, with MIT attribution. No clean-room rewrite.
 3. **How far to take five axis without a machine.** Recommended: build wave 4 as planned, verified in simulation only, after M5. The alternative is to stop at contracts (the types allow 5-axis, nothing produces it) and save roughly 8 to 14 weeks until a tilting axis exists.
 
