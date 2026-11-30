@@ -1,0 +1,615 @@
+//! Independent checks on the contact certificate passed to machine lowering.
+
+use std::sync::Mutex;
+
+use chipwise_camcore::{
+    axis::{Admissible, ChartNormal},
+    chart::PlaneChart,
+    link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
+    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, plan},
+};
+use chipwise_contact::{ClearanceScene, ObstacleKind, SweepOptions};
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{
+    Aabb3, Bvh, Chart, FaceId, FaceInfo, MeshBuildOptions, Part, Point3, Rigid, SurfaceHint,
+    TriMesh, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+};
+use chipwise_kinematics::{
+    Joints, Kinematics, LowerOptions, Lowered, LoweredItem, LoweringError, MachineModel,
+    PoseClearance, Setup, TcpMove, lower, profiles,
+};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+use chipwise_toolpath::{
+    Clearance, Feed, MoveKind, OpId, Pose, PoseSample, RepositionReason, Span, ToolId, Toolpath,
+};
+
+#[test]
+fn linked_table_table_covers_start_orientation_change_and_end() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup {
+        start_joints: Some([-13.0, -4.0, 4.0, 15.0, 0.0, 0.0]),
+        ..Setup::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let part = box_mesh(Point3::new(-12.0, -3.0, -5.0), Point3::new(12.0, 3.0, -2.0));
+    let fixture = box_mesh(Point3::new(-3.0, 2.5, -1.0), Point3::new(3.0, 5.0, 1.5));
+    let assembly = tool();
+    let stock = stock_under_work();
+    let rows = Poses(vec![
+        [-9.0, -7.0]
+            .map(|x| sample(kin.as_ref(), [x, -2.0, 1.0, 15.0, 0.0, 0.0]))
+            .to_vec(),
+        [7.0, 9.0]
+            .map(|x| sample(kin.as_ref(), [x, -2.0, 1.0, 25.0, 0.0, 15.0]))
+            .to_vec(),
+    ]);
+    for with_fixture in [false, true] {
+        let mut scene = ClearanceScene::new();
+        scene.add_part("part", &part, 0.0, 0.0).unwrap();
+        let stock = with_fixture.then_some(&stock as &dyn StockView);
+        if let Some(stock) = stock {
+            scene
+                .add_source(
+                    "current stock",
+                    ObstacleKind::Stock,
+                    stock.distance_source().unwrap(),
+                    0.0,
+                    0.0,
+                )
+                .unwrap();
+        }
+        if with_fixture {
+            scene
+                .add_mesh("clamp", ObstacleKind::Fixture, &fixture, 0.0)
+                .unwrap();
+        }
+        let mut path = linked(&part, &scene, &assembly, stock, &rows);
+        assert!(path.spans.iter().any(|span| matches!(
+            span,
+            Span::Reposition {
+                reason: RepositionReason::OrientationChange,
+                ..
+            }
+        )));
+        let from = path.end_pose().unwrap();
+        path.spans.push(Span::Reposition {
+            from,
+            to: Pose {
+                tip: from.tip + 3.0 * Vec3::X,
+                axis: from.axis,
+            },
+            via: Clearance::Plane {
+                point: from.tip + 2.0 * Vec3::Z,
+                normal: Unit3::Z,
+            },
+            reason: RepositionReason::End,
+        });
+        let certificate = lowering_clearance(&scene, &assembly, stock).unwrap();
+        let checked = check_every_reposition(
+            &path,
+            &machine,
+            &setup,
+            kin.as_ref(),
+            &certificate,
+            &[
+                RepositionReason::Start,
+                RepositionReason::OrientationChange,
+                RepositionReason::End,
+            ],
+        );
+        assert_eq!(
+            certificate
+                .lower(&[path], &machine, &setup, &LowerOptions::default())
+                .unwrap(),
+            checked
+        );
+    }
+}
+
+#[test]
+fn linked_xyzac_tight_covers_rewind_retract_unwind_and_approach() {
+    let machine = profiles::named("xyzac-tight").unwrap();
+    let setup = Setup {
+        start_joints: Some([-4.0, 0.0, 4.0, 20.0, 0.0, 0.0]),
+        ..Setup::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let part = box_mesh(Point3::new(-12.0, -3.0, -5.0), Point3::new(20.0, 3.0, -2.0));
+    let stock = stock_under_work();
+    let mut scene = ClearanceScene::new();
+    scene.add_part("part", &part, 0.0, 0.0).unwrap();
+    scene
+        .add_source(
+            "current stock",
+            ObstacleKind::Stock,
+            stock.distance_source().unwrap(),
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    let assembly = tool();
+    let rows = Poses(vec![
+        (0..=81)
+            .map(|i| {
+                let travel = f64::from(i);
+                sample(
+                    kin.as_ref(),
+                    [travel / 5.0, 0.0, 1.0, 20.0, 0.0, travel * 5.0],
+                )
+            })
+            .collect(),
+    ]);
+    let path = linked(&part, &scene, &assembly, Some(&stock), &rows);
+    let certificate = lowering_clearance(&scene, &assembly, Some(&stock)).unwrap();
+    let checked = check_every_reposition(
+        &path,
+        &machine,
+        &setup,
+        kin.as_ref(),
+        &certificate,
+        &[RepositionReason::Start, RepositionReason::Rewind],
+    );
+    let rewind = checked
+        .items
+        .iter()
+        .find_map(|item| match item {
+            LoweredItem::Reposition(item) if item.reason == RepositionReason::Rewind => Some(item),
+            _ => None,
+        })
+        .unwrap();
+    let [retract, unwind, .., approach] = rewind.expanded.as_slice() else {
+        panic!("rewind must include its withdrawal, rotation and approach")
+    };
+    assert_eq!(retract.semantic, MoveKind::Retract);
+    assert_eq!(unwind.semantic, MoveKind::Link);
+    assert_eq!(approach.semantic, MoveKind::Lead);
+    assert_eq!(unwind.from[..3], unwind.to[..3]);
+    assert!((unwind.from[5] - unwind.to[5]).abs() >= 180.0);
+}
+
+#[test]
+fn fixture_blocks_the_automatic_start_retract() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let start = [-10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let setup = Setup {
+        start_joints: Some(start),
+        ..Setup::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let part = box_mesh(Point3::new(14.0, -3.0, -5.0), Point3::new(24.0, 3.0, -2.0));
+    let fixture = box_mesh(Point3::new(-11.0, -1.0, 14.0), Point3::new(-9.0, 1.0, 15.0));
+    let mut scene = ClearanceScene::new();
+    scene.add_part("part", &part, 0.0, 0.0).unwrap();
+    scene
+        .add_mesh("overhead fixture", ObstacleKind::Fixture, &fixture, 0.0)
+        .unwrap();
+    let stock = stock_under_work();
+    let assembly = tool();
+    let rows = Poses(vec![
+        [17.0, 20.0]
+            .map(|x| sample(kin.as_ref(), [x, 0.0, 1.0, 0.0, 0.0, 0.0]))
+            .to_vec(),
+    ]);
+    let path = linked(&part, &scene, &assembly, Some(&stock), &rows);
+    let options = LowerOptions::default();
+    assert_eq!(options.rewind_distance_mm, 10.0);
+    let unchecked = lower(
+        std::slice::from_ref(&path),
+        &machine,
+        &setup,
+        &options,
+        None,
+    )
+    .unwrap();
+    let LoweredItem::Reposition(item) = &unchecked.items[0] else {
+        panic!("start position must cause automatic clearance")
+    };
+    assert_eq!(item.reason, RepositionReason::Start);
+    let first = &item.expanded[0];
+    assert_eq!(first.semantic, MoveKind::Retract);
+    assert!(first.to[2] >= 10.0);
+
+    let certificate = lowering_clearance(&scene, &assembly, Some(&stock)).unwrap();
+    assert!(certificate.pose_margin(tip(start), Unit3::Z) > 0.0);
+    assert!(certificate.pose_margin(tip(start) + 6.0 * Vec3::Z, Unit3::Z) < 0.0);
+    let error = certificate
+        .lower(std::slice::from_ref(&path), &machine, &setup, &options)
+        .unwrap_err();
+    assert!(matches!(error, LoweringError::RepositionBlocked { at }
+        if at.tip == tip(start) && at.op_id == path.op));
+}
+
+#[test]
+fn table_table_reposition_uses_the_contact_certificate_to_raise_clearance() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup::default();
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let (path, from, to) = reposition(kinematics.as_ref());
+    let assembly = tool();
+    let part = box_mesh(Point3::new(-2.0, -3.0, -2.0), Point3::new(2.0, 3.0, 7.0));
+    let mut scene = ClearanceScene::new();
+    scene.add_part("raised part", &part, 0.0, 0.0).unwrap();
+    let certificate =
+        ContactPoseClearance::new(&scene, &assembly, None, SweepOptions::default()).unwrap();
+    let options = LowerOptions {
+        clearance_radius_mm: certificate.clearance_radius_mm(),
+        ..LowerOptions::default()
+    };
+    let unchecked = lower(
+        std::slice::from_ref(&path),
+        &machine,
+        &setup,
+        &options,
+        None,
+    )
+    .unwrap();
+    let checked = lower(&[path], &machine, &setup, &options, Some(&certificate)).unwrap();
+    let [LoweredItem::Reposition(unchecked)] = unchecked.items.as_slice() else {
+        panic!("missing unchecked reposition");
+    };
+    let [LoweredItem::Reposition(checked)] = checked.items.as_slice() else {
+        panic!("missing certified reposition");
+    };
+    assert_eq!(checked.reason, RepositionReason::OrientationChange);
+    assert!(matches!(unchecked.via, Clearance::Plane { point, .. } if point.z == 3.0));
+    assert!(matches!(checked.via, Clearance::Plane { point, .. } if point.z > 7.0));
+    let tip = |j: [f64; 6]| Point3::new(j[0], j[1], j[2]);
+    assert!(tip(checked.expanded.first().unwrap().from).distance(from.tip) < 1e-6);
+    assert!(tip(checked.expanded.last().unwrap().to).distance(to.tip) < 1e-6);
+    assert!(checked.expanded.iter().any(|motion| {
+        motion.from[3..] != motion.to[3..] && tip(motion.from) == tip(motion.to)
+    }));
+}
+
+#[test]
+fn table_table_reposition_rejects_stock_even_at_the_cutting_edge() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup::default();
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let (path, from, _) = reposition(kinematics.as_ref());
+    let assembly = tool();
+    let scene = ClearanceScene::new();
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: from.tip + Point3::new(-2.0, -2.0, -0.5),
+            max: from.tip + Point3::new(2.0, 2.0, 1.5),
+        }),
+        0.005,
+    )
+    .unwrap();
+    let certificate =
+        ContactPoseClearance::new(&scene, &assembly, Some(&stock), SweepOptions::default())
+            .unwrap();
+    let options = LowerOptions {
+        clearance_radius_mm: certificate.clearance_radius_mm(),
+        ..LowerOptions::default()
+    };
+    assert!(certificate.pose_margin(from.tip, from.axis) < 0.0);
+    let error = lower(&[path], &machine, &setup, &options, Some(&certificate)).unwrap_err();
+    assert!(matches!(error, LoweringError::RepositionBlocked { at } if at.tip == from.tip));
+}
+
+#[test]
+fn contact_provider_uses_the_lowering_displacement_bound() {
+    let obstacle = box_mesh(Point3::splat(-1.0), Point3::ONE);
+    let mut scene = ClearanceScene::new();
+    scene.add_part("obstacle", &obstacle, 0.0, 0.0).unwrap();
+    let assembly = tool();
+    let certificate =
+        ContactPoseClearance::new(&scene, &assembly, None, SweepOptions::default()).unwrap();
+    let poses = [(Point3::new(5.0, 0.0, 2.0), Unit3::Z); 2];
+    assert!(certificate.path_clear(&poses, &[0.0]).is_ok());
+    assert_eq!(certificate.path_clear(&poses, &[50.0]), Err(0));
+    assert_eq!(certificate.path_clear(&poses, &[f64::NAN]), Err(0));
+}
+
+struct Poses(Vec<Vec<PoseSample>>);
+
+impl Pattern for Poses {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, samples)| Pass::Poses {
+                info: PassInfo::cut(u32::try_from(index).unwrap(), 1.0),
+                samples: samples.clone(),
+            })
+            .collect())
+    }
+}
+
+fn linked(
+    part: &TriMesh,
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    stock: Option<&dyn StockView>,
+    pattern: &Poses,
+) -> Toolpath {
+    let chart = PlaneChart::new(
+        Rigid::<Chart, Part>::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap(),
+    );
+    let bvh = Bvh::new(part);
+    let mut env = PlanEnv {
+        pose_obstacles: None,
+        part,
+        part_bvh: &bvh,
+        scene,
+        assembly,
+        admissible: &Admissible::All,
+        tolerance: ToleranceBudget::finishing(),
+        stock: None,
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let job = OpInput {
+        op: OpId("linked clearance".into()),
+        tool: ToolId("cutter".into()),
+        chart: &chart,
+        region: None,
+        policy: &ChartNormal,
+        pattern,
+        collision_response: CollisionResponse::Fail,
+        allowance: 0.0,
+        depth: 1.0,
+        feeds: MoveFeeds {
+            cut: 250.0,
+            lead: 120.0,
+            plunge: 80.0,
+            ramp: 150.0,
+            link: 400.0,
+            retract: 300.0,
+            rapid: None,
+        },
+        clearance_margin: 1.0,
+        parameters: Default::default(),
+    };
+    plan(
+        &job,
+        &mut env,
+        &StandardLinker::new(LinkOptions::default(), stock),
+    )
+    .unwrap()
+}
+
+fn stock_under_work() -> AnalyticStock {
+    AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: Point3::new(-12.0, -3.0, -5.0),
+            max: Point3::new(24.0, 3.0, -1.0),
+        }),
+        0.005,
+    )
+    .unwrap()
+}
+
+fn tip([x, y, z, ..]: Joints) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn direction(kin: &dyn Kinematics, joints: Joints) -> Unit3 {
+    Unit3::new(Vec3::from_array(kin.forward(joints).axis)).unwrap()
+}
+
+fn sample(kin: &dyn Kinematics, joints: Joints) -> PoseSample {
+    PoseSample {
+        tip: tip(joints),
+        axis: direction(kin, joints),
+        kind: MoveKind::Cut,
+        feed: Feed::PerMinute(250.0),
+        contact: None,
+        tag: Default::default(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CertifiedInterval {
+    start: (Point3, Unit3),
+    end: (Point3, Unit3),
+    travel_bound: f64,
+}
+
+struct Recorder<'a> {
+    certificate: &'a dyn PoseClearance,
+    accepted: Mutex<Vec<CertifiedInterval>>,
+}
+
+impl PoseClearance for Recorder<'_> {
+    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
+        self.certificate.pose_margin(tip, axis)
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        self.certificate.path_clear(poses, bounds)?;
+        self.accepted
+            .lock()
+            .unwrap()
+            .extend(
+                poses
+                    .windows(2)
+                    .zip(bounds)
+                    .map(|(pair, &travel_bound)| CertifiedInterval {
+                        start: pair[0],
+                        end: pair[1],
+                        travel_bound,
+                    }),
+            );
+        Ok(())
+    }
+}
+
+fn check_every_reposition(
+    path: &Toolpath,
+    machine: &MachineModel,
+    setup: &Setup,
+    kin: &dyn Kinematics,
+    certificate: &ContactPoseClearance<'_>,
+    reasons: &[RepositionReason],
+) -> Lowered {
+    let recorder = Recorder {
+        certificate,
+        accepted: Mutex::default(),
+    };
+    let options = LowerOptions {
+        clearance_radius_mm: certificate.clearance_radius_mm(),
+        ..LowerOptions::default()
+    };
+    let lowered = lower(
+        std::slice::from_ref(path),
+        machine,
+        setup,
+        &options,
+        Some(&recorder),
+    )
+    .unwrap();
+    let accepted = recorder.accepted.into_inner().unwrap();
+    let repositions = lowered
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LoweredItem::Reposition(item) => Some(item),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        repositions
+            .iter()
+            .map(|item| item.reason)
+            .collect::<Vec<_>>(),
+        reasons
+    );
+    for reposition in repositions {
+        assert!(!reposition.expanded.is_empty());
+        for motion in &reposition.expanded {
+            assert_motion_certified(motion, machine, kin, options.clearance_radius_mm, &accepted);
+        }
+    }
+    lowered
+}
+
+fn assert_motion_certified(
+    motion: &TcpMove,
+    machine: &MachineModel,
+    kin: &dyn Kinematics,
+    radius: f64,
+    accepted: &[CertifiedInterval],
+) {
+    let travel = tip(motion.from).distance(tip(motion.to))
+        + radius
+            * machine
+                .rotaries()
+                .iter()
+                .map(|axis| {
+                    let i = axis.name.index();
+                    (motion.to[i] - motion.from[i]).abs().to_radians()
+                })
+                .sum::<f64>();
+    let pose = |f| {
+        let j = std::array::from_fn(|i| (1.0 - f) * motion.from[i] + f * motion.to[i]);
+        (tip(j), direction(kin, j))
+    };
+    let same = |a: (Point3, Unit3), b: (Point3, Unit3)| {
+        a.0.distance(b.0) < 1e-8 && a.1.angle_to(&b.1) < 1e-8
+    };
+    let mut intervals = vec![(0.0, 1.0, 0)];
+    while let Some((a, b, depth)) = intervals.pop() {
+        let from = pose(a);
+        let to = pose(b);
+        // A full rewind may have coincident endpoint axes. The certificate
+        // must still include the material travel from the raw joint winding.
+        if accepted.iter().any(|entry| {
+            same(entry.start, from)
+                && same(entry.end, to)
+                && entry.travel_bound + 1e-10 >= travel * (b - a)
+        }) {
+            continue;
+        }
+        assert!(depth < 20, "uncertified interval {a}..{b} in {motion:?}");
+        let middle = a.midpoint(b);
+        intervals.push((middle, b, depth + 1));
+        intervals.push((a, middle, depth + 1));
+    }
+}
+
+fn reposition(kinematics: &dyn Kinematics) -> (Toolpath, Pose, Pose) {
+    let axis =
+        |a| Unit3::new(kinematics.forward([0.0, 0.0, 0.0, a, 0.0, 0.0]).axis.into()).unwrap();
+    let from = Pose {
+        tip: Point3::new(-8.0, 0.0, 1.0),
+        axis: axis(15.0),
+    };
+    let to = Pose {
+        tip: Point3::new(8.0, 0.0, 1.0),
+        axis: axis(22.0),
+    };
+    let path = Toolpath {
+        op: OpId("reposition around raised part".into()),
+        tool: ToolId("cutter".into()),
+        spans: vec![Span::Reposition {
+            from,
+            to,
+            via: Clearance::Plane {
+                point: Point3::new(0.0, 0.0, 3.0),
+                normal: Unit3::Z,
+            },
+            reason: RepositionReason::OrientationChange,
+        }],
+        tolerance: Default::default(),
+    };
+    (path, from, to)
+}
+
+fn tool() -> Assembly {
+    Assembly::new(
+        Cutter::new(CutterShape::Ball { diameter: 2.0 }, 5.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 12.0,
+            shank_diameter: 2.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+fn box_mesh(min: Point3, max: Point3) -> TriMesh {
+    let vertices = vec![
+        min,
+        Point3::new(max.x, min.y, min.z),
+        Point3::new(max.x, max.y, min.z),
+        Point3::new(min.x, max.y, min.z),
+        Point3::new(min.x, min.y, max.z),
+        Point3::new(max.x, min.y, max.z),
+        max,
+        Point3::new(min.x, max.y, max.z),
+    ];
+    let triangles = vec![
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let face = FaceId(0);
+    TriMesh::new(
+        vertices,
+        triangles,
+        vec![face; 12],
+        vec![FaceInfo {
+            id: face,
+            hint: SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions::default(),
+    )
+    .unwrap()
+}

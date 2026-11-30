@@ -14,6 +14,7 @@ axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 camlib = { path = "../../cam/vendor/camlib" }
 chipwise-cam = { path = "../chipwise-cam" }
+chipwise-camcheck = { path = "../chipwise-camcheck" } # WP-07 Lab
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-sim = { path = "../chipwise-sim" }

@@ -15,6 +15,7 @@ pub use env::{
     Strategy,
 };
 pub use error::{PlanError, PlanErrorKind, Stage};
+pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker};
 pub use resolve::{ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options};
 pub use smoothing::SmoothingOptions;
@@ -74,7 +75,7 @@ pub fn plan_with_options(
     Ok(path)
 }
 
-fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
+pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
     ValidateOptions {
         budget: env.tolerance,
         axis_lever: env.assembly.reach(),

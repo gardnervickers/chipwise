@@ -2,6 +2,9 @@ import { api } from './api.js';
 import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, stockGroupSummary, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
 
+// Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
+const defaultTolerance = .1;
+
 export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
 export const activeProblems = (s) => (s.verification?.problems || []).filter((p) => !p.accepted);
 export const canDownload = (s) => Boolean(s.job && s.verified && !s.pending && !s.offline && !s.postBusy &&
@@ -9,11 +12,13 @@ export const canDownload = (s) => Boolean(s.job && s.verified && !s.pending && !
 const basename = (filename = '') => filename.replace(/\.(stp|step)$/i,'');
 
 const countLabel = (n, label) => `${n} ${label}${n === 1 ? '' : 's'}`;
+const labLink = '<a class="btn small link" href="./lab/">Lab</a>'; // WP-07 Lab
 const brand = '<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong class="brand">Chipwise</strong>';
 
 export function topBar(s) {
   const job = s.job;
-  if (!job) return `<div class="identity">${brand}<span class="product">CAM</span></div>`;
+  // WP-07 Lab
+  if (!job) return `<div class="identity">${brand}<span class="product">CAM</span>${labLink}</div>`;
   const menu = [
     button('Open STEP…','open'), button('Save job','save',{disabled:s.pending || s.offline}),
     button('Job summary (text)','job-summary'),button('Log','job-log'),
@@ -21,7 +26,8 @@ export function topBar(s) {
   const history = [['undo','Undo',s.undoLabel],['redo','Redo',s.redoLabel]].map(([action,label,edit]) =>
     button(label,action,{disabled:s.pending || s.offline || (job.history && !edit),
       extra:`title="${h(edit ? `${label} ${edit}` : label)}" aria-keyshortcuts="${action === 'undo' ? 'Control+Z Meta+Z' : 'Control+Shift+Z Meta+Shift+Z'}"` })).join('');
-  return `<div class="identity">${brand}<span class="file-name">${h(job.file.name)}</span></div>
+  // WP-07 Lab
+  return `<div class="identity">${brand}<span class="file-name">${h(job.file.name)}</span>${labLink}</div>
     <nav class="stepper" aria-label="Workflow steps">${steps.map(([id,label],index) =>
       `<button type="button" data-action="step" data-value="${id}" id="step-${id}" aria-label="Step ${index+1}: ${label}" ${id === s.step ? 'aria-current="step"' : ''}>${label}</button>`).join('')}</nav>
     <div class="job-tools"><div role="group" aria-label="Edit history">${history}</div>
@@ -177,13 +183,22 @@ export function viewportControls(s) {
     <div class="scene-caption"><span>${h(dimensions)} mm</span><span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
 }
 
+const collisionKinds = new Set(['collision','rapid_into_stock']);
+
 function deviationLegend(s) {
   if (s.colour !== 'Deviation' || !s.simulation.stock || (!s.simResolution && !s.simFallbackReady)) return '';
-  return `<ul id="deviation-legend" class="deviation-legend" aria-label="Verified stock colours">${[
-    ['#599fff','Leftover stock'], ['#4be37d','Near-part stock'], ['#ff6565','Gouge'],
-    ...(!s.simFallback ? [['#ebac51','Collision']] : []),
-  ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${text}</li>`).join('')}</ul>`;
+  // Collision cuts are only coloured when the simulation found one.
+  const collided = s.timeline?.problems?.some(({kind}) => collisionKinds.has(kind));
+  return `<div id="deviation-legend" class="deviation-legend"><ul aria-label="Verified stock colours">${[
+    ['#8995a5','Stock'], ['#4be37d','Model'], ['#ff6565','Gouge'],
+    ...(collided ? [['#ebac51','Collision']] : []),
+  ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${text}</li>`).join('')}</ul>
+    ${toleranceField(s)}</div>`;
 }
+
+// The legend holds the tolerance while it colours stock by deviation.
+const toleranceField = (s) => field('tolerance','Tolerance ±',s.job.settings.simulation?.tolerance ?? defaultTolerance,
+  {type:'number',unit:'mm',min:0,bind:'settings:simulation.tolerance'});
 
 export function simPanel(s) {
   const locations = simulationProblems(s);
@@ -217,8 +232,8 @@ export function simPanel(s) {
       <section class="sim-findings" aria-label="Verification problems"><h3>Problems <span>${active.length}</span></h3>
         ${problemList(s,'inspector',locations)}</section>
       <details id="verification-settings" class="sim-disclosure"><summary>Verification settings</summary><div>
-        <span>Colour stock by</span>${segmented('Colour stock by',choices('Operation','Plain','Deviation'),s.colour,'colour')}
-        ${field('tolerance','Tolerance',s.job.settings.simulation?.tolerance ?? .02,{type:'number',unit:'mm',bind:'settings:simulation.tolerance'})}
+        <span>Colour stock by</span>${segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour')}
+        ${s.colour === 'Deviation' ? '' : toleranceField(s)}
         <p class="actions">${button('Run verification','verify',{disabled:s.pending})}${button('Show verified stock','verified-stock',{disabled:!s.timeline})}</p>
       </div></details>
       ${jumps ? `<details id="playback-details" class="sim-disclosure"><summary>Playback details</summary><div>

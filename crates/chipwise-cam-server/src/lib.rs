@@ -24,6 +24,7 @@ use tempfile::NamedTempFile;
 mod api;
 mod draft;
 mod geometry;
+mod lab; // WP-07 Lab
 mod output;
 mod part_cache;
 mod plan_cache;

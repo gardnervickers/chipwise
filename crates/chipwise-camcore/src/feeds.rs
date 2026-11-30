@@ -1,11 +1,10 @@
-//! Nominal operation feeds, canonical assignment, and stock and TCP reporting.
+//! Nominal operation feeds, canonical assignment, and TCP rate-cap reporting.
 
 mod assignment;
-pub mod engagement;
 mod nominal;
 pub mod rotary;
 
-pub use assignment::{AssignmentMode, AssignmentPolicy, CornerReduction, assign_feeds};
+pub use assignment::{AssignmentMode, AssignmentPolicy, assign_feeds};
 pub use nominal::{
     CutReadouts, EngagementBounds, EngagementInput, FacingLimitBasis, FacingLimits, OperationClass,
     OperationFeeds, OperationInput, RadialEngagement, calculate_operation,
@@ -28,10 +27,6 @@ pub enum FeedsError {
     Calculator(chipwise_feeds::FeedsError),
     /// Canonical validation errors in deterministic source order.
     InvalidToolpath(Vec<chipwise_toolpath::ValidationError>),
-    /// Stock replay or sampling failed.
-    Stock(chipwise_stockview::StockError),
-    /// The candidate collides with stock and its successor cannot be accepted.
-    Collisions(Vec<chipwise_sim::stock::Collision>),
 }
 
 impl fmt::Display for FeedsError {
@@ -42,10 +37,6 @@ impl fmt::Display for FeedsError {
             Self::UnknownToolFamily(name) => write!(f, "No calculator family for {name:?}"),
             Self::Calculator(error) => error.fmt(f),
             Self::InvalidToolpath(errors) => write!(f, "Toolpath validation failed: {errors:?}"),
-            Self::Stock(error) => error.fmt(f),
-            Self::Collisions(collisions) => {
-                write!(f, "Stock replay found {} collisions", collisions.len())
-            }
         }
     }
 }
@@ -55,12 +46,6 @@ impl std::error::Error for FeedsError {}
 impl From<chipwise_feeds::FeedsError> for FeedsError {
     fn from(value: chipwise_feeds::FeedsError) -> Self {
         Self::Calculator(value)
-    }
-}
-
-impl From<chipwise_stockview::StockError> for FeedsError {
-    fn from(value: chipwise_stockview::StockError) -> Self {
-        Self::Stock(value)
     }
 }
 

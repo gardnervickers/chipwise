@@ -10,8 +10,8 @@ use std::{
 };
 
 use chipwise_camcheck::{
-    Case, Error, L4Options, RunOptions, Tier, cases, posted::post_case, run_case, run_case_with_l4,
-    sweep::Level,
+    Case, Error, L4Options, RunOptions, Tier, cases, lab, posted::post_case, run_case,
+    run_case_with_l4, sweep::Level,
 };
 use serde::Serialize;
 
@@ -41,7 +41,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
     let mut out = None;
     while let Some(flag) = args.next() {
         match (cmd.as_str(), flag.as_str()) {
-            ("run", "--tier") => {
+            ("run" | "lab", "--tier") => {
                 options.tier = match args.next().as_deref() {
                     Some("fast") => Tier::Fast,
                     Some("full") => Tier::Full,
@@ -58,12 +58,12 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
             ("run" | "post", "--machine") => machine = Some(args.next().ok_or_else(usage)?),
             ("run" | "post", "--dialect") => dialect = Some(args.next().ok_or_else(usage)?),
             ("run" | "post", "--setup") => setup = Some(args.next().ok_or_else(usage)?),
-            ("run" | "export" | "post", "--case") => {
+            ("run" | "export" | "post" | "lab", "--case") => {
                 if !selected.insert(args.next().ok_or_else(usage)?) {
                     return Err(usage());
                 }
             }
-            ("run" | "export" | "post", "--out") if out.is_none() => {
+            ("run" | "export" | "post" | "lab", "--out") if out.is_none() => {
                 out = Some(PathBuf::from(args.next().ok_or_else(usage)?));
             }
             _ => return Err(usage()),
@@ -82,7 +82,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
             }
             Ok(true)
         }
-        "run" => {
+        "run" | "lab" => {
             if !selected.is_empty() {
                 if let Some(unknown) = selected
                     .iter()
@@ -92,7 +92,17 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
                 }
                 cases.retain(|case| selected.contains(&case.id));
             }
-            run(&cases, &options, l4, out.as_deref())
+            if cmd == "lab" {
+                lab::export(
+                    &out.ok_or_else(usage)?,
+                    &cases,
+                    options.tier,
+                    &lab::metrics_root(),
+                )?;
+                Ok(true)
+            } else {
+                run(&cases, &options, l4, out.as_deref())
+            }
         }
         "export" | "post" if selected.len() == 1 => {
             let out = out.ok_or_else(usage)?;
@@ -122,7 +132,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--case ID]... [--out DIR] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] --out FILE".into()
+    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--case ID]... [--out DIR] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] --out FILE | lab --out DIR [--case ID]... [--tier fast|full]".into()
 }
 
 #[derive(Serialize)]

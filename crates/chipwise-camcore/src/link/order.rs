@@ -1,0 +1,778 @@
+//! Deterministic precedence and routing in chart space.
+
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    f64::consts::{FRAC_PI_2, TAU},
+};
+
+use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Vec2};
+use chipwise_toolpath::{CompensationSide, MoveKind};
+
+use crate::{
+    chart::Chart,
+    pattern::DirectionHint,
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
+};
+
+use super::{LinkOptions, OrderingMode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PieceOrder {
+    pub(super) index: usize,
+    pub(super) reversed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Piece {
+    pass: u32,
+    depth: f64,
+    ends: [Point3; 2],
+    reversible: bool,
+}
+
+pub(super) fn order(
+    passes: &[ResolvedPass],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &LinkOptions,
+) -> Result<Vec<PieceOrder>, PlanError> {
+    let mut graph = Graph::new(passes.len());
+    let mut last_of_pass = BTreeMap::<_, usize>::new();
+    let mut pieces: Vec<Piece> = Vec::with_capacity(passes.len());
+    for (index, pass) in passes.iter().enumerate() {
+        env.cancellation.check(&job.op, Stage::Linking)?;
+        let ends = pass.samples.first().zip(pass.samples.last());
+        let Some((first, last)) = ends.filter(|(first, last)| {
+            pass.samples.len() >= 2 && first.tip.is_finite() && last.tip.is_finite()
+        }) else {
+            return Err(input_error(
+                job,
+                pass.samples.first().map(|sample| sample.tip),
+                "Supply two or more finite poses for each resolved piece.",
+            ));
+        };
+        if !pass.info.depth.is_finite() {
+            return Err(input_error(
+                job,
+                Some(first.tip),
+                "Supply a finite chart depth for each piece.",
+            ));
+        }
+        let unsplit = pass.split_before.is_none() && pass.split_after.is_none();
+        let mut reversible = options.allow_reverse
+            && options.ordering == OrderingMode::ShortestLink
+            && unsplit
+            && pass.samples.iter().all(|sample| {
+                sample.kind == MoveKind::Cut && sample.tag.compensation == CompensationSide::Off
+            });
+        if let Some(previous) = last_of_pass.insert(pass.info.id, index) {
+            if pieces[previous].depth != pass.info.depth {
+                return Err(input_error(
+                    job,
+                    Some(first.tip),
+                    "Use a distinct pass ID for each depth level. Resolved pieces of one pass must share its depth.",
+                ));
+            }
+            graph.edge(previous, index);
+            pieces[previous].reversible = false;
+            reversible = false;
+        }
+        pieces.push(Piece {
+            pass: pass.info.id,
+            depth: pass.info.depth,
+            ends: [first.tip, last.tip],
+            reversible,
+        });
+    }
+
+    let given = || {
+        (0..pieces.len())
+            .map(|index| PieceOrder {
+                index,
+                reversed: false,
+            })
+            .collect()
+    };
+    let depth_ordered = pieces.windows(2).all(|pair| pair[0].depth >= pair[1].depth);
+    if options.ordering == OrderingMode::AsGiven && depth_ordered {
+        return Ok(given());
+    }
+    let by_region = matches!(
+        options.ordering,
+        OrderingMode::ByRegion | OrderingMode::InsideOut | OrderingMode::OutsideIn
+    );
+    let overlaps_matter = by_region
+        || (options.ordering != OrderingMode::ByDepth
+            && pieces.windows(2).any(|pair| pair[0].depth != pair[1].depth));
+    let mut regions = Regions::new(pieces.len());
+    let mut footprints = Vec::new();
+    let period = job.chart.period().unwrap_or(Vec2::ZERO);
+    if overlaps_matter {
+        if !period.is_finite() || period.min_element() < 0.0 {
+            return Err(input_error(
+                job,
+                pieces.first().map(|piece| piece.ends[0]),
+                "Supply finite nonnegative chart periods for pass ordering.",
+            ));
+        }
+        let radius = env.assembly.cutter().profile().max_radius();
+        for pass in passes {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            footprints.push(footprint(pass, job.chart, radius, period));
+        }
+        visit_overlaps(&footprints, period, |a, b| {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            if by_region {
+                regions.join(a, b);
+            }
+            if pieces[a].depth > pieces[b].depth {
+                graph.edge(a, b);
+            } else if pieces[b].depth > pieces[a].depth {
+                graph.edge(b, a);
+            }
+            Ok(())
+        })?;
+    }
+    if options.ordering == OrderingMode::AsGiven && graph.respects_input() {
+        return Ok(given());
+    }
+    graph.deduplicate();
+
+    let priority = priority(&pieces, options.ordering, &mut regions, &footprints, period);
+    let nearest = options.ordering == OrderingMode::ShortestLink;
+    let mut result = graph.schedule(&pieces, &priority, nearest, job, env)?;
+    if nearest {
+        improve(&graph, &pieces, &mut result, job, env)?;
+        let input_priority: Vec<_> = (0..pieces.len()).collect();
+        let baseline = graph.schedule(&pieces, &input_priority, false, job, env)?;
+        if link_length(&pieces, &baseline) < link_length(&pieces, &result) {
+            return Ok(baseline);
+        }
+    }
+    Ok(result)
+}
+
+fn input_error(job: &OpInput<'_>, tip: Option<Point3>, message: &str) -> PlanError {
+    PlanError::new(
+        &job.op,
+        Stage::Linking,
+        tip,
+        PlanErrorKind::InvalidInput,
+        message,
+    )
+}
+
+pub(super) fn reverse_piece(piece: &ResolvedPass) -> ResolvedPass {
+    let mut result = piece.clone();
+    result.info.direction = match piece.info.direction {
+        DirectionHint::Forward => DirectionHint::Reverse,
+        DirectionHint::Reverse => DirectionHint::Forward,
+    };
+    result.samples.reverse();
+    for (index, sample) in result.samples.iter_mut().enumerate() {
+        // Intent belongs to the arriving segment, contact to the pose itself.
+        let source = &piece.samples[piece.samples.len() - 1 - index.saturating_sub(1)];
+        sample.kind = source.kind;
+        sample.feed = source.feed;
+        sample.tag = source.tag.clone();
+    }
+    if let Some(parameters) = &mut result.guide_parameters {
+        // These arc lengths are measured along the original guide.
+        parameters.reverse();
+    }
+    result.axis_decisions.reverse();
+    result.off_contact.reverse();
+    std::mem::swap(&mut result.split_before, &mut result.split_after);
+    result
+}
+
+struct Graph {
+    successors: Vec<Vec<usize>>,
+}
+
+impl Graph {
+    fn new(size: usize) -> Self {
+        Self {
+            successors: vec![Vec::new(); size],
+        }
+    }
+
+    fn edge(&mut self, before: usize, after: usize) {
+        self.successors[before].push(after);
+    }
+
+    fn respects_input(&self) -> bool {
+        self.successors
+            .iter()
+            .enumerate()
+            .all(|(before, after)| after.iter().all(|&a| before < a))
+    }
+
+    fn deduplicate(&mut self) {
+        for list in &mut self.successors {
+            list.sort_unstable();
+            list.dedup();
+        }
+    }
+
+    fn schedule(
+        &self,
+        pieces: &[Piece],
+        priority: &[usize],
+        nearest: bool,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Result<Vec<PieceOrder>, PlanError> {
+        let mut incoming = vec![0; pieces.len()];
+        for edges in &self.successors {
+            for &after in edges {
+                incoming[after] += 1;
+            }
+        }
+        let mut ready: BTreeSet<_> = incoming
+            .iter()
+            .enumerate()
+            .filter(|&(_, degree)| *degree == 0)
+            .map(|(index, _)| (priority[index], index))
+            .collect();
+        let mut nearest = nearest.then(|| ReadyEndpoints::new(pieces, priority));
+        if let Some(tree) = &mut nearest {
+            for &(_, index) in &ready {
+                tree.mark(index, true);
+            }
+        }
+        let mut result: Vec<PieceOrder> = Vec::with_capacity(pieces.len());
+        while let Some(&first) = ready.first() {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            let (key, reversed) = result
+                .last()
+                .zip(nearest.as_ref())
+                .and_then(|(&last, tree)| tree.nearest(endpoint(pieces, last, false)))
+                .unwrap_or((first, false));
+            let index = key.1;
+            ready.remove(&key);
+            if let Some(tree) = &mut nearest {
+                tree.mark(index, false);
+            }
+            result.push(PieceOrder { index, reversed });
+            for &after in &self.successors[index] {
+                incoming[after] -= 1;
+                if incoming[after] == 0 {
+                    ready.insert((priority[after], after));
+                    if let Some(tree) = &mut nearest {
+                        tree.mark(after, true);
+                    }
+                }
+            }
+        }
+        if result.len() != pieces.len() {
+            return Err(input_error(
+                job,
+                incoming
+                    .iter()
+                    .position(|&count| count > 0)
+                    .map(|i| pieces[i].ends[0]),
+                "Pass ordering constraints conflict. Split the conflicting work into distinct passes.",
+            ));
+        }
+        Ok(result)
+    }
+}
+
+type EndpointKey = ((usize, usize), bool);
+
+#[derive(Clone, Copy)]
+struct Endpoint {
+    point: Point3,
+    key: EndpointKey,
+}
+
+struct ReadyNode {
+    endpoint: Endpoint,
+    parent: Option<usize>,
+    children: [Option<usize>; 2],
+    axis: usize,
+    ready: bool,
+    // Bounds and least tie-break key of the currently ready endpoints only.
+    bounds: Aabb3,
+    first: Option<EndpointKey>,
+}
+
+struct ReadyEndpoints {
+    nodes: Vec<ReadyNode>,
+    slots: Vec<[Option<usize>; 2]>,
+    root: Option<usize>,
+}
+
+impl ReadyEndpoints {
+    fn new(pieces: &[Piece], priority: &[usize]) -> Self {
+        let mut endpoints = Vec::new();
+        for (i, piece) in pieces.iter().enumerate() {
+            let key = (priority[i], i);
+            endpoints.push(Endpoint {
+                point: piece.ends[0],
+                key: (key, false),
+            });
+            if piece.reversible {
+                endpoints.push(Endpoint {
+                    point: piece.ends[1],
+                    key: (key, true),
+                });
+            }
+        }
+        let mut tree = Self {
+            nodes: Vec::with_capacity(endpoints.len()),
+            slots: vec![[None, None]; pieces.len()],
+            root: None,
+        };
+        tree.root = tree.build(&mut endpoints, None);
+        tree
+    }
+
+    fn build(&mut self, endpoints: &mut [Endpoint], parent: Option<usize>) -> Option<usize> {
+        if endpoints.is_empty() {
+            return None;
+        }
+        let extent = Aabb3::from_points(endpoints.iter().map(|p| p.point)).extent();
+        let axis = (0..3)
+            .max_by(|&a, &b| extent[a].total_cmp(&extent[b]))
+            .unwrap_or(0);
+        let middle = endpoints.len() / 2;
+        let (left, &mut endpoint, right) = endpoints.select_nth_unstable_by(middle, |a, b| {
+            a.point[axis]
+                .total_cmp(&b.point[axis])
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let id = self.nodes.len();
+        let ((_, piece), reversed) = endpoint.key;
+        self.slots[piece][usize::from(reversed)] = Some(id);
+        self.nodes.push(ReadyNode {
+            endpoint,
+            parent,
+            children: [None, None],
+            axis,
+            ready: false,
+            bounds: Aabb3::empty(),
+            first: None,
+        });
+        self.nodes[id].children = [self.build(left, Some(id)), self.build(right, Some(id))];
+        Some(id)
+    }
+
+    fn mark(&mut self, piece: usize, ready: bool) {
+        for id in self.slots[piece].into_iter().flatten() {
+            self.nodes[id].ready = ready;
+            let mut current = Some(id);
+            while let Some(i) = current {
+                let node = &self.nodes[i];
+                let mut bounds = Aabb3::empty();
+                let mut first = node.ready.then_some(node.endpoint.key);
+                if node.ready {
+                    bounds.include_point(node.endpoint.point);
+                }
+                for child in node.children.into_iter().flatten().map(|j| &self.nodes[j]) {
+                    bounds = bounds.union(&child.bounds);
+                    first = first.into_iter().chain(child.first).min();
+                }
+                if bounds == node.bounds && first == node.first {
+                    break;
+                }
+                current = node.parent;
+                self.nodes[i].bounds = bounds;
+                self.nodes[i].first = first;
+            }
+        }
+    }
+
+    fn nearest(&self, point: Point3) -> Option<EndpointKey> {
+        let mut best = None;
+        self.search(self.root?, point, &mut best);
+        best.map(|(_, key)| key)
+    }
+
+    fn search(&self, id: usize, point: Point3, best: &mut Option<(f64, EndpointKey)>) {
+        let node = &self.nodes[id];
+        let Some(key) = node.first else { return };
+        let delta = (node.bounds.min - point)
+            .max(point - node.bounds.max)
+            .max(Point3::ZERO);
+        if let Some((distance, first)) = *best
+            && delta
+                .length()
+                .total_cmp(&distance)
+                .then_with(|| key.cmp(&first))
+                .is_ge()
+        {
+            return;
+        }
+        if node.ready {
+            let candidate = (point.distance(node.endpoint.point), node.endpoint.key);
+            if best.is_none_or(|(distance, first)| {
+                candidate
+                    .0
+                    .total_cmp(&distance)
+                    .then_with(|| candidate.1.cmp(&first))
+                    .is_lt()
+            }) {
+                *best = Some(candidate);
+            }
+        }
+        let axis = node.axis;
+        let near = usize::from(point[axis] > node.endpoint.point[axis]);
+        for child in [node.children[near], node.children[1 - near]]
+            .into_iter()
+            .flatten()
+        {
+            self.search(child, point, best);
+        }
+    }
+}
+
+fn priority(
+    pieces: &[Piece],
+    mode: OrderingMode,
+    regions: &mut Regions,
+    footprints: &[Footprint],
+    period: Vec2,
+) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..pieces.len()).collect();
+    let key = |i: usize| (pieces[i].pass, i);
+    let depth = |a: usize, b: usize| {
+        if pieces[a].depth == pieces[b].depth {
+            Ordering::Equal
+        } else {
+            pieces[b].depth.total_cmp(&pieces[a].depth)
+        }
+    };
+    match mode {
+        OrderingMode::AsGiven => {}
+        OrderingMode::ByDepth => {
+            indices.sort_by(|&a, &b| depth(a, b).then_with(|| key(a).cmp(&key(b))))
+        }
+        OrderingMode::ShortestLink => indices.sort_by_key(|&index| key(index)),
+        OrderingMode::ByRegion | OrderingMode::InsideOut | OrderingMode::OutsideIn => {
+            let roots: Vec<_> = indices.iter().map(|&i| regions.root(i)).collect();
+            let mut minima = vec![None; pieces.len()];
+            let mut centers = vec![Centroid::default(); pieces.len()];
+            for (i, &root) in roots.iter().enumerate() {
+                let current = key(i);
+                minima[root] = Some(minima[root].map_or(current, |prior| current.min(prior)));
+                if let Some(center) = footprints[i].center {
+                    centers[root].insert(center, period);
+                }
+            }
+            let radial: Vec<_> = roots
+                .iter()
+                .enumerate()
+                .map(|(i, &root)| {
+                    footprints[i].center.map_or(0.0, |point| {
+                        let center = centers[root].center(period);
+                        let delta: [f64; 2] =
+                            std::array::from_fn(|d| separation(point[d] - center[d], period[d]));
+                        delta[0].hypot(delta[1])
+                    })
+                })
+                .collect();
+            indices.sort_by(|&a, &b| {
+                minima[roots[a]]
+                    .cmp(&minima[roots[b]])
+                    .then_with(|| match mode {
+                        OrderingMode::InsideOut => radial[a].total_cmp(&radial[b]),
+                        OrderingMode::OutsideIn => radial[b].total_cmp(&radial[a]),
+                        _ => depth(a, b),
+                    })
+                    .then_with(|| key(a).cmp(&key(b)))
+            });
+        }
+    }
+    let mut rank = vec![0; indices.len()];
+    for (priority, index) in indices.into_iter().enumerate() {
+        rank[index] = priority;
+    }
+    rank
+}
+
+fn endpoint(pieces: &[Piece], step: PieceOrder, start: bool) -> Point3 {
+    pieces[step.index].ends[usize::from(start == step.reversed)]
+}
+
+fn distance(pieces: &[Piece], a: PieceOrder, b: PieceOrder) -> f64 {
+    endpoint(pieces, a, false).distance(endpoint(pieces, b, true))
+}
+
+fn link_length(pieces: &[Piece], steps: &[PieceOrder]) -> f64 {
+    steps
+        .windows(2)
+        .map(|pair| distance(pieces, pair[0], pair[1]))
+        .sum()
+}
+
+fn improve(
+    graph: &Graph,
+    pieces: &[Piece],
+    steps: &mut [PieceOrder],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+) -> Result<(), PlanError> {
+    // Adjacent Or-opt moves change only three edges. Adjacent pieces in a
+    // topological order cannot have a transitive dependency via a third piece.
+    for _ in 0..4 {
+        let mut changed = false;
+        for i in 1..steps.len() {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            let (a, b) = (steps[i - 1], steps[i]);
+            if graph.successors[a.index].binary_search(&b.index).is_ok() {
+                continue;
+            }
+            let previous = i.checked_sub(2).map(|j| steps[j]);
+            let next = steps.get(i + 1).copied();
+            let cost = |a, b| {
+                previous.map_or(0.0, |previous| distance(pieces, previous, a))
+                    + distance(pieces, a, b)
+                    + next.map_or(0.0, |next| distance(pieces, b, next))
+            };
+            if cost(b, a) < cost(a, b) {
+                steps.swap(i - 1, i);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Footprint {
+    bounds: Option<Aabb2>,
+    center: Option<Point2>,
+}
+
+fn footprint(pass: &ResolvedPass, chart: &dyn Chart, radius: f64, period: Vec2) -> Footprint {
+    let mut bounds = Aabb2::empty();
+    let mut previous: Option<(Point2, Vec2)> = None;
+    let mut pad = Vec2::ZERO;
+    let unknown = |bounds: Aabb2| Footprint {
+        bounds: None,
+        center: (!bounds.is_empty()).then(|| bounds.center()),
+    };
+    if !chart.uniform_metric() {
+        return Footprint {
+            bounds: None,
+            center: pass
+                .samples
+                .first()
+                .and_then(|sample| chart.to_chart(sample.tip).ok())
+                .filter(|q| q.is_finite()),
+        };
+    }
+    for sample in &pass.samples {
+        let Ok(q) = chart.to_chart(sample.tip) else {
+            return unknown(bounds);
+        };
+        let Ok(lifted) = chart.lift(q, pass.info.depth) else {
+            return unknown(bounds);
+        };
+        let metric = lifted.metric;
+        let determinant = metric.uu * metric.vv - metric.uv * metric.uv;
+        if !q.is_finite() || !determinant.is_finite() || determinant <= 0.0 {
+            return unknown(bounds);
+        }
+        let q = previous.map_or(q, |(last, _)| chart.unwrap_near(q, last));
+        let mut dilation = Vec2::new(
+            radius * (metric.vv / determinant).sqrt(),
+            radius * (metric.uu / determinant).sqrt(),
+        );
+        let normal_offset = (sample.tip - lifted.point).dot(lifted.normal.get());
+        let mut actual_radius = Vec2::ZERO;
+        for dim in 0..2 {
+            if period[dim] > 0.0 {
+                // A circular chart's local metric gives its nominal radius.
+                // The lift-to-tip normal offset corrects that radius to the
+                // physical TCP. The chord's extent can come closer to the axis.
+                let reference = period[dim] / TAU;
+                let stretch = [metric.uu, metric.vv][dim].sqrt();
+                actual_radius[dim] = reference * stretch + normal_offset;
+                let closest = previous.map_or(actual_radius[dim], |(last, old_radius)| {
+                    let half_angle = (q[dim] - last[dim]).abs() / (2.0 * reference);
+                    old_radius[dim].min(actual_radius[dim]) * half_angle.min(FRAC_PI_2).cos()
+                });
+                dilation[dim] = if closest <= radius || !closest.is_finite() {
+                    period[dim] / 2.0
+                } else {
+                    dilation[dim].max(reference * (radius / closest).asin())
+                };
+            }
+        }
+        pad = pad.max(dilation);
+        bounds.include_point(q);
+        previous = Some((q, actual_radius));
+    }
+    pad += (bounds.min.abs().max(bounds.max.abs()) + pad + Vec2::ONE) * (64.0 * f64::EPSILON);
+    let covered = Aabb2 {
+        min: bounds.min - pad,
+        max: bounds.max + pad,
+    };
+    Footprint {
+        bounds: (!covered.is_empty()).then_some(covered),
+        center: (!bounds.is_empty()).then(|| bounds.center()),
+    }
+}
+
+fn separation(delta: f64, period: f64) -> f64 {
+    if period > 0.0 && period.is_finite() {
+        let wrapped = delta.rem_euclid(period);
+        wrapped.min(period - wrapped)
+    } else {
+        delta.abs()
+    }
+}
+
+fn overlaps(a: Footprint, b: Footprint, period: Vec2) -> bool {
+    let Some((a, b)) = a.bounds.zip(b.bounds) else {
+        return true;
+    };
+    let half_width = a.extent() / 2.0 + b.extent() / 2.0;
+    let offset = a.center() - b.center();
+    (0..2).all(|dim| {
+        if period[dim] > 0.0 {
+            let gap = separation(offset[dim], period[dim]);
+            !gap.is_finite() || gap <= half_width[dim]
+        } else {
+            a.min[dim] <= b.max[dim] && b.min[dim] <= a.max[dim]
+        }
+    })
+}
+
+fn visit_overlaps(
+    footprints: &[Footprint],
+    period: Vec2,
+    mut visit: impl FnMut(usize, usize) -> Result<(), PlanError>,
+) -> Result<(), PlanError> {
+    // Sweep a nonperiodic axis to avoid all-pairs comparisons between
+    // well-separated windows. The active list keeps stable sorted order.
+    let (mut bounded, unbounded): (Vec<_>, Vec<_>) = footprints
+        .iter()
+        .enumerate()
+        .partition(|(_, footprint)| footprint.bounds.is_some());
+    let dimension = if period.x == 0.0 && period.y == 0.0 {
+        let (union, size) = bounded
+            .iter()
+            .filter_map(|(_, footprint)| footprint.bounds)
+            .fold((Aabb2::empty(), Vec2::ZERO), |(union, size), bounds| {
+                (union.union(&bounds), size + bounds.extent())
+            });
+        // Choose the axis with less expected overlap. This makes a wide,
+        // closely stepped raster scale with its row neighbours.
+        let fill = size / union.extent();
+        usize::from(fill.y < fill.x)
+    } else {
+        usize::from(period.x != 0.0)
+    };
+    for (i, _) in unbounded {
+        for (j, other) in footprints.iter().enumerate() {
+            if i != j && (other.bounds.is_some() || i < j) {
+                visit(i, j)?;
+            }
+        }
+    }
+    let low = |footprint: &Footprint| {
+        footprint
+            .bounds
+            .map_or(f64::NEG_INFINITY, |b| b.min[dimension])
+    };
+    let high = |footprint: &Footprint| footprint.bounds.map_or(f64::INFINITY, |b| b.max[dimension]);
+    bounded.sort_by(|a, b| low(a.1).total_cmp(&low(b.1)).then_with(|| a.0.cmp(&b.0)));
+    let mut active: Vec<(usize, &Footprint)> = Vec::new();
+    for (i, footprint) in bounded {
+        if period[dimension] == 0.0 {
+            active.retain(|&(_, previous)| high(previous) >= low(footprint));
+        }
+        for &(j, previous) in &active {
+            if overlaps(*footprint, *previous, period) {
+                visit(j, i)?;
+            }
+        }
+        active.push((i, footprint));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../tests/link/order_tests.rs"]
+mod tests;
+
+struct Regions {
+    parent: Vec<usize>,
+    size: Vec<usize>,
+}
+
+impl Regions {
+    fn new(count: usize) -> Self {
+        Self {
+            parent: (0..count).collect(),
+            size: vec![1; count],
+        }
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.parent[i] != i {
+            self.parent[i] = self.parent[self.parent[i]];
+            i = self.parent[i];
+        }
+        i
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (mut a, mut b) = (self.root(a), self.root(b));
+        if a != b {
+            if self.size[a] < self.size[b] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            self.parent[b] = a;
+            self.size[a] += self.size[b];
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Centroid {
+    count: usize,
+    first: Point2,
+    mean: Vec2,
+    sine: Vec2,
+    cosine: Vec2,
+}
+
+impl Centroid {
+    fn insert(&mut self, point: Point2, period: Vec2) {
+        if self.count == 0 {
+            self.first = point;
+        }
+        self.count += 1;
+        for dim in 0..2 {
+            if period[dim] > 0.0 {
+                let (sin, cos) = (TAU * (point[dim] / period[dim])).sin_cos();
+                self.sine[dim] += sin;
+                self.cosine[dim] += cos;
+            } else {
+                self.mean[dim] = self.mean[dim] * (1.0 - 1.0 / self.count as f64)
+                    + point[dim] / self.count as f64;
+            }
+        }
+    }
+
+    fn center(&self, period: Vec2) -> Point2 {
+        Point2::from_array(std::array::from_fn(|dim| {
+            if period[dim] <= 0.0 {
+                self.mean[dim]
+            } else if self.sine[dim].hypot(self.cosine[dim]) > self.count as f64 * 1e-12 {
+                self.sine[dim].atan2(self.cosine[dim]) / TAU * period[dim]
+            } else {
+                self.first[dim]
+            }
+        }))
+    }
+}

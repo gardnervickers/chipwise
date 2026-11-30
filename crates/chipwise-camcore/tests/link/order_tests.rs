@@ -1,0 +1,445 @@
+//! Ordering tests are compiled with the linker so they can inspect its schedule.
+
+use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{
+    Bvh, FaceId, FaceInfo, MeshBuildOptions, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
+    tolerance::ToleranceBudget,
+};
+use chipwise_toolpath::{Feed, MoveTag, OpId, PoseSample, ToolId};
+use proptest::prelude::*;
+use rayon::ThreadPoolBuilder;
+
+use crate::{
+    axis::{Admissible, AxisDecision, AxisPriority, ChartNormal},
+    chart::{CylinderChart, PlaneChart},
+    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, SplitReason},
+};
+
+use super::*;
+
+struct EmptyPattern;
+
+impl Pattern for EmptyPattern {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(Vec::new())
+    }
+}
+
+fn with_env<R>(chart: &dyn Chart, run: impl FnOnce(&OpInput<'_>, &PlanEnv<'_>) -> R) -> R {
+    let mesh = TriMesh::new(
+        vec![Point3::ZERO, Point3::X, Point3::Y],
+        vec![[0, 1, 2]],
+        vec![FaceId(0)],
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let bvh = Bvh::new(&mesh);
+    let assembly = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 1.0 }, 3.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 8.0,
+            shank_diameter: 1.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let scene = ClearanceScene::new();
+    let env = PlanEnv {
+        part: &mesh,
+        part_bvh: &bvh,
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: &assembly,
+        admissible: &Admissible::All,
+        tolerance: ToleranceBudget::roughing(),
+        stock: None,
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let job = OpInput {
+        op: OpId("ordering coupon".into()),
+        tool: ToolId("flat endmill".into()),
+        chart,
+        region: None,
+        pattern: &EmptyPattern,
+        policy: &ChartNormal,
+        collision_response: CollisionResponse::Fail,
+        allowance: 0.0,
+        depth: 0.0,
+        feeds: MoveFeeds {
+            cut: 100.0,
+            lead: 100.0,
+            plunge: 100.0,
+            ramp: 100.0,
+            link: 100.0,
+            retract: 100.0,
+            rapid: None,
+        },
+        clearance_margin: 1.0,
+        parameters: Default::default(),
+    };
+    run(&job, &env)
+}
+
+fn plane() -> PlaneChart {
+    PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap())
+}
+
+fn piece(id: u32, depth: f64, points: [(Point3, Unit3); 2]) -> ResolvedPass {
+    ResolvedPass {
+        info: PassInfo::cut(id, depth),
+        samples: points
+            .into_iter()
+            .enumerate()
+            .map(|(i, (tip, axis))| PoseSample {
+                tip,
+                axis,
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(100.0),
+                contact: None,
+                tag: MoveTag {
+                    pass: Some(id),
+                    source: vec![i as u32],
+                    ..MoveTag::default()
+                },
+            })
+            .collect(),
+        guide_parameters: Some(vec![0.0, 1.0]),
+        axis_decisions: Vec::new(),
+        off_contact: Vec::new(),
+        split_before: None,
+        split_after: None,
+    }
+}
+
+fn row(id: u32, x: f64, y: f64, depth: f64) -> ResolvedPass {
+    piece(
+        id,
+        depth,
+        [
+            (Point3::new(x, y, depth), Unit3::Z),
+            (Point3::new(x + 1.5, y, depth), Unit3::Z),
+        ],
+    )
+}
+
+fn run_order(
+    passes: &[ResolvedPass],
+    chart: &dyn Chart,
+    ordering: OrderingMode,
+    allow_reverse: bool,
+) -> Vec<PieceOrder> {
+    with_env(chart, |job, env| {
+        order(
+            passes,
+            job,
+            env,
+            &LinkOptions {
+                ordering,
+                allow_reverse,
+                ..LinkOptions::default()
+            },
+        )
+        .unwrap()
+    })
+}
+
+fn pass_ids(passes: &[ResolvedPass], steps: &[PieceOrder]) -> Vec<u32> {
+    steps
+        .iter()
+        .map(|step| passes[step.index].info.id)
+        .collect()
+}
+
+#[test]
+fn depth_order_and_region_order_keep_separate_level_policies() {
+    let passes = [
+        row(1, 20.0, 0.0, -1.0),
+        row(0, 0.0, 0.0, -1.0),
+        row(3, 20.0, 0.0, 0.0),
+        row(2, 0.0, 0.0, 0.0),
+    ];
+    for (mode, expected) in [
+        (OrderingMode::AsGiven, vec![3, 1, 2, 0]),
+        (OrderingMode::ByDepth, vec![2, 3, 0, 1]),
+        (OrderingMode::ByRegion, vec![2, 0, 3, 1]),
+    ] {
+        assert_eq!(
+            pass_ids(&passes, &run_order(&passes, &plane(), mode, false)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn inside_and_outside_order_prefer_distance_to_each_region_centroid() {
+    let passes = [
+        row(0, 0.0, -0.75, 0.0),
+        row(1, 0.0, 0.0, 0.0),
+        row(2, 0.0, 1.0, 0.0),
+    ];
+    for (mode, expected) in [
+        (OrderingMode::InsideOut, vec![1, 0, 2]),
+        (OrderingMode::OutsideIn, vec![2, 0, 1]),
+    ] {
+        assert_eq!(
+            pass_ids(&passes, &run_order(&passes, &plane(), mode, false)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn cylinder_depth_precedence_wraps_across_the_seam() {
+    let cylinder = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 8.0, Unit3::Y).unwrap();
+    let circumference = cylinder.period().unwrap().y;
+    let row = |id, arc, depth| {
+        let sample = |x| {
+            let lifted = cylinder.lift(Point2::new(x, arc), depth).unwrap();
+            (lifted.point, lifted.normal)
+        };
+        piece(id, depth, [sample(0.0), sample(1.0)])
+    };
+    let passes = [row(0, 0.2, -1.0), row(1, circumference - 0.2, 0.0)];
+    let steps = run_order(&passes, &cylinder, OrderingMode::AsGiven, false);
+    assert_eq!(pass_ids(&passes, &steps), vec![1, 0]);
+}
+
+#[test]
+fn shortest_route_improves_a_scrambled_raster_at_both_thread_counts() {
+    let rows: Vec<_> = [0, 7, 1, 6, 2, 5, 3, 4]
+        .into_iter()
+        .enumerate()
+        .map(|(id, y)| row(id as u32, 0.0, f64::from(y) * 4.0, 0.0))
+        .collect();
+    let baseline = run_order(&rows, &plane(), OrderingMode::AsGiven, false);
+    let shortest = || run_order(&rows, &plane(), OrderingMode::ShortestLink, false);
+    let default = ThreadPoolBuilder::new().build().unwrap().install(shortest);
+    let single = ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(shortest);
+    let length = |steps: &[PieceOrder]| {
+        steps
+            .windows(2)
+            .map(|pair| {
+                let a = rows[pair[0].index].samples.last().unwrap().tip;
+                let b = rows[pair[1].index].samples.first().unwrap().tip;
+                a.distance(b)
+            })
+            .sum::<f64>()
+    };
+    assert_eq!(single, default);
+    assert!(length(&default) < length(&baseline));
+}
+
+#[test]
+fn only_allowed_unsplit_uncompensated_passes_can_reverse() {
+    let chart = plane();
+    let first = row(0, 0.0, 0.0, 0.0);
+    let second = piece(
+        1,
+        0.0,
+        [
+            (Point3::new(9.0, 0.0, 0.0), Unit3::Z),
+            (Point3::new(1.6, 0.0, 0.0), Unit3::Z),
+        ],
+    );
+    let schedule = |first: &ResolvedPass, second: &ResolvedPass, allowed| {
+        run_order(
+            &[first.clone(), second.clone()],
+            &chart,
+            OrderingMode::ShortestLink,
+            allowed,
+        )
+    };
+    assert_eq!(
+        schedule(&first, &second, true),
+        vec![
+            PieceOrder {
+                index: 0,
+                reversed: false
+            },
+            PieceOrder {
+                index: 1,
+                reversed: true
+            },
+        ]
+    );
+    assert!(
+        schedule(&first, &second, false)
+            .iter()
+            .all(|step| !step.reversed)
+    );
+    let reversed = reverse_piece(&second);
+    assert_eq!(reversed.info.direction, DirectionHint::Reverse);
+    assert_eq!(reversed.samples[0].tip, second.samples[1].tip);
+    assert_eq!(reversed.samples[1].tip, second.samples[0].tip);
+    assert_eq!(reversed.samples[1].tag, second.samples[1].tag);
+    let mut second = second;
+    second.samples[1].tag.compensation = CompensationSide::Left;
+    assert!(
+        schedule(&first, &second, true)
+            .iter()
+            .all(|step| !step.reversed)
+    );
+    second.samples[1].tag.compensation = CompensationSide::Off;
+    second.split_after = Some(SplitReason::SweepCollision);
+    assert!(
+        schedule(&first, &second, true)
+            .iter()
+            .all(|step| !step.reversed)
+    );
+    let mut third = row(1, 1.5, 0.0, 0.0);
+    third.split_before = Some(SplitReason::SweepCollision);
+    let steps = run_order(
+        &[first, second, third],
+        &chart,
+        OrderingMode::ShortestLink,
+        true,
+    );
+    let split: Vec<_> = steps
+        .iter()
+        .filter(|step| step.index >= 1)
+        .copied()
+        .collect();
+    assert_eq!(
+        split,
+        vec![
+            PieceOrder {
+                index: 1,
+                reversed: false
+            },
+            PieceOrder {
+                index: 2,
+                reversed: false
+            },
+        ]
+    );
+}
+
+#[test]
+fn reversing_a_piece_preserves_each_poses_axis_decision_lift_and_guide_parameter() {
+    let tilted = Unit3::new(Vec3::new(0.0, 0.25, 1.0)).unwrap();
+    let mut pass = piece(0, 0.0, [(Point3::Z * 0.1, Unit3::Z), (Point3::X, tilted)]);
+    pass.guide_parameters = Some(vec![2.0, 3.0]);
+    pass.axis_decisions = vec![
+        AxisDecision {
+            requested: Unit3::Z,
+            after_collision: Unit3::Z,
+            final_axis: Unit3::Z,
+            binding: AxisPriority::Primary,
+            collision_obstacle: Some(ObstacleKind::Stock),
+            error_rad: 0.0,
+        },
+        AxisDecision {
+            requested: Unit3::Z,
+            after_collision: tilted,
+            final_axis: tilted,
+            binding: AxisPriority::CollisionAvoidance,
+            collision_obstacle: Some(ObstacleKind::Fixture),
+            error_rad: tilted.angle_to(&Unit3::Z),
+        },
+    ];
+    pass.off_contact = vec![Some(0.1), None];
+
+    let reversed = reverse_piece(&pass);
+
+    assert_eq!(reversed.guide_parameters, Some(vec![3.0, 2.0]));
+    assert_eq!(reversed.off_contact, vec![None, Some(0.1)]);
+    assert_eq!(
+        reversed.axis_decisions,
+        vec![pass.axis_decisions[1], pass.axis_decisions[0]]
+    );
+    for (sample, decision) in reversed.samples.iter().zip(reversed.axis_decisions) {
+        assert_eq!(sample.axis, decision.final_axis);
+    }
+}
+
+proptest! {
+    #[test]
+    fn ready_endpoint_index_agrees_with_an_unpruned_search(
+        rows in prop::collection::vec((-6i32..7, -6i32..7, -2i32..3, any::<bool>(), any::<bool>()), 1..40),
+        target in (-6i32..7, -6i32..7, -2i32..3),
+    ) {
+        let point = Point3::new(f64::from(target.0), f64::from(target.1), f64::from(target.2));
+        let pieces: Vec<_> = rows.iter().enumerate().map(|(i, &(x, y, z, reversible, _))| {
+            let start = Point3::new(f64::from(x), f64::from(y), f64::from(z));
+            Piece {
+                pass: i as u32,
+                depth: 0.0,
+                ends: [start, start + Point3::X],
+                reversible,
+            }
+        }).collect();
+        let priority: Vec<_> = (0..pieces.len()).rev().collect();
+        let mut tree = ReadyEndpoints::new(&pieces, &priority);
+        let mut active: Vec<_> = rows.iter().map(|row| row.4).collect();
+        for (i, &ready) in active.iter().enumerate() {
+            tree.mark(i, ready);
+        }
+        let brute = |active: &[bool]| {
+            pieces.iter().enumerate().filter(|(i, _)| active[*i]).flat_map(|(i, p)| {
+                (0..(1 + usize::from(p.reversible))).map({
+                    let priority = &priority;
+                    move |direction| (point.distance(p.ends[direction]), ((priority[i], i), direction == 1))
+                })
+            }).min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))).map(|candidate| candidate.1)
+        };
+        prop_assert_eq!(tree.nearest(point), brute(&active));
+        for i in 0..active.len() {
+            active[i] = !active[i];
+            tree.mark(i, active[i]);
+            prop_assert_eq!(tree.nearest(point), brute(&active));
+        }
+    }
+
+    #[test]
+    fn every_overlap_keeps_the_shallower_cut_first(
+        rows in prop::collection::vec((-12i32..13, -12i32..13, -4i32..1), 1..25),
+    ) {
+        let passes: Vec<_> = rows.iter().enumerate().map(|(i, &(x, y, z))| {
+            row(i as u32, f64::from(x) * 0.25, f64::from(y) * 0.25, f64::from(z))
+        }).collect();
+        for mode in [
+            OrderingMode::AsGiven,
+            OrderingMode::ShortestLink,
+            OrderingMode::ByDepth,
+            OrderingMode::ByRegion,
+            OrderingMode::InsideOut,
+            OrderingMode::OutsideIn,
+        ] {
+            let steps = run_order(&passes, &plane(), mode, true);
+            let mut sequence = vec![usize::MAX; passes.len()];
+            for (time, step) in steps.iter().enumerate() {
+                prop_assert_eq!(sequence[step.index], usize::MAX);
+                sequence[step.index] = time;
+            }
+            prop_assert!(sequence.iter().all(|&time| time != usize::MAX));
+            for (i, &(x, y, z)) in rows.iter().enumerate() {
+                for (j, &(other_x, other_y, other_z)) in rows.iter().enumerate() {
+                    // Independent capsule test: the parallel centerlines are
+                    // six quarters long, and their two radii add to four.
+                    let dx = ((x - other_x).abs() - 6).max(0);
+                    let dy = y - other_y;
+                    if z > other_z && dx * dx + dy * dy <= 16 {
+                        prop_assert!(sequence[i] < sequence[j], "mode {:?}, pieces {} and {}", mode, i, j);
+                    }
+                    if mode == OrderingMode::ByDepth && z > other_z {
+                        prop_assert!(sequence[i] < sequence[j]);
+                    }
+                }
+            }
+        }
+    }
+}

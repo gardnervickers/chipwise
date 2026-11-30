@@ -100,7 +100,7 @@ impl PlanEnv<'_> {
 
     // Read this once per stage. Constructing a stock distance source can
     // build a BVH, whereas support tests only need its conservative bounds.
-    pub(super) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
+    pub(crate) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
         let Some(stock) = self.stock else {
             return Ok(None);
         };
@@ -118,7 +118,7 @@ impl PlanEnv<'_> {
 
     /// Part vertices and the corners of the incoming stock's conservative
     /// AABB, obtained from `stock_bounds` for the current snapshot.
-    pub(super) fn bound_vertices(&self, stock: Option<Aabb3>) -> impl Iterator<Item = Point3> + '_ {
+    pub(crate) fn bound_vertices(&self, stock: Option<Aabb3>) -> impl Iterator<Item = Point3> + '_ {
         let stock_corners = stock.into_iter().flat_map(|bounds| {
             let Aabb3 { min, max } = bounds;
             [

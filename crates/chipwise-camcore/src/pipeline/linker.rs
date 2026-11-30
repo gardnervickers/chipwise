@@ -1,4 +1,4 @@
-//! Linker boundary and the direct retract placeholder.
+//! Linker boundary and the direct retract reference.
 
 use chipwise_contact::{PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
@@ -26,8 +26,7 @@ pub trait Linker: Send + Sync {
 }
 
 /// Toy-strategy and test linker. Withdraws along the tool axis, checks a
-/// direct traverse at clearance, then feeds in axially. WP-15 supplies
-/// general linking, ordering, lead styles and entry fallbacks.
+/// direct traverse at clearance, then feeds in axially.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirectRetractLinker;
 
@@ -108,7 +107,7 @@ impl Linker for DirectRetractLinker {
                     moves,
                 });
             } else {
-                linker.simultaneous(&pass.samples);
+                simultaneous_spans(&pass.samples, job, env, &mut linker.spans);
             }
             let raised = linker.retract(end)?;
             linker.axial(end, raised, MoveKind::Retract, &tag)?;
@@ -292,44 +291,49 @@ impl Direct<'_, '_, '_> {
                 })
             })
     }
+}
 
-    fn simultaneous(&mut self, samples: &[PoseSample]) {
-        // Adaptive contact uses certificates per interval. Its samples may
-        // have very unequal spacing at the boundary between intervals.
-        // Start a new span at corners the canonical three-sample heuristic
-        // cannot interpret. No chord or sample is removed.
-        let rule = InterpRule::TipLinearAxisSlerp;
-        let candidate = Toolpath {
-            op: self.job.op.clone(),
-            tool: self.job.tool.clone(),
-            spans: vec![Span::Simultaneous {
-                samples: samples.to_vec(),
-                rule,
-            }],
-            tolerance: Default::default(),
-        };
-        let mut start = 0;
-        if let Err(errors) = candidate.validate(&validation_options(self.env)) {
-            for error in errors {
-                if matches!(
-                    error.code,
-                    ValidationCode::TipSpacing | ValidationCode::AxisSpacing
-                ) && let Some(end) = error.item
-                    && end > start
-                {
-                    self.spans.push(Span::Simultaneous {
-                        samples: simultaneous_samples(&samples[start..=end]),
-                        rule,
-                    });
-                    start = end;
-                }
+pub(crate) fn simultaneous_spans(
+    samples: &[PoseSample],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    spans: &mut Vec<Span>,
+) {
+    // Adaptive contact uses certificates per interval. Its samples may
+    // have very unequal spacing at the boundary between intervals.
+    // Start a new span at corners the canonical three-sample heuristic
+    // cannot interpret. No chord or sample is removed.
+    let rule = InterpRule::TipLinearAxisSlerp;
+    let candidate = Toolpath {
+        op: job.op.clone(),
+        tool: job.tool.clone(),
+        spans: vec![Span::Simultaneous {
+            samples: samples.to_vec(),
+            rule,
+        }],
+        tolerance: Default::default(),
+    };
+    let mut start = 0;
+    if let Err(errors) = candidate.validate(&validation_options(env)) {
+        for error in errors {
+            if matches!(
+                error.code,
+                ValidationCode::TipSpacing | ValidationCode::AxisSpacing
+            ) && let Some(end) = error.item
+                && end > start
+            {
+                spans.push(Span::Simultaneous {
+                    samples: simultaneous_samples(&samples[start..=end]),
+                    rule,
+                });
+                start = end;
             }
         }
-        self.spans.push(Span::Simultaneous {
-            samples: simultaneous_samples(&samples[start..]),
-            rule,
-        });
     }
+    spans.push(Span::Simultaneous {
+        samples: simultaneous_samples(&samples[start..]),
+        rule,
+    });
 }
 
 fn simultaneous_samples(samples: &[PoseSample]) -> Vec<PoseSample> {

@@ -14,7 +14,6 @@ chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
-chipwise-sim = { path = "../chipwise-sim" }
 rayon.workspace = true
 serde.workspace = true
 

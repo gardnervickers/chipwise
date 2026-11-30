@@ -8,17 +8,18 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, TAU};
 use chipwise_camcore::{
     axis::{Admissible, ChartNormal, Fixed},
     chart::{Chart, CylinderChart, PlaneChart},
+    link::{EntryStyle, LinkOptions, StandardLinker},
     pattern::{LineDirection, ParallelLines, TraceCurve},
     pipeline::{
-        self, CancellationToken, CollisionResponse, DirectRetractLinker, MoveFeeds, OpInput,
-        PlanEnv,
+        self, CancellationToken, CollisionResponse, DirectRetractLinker, Linker, MoveFeeds,
+        OpInput, PlanEnv,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose, clearance};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
     Bvh, Chart as ChartFrame, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3,
-    PointIn, Polyline2, Region2, Rigid, SurfaceHint, TriMesh, Unit3, UnitIn, Vec3,
+    PointIn, Polyline2, Region2, Rigid, SurfaceHint, TriMesh, Unit3, UnitIn, Vec3, VecIn,
     glam::DQuat,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
@@ -34,6 +35,7 @@ const GRID_SPACING: f64 = 0.05;
 const RAMP_SLOPE: f64 = 0.2;
 const BOSS_RADIUS: f64 = 8.0;
 const CUT_FEED: f64 = 240.0;
+const COUPON_RAMP_ANGLES: [f64; 2] = [35.0_f64.to_radians(), 80.0_f64.to_radians()];
 
 #[derive(Clone, Copy)]
 enum Coupon {
@@ -141,6 +143,7 @@ fn plan_coupon(
     fixture: &Fixture,
     assembly: &Assembly,
     pool: &ThreadPool,
+    linker: &dyn Linker,
 ) -> Toolpath {
     let chart = plane_frame(frame);
     let axis = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
@@ -181,7 +184,7 @@ fn plan_coupon(
         cancellation: CancellationToken::default(),
         progress: None,
     };
-    pool.install(|| pipeline::plan(&job, &mut env, &DirectRetractLinker))
+    pool.install(|| pipeline::plan(&job, &mut env, linker))
         .unwrap()
 }
 
@@ -289,8 +292,7 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
         rotated.len(),
         "rotation changed the sample count"
     );
-    // The stock query encloses a rotated box in a part-frame AABB. Only
-    // clearance endpoints rise by the excess support along the tool axis.
+    // The stock query encloses a rotated box in a part-frame AABB.
     let tool_axis = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner().get();
     let bounds = stock.bounds();
     let box_top = bounds.center().dot(tool_axis) + bounds.extent().dot(tool_axis.abs()) / 2.0;
@@ -299,16 +301,59 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
         .iter()
         .map(|p| p.dot(tool_axis))
         .fold(f64::NEG_INFINITY, f64::max);
-    let rise = tool_axis * (box_top - stock_top);
+    let extra_height = box_top - stock_top;
+    // A straight ramp starts at stock support plus the entry margin. Its
+    // axial start moves with that support, and its lateral run is set by
+    // the first configured angle that fits the straight cutting row.
+    let ramp_starts: Vec<_> = original
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.kind == MoveKind::Ramp)
+        .map(|(i, ramp)| {
+            let delta = ramp.from.tip - ramp.to.tip;
+            let tangent = Unit3::new(delta.with_z(0.0)).unwrap().get();
+            let last = original[i + 1..]
+                .iter()
+                .take_while(|segment| segment.kind == MoveKind::Cut)
+                .last()
+                .unwrap();
+            let travel = (last.to.tip - ramp.to.tip).dot(tangent);
+            let run = COUPON_RAMP_ANGLES
+                .into_iter()
+                .map(|angle| (delta.z + extra_height) / angle.tan())
+                .find(|&run| run <= travel)
+                .expect("a straight ramp fits the coupon at its new stock height");
+            let shift = tangent * (run - delta.dot(tangent));
+            (ramp.from.tip, shift)
+        })
+        .collect();
     for (i, (a, b)) in original.iter().zip(&rotated).enumerate() {
         assert_eq!((a.kind, a.reposition), (b.kind, b.reposition), "motion {i}");
         for (end, (before, after)) in [(a.from, b.from), (a.to, b.to)].into_iter().enumerate() {
             let mut tip = frame.apply_point(PointIn::new(before.tip)).into_inner();
-            if matches!(
-                (a.kind, end),
-                (MoveKind::Rapid, _) | (MoveKind::Plunge, 0) | (MoveKind::Retract, 1)
-            ) {
-                tip += rise;
+            let ramp_shift = if !a.kind.is_cutting()
+                || a.kind == MoveKind::Plunge
+                || (a.kind == MoveKind::Ramp && end == 0)
+            {
+                ramp_starts.iter().find(|(start, _)| {
+                    (before.tip - *start).with_z(0.0).length() < 1.0e-9
+                        && before.tip.z >= start.z - 1.0e-9
+                })
+            } else {
+                None
+            };
+            if let Some((_, shift)) = ramp_shift {
+                tip += frame.apply_vec(VecIn::new(*shift)).into_inner();
+            }
+            if ramp_shift.is_some()
+                || matches!(
+                    (a.kind, end),
+                    (MoveKind::Rapid | MoveKind::Link, _)
+                        | (MoveKind::Plunge, 0)
+                        | (MoveKind::Retract, 1)
+                )
+            {
+                tip += tool_axis * extra_height;
             }
             let axis = frame.apply_unit(UnitIn::new(before.axis)).into_inner();
             assert!(
@@ -326,7 +371,25 @@ fn assert_rotated(baseline: &Toolpath, path: &Toolpath, frame: Rigid<Part, Part>
 
 #[test]
 fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
-    let assembly = ball();
+    let standard = StandardLinker::new(
+        LinkOptions {
+            // The stock enclosure may contain the contact tip. Its extra
+            // support in the compound tilt can require a steeper straight ramp.
+            entry: COUPON_RAMP_ANGLES
+                .into_iter()
+                .map(|ramp_angle| EntryStyle::RampAlongPass { ramp_angle })
+                .collect(),
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    check_plane_coupons(&DirectRetractLinker, &ball());
+    // Material entry and release must keep the shank above the stock
+    // enclosure, which can extend more than 6 mm above the tilted ramp cut.
+    check_plane_coupons(&standard, &ball_with_flute_length(8.0));
+}
+
+fn check_plane_coupons(linker: &dyn Linker, assembly: &Assembly) {
     let one = pool(1);
     let batch = pool(4);
     let base = Rigid::<Part, Part>::identity();
@@ -346,10 +409,10 @@ fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
         let mut reference = None;
         for frame in frames {
             let fixture = coupon_fixture(coupon, frame);
-            let path = plan_coupon(coupon, frame, &fixture, &assembly, &one);
+            let path = plan_coupon(coupon, frame, &fixture, assembly, &one, linker);
             let first = serde_json::to_vec(&path).unwrap();
             for candidate in [&batch, &batch] {
-                let next = plan_coupon(coupon, frame, &fixture, &assembly, candidate);
+                let next = plan_coupon(coupon, frame, &fixture, assembly, candidate, linker);
                 assert_eq!(
                     first,
                     serde_json::to_vec(&next).unwrap(),
@@ -360,7 +423,7 @@ fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
                 &path,
                 &fixture.part,
                 Some(&fixture.stock),
-                &assembly,
+                assembly,
                 coupon.allowance(),
             );
             assert_leftover(coupon, frame, &path);
@@ -376,6 +439,14 @@ fn thin_plane_strategy_passes_standard_gates_in_three_orientations() {
 #[test]
 fn cylinder_trace_crosses_the_seam_with_radial_admissible_axes() {
     let radius = 10.0;
+    let stock = cylinder_stock(radius, Rigid::<Part, Part>::identity());
+    let standard = StandardLinker::new(LinkOptions::default(), Some(&stock));
+    for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
+        check_wrapped_trace(radius, linker);
+    }
+}
+
+fn check_wrapped_trace(radius: f64, linker: &dyn Linker) {
     let depth = -0.08;
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, radius, Unit3::Y).unwrap();
     let period = chart.period().unwrap().y;
@@ -415,7 +486,7 @@ fn cylinder_trace_crosses_the_seam_with_radial_admissible_axes() {
     };
     let run = |threads, env: &mut PlanEnv<'_>| {
         pool(threads)
-            .install(|| pipeline::plan(&job, env, &DirectRetractLinker))
+            .install(|| pipeline::plan(&job, env, linker))
             .unwrap()
     };
     let path = run(1, &mut env);
@@ -486,7 +557,14 @@ fn gates_reject_allowance_rapid_and_axis_mutations() {
     let frame = Rigid::<Part, Part>::identity();
     let fixture = coupon_fixture(coupon, frame);
     let assembly = ball();
-    let original = plan_coupon(coupon, frame, &fixture, &assembly, &pool(1));
+    let original = plan_coupon(
+        coupon,
+        frame,
+        &fixture,
+        &assembly,
+        &pool(1),
+        &DirectRetractLinker,
+    );
     let first_cut = gates::segments(&original)
         .into_iter()
         .find(|s| s.kind == MoveKind::Cut)
@@ -601,12 +679,16 @@ fn rapid_detour(path: &Toolpath, rapid: gates::Segment, tip: Point3) -> Toolpath
 }
 
 fn ball() -> Assembly {
+    ball_with_flute_length(6.0)
+}
+
+fn ball_with_flute_length(flute_length: f64) -> Assembly {
     Assembly::new(
         Cutter::new(
             CutterShape::Ball {
                 diameter: 2.0 * TOOL_RADIUS,
             },
-            6.0,
+            flute_length,
         )
         .unwrap(),
         AssemblyGeometry {
@@ -706,6 +788,23 @@ fn boss_mesh() -> TriMesh {
     ]);
     // The profile is clockwise in X/Z; Y is its positive face normal.
     prism(&ring, |p, v| Point3::new(p.x, v, p.y))
+}
+
+fn cylinder_stock(radius: f64, frame: Rigid<Part, Part>) -> AnalyticStock {
+    let point = |x| {
+        frame
+            .apply_point(PointIn::new(Point3::new(x, 0.0, 0.0)))
+            .into_inner()
+    };
+    AnalyticStock::new(
+        StockBlank::Cylinder {
+            start: point(-3.0),
+            end: point(3.0),
+            radius,
+        },
+        BUDGET.share(ToleranceStage::Tessellation),
+    )
+    .unwrap()
 }
 
 fn cylinder_mesh(radius: f64, count: usize) -> TriMesh {

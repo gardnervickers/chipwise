@@ -1,0 +1,597 @@
+use chipwise_camcore::{
+    axis::{Admissible, ChartNormal},
+    chart::PlaneChart,
+    link::{
+        ClearanceChoice, EntrySelection, EntryStyle, LeadSelection, LeadSide, LeadStyle,
+        LinkOptions, LinkReport, StandardLinker,
+    },
+    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Stage, resolve},
+};
+use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{
+    Aabb3, Bvh, Curve3, FaceId, FaceInfo, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
+    glam::DQuat, tolerance::ToleranceBudget,
+};
+use chipwise_stockview::{
+    CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
+};
+use chipwise_toolpath::{
+    Clearance, Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath, ValidateOptions,
+};
+
+const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
+const START: Point3 = Point3::ZERO;
+const END: Point3 = Point3::new(6.0, 0.0, 0.0);
+
+struct Row([Point3; 2], Unit3);
+
+impl Pattern for Row {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(vec![Pass::Poses {
+            info: PassInfo::cut(1, 0.0),
+            samples: self
+                .0
+                .map(|tip| PoseSample {
+                    tip,
+                    axis: self.1,
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.0),
+                    contact: None,
+                    tag: Default::default(),
+                })
+                .to_vec(),
+        }])
+    }
+}
+
+fn tool(shape: CutterShape) -> Assembly {
+    let diameter = match shape {
+        CutterShape::Flat { diameter } | CutterShape::Drill { diameter, .. } => diameter,
+        _ => unreachable!("These coupons use a flat end mill or a drill"),
+    };
+    Assembly::new(
+        Cutter::new(shape, 2.5).unwrap(),
+        AssemblyGeometry {
+            stickout: 4.0,
+            shank_diameter: diameter,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+fn bounds(min: [f64; 3], max: [f64; 3]) -> Aabb3 {
+    Aabb3 {
+        min: Point3::from_array(min),
+        max: Point3::from_array(max),
+    }
+}
+
+fn box_mesh(bounds: Aabb3, tilt: DQuat) -> TriMesh {
+    let Aabb3 { min, max } = bounds;
+    let vertices = [
+        min,
+        Point3::new(max.x, min.y, min.z),
+        Point3::new(max.x, max.y, min.z),
+        Point3::new(min.x, max.y, min.z),
+        Point3::new(min.x, min.y, max.z),
+        Point3::new(max.x, min.y, max.z),
+        max,
+        Point3::new(min.x, max.y, max.z),
+    ]
+    .map(|v| tilt * v);
+    let triangles = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    TriMesh::new(
+        vertices.to_vec(),
+        triangles.to_vec(),
+        vec![FaceId(0); triangles.len()],
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }],
+        Default::default(),
+    )
+    .unwrap()
+}
+
+fn linked(
+    assembly: &Assembly,
+    stock: Option<&dyn StockView>,
+    fixtures: &[Aabb3],
+    tilt: DQuat,
+    options: LinkOptions,
+) -> Result<(Toolpath, LinkReport), PlanError> {
+    linked_with_bound(assembly, stock, fixtures, tilt, options, None)
+}
+
+fn linked_with_bound(
+    assembly: &Assembly,
+    stock: Option<&dyn StockView>,
+    fixtures: &[Aabb3],
+    tilt: DQuat,
+    options: LinkOptions,
+    incoming_stock: Option<&dyn StockView>,
+) -> Result<(Toolpath, LinkReport), PlanError> {
+    let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), tilt);
+    let fixture_meshes: Vec<_> = fixtures.iter().map(|b| box_mesh(*b, tilt)).collect();
+    let mut scene = ClearanceScene::new();
+    scene.add_part("finished floor", &part, 0.0, 0.0).unwrap();
+    for (index, fixture) in fixture_meshes.iter().enumerate() {
+        scene
+            .add_mesh(format!("wall {index}"), ObstacleKind::Fixture, fixture, 0.0)
+            .unwrap();
+    }
+    let bvh = Bvh::new(&part);
+    let chart = PlaneChart::new(Rigid::from_rotation_translation(tilt, Vec3::ZERO).unwrap());
+    let row = Row(
+        [tilt * START, tilt * END],
+        Unit3::new(tilt * Vec3::Z).unwrap(),
+    );
+    let job = OpInput {
+        op: OpId("entry coupon".into()),
+        tool: ToolId("entry tool".into()),
+        chart: &chart,
+        region: None,
+        pattern: &row,
+        policy: &ChartNormal,
+        collision_response: CollisionResponse::Fail,
+        allowance: 0.0,
+        depth: 0.0,
+        clearance_margin: 0.5,
+        feeds: MoveFeeds {
+            cut: 120.0,
+            lead: 100.0,
+            plunge: 50.0,
+            ramp: 65.0,
+            link: 180.0,
+            retract: 200.0,
+            rapid: None,
+        },
+        parameters: Default::default(),
+    };
+    let env = PlanEnv {
+        part: &part,
+        part_bvh: &bvh,
+        scene: &scene,
+        pose_obstacles: None,
+        assembly,
+        admissible: &Admissible::All,
+        tolerance: BUDGET,
+        stock: incoming_stock,
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let resolved = resolve(&job, &env)?;
+    assert_eq!(resolved.passes.len(), 1);
+    assert_eq!(resolved.passes[0].samples[0].tip, tilt * START);
+    let (spans, report) =
+        StandardLinker::new(options, stock).link_with_report(&resolved.passes, &job, &env)?;
+    let path = Toolpath {
+        op: job.op,
+        tool: job.tool,
+        spans,
+        tolerance: resolved.tolerance,
+    };
+    path.validate(&ValidateOptions {
+        budget: BUDGET,
+        axis_lever: assembly.reach(),
+        ..ValidateOptions::default()
+    })
+    .unwrap();
+    Ok((path, report))
+}
+
+fn fixed_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
+    path.spans.iter().flat_map(|span| match span {
+        Span::ConstantAxis { moves, .. } => moves.as_slice(),
+        _ => panic!("A fixed-axis single-piece coupon needs only fixed-axis spans"),
+    })
+}
+
+fn lead_options() -> LinkOptions {
+    LinkOptions {
+        lead_in: vec![
+            LeadStyle::TangentArc {
+                radius: 3.0,
+                vertical: false,
+            },
+            LeadStyle::TangentLine { length: 3.0 },
+        ],
+        lead_side: LeadSide::Left,
+        stock_margin: 0.1,
+        ..LinkOptions::default()
+    }
+}
+
+#[test]
+fn lateral_arc_shrinks_in_the_pass_frame_and_falls_back_to_line() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let tilt = DQuat::from_rotation_y(0.47) * DQuat::from_rotation_x(-0.29);
+
+    let check_shrink = |rotation| {
+        let wall = bounds([-5.0, 1.3, -0.5], [1.0, 4.0, 1.0]);
+        let (path, report) = linked(&milling, None, &[wall], rotation, lead_options()).unwrap();
+        let LeadSelection::Style { index: 0, scale } = &report.pieces[0].lead_in else {
+            panic!(
+                "Expected the shorter first lead: {:?}",
+                report.pieces[0].lead_in
+            );
+        };
+        assert!(*scale > 0.0 && *scale < 1.0);
+        let lead = fixed_moves(&path)
+            .find(|m| m.kind == MoveKind::Lead && m.curve.end() == rotation * START)
+            .unwrap();
+        assert!((lead.curve.radius().unwrap() - 3.0 * scale).abs() < 1e-8);
+        assert_eq!(lead.curve.end(), rotation * START);
+        assert!(
+            (lead.curve.tangent_at(lead.curve.length()).get() - rotation * Vec3::X).length() < 1e-8
+        );
+        (*scale, rotation.conjugate() * lead.curve.start())
+    };
+
+    let (baseline_scale, baseline_tip) = check_shrink(DQuat::IDENTITY);
+    let (tilted_scale, tilted_tip) = check_shrink(tilt);
+    assert_eq!(baseline_scale, tilted_scale);
+    assert!(baseline_tip.distance(tilted_tip) < 1e-8);
+
+    let near_wall = bounds([-5.0, 0.32, -0.5], [1.0, 4.0, 1.0]);
+    let (path, report) = linked(
+        &milling,
+        None,
+        &[near_wall],
+        DQuat::IDENTITY,
+        lead_options(),
+    )
+    .unwrap();
+    assert!(matches!(
+        report.pieces[0].lead_in,
+        LeadSelection::Style { index: 1, .. }
+    ));
+    let lead = fixed_moves(&path)
+        .find(|m| m.kind == MoveKind::Lead && m.curve.end() == START)
+        .unwrap();
+    assert!(matches!(lead.curve, Curve3::Line { from, to } if from.x < 0.0 && to == START));
+}
+
+#[test]
+fn all_lateral_leads_fall_back_axially_or_report_the_blocked_cut_pose() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let side_wall = bounds([-5.0, 0.32, -0.5], [1.0, 4.0, 1.0]);
+    let end_wall = bounds([-4.0, -0.2, -0.5], [-0.4, 0.2, 1.0]);
+    let (path, report) = linked(
+        &milling,
+        None,
+        &[side_wall, end_wall],
+        DQuat::IDENTITY,
+        lead_options(),
+    )
+    .unwrap();
+    assert_eq!(report.pieces[0].lead_in, LeadSelection::Axial);
+    assert!(fixed_moves(&path).any(|m| {
+        m.curve.end() == START && m.curve.start().z > 0.0 && m.curve.start().x == 0.0
+    }));
+
+    let roof = bounds([-0.6, -0.6, 4.2], [0.6, 0.6, 6.5]);
+    let options = LinkOptions {
+        clearance: ClearanceChoice::Explicit(Clearance::Plane {
+            point: Point3::Z * 10.0,
+            normal: Unit3::Z,
+        }),
+        entry: vec![],
+        ..lead_options()
+    };
+    let err = linked(
+        &milling,
+        None,
+        &[side_wall, end_wall, roof],
+        DQuat::IDENTITY,
+        options,
+    )
+    .expect_err("the roof blocks the axial approach");
+    assert_entry_failure(&err);
+}
+
+fn assert_entry_failure(err: &PlanError) {
+    assert_eq!(err.op, OpId("entry coupon".into()));
+    assert_eq!(err.stage, Stage::Linking);
+    assert_eq!(err.location, Some(START));
+    let kind = format!("{:?}", err.kind);
+    assert!(
+        matches!(kind.as_str(), "CollisionUnresolved" | "NoAdmissibleEntry"),
+        "{err}"
+    );
+    let message = err.message.to_ascii_lowercase();
+    assert!(
+        message.contains("entry") || message.contains("lead") || message.contains("approach"),
+        "{err}"
+    );
+}
+
+fn blank(x_min: f64) -> DexelStock {
+    DexelStock::new(
+        StockBlank::Box(bounds([x_min, -3.0, -1.5], [8.0, 3.0, 0.6])),
+        DexelSettings {
+            spacing: Some(0.15),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap()
+}
+
+fn replay(path: &Toolpath, assembly: &Assembly, stock: &DexelStock) {
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), assembly.clone());
+    let next = stock
+        .commit(
+            path,
+            &tools,
+            CommitOptions {
+                budget: BUDGET,
+                ..CommitOptions::default()
+            },
+        )
+        .unwrap();
+    let record = next.last_commit().unwrap();
+    assert!(record.removed_mm3 > 0.0);
+    assert!(record.collisions.is_empty(), "{:?}", record.collisions);
+}
+
+fn entry_options(entry: Vec<EntryStyle>) -> LinkOptions {
+    LinkOptions {
+        entry,
+        stock_margin: 0.12,
+        ..LinkOptions::default()
+    }
+}
+
+#[test]
+fn solid_stock_helix_uses_tool_scaled_radius_and_bounded_ramp_angle() {
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let ramp_angle = 0.20_f64;
+    let radius_fraction = 0.6;
+    let options = entry_options(vec![EntryStyle::Helix {
+        radius_fraction,
+        ramp_angle,
+    }]);
+    let (path, report) = linked(&tool, Some(&stock), &[], DQuat::IDENTITY, options).unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 0, .. })
+    ));
+
+    let helix = fixed_moves(&path)
+        .find(|movement| matches!(movement.curve, Curve3::Helix { .. }))
+        .expect("the entry remains an analytic helix");
+    assert_eq!(helix.kind, MoveKind::Ramp);
+    let radius = helix.curve.radius().unwrap();
+    assert!((radius - radius_fraction * 0.8).abs() < 1e-8);
+    let rise = helix.curve.start().z - helix.curve.end().z;
+    let actual_angle = rise.atan2(radius * helix.curve.sweep().unwrap());
+    assert!(rise > 0.0);
+    assert!(actual_angle <= ramp_angle + 1e-8);
+    assert_eq!(helix.curve.end(), START);
+    replay(&path, &tool, &stock);
+
+    let mut no_plunge = path.clone();
+    for span in &mut no_plunge.spans {
+        if let Span::ConstantAxis { moves, .. } = span {
+            for movement in moves.iter_mut().filter(|m| m.kind == MoveKind::Plunge) {
+                movement.kind = MoveKind::Rapid;
+                movement.feed = Feed::Rapid;
+            }
+        }
+    }
+    replay(&no_plunge, &tool, &stock);
+}
+
+#[test]
+fn solid_bound_without_linker_stock_allows_cutting_entry() {
+    let stock = blank(-3.0);
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    let options = entry_options(vec![EntryStyle::RampAlongPass { ramp_angle: 0.30 }]);
+    let (path, report) =
+        linked_with_bound(&assembly, None, &[], DQuat::IDENTITY, options, Some(&stock)).unwrap();
+    assert_eq!(report.stock_commits, 0);
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::Style { index: 0 })
+    );
+    let ramp = fixed_moves(&path)
+        .find(|m| m.kind == MoveKind::Ramp)
+        .expect("the cutter must ramp into the supplied solid bound");
+    assert!(ramp.curve.start().z > 0.6);
+    assert_eq!(ramp.curve.end(), START);
+    replay(&path, &assembly, &stock);
+}
+
+#[test]
+fn solid_bound_without_linker_stock_blocks_shank_contact() {
+    let stock = blank(-3.0);
+    let assembly = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 0.8 }, 0.25).unwrap(),
+        AssemblyGeometry {
+            stickout: 3.0,
+            shank_diameter: 0.8,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let options = entry_options(vec![EntryStyle::RampAlongPass { ramp_angle: 0.30 }]);
+    let failure = linked_with_bound(&assembly, None, &[], DQuat::IDENTITY, options, Some(&stock))
+        .expect_err("the shank would enter the uncut stock enclosure");
+    assert_entry_failure(&failure);
+}
+
+#[test]
+fn narrow_entry_uses_straight_ramp_when_the_helix_hits_the_walls() {
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let walls = [
+        bounds([-2.0, -1.5, -0.5], [7.5, -0.57, 1.3]),
+        bounds([-2.0, 0.57, -0.5], [7.5, 1.5, 1.3]),
+    ];
+    let ramp_angle = 0.30;
+    let options = entry_options(vec![
+        EntryStyle::Helix {
+            radius_fraction: 0.65,
+            ramp_angle,
+        },
+        EntryStyle::RampAlongPass { ramp_angle },
+    ]);
+    let (path, report) = linked(&tool, Some(&stock), &walls, DQuat::IDENTITY, options).unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 1, .. })
+    ));
+    let ramp = fixed_moves(&path)
+        .find(|m| m.kind == MoveKind::Ramp)
+        .unwrap();
+    let Curve3::Line { from, to } = ramp.curve else {
+        panic!("Expected a straight ramp")
+    };
+    let delta = to - from;
+    assert!(delta.z < 0.0);
+    assert!((-delta.z).atan2(delta.x.hypot(delta.y)) <= ramp_angle + 1e-8);
+    replay(&path, &tool, &stock);
+}
+
+#[test]
+fn open_side_entry_starts_outside_the_blank_at_cut_depth() {
+    let x_min = -0.45;
+    let stock = blank(x_min);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let options = entry_options(vec![EntryStyle::FromOutsideStock { max_distance: 4.0 }]);
+    let (path, report) = linked(&tool, Some(&stock), &[], DQuat::IDENTITY, options).unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 0, .. })
+    ));
+    assert!(fixed_moves(&path).any(|m| {
+        m.curve.end() == START
+            && m.curve.start().z.abs() < 1e-8
+            && m.curve.start().x + 0.4 < x_min
+            && !matches!(m.kind, MoveKind::Rapid | MoveKind::Link)
+    }));
+    replay(&path, &tool, &stock);
+}
+
+#[test]
+fn solid_stock_plunge_requires_a_plunge_capable_shape() {
+    let stock = blank(-3.0);
+    let flute = tool(CutterShape::Flat { diameter: 0.8 });
+    let drill = tool(CutterShape::Drill {
+        diameter: 0.8,
+        point_angle: 2.05,
+    });
+    let options = entry_options(vec![EntryStyle::Plunge]);
+    assert_entry_failure(
+        &linked(&flute, Some(&stock), &[], DQuat::IDENTITY, options.clone())
+            .expect_err("a flat profile carries no centre-cut capability"),
+    );
+
+    let (path, report) = linked(&drill, Some(&stock), &[], DQuat::IDENTITY, options).unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 0, .. })
+    ));
+    assert!(fixed_moves(&path).any(|m| {
+        m.kind == MoveKind::Plunge && m.curve.end() == START && m.curve.start().z > 0.6
+    }));
+    replay(&path, &drill, &stock);
+}
+
+#[test]
+fn vertical_lead_out_is_tangent_and_rises_along_the_local_axis() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let tilt = DQuat::from_rotation_y(0.41) * DQuat::from_rotation_x(-0.28);
+    let options = LinkOptions {
+        lead_out: vec![LeadStyle::TangentArc {
+            radius: 1.5,
+            vertical: true,
+        }],
+        stock_margin: 0.1,
+        ..LinkOptions::default()
+    };
+    let (path, report) = linked(&milling, None, &[], tilt, options).unwrap();
+    assert!(matches!(
+        report.pieces[0].lead_out,
+        LeadSelection::Style {
+            index: 0,
+            scale: 1.0,
+        }
+    ));
+    let arc = fixed_moves(&path)
+        .find(|m| m.kind == MoveKind::Lead && m.curve.start() == tilt * END)
+        .unwrap()
+        .curve;
+    assert!((arc.tangent_at(0.0).get() - tilt * Vec3::X).length() < 1e-8);
+    let local_tip = tilt.conjugate() * arc.end();
+    assert!(local_tip.distance(END + Vec3::new(1.5, 0.0, 1.5)) < 1e-8);
+}
+
+#[test]
+fn options_round_trip_and_reject_unknown_fields() {
+    let defaults = LinkOptions::default();
+    let from_empty = serde_json::from_str::<LinkOptions>("{}").unwrap();
+    assert_eq!(from_empty, defaults);
+    let sample = lead_options();
+    let value = serde_json::to_value(&sample).unwrap();
+    assert_eq!(
+        serde_json::from_value::<LinkOptions>(value).unwrap(),
+        sample
+    );
+    assert!(serde_json::from_value::<LinkOptions>(serde_json::json!({"unknown_key": 2})).is_err());
+}
+
+#[test]
+fn short_pass_uses_zigzag_ramp_when_one_leg_cannot_reach_depth() {
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let ramp_angle = 0.07;
+    let options = entry_options(vec![
+        EntryStyle::RampAlongPass { ramp_angle },
+        EntryStyle::RampZigzag { ramp_angle },
+    ]);
+    let (path, report) = linked(&tool, Some(&stock), &[], DQuat::IDENTITY, options).unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 1, .. })
+    ));
+    let ramps: Vec<_> = fixed_moves(&path)
+        .filter(|m| m.kind == MoveKind::Ramp)
+        .collect();
+    assert!(ramps.len() >= 2);
+    assert!(ramps.iter().all(|m| {
+        let delta = m.curve.end() - m.curve.start();
+        delta.z < 0.0 && (-delta.z).atan2(delta.x.abs()) <= ramp_angle + 1e-8
+    }));
+    assert!(ramps.windows(2).all(|pair| {
+        let a = pair[0].curve;
+        let b = pair[1].curve;
+        (a.end().x - a.start().x) * (b.end().x - b.start().x) < 0.0
+    }));
+    assert_eq!(ramps.last().unwrap().curve.end(), START);
+    replay(&path, &tool, &stock);
+}
