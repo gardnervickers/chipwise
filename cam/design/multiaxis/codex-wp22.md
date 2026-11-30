@@ -314,3 +314,163 @@ is about speed first, without giving back any correctness gate.
 
 Same rules: focused tests and `check.sh --fast`, `robo-git commit`, do not
 push, append a "Round 2 status" section with a before/after table, and commit.
+
+## Round 2 status
+
+WP-22 is rebased onto `f976980`, including the camcore operation
+fingerprints and the coarse stock bound fix (`c488e51`). The local branch
+remains below landing acceptance on timing and mold cavity coverage.
+WP-21's speed pass advanced `origin/main` to `5f3d062` during verification.
+The results below are for the `f976980` rebase.
+
+### Cold planning and posted motion
+
+Times are wall seconds in the `ci` profile in the requested Nix shell with
+`CHIPWISE_CAM_TIMINGS=1`. The STEP samples used four Rayon workers. The
+coupon gates time and replay a one-worker plan and compare its bytes with
+a four-worker plan. Planning includes stock sections, steering, entry,
+clearance and linking. STEP import, posting and independent simulation are
+outside the timer.
+
+| Case | Round 1, s | Round 2, s | Limit, s | Round 2 profile, s |
+| --- | ---: | ---: | ---: | --- |
+| Pocket annulus | 4.240 | 2.188 | 1 | 1.629 pattern, 0.543 clearance, 0.012 linking |
+| Tilted adaptive annulus | 9.419 | 2.920 | 1 | 1.577 pattern, 1.326 clearance, 0.013 linking |
+| Bracket | 22.039 | 4.901 | 3 | 2.398 pattern, 2.173 clearance, 0.079 arc joining, 0.070 linking |
+| Manifold | 36.783 | 7.825 | 3 | 4.026 pattern, 3.294 clearance, 0.188 arc joining, 0.120 linking |
+| Mold | 55.717 | 13.697 | 5 | 1.824 pattern, 9.347 clearance, 2.054 arc joining, 0.129 linking |
+
+The four-worker pipeline stages totaled 0.932 s on the upright pocket and
+0.937 s on the tilted adaptive coupon. The official one-worker timing gates
+still fail. Fixed-scene clearance and checking joined native arcs account for
+11.401 s of the mold plan. Pattern and fixed-scene clearance account for most
+of the bracket, manifold and coupon plans. Repeating the isolated sample plans
+on the final base produced identical canonical bytes and took 6.027 s,
+11.590 s and 18.200 s for bracket, manifold and mold under higher host load.
+The default manifold job also exercised roughing after facing. That run
+spent 29.7 s in the linker, including 21.3 s in two stock sweeps and 3.2 s
+building the intervening stock boundary.
+
+| Sample | Round 1 NC motion blocks | Round 2 NC motion blocks | Round 2 native arcs | Round 2 replay sweep moves |
+| --- | ---: | ---: | ---: | ---: |
+| Bracket | 112,144 | 95,085 | 182 | 101,687 |
+| Manifold | 159,594 | 126,120 | 262 | 159,394 |
+| Mold | 92,502 | 74,410 | 598 | 77,444 |
+
+The mold posts 19.6% fewer motion blocks against the 10× reduction target.
+The replay subdivides helical blocks for its sweep. Physical block and sweep
+counts coincide for the Round 1 sample programs, which used linear motion.
+Steered cuts compact along the same directed line to floating-point
+precision, preserving the sweep, cutting order and load history. The merged
+chord is checked against the exact centre domain and the resulting joins
+against the original radius requirement. Retraces retain their source
+vertices. Approximate fits of curved steered runs remain open because
+moving the centre can change the stock seen by later cuts and links.
+Planar descending entries use native `ChartPath` helices. The first flat
+lap stays in the raster sweep and remains tagged as entry.
+
+### Clearance and steering
+
+Camcore checks fixed-axis explicit spans in groups of up to 64 chords and
+0.75 mm of travel. The sum of chord lengths bounds displacement of every
+point on the fixed-axis assembly. Unresolved groups use the prepared
+combined checker and the original per-chord checks as needed for a precise
+failure. The standard linker can reuse a certificate from the same
+resolver invocation and fixed scene. Whole-assembly and remaining-stock
+checks still govern the connectors. The linker independently reconstructs
+flat-cut footprints for fed shortcuts at an exact shared depth with axis
+±Z and zero stock margin. Each terminal disk is a previously cut station.
+Every rectangle between them needs a covering prior cutting capsule.
+Tilted paths use certified retraces. The shared linker preserves the
+upstream feed-out rule and uses a single checked station when withdrawal
+and approach meet at a numerically coincident lift position.
+
+The Round 1 mold steering profile attributed roughly 25% of kernel CPU
+samples to exact material queries, 12% to raster interpolation, and 20% to
+distance norms. The signed raster now bounds fixed clearance per tile using
+the centre distance ± the physical half-diagonal plus a roundoff bound.
+Ordered blocks of prior capsules skip groups whose bound cannot improve a
+material-distance query. The dense lattice remains at `min(R/22, 0.45 ×
+stepover)`, with exact distance evaluation whenever bilinear interpolation
+is within a physical half-cell diagonal of the zero contour. Load sampling
+resolution and the engagement limit are preserved. Section and kernel work
+runs in batches of up to four levels against the same committed incoming
+stock, with one ordered sweep history per level. Results and first errors
+are collected in scheduled depth order.
+
+### Posted replay and coverage
+
+All three STEP samples and the two primary coupons validated and lowered,
+with zero gouge, collisions, and rapids through stock. Bracket, manifold
+and mold cut at five, nine and four levels respectively, at a maximum
+scheduled stepdown of 4.2 mm. At the 0.1 mm coupon replay pitch, the
+worst floor or wall leftover was 0.031 mm against 0.250 mm across both
+orientations. The centre-domain and cutting-radius checks reported zero
+violations.
+
+The mold's closest open launch was 6.616 mm from stock, with a 6 mm tool
+radius. It had five enclosed entries, zero entry violations, zero small
+orbits in the 8 mm outside band, and a 3.000017 mm minimum cut radius.
+All 516 outside-wall probes and 132 step-wall probes passed. The
+fractional phase coupon reported 65° p95 at both origins. The one- and
+four-worker mold and coupon paths match in canonical and posted bytes.
+
+| Case | Peak / p95 / MAE, ° | Air cut | Lifts / time, s | Posted cycle, s |
+| --- | ---: | ---: | ---: | ---: |
+| Pocket annulus | 73 / 65 / 41.37 | 28.53% | 4 / 1.257 | |
+| Tilted adaptive annulus | 72 / 65 / 41.08 | 28.51% | 4 / 2.398 | |
+| Bracket | 50 / 44 / 18.95 | 27.92% | 6 / 0.579 | 4,503.1 |
+| Manifold | 49 / 43 / 19.94 | 26.30% | 13 / 1.103 | 5,278.5 |
+| Mold | 50 / 44 / 14.37 | 18.20% | 6 / 0.579 | 3,499.9 |
+
+Peak engagement passed the 77° coupon and 50.130° sample limits. The
+coupon MAE and air-cut gates still fail at 22° and 20%. The samples pass
+their 40% air-cut, 25° MAE and 5° p95 error limits. Mold lifts pass the
+limits of 18 lifts and 4.0 s.
+
+The drafted pocket's residual fell from 6.875 to 1.375 mm. A tiny helix
+had opened a short footprint in the long narrow component, leaving much of
+it out of reach of the next steered cut. The inset contour ramp opens the
+length of the pocket. At its deepest reachable level, Z 24.4 mm, the
+centre path spans about X 22.99 to 37.01 mm and the ramp drops from 7,801
+chords to 42. At 0.8 mm above the drafted floor, the R2 floor fillet and
+8° draft give a 6.17494 mm half-opening. This is smaller than the 6.3 mm
+required by the tool and radial allowance. Analytic tangent fit requires
+0.988 mm above that floor before adding the faceted reserve. The current
+next level at Z 23.160 mm has no legal centre in the drafted pocket.
+
+The worst cavity is now the spherical recess at 3.631 mm, near model
+(29.875, 13.625, 32.625). The two masks retain 333.984 mm³, down from
+368.984 mm³. Both cavities exceed the unchanged 0.8 mm maximum. Finer
+axial levels could reduce the spherical terraces. The fixed flat cutter's
+1.351 mm geometric floor limit and the drafted fit limit still exceed the
+gate for this tool and allowance.
+
+### Mutations and verification
+
+- Changing every mold edge to closed refuses the full schedule at the
+  exterior-only final level. The same classifier mutation on the first
+  two levels produces a zero air-entry gap and 11 side orbits, which fail
+  the independent geometry checks.
+- Bypassing the production recovery step selection emits a legal-centre
+  full slot. Independent stock replay measures 180° against a 49.5° cap.
+- Bypassing the production wall-join check leaves a 0.176777 mm radius
+  against the 0.75 mm minimum. The normal pass inserts checked fed motion
+  at the join and meets the radius gate.
+- The level omission and radial allowance mutations still fail the
+  schedule and exact centre-domain gates respectively.
+- The default manifold cache produced four paths and four writes. A
+  restart reused the same bytes with zero writes. Truncating one entry
+  regenerated only that path and kept the same plan bytes.
+- The Workbench empty-program fixture uses published planner status when
+  selecting operations to disable. The focused API test passed.
+- `scripts/check.sh --fast` passed in the requested Nix shell with 873
+  Rust tests, six CAM acceptance cases, zero failing baseline changes,
+  and 2,072 Python tests. The log is
+  `target/wp22/round2-corrected-check-fast.log`.
+
+Sample jobs, posted programs, setup sheets, and per-level mold plots are
+in `target/wp22/`. The Round 2 baselines under
+`cam/acceptance/metrics/{adaptive,pocket}/` preserve failing gate statuses
+and recorded limits. The ignored sample and coupon acceptance runners
+report the remaining timing, coverage and coupon quality failures above.
