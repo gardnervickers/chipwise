@@ -904,7 +904,8 @@ function createVolumeMesh({ dims, min, max, timeScale }, { removal, operation, c
       bricks:{value:bricks},
       opPalette:{value:opPalette},
       stockColor:{value:stock},
-      deviationColors:{value:[stock,0x599fff,0x4be37d,0xff6565,0xebac51].map((color) => new THREE.Color(color))},
+      // Air, uncut stock, model within tolerance, gouge, collision.
+      deviationColors:{value:[stock,stock,0x4be37d,0xff6565,0xebac51].map((color) => new THREE.Color(color))},
       dims:{value:new THREE.Vector3(...dims)},
       boundsMin:{value:new THREE.Vector3(...min)},
       pitch:{value:pitch},

@@ -928,7 +928,8 @@ pub(crate) fn deviation(
     let colors: Vec<_> = classes
         .into_iter()
         .map(|class| match class {
-            1 => [0.10, 0.39, 1.0],
+            // Linear #8995a5, the workbench's plain stock colour.
+            1 => [0.25, 0.30, 0.38],
             3 => [1.0, 0.13, 0.13],
             4 => [1.0, 0.63, 0.13],
             _ => [0.07, 0.73, 0.23],
