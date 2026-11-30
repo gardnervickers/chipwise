@@ -227,7 +227,16 @@ impl<'a> Writer<'a> {
     ) -> Option<(&'static str, Vec<CannedHole>)> {
         use chipwise_gcode::linuxcnc::PECK_BACKOFF_MM;
         let intent = cycle.cycle;
-        if !self.desc.cycles.contains(&intent.kind)
+        let canned_cycles = self
+            .request
+            .machine
+            .machine()
+            .additional_fields
+            .get("canned_cycles")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        if !canned_cycles
+            || !self.desc.cycles.contains(&intent.kind)
             || cycle.holes.is_empty()
             || cycle.expanded.is_empty()
         {

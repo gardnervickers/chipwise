@@ -89,6 +89,9 @@ pub fn sweep(
     previous: Option<&PlanningStock>,
 ) -> Result<PlanningSweep, String> {
     let prior_geometry = previous.and_then(|stock| stock.geometry.clone());
+    let box_blank = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
+        stock.box_blank
+    });
     let previous = previous.map(|stock| &stock.stock);
     let (min, max) = shape.bounds()?;
     let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
@@ -243,7 +246,11 @@ pub fn sweep(
         }))
     };
     Ok(PlanningSweep {
-        stock: PlanningStock { stock, geometry },
+        stock: PlanningStock {
+            stock,
+            geometry,
+            box_blank,
+        },
         removed_mm3,
         collisions,
     })
@@ -265,6 +272,7 @@ fn recorded(movement: &PoseMove) -> RecordedMove {
 pub struct PlanningStock {
     stock: Simulation,
     geometry: Option<Arc<MotionBlock>>,
+    box_blank: bool,
 }
 
 struct MotionBlock {
@@ -455,7 +463,7 @@ impl PlanningStock {
     /// part/deviation labels. Returns an error if the boundary would exceed
     /// the planning mesh budget.
     pub fn mesh(&self) -> Result<StockMesh, String> {
-        boundary::mesh(&self.stock)
+        boundary::mesh(&self.stock, self.box_blank)
     }
 
     /// Build a spatial index over the commanded envelopes retained by this

@@ -11,7 +11,7 @@ use super::{
 
 const MAX_TRIANGLES: usize = 2_000_000;
 
-pub(super) fn mesh(sim: &Simulation) -> Result<StockMesh, String> {
+pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, String> {
     if sim.summary.remaining_mm3 == 0.0 {
         return Ok(StockMesh::default());
     }
@@ -19,9 +19,24 @@ pub(super) fn mesh(sim: &Simulation) -> Result<StockMesh, String> {
         return Ok(contour_box(sim.grid, rectangle));
     }
 
-    // The general contour needs one dense byte per native lattice point.
+    let native = sampled_contour(sim, sim.grid, |index| index);
+    if native.is_ok() || !box_blank {
+        return native;
+    }
+    let retained = retained_samples(sim);
+    if (0..3).all(|axis| retained[axis].len() == sim.grid.dims[axis]) {
+        return native;
+    }
+    compressed_contour(sim, &retained)
+}
+
+fn sampled_contour(
+    sim: &Simulation,
+    grid: Grid,
+    native_index: impl Fn([usize; 3]) -> [usize; 3] + Sync,
+) -> Result<StockMesh, String> {
+    // The general contour needs one dense byte per retained lattice point.
     // Cutting sweeps themselves only use the three ray grids.
-    let grid = sim.grid;
     let cells = grid.dims.into_iter().try_fold(1usize, usize::checked_mul);
     if cells.is_none_or(|count| count > MAX_VOXELS) {
         return Err(format!(
@@ -31,8 +46,8 @@ pub(super) fn mesh(sim: &Simulation) -> Result<StockMesh, String> {
     let classes = (0..grid.count())
         .into_par_iter()
         .map(|index| {
-            let indices = grid.xyz(index);
-            match sim.material(grid.point(indices), indices) {
+            let indices = native_index(grid.xyz(index));
+            match sim.material(sim.grid.point(indices), indices) {
                 Material::Stock => STOCK,
                 Material::Air | Material::Removed { .. } => AIR,
             }
@@ -43,6 +58,93 @@ pub(super) fn mesh(sim: &Simulation) -> Result<StockMesh, String> {
             "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles"
         )
     })
+}
+
+/// All native centres in a box slab remain stock if no ray votes for removal
+/// anywhere on that slab. Retain every potentially changed slice, and the
+/// two endpoints of each run of unchanged slices. The longitudinal interval
+/// bounds are inclusive here so a tie between adjacent archives is harmless.
+fn retained_samples(sim: &Simulation) -> [Vec<usize>; 3] {
+    let grid = sim.grid;
+    let centres: [Vec<_>; 3] = std::array::from_fn(|axis| {
+        (0..grid.dims[axis])
+            .map(|index| grid.coordinate(axis, index))
+            .collect()
+    });
+    let mut changes: [Vec<i64>; 3] = std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]);
+    for (axis, rays) in sim.rays.iter().enumerate() {
+        let (u, v) = axes(axis);
+        for (index, ray) in rays.iter().enumerate() {
+            let mut changed = false;
+            for removed in ray.intervals.iter().filter(|run| run.source != UNCUT) {
+                let first = centres[axis].partition_point(|&p| p < removed.range.low);
+                let end = centres[axis].partition_point(|&p| p <= removed.range.high);
+                if first < end {
+                    changes[axis][first] += 1;
+                    changes[axis][end] -= 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                for (transverse, sample) in [(u, index % grid.dims[u]), (v, index / grid.dims[u])] {
+                    changes[transverse][sample] += 1;
+                    changes[transverse][sample + 1] -= 1;
+                }
+            }
+        }
+    }
+    std::array::from_fn(|axis| {
+        let active: Vec<_> = (0..grid.dims[axis])
+            .scan(0, |count, i| {
+                *count += changes[axis][i];
+                Some(*count > 0)
+            })
+            .collect();
+        (0..active.len())
+            .filter(|&i| {
+                i == 0 || i + 1 == active.len() || active[i - 1] || active[i] || active[i + 1]
+            })
+            .collect()
+    })
+}
+
+fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<StockMesh, String> {
+    let dims = std::array::from_fn(|axis| retained[axis].len());
+    let compact = Grid {
+        min: [0.0; 3],
+        max: dims.map(|n| n as f64),
+        dims,
+        pitch: [1.0; 3],
+    };
+    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, |index| {
+        std::array::from_fn(|axis| retained[axis][index[axis]])
+    })?;
+
+    // A stretched cell spans identical stock slices along its changed axis.
+    // Projecting its tetrahedra onto either end gives the same triangulation
+    // at every intervening native slice, so the local contour is an extrusion.
+    // Adjacent retained centres and the outer air layer keep their native pitch.
+    let grid = sim.grid;
+    let coordinates: [Vec<_>; 3] = std::array::from_fn(|axis| {
+        std::iter::once(grid.min[axis] - 0.5 * grid.pitch[axis])
+            .chain(retained[axis].iter().map(|&i| grid.coordinate(axis, i)))
+            .chain(std::iter::once(grid.coordinate(axis, grid.dims[axis])))
+            .collect()
+    });
+    for vertex in &mut vertices {
+        for (axis, q) in vertex.iter_mut().enumerate() {
+            let padded = f64::from(*q) + 0.5;
+            let start = padded as usize;
+            let a = coordinates[axis][start];
+            let value = if padded == start as f64 {
+                a
+            } else {
+                a.midpoint(coordinates[axis][start + 1])
+            };
+            *q = value as f32;
+        }
+    }
+    Ok((vertices, triangles, colors))
 }
 
 /// If all three ray grids agree on one cuboid of uncut sample centres, the
@@ -154,9 +256,9 @@ mod tests {
     use super::*;
     use crate::stock::{
         PoseMove, Settings, StockShape,
-        planning::{ProfileSlab, SlabRadius, sweep},
+        planning::{PlanningStock, ProfileSlab, SlabRadius, sweep},
     };
-    use crate::tool::Component;
+    use crate::{part::PartMesh, tool::Component};
     use chipwise_kinematics::{Pose, cross, norm, sub};
     use std::collections::BTreeMap;
 
@@ -241,6 +343,102 @@ mod tests {
             assert_eq!(extent(&compact), extent(&full));
         }
         assert_eq!(compact.0.iter().map(|p| p[2]).fold(0.0, f32::max), 1.5);
+    }
+
+    #[test]
+    fn sparse_box_compression_preserves_native_hole_and_box_boundaries() {
+        let stock = sparse_box(16.0);
+        let sim = &stock.stock;
+        let retained = retained_samples(sim);
+        assert!(retained.iter().all(|indices| indices.len() < 16));
+        let full = sampled_contour(sim, sim.grid, |index| index).unwrap();
+        assert_eq!(stock.mesh().unwrap(), full);
+        let compact = compressed_contour(sim, &retained).unwrap();
+        assert!(compact.1.len() < full.1.len() / 2);
+        let full = part(full);
+        let compact = part(compact);
+        for x in [-0.2, 0.4, 2.5, 3.65, 5.7, 8.25, 13.5, 15.8, 16.3] {
+            for y in [0.35, 3.5, 4.7, 8.2, 12.5, 16.4] {
+                for z in [-0.2, 4.05, 13.13, 14.66, 15.75, 17.23] {
+                    let a = full.signed_distance([x, y, z]);
+                    let b = compact.signed_distance([x, y, z]);
+                    assert!((a - b).abs() < 1e-6, "{x}, {y}, {z}: {a} vs {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_box_with_sparse_holes_preserves_stock_boundary() {
+        let stock = sparse_box(401.0);
+        assert!(stock.stock.grid.count() > MAX_VOXELS);
+        let mesh = stock.mesh().unwrap();
+        assert!(mesh.1.len() < 10_000, "{} triangles", mesh.1.len());
+        let contour = part(mesh);
+        assert!(contour.signed_distance([2.5, 3.5, 400.5]) > 0.0);
+        assert!(contour.signed_distance([398.5, 397.5, 400.5]) > 0.0);
+        assert!(contour.signed_distance([2.5, 3.5, 397.5]) < 0.0);
+        assert!(contour.signed_distance([200.5, 200.5, 400.5]) < 0.0);
+        assert!(contour.signed_distance([200.5, 200.5, 401.5]) > 0.0);
+    }
+
+    fn sparse_box(size: f64) -> PlanningStock {
+        let moves = [[2.5, 3.5], [size - 2.5, size - 3.5]]
+            .into_iter()
+            .enumerate()
+            .map(|(index, [x, y])| PoseMove {
+                from: Pose {
+                    tip: [x, y, size + 1.0],
+                    axis: [0.0, 0.0, 1.0],
+                },
+                to: Pose {
+                    tip: [x, y, size - 2.5],
+                    axis: [0.0, 0.0, 1.0],
+                },
+                rapid: false,
+                tool: Some(1),
+                op: Some(0),
+                line: index + 1,
+                t0: index as f64,
+                t1: index as f64 + 1.0,
+            })
+            .collect::<Vec<_>>();
+        sweep(
+            &moves,
+            StockShape::Box {
+                min: [0.; 3],
+                max: [size; 3],
+            },
+            &BTreeMap::from([(
+                1,
+                vec![ProfileSlab {
+                    z: [0.0, 2.0],
+                    radius: SlabRadius::Linear {
+                        low: 0.5,
+                        high: 1.25,
+                    },
+                    component: Component::Cutter,
+                }],
+            )]),
+            Settings {
+                spacing: Some(1.0),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap()
+        .stock
+    }
+
+    fn part((positions, triangles, _): StockMesh) -> PartMesh {
+        PartMesh::new(
+            positions
+                .into_iter()
+                .map(|point| point.map(f64::from))
+                .collect(),
+            triangles,
+        )
+        .unwrap()
     }
 
     #[test]

@@ -101,6 +101,10 @@ matching canned form uses its expanded feed and rapid legs with the planned
 dwells. Synchronization and oriented spindle features require a dialect
 that can express them. [LinuxCNC cycle semantics](https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g80-g89).
 
+A machine profile can set `canned_cycles: false` to use expanded moves
+where the controller lacks canned cycles. LinuxCNC G33.1 remains available
+for compatible profiles that declare `rigid_tapping: true`.
+
 Every post runs independent G-code readback against the lowered intent.
 The default 0.001 mm finishing share is split equally between rounding
 and any chord approximation. Checks cover the tip path, axis deviation,

@@ -293,8 +293,29 @@ fn negative_plane_and_peck_count_rounding_expand() {
 }
 
 #[test]
+fn machine_profile_can_disable_canned_cycles_and_keep_the_same_motion() {
+    let options = Options::default();
+    for (kind, word) in [(CycleKind::Dwell, "G82"), (CycleKind::Peck, "G83")] {
+        let mut job = program_for_machine("xyz", kind, 0.0, 1.0, 3.5, 1.25);
+        let canned = job.post("linuxcnc-tcp", &options);
+        assert_eq!(canned.checks.cycles, 1);
+        check_decode(&job, &canned, Some(word));
+
+        let mut machine = job.machine.machine().clone();
+        machine
+            .additional_fields
+            .insert("canned_cycles".into(), false.into());
+        job.machine = chipwise_kinematics::MachineModel::from_machine(&machine).unwrap();
+        let expanded = job.post("linuxcnc-tcp", &options);
+        assert!(!expanded.text.split_ascii_whitespace().any(|w| w == word));
+        assert_eq!(expanded.checks.expanded_cycles, 1);
+        check_decode(&job, &expanded, None);
+    }
+}
+
+#[test]
 fn linuxcnc_vertical_rigid_tap_replays_both_synchronized_legs() {
-    let job = program_for_machine("xyz", CycleKind::RigidTap, 0.0, 1.0, 3.5, 1.25);
+    let mut job = program_for_machine("xyz", CycleKind::RigidTap, 0.0, 1.0, 3.5, 1.25);
     let options = Options::default();
     let post = job.post("linuxcnc-tcp", &options);
     assert_eq!(post.checks.cycles, 1);
@@ -317,6 +338,14 @@ fn linuxcnc_vertical_rigid_tap_replays_both_synchronized_legs() {
     let iso = job.post("iso-tcp", &options);
     assert_eq!(iso.text.matches("G95 F1").count(), 2);
     check_decode(&job, &iso, Some("G84"));
+
+    let mut machine = job.machine.machine().clone();
+    machine
+        .additional_fields
+        .insert("canned_cycles".into(), false.into());
+    job.machine = chipwise_kinematics::MachineModel::from_machine(&machine).unwrap();
+    let sync = job.post("linuxcnc-tcp", &options);
+    assert_eq!(sync.text, post.text);
 }
 
 #[test]
