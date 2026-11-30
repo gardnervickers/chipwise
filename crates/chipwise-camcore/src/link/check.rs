@@ -7,8 +7,8 @@ use std::{
 };
 
 use chipwise_contact::{
-    ClearanceChecker, LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, ToolPose,
-    swept_clearance, swept_gouge,
+    ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
+    SweepStatus, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{
