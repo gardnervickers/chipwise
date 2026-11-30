@@ -17,7 +17,9 @@ use crate::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, resolve},
 };
 
-use super::{EntryStyle, LinkKind, LinkOptions, LinkReport, StandardLinker, TestFault};
+use super::{
+    EntryStyle, LinkKind, LinkOptions, LinkReport, StandardLinker, StockLinking, TestFault,
+};
 
 struct Rows(Vec<Pass>);
 
@@ -374,6 +376,25 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     assert_eq!(report.pieces[16].incoming, LinkKind::MinimumLift);
     let failure = audit_batch(&coupon, &stock, &mutant, &report).unwrap_err();
     assert!(failure.contains("batch availability"), "{failure}");
+}
+
+#[test]
+fn incoming_stock_uses_a_clear_lift_instead_of_relying_on_earlier_removal() {
+    let (coupon, options) = batch_window();
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            stock_linking: StockLinking::Incoming,
+            ..options
+        },
+        None,
+    );
+
+    assert_eq!(report.stock_commits, 0);
+    assert_eq!(report.pieces[16].incoming, LinkKind::MinimumLift);
+    let removed = audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+    assert!(removed > 0.0);
 }
 
 #[test]

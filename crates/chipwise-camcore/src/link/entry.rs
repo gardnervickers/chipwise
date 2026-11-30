@@ -330,6 +330,14 @@ pub(super) fn candidates(
                     }
                 }
             }
+            if checks.options.stock_linking == super::StockLinking::Incoming {
+                // Try the shortest station provably outside the enclosure
+                // before spending a sweep on ambiguous stations near stock.
+                // The ramp and its approach still get their normal checks.
+                choices.sort_by_key(|choice| {
+                    !checks.station_outside_bound(choice.start, checks.options.stock_margin)
+                });
+            }
         }
         EntryStyle::Predrilled { points } => {
             for &point in points {

@@ -96,10 +96,9 @@ impl State {
             }
         }
         let Some((lead, connection)) = selected else {
-            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| checks.error(
-                pass.samples[0].tip, PlanErrorKind::NoAdmissibleEntry,
-                "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
-            )));
+            return Err(checks
+                .avoid_error(pass.info.id)
+                .unwrap_or_else(|| checks.no_entry(at(&pass.samples[0]))));
         };
 
         checks.reset_avoid();

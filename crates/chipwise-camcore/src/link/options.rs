@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use chipwise_geom::Point3;
 use chipwise_toolpath::Clearance;
 use serde::{Deserialize, Serialize};
@@ -22,6 +27,38 @@ pub enum OrderingMode {
     InsideOut,
     /// Prefer pieces farthest from the centroid of their region.
     OutsideIn,
+}
+
+/// Stock snapshot used to certify cutting moves and their connections.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockLinking {
+    /// Replay batches and certify against the remaining stock.
+    #[default]
+    Rolling,
+    /// Certify against the incoming stock throughout this operation.
+    Incoming,
+}
+
+/// Records a refused entry in a prefix of an incoming-stock plan.
+#[derive(Clone, Debug, Default)]
+pub struct EntryProbe(Arc<AtomicBool>);
+
+impl EntryProbe {
+    /// Whether the full operation would encounter a refused entry.
+    pub fn refused(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn refuse(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for EntryProbe {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Shape of a fed stay-down connector.
@@ -137,6 +174,13 @@ pub enum EntryStyle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinkOptions {
+    /// Stock policy for this operation. Default is rolling replay.
+    pub stock_linking: StockLinking,
+    /// Check entries in an initial prefix without returning motion. Use with
+    /// incoming stock and a fixed-axis pattern sorted by descending depth
+    /// and increasing pass ID throughout the full operation.
+    #[serde(skip)]
+    pub entry_probe: Option<EntryProbe>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes. Default is false.
@@ -177,6 +221,8 @@ impl Default for LinkOptions {
     fn default() -> Self {
         let ramp_angle = 3.0_f64.to_radians();
         Self {
+            stock_linking: StockLinking::Rolling,
+            entry_probe: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             lead_in: vec![LeadStyle::None],
