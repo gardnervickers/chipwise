@@ -149,13 +149,15 @@ fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
     let test = Coupon::new();
     let [first, second, third] = test.ids.each_ref().map(String::as_str);
     let mut cache = Planner::default();
-    let cold = test.plan(&mut cache, &test.job);
+    let mut auto_setups = test.job.clone();
+    auto_setups.setups.clear();
+    let cold = test.plan(&mut cache, &auto_setups);
     test.assert_calls(&[first, second, third]);
     test.assert_paths(&cold, &[first, second, third]);
-    assert_eq!(bytes(&cold), bytes(&test.plan(&mut cache, &test.job)));
+    assert_eq!(bytes(&cold), bytes(&test.plan(&mut cache, &auto_setups)));
     test.assert_calls(&[]);
 
-    let mut edited = test.job.clone();
+    let mut edited = cold.job.clone();
     operation(&mut edited, second)
         .overrides
         .insert("test_feed".into(), json!(150.0));

@@ -78,6 +78,11 @@ impl OperationCache {
         stock: &mut JobStock,
     ) -> Result<PlannedOperation, NextPlanError> {
         let mut setup = inputs.setup.clone();
+        // The published job stores the same offset with an explicit source
+        // on the next edit. The mount and offset value determine the path.
+        if let Some(fields) = setup.as_object_mut() {
+            fields.remove("work_offset_source");
+        }
         if let Some(fixtures) = setup["fixtures"].as_array_mut() {
             fixtures.retain(|fixture| crate::fixtures::applies_to(fixture, &operation.id));
         }
