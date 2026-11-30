@@ -188,6 +188,11 @@ pub struct LinkOptions {
     pub lead_out: Vec<LeadStyle>,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
+    /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
+    /// must be in air, and the entire lead still clears the part, fixtures,
+    /// and non-cutting tool surfaces. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cutting_leads: bool,
     /// Solid-stock entries. Default is a 0.6-diameter helix at 3°, then
     /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
     /// plunge if the tool is a drill.
@@ -225,6 +230,7 @@ impl Default for LinkOptions {
             lead_in: vec![LeadStyle::None],
             lead_out: vec![LeadStyle::None],
             lead_side: LeadSide::Auto,
+            cutting_leads: false,
             entry: vec![
                 EntryStyle::Helix {
                     radius_fraction: 0.6,

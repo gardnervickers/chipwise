@@ -6,7 +6,7 @@ use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
-    pipeline::{self, OpInput, PlanEnv, Stage as PlanStage},
+    pipeline::{self, OpInput, PlanEnv, PlanError, Stage as PlanStage},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
@@ -64,6 +64,19 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, Failure> {
+    let (path, scene) = with_planning_environment(operation, input, |operation, env, linker| {
+        pipeline::plan(operation, env, linker)
+    })?;
+    Ok(Planned { path, scene })
+}
+
+/// Use the standard planning environment and linker with an operation-specific
+/// pipeline entry point.
+pub fn with_planning_environment<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
     let mut scene = ClearanceScene::new();
     scene
         .add_part("target", input.part, 0.0, operation.allowance)
@@ -101,7 +114,7 @@ pub fn plan_and_link<'scene>(
         progress: None,
     };
     let linker = StandardLinker::new(input.link_options, Some(input.stock));
-    let path = pipeline::plan(operation, &mut env, &linker).map_err(|e| {
+    let path = plan(operation, &mut env, &linker).map_err(|e| {
         let stage = match e.stage {
             PlanStage::Linking => Stage::Link,
             PlanStage::Validation => Stage::Validate,
@@ -109,7 +122,7 @@ pub fn plan_and_link<'scene>(
         };
         failure(stage, e)
     })?;
-    Ok(Planned { path, scene })
+    Ok((path, scene))
 }
 
 /// A canonical tool's geometry and orientation-error lever.

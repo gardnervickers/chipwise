@@ -61,7 +61,7 @@ pub fn plan_with_options(
     options: &PlanOptions,
 ) -> Result<Toolpath, PlanError> {
     let resolved = resolve_with_options(job, env, options)?;
-    finish_plan(job, env, linker, resolved, None)
+    finish_plan(job, env, linker, &resolved, None)
 }
 
 /// Plan and link an operation, returning stage times and deterministic work counts.
@@ -72,15 +72,26 @@ pub fn plan_with_stats(
     options: &PlanOptions,
 ) -> Result<(Toolpath, PlanStats), PlanError> {
     let (resolved, mut stats) = resolve_with_stats(job, env, options)?;
-    let path = finish_plan(job, env, linker, resolved, Some(&mut stats))?;
+    let path = finish_plan(job, env, linker, &resolved, Some(&mut stats))?;
     Ok((path, stats))
+}
+
+/// Link and validate an already resolved operation. This allows callers to
+/// inspect the checked pieces before passing them on to the standard linker.
+pub fn link_resolved(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    resolved: &ResolvedOperation,
+) -> Result<Toolpath, PlanError> {
+    finish_plan(job, env, linker, resolved, None)
 }
 
 fn finish_plan(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
-    resolved: ResolvedOperation,
+    resolved: &ResolvedOperation,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<Toolpath, PlanError> {
     env.progress(0.85, Stage::Linking);

@@ -555,9 +555,11 @@ fn link_samples(checks: &Checks<'_, '_, '_>, from: ToolPose, to: ToolPose, tag: 
 
 fn valid_lead(checks: &Checks<'_, '_, '_>, lead: Lead) -> Result<bool, PlanError> {
     stats::link_candidate();
-    if let Some(motion) = lead.motion {
-        checks.checked(motion, false, checks.options.stock_margin)
-    } else {
-        Ok(true)
+    match lead.motion {
+        Some(motion) if checks.options.cutting_leads => {
+            Ok(entry::air(checks, lead.outer)? && checks.checked(motion, true, 0.0)?)
+        }
+        Some(motion) => checks.checked(motion, false, checks.options.stock_margin),
+        None => Ok(true),
     }
 }
