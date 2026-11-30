@@ -146,6 +146,160 @@
           "flood": true
         },
         "line": 12
+      },
+      {
+        "kind": "feed",
+        "start_work": [
+          8.0,
+          8.0,
+          -2.0
+        ],
+        "end_work": [
+          23.95,
+          8.05,
+          -2.0
+        ],
+        "start_machine": [
+          8.0,
+          8.0,
+          18.0
+        ],
+        "end_machine": [
+          23.95,
+          8.05,
+          18.0
+        ],
+        "compensation": {
+          "side": "left",
+          "register": 2
+        },
+        "feed_mm_min": 680.0,
+        "spindle_rpm": 6800.0,
+        "spindle_direction": "cw",
+        "tool": 2,
+        "tool_length_offset": {
+          "h": 2,
+          "length_mm": 20.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 13
+      },
+      {
+        "kind": "feed",
+        "start_work": [
+          23.95,
+          8.05,
+          -2.0
+        ],
+        "end_work": [
+          23.95,
+          24.0,
+          -2.0
+        ],
+        "start_machine": [
+          23.95,
+          8.05,
+          18.0
+        ],
+        "end_machine": [
+          23.95,
+          24.0,
+          18.0
+        ],
+        "feed_mm_min": 680.0,
+        "spindle_rpm": 6800.0,
+        "spindle_direction": "cw",
+        "tool": 2,
+        "tool_length_offset": {
+          "h": 2,
+          "length_mm": 20.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 14
+      },
+      {
+        "kind": "feed",
+        "start_work": [
+          23.95,
+          24.0,
+          -2.0
+        ],
+        "end_work": [
+          24.0,
+          25.0,
+          -2.0
+        ],
+        "start_machine": [
+          23.95,
+          24.0,
+          18.0
+        ],
+        "end_machine": [
+          24.0,
+          25.0,
+          18.0
+        ],
+        "compensation": {
+          "side": "off"
+        },
+        "feed_mm_min": 680.0,
+        "spindle_rpm": 6800.0,
+        "spindle_direction": "cw",
+        "tool": 2,
+        "tool_length_offset": {
+          "h": 2,
+          "length_mm": 20.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 15
+      },
+      {
+        "kind": "rapid",
+        "start_work": [
+          24.0,
+          25.0,
+          -2.0
+        ],
+        "end_work": [
+          24.0,
+          25.0,
+          10.0
+        ],
+        "start_machine": [
+          24.0,
+          25.0,
+          18.0
+        ],
+        "end_machine": [
+          24.0,
+          25.0,
+          30.0
+        ],
+        "spindle_rpm": 6800.0,
+        "spindle_direction": "cw",
+        "tool": 2,
+        "tool_length_offset": {
+          "h": 2,
+          "length_mm": 20.0
+        },
+        "work_offset": "G54",
+        "coolant": {
+          "mist": false,
+          "flood": true
+        },
+        "line": 16
       }
     ],
     "events": [
@@ -197,49 +351,44 @@
           "mist": false,
           "flood": true
         }
-      }
-    ],
-    "diagnostics": [
+      },
       {
-        "severity": "error",
-        "code": "unsupported_code",
-        "line": 13,
-        "xyz": [
-          8.0,
-          8.0,
-          18.0
-        ],
-        "message": "G41 cutter radius compensation is unsupported"
+        "kind": "coolant_change",
+        "line": 17,
+        "before_segment": 8,
+        "code": "M9",
+        "coolant": {
+          "mist": false,
+          "flood": false
+        }
+      },
+      {
+        "kind": "spindle_change",
+        "line": 18,
+        "before_segment": 8,
+        "code": "M5",
+        "spindle_rpm": 6800.0,
+        "spindle_direction": "off"
+      },
+      {
+        "kind": "program_end",
+        "line": 19,
+        "before_segment": 8,
+        "code": "M30"
       }
     ],
+    "diagnostics": [],
     "totals": {
       "by_tool": [
         {
           "tool": 2,
-          "rapid_mm": 50.31370849898476,
-          "feed_mm": 3.0
+          "rapid_mm": 62.31370849898476,
+          "feed_mm": 35.901327589438466
         }
       ],
-      "estimated_seconds": 1.603764501987817
+      "estimated_seconds": 4.650822818702975
     },
-    "program_ended": false
+    "program_ended": true
   },
-  "findings": [
-    {
-      "severity": "error",
-      "code": "unsupported_code",
-      "line": 13,
-      "xyz": [
-        8.0,
-        8.0,
-        18.0
-      ],
-      "message": "G41 cutter radius compensation is unsupported"
-    },
-    {
-      "severity": "error",
-      "code": "no_program_end",
-      "message": "The program needs an explicit M2 or M30 end block."
-    }
-  ]
+  "findings": []
 }
