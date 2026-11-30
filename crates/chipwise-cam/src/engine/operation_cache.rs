@@ -216,6 +216,7 @@ impl CachedOperation {
 #[cfg(test)]
 mod tests;
 
+// TODO(WP-14d): Use the stable camcore OpInput fingerprint when it is available.
 fn operation_key(
     inputs: &JobInputs<'_>,
     setup: &Value,
