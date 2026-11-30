@@ -7,6 +7,9 @@ import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, too
 import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
 import { canDownload, defaultPostOptions, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
 
+// next-engine extension point
+import { planNext, setEngine } from './next/engine.js';
+
 const byId = (id) => document.getElementById(id);
 const model = new Workbench();
 const s = model.s;
@@ -1261,6 +1264,8 @@ const actions = {
   'setup-actions':(id) => openDialog('Setup actions',`<div class="dialog-menu">
     ${button('+ Add operation…','add-op',{value:id})}${button('Re-suggest all','suggest',{value:id})}${button('+ Add setup','add-setup')}</div>`,{kind:'actions',cancel:'Close'}),
   step:setStep,
+  // next-engine extension point
+  'compare-engines':() => planNext(model,api),
   undo:() => model.history('undo'),
   redo:() => model.history('redo'),
   settings:jumpSetting,
@@ -1518,6 +1523,8 @@ function handleBinding(el, typing = false) {
   if (el.type === 'radio' && !el.checked) return;
   if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
   const value = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? Number(el.value) : el.value;
+  // next-engine extension point
+  if (type === 'next-engine') return setEngine(model,api,first,value);
   if (type === 'ui') {
     if (s[first] !== value) { s[first] = value; render(); }
   } else if (['bulk-scope','bulk-field','bulk-op'].includes(type)) updateBulkFeedsDialog();

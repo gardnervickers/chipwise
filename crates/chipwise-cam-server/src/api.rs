@@ -141,6 +141,7 @@ async fn asset(uri: Uri) -> Response {
         "operations.js",
         "viewport.js",
         "simulation.js",
+        "next/engine.js",
         "chipwise.css",
         "workbench.css",
         "inspector.css",
