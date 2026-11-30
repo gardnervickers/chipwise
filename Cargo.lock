@@ -252,6 +252,7 @@ dependencies = [
 name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
+ "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",
@@ -259,7 +260,10 @@ dependencies = [
  "chipwise-gate",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-ops-prismatic",
  "chipwise-post",
+ "chipwise-report",
+ "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
