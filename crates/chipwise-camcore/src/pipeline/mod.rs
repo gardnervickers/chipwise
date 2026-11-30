@@ -90,7 +90,10 @@ fn finish_plan(
         &mut stats,
         |times| &mut times.linking_ms,
         || {
-            if options.smoothing.is_none() && !job.fit_located_arcs && job.selection().avoid.is_empty() {
+            if options.smoothing.is_none()
+                && !job.fit_located_arcs
+                && job.selection().avoid.is_empty()
+            {
                 // Unmodified chart curves and any joined runs were already checked.
                 linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
             } else {

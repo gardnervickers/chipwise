@@ -184,7 +184,10 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     fn fixed_scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
-        if self.fixed.sweep_bounds_clear(path, self.env.tolerance.total()) {
+        if self
+            .fixed
+            .sweep_bounds_clear(path, self.env.tolerance.total())
+        {
             stats::record(|work| work.bounded_path_checks += 1);
             return Ok(None);
         }
@@ -612,7 +615,9 @@ impl<'a> Checks<'a, '_, '_> {
         let check = |curve: &FixedAxisCurve| {
             self.env.cancellation.check(&self.job.op, Stage::Linking)?;
             if let Some(avoid) = &self.avoid
-                && let Some(hit) = avoid.scenes.sweep_hit(self.env.assembly, curve, self.sweep())
+                && let Some(hit) = avoid
+                    .scenes
+                    .sweep_hit(self.env.assembly, curve, self.sweep())
                     .map_err(|error| self.contact(curve.pose(0.0).tip, error))?
             {
                 return Err(hit.error(self.job, Stage::Linking, Some(pass.info.id)));

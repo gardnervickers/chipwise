@@ -28,8 +28,8 @@ use crate::{
 };
 
 use super::{
-    CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, PlanStats,
-    PlanTimings, Projection, SmoothingOptions, Stage,
+    CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+    PlanStats, PlanTimings, PlanWork, Projection, SmoothingOptions, Stage,
     collision::{Previous, Recovery, collision, validate_responses},
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
@@ -670,6 +670,28 @@ struct Located {
     explicit: bool,
 }
 
+struct PrefetchedChecks {
+    pose: (Result<PoseReport, PlanError>, PlanWork),
+    sweep: Option<(Result<Option<f64>, PlanError>, PlanWork)>,
+}
+
+fn chart_curve(
+    guide: &WorkGuide,
+    from: f64,
+    to: f64,
+    previous: &PoseSample,
+    sample: &PoseSample,
+) -> Option<Curve3> {
+    if previous.axis != sample.axis {
+        return None;
+    }
+    guide.field.curve_at(
+        from - guide.original_start,
+        to - guide.original_start,
+        [previous.tip, sample.tip],
+    )
+}
+
 struct Checked {
     passes: Vec<ResolvedPass>,
     tolerance: ToleranceUse,
@@ -1039,7 +1061,19 @@ impl PassResolver<'_, '_, '_> {
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
+        let mut prefetched = guide
+            .filter(|_| {
+                check_only
+                    && matches!(job.collision_response, CollisionResponse::Fail)
+                    && located.samples.len() >= 8
+                    && rayon::current_num_threads() > 1
+            })
+            .map(|guide| self.prefetch_checks(&located, guide))
+            .unwrap_or_default()
+            .into_iter();
+        let mut previous_index = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
+            let prefetched = prefetched.next();
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
                 pieces.split(reason);
@@ -1122,7 +1156,16 @@ impl PassResolver<'_, '_, '_> {
                 axis_request = Some(request);
                 decision = Some(actual);
             }
-            let report = self.pose_report(&sample, Stage::Clearance)?;
+            let (report, prefetched_sweep) = if let Some(PrefetchedChecks {
+                pose: (result, work),
+                sweep,
+            }) = prefetched
+            {
+                stats::record(|total| total.merge(work));
+                (result?, sweep)
+            } else {
+                (self.pose_report(&sample, Stage::Clearance)?, None)
+            };
             let avoid = if AVOID {
                 self.avoid_pose(&sample, Stage::Clearance)?
             } else {
@@ -1184,7 +1227,7 @@ impl PassResolver<'_, '_, '_> {
             }
             if let Some(previous) = pieces.samples.last() {
                 let modified = recovered || pieces.last_recovered;
-                let curve = if check_only && previous.axis == sample.axis {
+                let curve = if check_only {
                     guide
                         .zip(guide_s)
                         .zip(
@@ -1194,11 +1237,7 @@ impl PassResolver<'_, '_, '_> {
                                 .and_then(|s| s.last().copied()),
                         )
                         .and_then(|((guide, to), from)| {
-                            guide.field.curve_at(
-                                from - guide.original_start,
-                                to - guide.original_start,
-                                [previous.tip, sample.tip],
-                            )
+                            chart_curve(guide, from, to, previous, &sample)
                         })
                 } else {
                     None
@@ -1215,13 +1254,21 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let blocked = self.check_sweep(
-                    motion,
-                    previous,
-                    &sample,
-                    modified,
-                    located.explicit || check_only,
-                )?;
+                let blocked = if let Some((result, work)) = prefetched_sweep
+                    && previous_index == i.checked_sub(1)
+                    && !modified
+                {
+                    stats::record(|total| total.merge(work));
+                    result?
+                } else {
+                    self.check_sweep(
+                        motion,
+                        previous,
+                        &sample,
+                        modified,
+                        located.explicit || check_only,
+                    )?
+                };
                 let avoid = if AVOID {
                     self.avoid_sweep(motion, Stage::Clearance)?
                 } else {
@@ -1274,6 +1321,7 @@ impl PassResolver<'_, '_, '_> {
                 pieces.retain_curve(curve, sample.tip);
             }
             pieces.samples.push(sample);
+            previous_index = Some(i);
             if let Some(decision) = decision {
                 pieces.decisions.push(decision);
             }
@@ -1294,6 +1342,58 @@ impl PassResolver<'_, '_, '_> {
             tolerance: located.tolerance,
             explicit_projection_rad,
         })
+    }
+
+    // Fail-only check passes keep the input poses. Selection and avoid predicates
+    // still run at their original sites. Only merge work for the queries the
+    // ordered loop consumes, and check any changed adjacency there.
+    fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let parameters = located.guide_parameters.as_deref().unwrap_or_default();
+        let enabled = stats::enabled();
+        located
+            .samples
+            .par_iter()
+            .enumerate()
+            .map(|(i, to)| {
+                let pose_check = stats::measure(enabled, || {
+                    env.cancellation.check(&job.op, Stage::Clearance)?;
+                    self.pose_report(to, Stage::Clearance)
+                });
+                let sweep = i.checked_sub(1).and_then(|prior| {
+                    if located.splits[prior].is_some()
+                        || !pose_check
+                            .0
+                            .as_ref()
+                            .is_ok_and(|report| self.pose_clear(report))
+                    {
+                        return None;
+                    }
+                    let from = &located.samples[prior];
+                    let curve = parameters
+                        .get(prior)
+                        .zip(parameters.get(i))
+                        .and_then(|(&a, &b)| chart_curve(guide, a, b, from, to));
+                    if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
+                        return None;
+                    }
+                    Some(stats::measure(enabled, || {
+                        if let Some(curve) = curve {
+                            let motion = FixedAxisCurve::new(curve, to.axis);
+                            self.check_sweep(&motion, from, to, false, true)
+                        } else {
+                            let motion =
+                                linear_move(job, env, Stage::Clearance, pose(from), pose(to))?;
+                            self.check_sweep(&motion, from, to, false, true)
+                        }
+                    }))
+                });
+                PrefetchedChecks {
+                    pose: pose_check,
+                    sweep,
+                }
+            })
+            .collect()
     }
 
     fn check_sweep(

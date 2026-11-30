@@ -441,9 +441,21 @@ or dedicated roughing.
 
 | Default profile job | Cold plan | Warm median | Peak radial engagement | Peak full-width depth | Roughing depth and feed | Posted cycle |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
-| Bracket | 167.352 ms | 119.413 ms | 0.798 mm | 0.000 mm | 10.000 mm at 3,991 mm/min | 234.670 s |
-| Manifold | 201.137 ms | 122.001 ms | 1.073 mm | 0.000 mm | 11.567 mm at 3,046 mm/min | 235.511 s |
-| Mold | 677.529 ms | 236.171 ms | 1.073 mm | 0.000 mm | 10.000 mm at 3,046 mm/min | 227.123 s |
+| Bracket | 153.516 ms | 87.063 ms | 0.798 mm | 0.000 mm | 10.000 mm at 3,991 mm/min | 234.670 s |
+| Manifold | 154.309 ms | 166.350 ms | 1.073 mm | 0.000 mm | 11.567 mm at 3,046 mm/min | 235.511 s |
+| Mold | 490.243 ms | 155.571 ms | 1.073 mm | 0.000 mm | 10.000 mm at 3,046 mm/min | 227.123 s |
+
+Merged `origin/wp21-speed` and then `origin/main`, retaining WP-14d selection,
+avoid checks, work counts and stage timings alongside Pass 3 roughing and the
+upstream in-process stock changes. Restored parallel pose and sweep checks for
+check-only passes that fail on collision. Selection and avoid checks stay in
+the ordered loop. The resolver merges work counts for the results it uses and
+rechecks a chord if its predecessor changed. The three samples reproduced the
+canonical and posted SHA-256 hashes from both the merged serial resolver and
+the prior Pass 3 run. A focused one-thread versus four-thread check also
+matched canonical bytes, work counts and avoid diagnostics with selection
+enabled. Shared-host `uptime` load averages (1/5/15 minutes) were
+25.76/27.74/30.63 at the start and 26.12/27.72/30.58 at the end.
 
 Like Pass 2, each sample isolates the exterior profile in its default vise
 setup and begins with the analytic blank. The runs use eight Rayon threads
@@ -481,6 +493,6 @@ allowed 0.500 mm, with a 0.063 mm allowance for axial replay sampling.
 The eight existing fast contour coupons matched their previous replay
 reports after timing fields were removed.
 
-`scripts/check.sh --fast` passed with 800 Rust tests and 2,072 Python tests.
-The CAM acceptance diff reported zero failing changes. The four focused
-Workbench inspector tests passed.
+`scripts/check.sh --fast` passed with 847 Rust tests and 2,072 Python tests.
+The CAM acceptance diff reported zero failing changes. The focused contour,
+pipeline, collision and four Workbench inspector tests passed.

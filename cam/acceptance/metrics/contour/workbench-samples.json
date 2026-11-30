@@ -4,12 +4,12 @@
     {
       "case_id": "contour/bracket/top",
       "setup": "top",
-      "cold_plan_ms": 167.352,
-      "warm_plan_ms": 119.413,
+      "cold_plan_ms": 153.516,
+      "warm_plan_ms": 87.063,
       "warm_trials_ms": [
-        119.413,
-        113.271,
-        132.108
+        78.452,
+        87.063,
+        98.431
       ],
       "warm_budget_ms": 250.0,
       "spacing_mm": 0.5,
@@ -93,12 +93,12 @@
     {
       "case_id": "contour/manifold/top",
       "setup": "top",
-      "cold_plan_ms": 201.137,
-      "warm_plan_ms": 122.001,
+      "cold_plan_ms": 154.309,
+      "warm_plan_ms": 166.35,
       "warm_trials_ms": [
-        122.001,
-        106.154,
-        122.554
+        166.35,
+        209.274,
+        81.23
       ],
       "warm_budget_ms": 250.0,
       "spacing_mm": 0.5,
@@ -182,12 +182,12 @@
     {
       "case_id": "contour/mold/top",
       "setup": "top",
-      "cold_plan_ms": 677.529,
-      "warm_plan_ms": 236.171,
+      "cold_plan_ms": 490.243,
+      "warm_plan_ms": 155.571,
       "warm_trials_ms": [
-        244.099,
-        230.478,
-        236.171
+        130.154,
+        155.571,
+        159.317
       ],
       "warm_budget_ms": 250.0,
       "spacing_mm": 0.5,
