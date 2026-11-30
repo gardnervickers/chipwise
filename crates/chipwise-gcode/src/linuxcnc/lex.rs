@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contract::TcpCodes;
+use crate::contract::{MoveSemantic, TcpCodes};
 
 #[derive(Debug)]
 pub(super) struct Problem {
@@ -29,6 +29,7 @@ pub(super) struct Block {
     g: [Option<u16>; 14],
     m: [Option<u16>; 9],
     pub message: Option<(&'static str, String)>,
+    pub semantic: Option<MoveSemantic>,
 }
 
 pub(super) const NONMODAL: usize = 0;
@@ -76,6 +77,10 @@ impl Block {
 
     pub fn has_rotaries(&self) -> bool {
         self.rotaries().into_iter().any(|word| word.is_some())
+    }
+
+    pub fn is_comment_only(&self) -> bool {
+        self.words.is_empty() && self.g.iter().chain(&self.m).all(Option::is_none)
     }
 
     fn insert(&mut self, letter: u8, value: f64, tcp: Option<&TcpCodes>) -> Result<(), Problem> {
@@ -139,7 +144,7 @@ fn g_group(code: u16) -> Option<usize> {
         170 | 180 | 190 => PLANE,
         900 | 910 => DISTANCE,
         901 | 911 => CENTER_DISTANCE,
-        930 | 940 => FEED_MODE,
+        930 | 940 | 950 => FEED_MODE,
         200 | 210 => UNITS,
         400 => 7,
         430 | 490 => TOOL_LENGTH,
@@ -233,10 +238,25 @@ fn parse_o_word(input: &str) -> Result<Line, Problem> {
 // is allowed inside identifiers and numbers, so it is removed independently.
 const COMMENT: char = '\n';
 
-fn split_comments(input: &str) -> Result<(String, Option<&str>), Problem> {
+#[derive(Default)]
+struct Comments<'a> {
+    last: Option<&'a str>,
+    semantic: Option<MoveSemantic>,
+}
+
+impl<'a> Comments<'a> {
+    fn record(&mut self, comment: &'a str) {
+        self.last = Some(comment);
+        if let Some(semantic) = move_semantic(comment) {
+            self.semantic = Some(semantic);
+        }
+    }
+}
+
+fn split_comments(input: &str) -> Result<(String, Comments<'_>), Problem> {
     let mut code = String::with_capacity(input.len());
     let mut tail = input;
-    let mut last = None;
+    let mut comments = Comments::default();
     while let Some(at) = tail.find(['(', ')', ';']) {
         code.extend(
             tail[..at]
@@ -246,7 +266,7 @@ fn split_comments(input: &str) -> Result<(String, Option<&str>), Problem> {
         );
         tail = &tail[at..];
         if let Some(body) = tail.strip_prefix(';') {
-            last = Some(body);
+            comments.record(body);
             tail = "";
             break;
         }
@@ -257,7 +277,7 @@ fn split_comments(input: &str) -> Result<(String, Option<&str>), Problem> {
             .find(['(', ')'])
             .filter(|&index| body.as_bytes()[index] == b')')
             .ok_or_else(|| Problem::invalid("Unclosed or nested parenthesis comment"))?;
-        last = Some(&body[..close]);
+        comments.record(&body[..close]);
         code.push(COMMENT);
         tail = &body[close + 1..];
     }
@@ -266,7 +286,42 @@ fn split_comments(input: &str) -> Result<(String, Option<&str>), Problem> {
             .filter(|c| !c.is_ascii_whitespace())
             .map(|c| c.to_ascii_uppercase()),
     );
-    Ok((code, last))
+    Ok((code, comments))
+}
+
+fn move_semantic(comment: &str) -> Option<MoveSemantic> {
+    let comment = comment.trim_ascii();
+    let comment = comment
+        .split_once(char::is_whitespace)
+        .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("cam"))
+        .map_or(comment, |(_, body)| body.trim_ascii_start());
+    let label = if let Some((prefix, body)) = comment.split_once([':', '=']) {
+        if !["move", "move type", "semantic"]
+            .iter()
+            .any(|known| prefix.trim_ascii().eq_ignore_ascii_case(known))
+        {
+            return None;
+        }
+        body.trim_ascii()
+    } else {
+        comment
+            .split_once(char::is_whitespace)
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("move"))
+            .map_or(comment, |(_, body)| body.trim_ascii_start())
+    };
+    [
+        ("rapid", MoveSemantic::Rapid),
+        ("lead", MoveSemantic::Lead),
+        ("lead-in", MoveSemantic::Lead),
+        ("lead-out", MoveSemantic::Lead),
+        ("plunge", MoveSemantic::Plunge),
+        ("ramp", MoveSemantic::Ramp),
+        ("cut", MoveSemantic::Cut),
+        ("link", MoveSemantic::Link),
+        ("retract", MoveSemantic::Retract),
+    ]
+    .into_iter()
+    .find_map(|(word, semantic)| label.eq_ignore_ascii_case(word).then_some(semantic))
 }
 
 fn take_number(input: &str, letter: u8) -> Result<(f64, &str), Problem> {
@@ -326,7 +381,7 @@ pub(super) fn parse_with_rotary(
         Some(raw) => raw,
         None => raw,
     };
-    let (code, comment) = split_comments(raw)?;
+    let (code, comments) = split_comments(raw)?;
     let mut body = code.trim_matches(COMMENT);
     if let Some(ndigits) = body.strip_prefix('N') {
         fn after_digits(input: &str) -> Result<&str, Problem> {
@@ -381,7 +436,8 @@ pub(super) fn parse_with_rotary(
         block.insert(letter, value, tcp)?;
         body = rest;
     }
-    block.message = comment.and_then(last_message);
+    block.message = comments.last.and_then(last_message);
+    block.semantic = comments.semantic;
     Ok(Line::Block(block))
 }
 

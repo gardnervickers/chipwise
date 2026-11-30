@@ -323,6 +323,174 @@ fn ac_table_chain_inverts_pivots_and_preserves_two_rotary_windings() {
 }
 
 #[test]
+fn ac_vector_inverse_recovers_near_pole_tilt_without_discarding_winding() {
+    use chipwise_tools::LinearAxis;
+    let table = RotaryChain::new(
+        IDENTITY,
+        XYZ.map(Joint::new),
+        vec![
+            stage("C", LinearAxis::Z, RotarySide::Table, [1., 2., 0.]),
+            stage("A", LinearAxis::X, RotarySide::Table, [0., -1., 3.]),
+        ],
+    )
+    .unwrap();
+    let expected = [10., 5., 2., 0.000_000_1, 0., 450.];
+    let mut pose = table.forward(expected);
+    assert_eq!(pose.axis[2], 1.0);
+    pose.axis = scale(pose.axis, 4.0);
+    let inverse = table.inverse(pose, [10., 5., 2., 2., 0., 439.]).unwrap();
+    close(inverse.best, expected);
+    assert!(table.rotary_singular(inverse.best));
+}
+
+#[test]
+fn inverse_normalizes_large_finite_vectors_before_rotating_the_frame() {
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    #[rustfmt::skip]
+    let frame = [
+        q, -q,  0., 0.,
+        0., 0., -1., 0.,
+        q,  q,  0., 0.,
+        0., 0., 0., 1.,
+    ];
+    let machine = Xyz::new(frame).unwrap();
+    let target = Pose {
+        tip: [1.0, -4.0, 2.0],
+        axis: [1.7e308, 1.7e308, 0.0],
+    };
+    let inverse = machine.inverse(target, [0.0; 6]).unwrap();
+    close(machine.forward(inverse.best).tip, target.tip);
+    close(machine.forward(inverse.best).axis, [q, q, 0.0]);
+}
+
+#[test]
+fn vector_inverse_applies_machine_rotary_limits_before_winding_selection() {
+    use chipwise_tools::LinearAxis;
+    let a = RotaryAxis {
+        min: 380.,
+        max: 480.,
+        ..rotary()
+    };
+    let single = XyzA::new(IDENTITY, a.clone()).unwrap();
+    let xyz = [8., 4., 5., 90., 0., 0.];
+    let pose = single.forward(xyz);
+    let rebased = single
+        .inverse_with_rotary_offsets(pose, xyz, 0., [360., 0., 0.])
+        .unwrap();
+    close(rebased.best, xyz);
+    close(single.forward(rebased.best).axis, pose.axis);
+    close(single.forward(rebased.best).tip, pose.tip);
+    assert_eq!(single.inverse(pose, xyz).unwrap().best[3], 450.);
+
+    let table = RotaryChain::new(
+        IDENTITY,
+        XYZ.map(Joint::new),
+        vec![
+            RotaryAxis {
+                min: 700.,
+                max: 800.,
+                ..stage("C", LinearAxis::Z, RotarySide::Table, [1., 2., 0.])
+            },
+            a,
+        ],
+    )
+    .unwrap();
+    let expected = [8., 4., 5., 90., 0., 410.];
+    let pose = table.forward(expected);
+    let rebased = table
+        .inverse_with_rotary_offsets(pose, [8., 4., 5., 85., 0., 405.], 24., [360., 0., 360.])
+        .unwrap();
+    close(rebased.best, expected);
+    close(table.forward(rebased.best).tip, pose.tip);
+    close(table.forward(rebased.best).axis, pose.axis);
+    close(
+        [rebased.best[3] + 360., rebased.best[5] + 360.],
+        [450., 770.],
+    );
+}
+
+#[test]
+fn vector_inverse_selects_the_branch_that_fits_calibrated_xyz_travel() {
+    use chipwise_tools::LinearAxis;
+    let mut linear = XYZ.map(Joint::new);
+    linear[0].max = Some(4.);
+    linear[2].min = Some(10.);
+    let table = RotaryChain::new(
+        IDENTITY,
+        linear,
+        vec![
+            stage("C", LinearAxis::Z, RotarySide::Table, [0.; 3]),
+            stage("A", LinearAxis::X, RotarySide::Table, [0.; 3]),
+        ],
+    )
+    .unwrap();
+    let pose = Pose {
+        tip: [2., 3., 4.],
+        axis: [0., 1., 0.],
+    };
+    let near = [0., 0., 0., 85., 0., 0.];
+    let nominal = table.inverse(pose, near).unwrap();
+    close(nominal.best, [2., -4., 3., 90., 0., 0.]);
+    // X touch-off adds 3 mm to the work position. Z has 7 mm of
+    // combined tool length and work-to-carriage offset.
+    let solved = table
+        .inverse_with_machine_offsets(pose, near, 20., [3., 0., 7., 0., 0., 0.])
+        .unwrap();
+    close(
+        solved.best[..5].try_into().unwrap(),
+        [-2., 4., 3., -90., 0.],
+    );
+    assert_eq!(solved.best[5].abs(), 180.);
+    close(table.forward(solved.best).tip, pose.tip);
+    close(table.forward(solved.best).axis, pose.axis);
+    assert!(
+        solved
+            .candidates()
+            .all(|candidate| candidate[0] + 3. <= 4. && candidate[2] + 7. >= 10. - 1e-8)
+    );
+}
+
+#[test]
+fn ac_pole_uses_the_nearest_free_c_angle_within_calibrated_xyz_travel() {
+    use chipwise_tools::LinearAxis;
+    let mut linear = XYZ.map(Joint::new);
+    linear[0].max = Some(0.75);
+    linear[2].min = Some(5.0);
+    let table = RotaryChain::new(
+        IDENTITY,
+        linear,
+        vec![
+            RotaryAxis {
+                min: 380.0,
+                max: 500.0,
+                ..stage("C", LinearAxis::Z, RotarySide::Table, [0.; 3])
+            },
+            stage("A", LinearAxis::X, RotarySide::Table, [0.; 3]),
+        ],
+    )
+    .unwrap();
+    let target = Pose {
+        tip: [1.0, 0.0, 0.0],
+        axis: SPINDLE_AXIS,
+    };
+    let offsets = [0.25, 0.0, 5.0, 0.0, 0.0, 360.0];
+    let solution = table
+        .inverse_with_machine_offsets(target, [0., 0., 0., 0., 0., 10.], 0., offsets)
+        .unwrap();
+    assert!(solution.continuous);
+    close(solution.best, [0.5, 3.0_f64.sqrt() / 2.0, 0., 0., 0., 60.]);
+    let pose = table.forward(solution.best);
+    close(pose.tip, target.tip);
+    close(pose.axis, target.axis);
+    assert!(table.rotary_singular(solution.best));
+    assert!(
+        solution
+            .candidates()
+            .all(|joints| joints[0] + offsets[0] <= 0.75 + 1e-8)
+    );
+}
+
+#[test]
 fn bc_table_chain_respects_sign_and_rotary_limits_in_inverse() {
     use chipwise_tools::LinearAxis;
     let table = RotaryChain::new(

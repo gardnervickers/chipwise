@@ -7,19 +7,21 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub use chipwise_gcode::contract::MoveSemantic;
 use chipwise_gcode::contract::{
     EventKind, Interpolation as ReadbackInterpolation, InterpretedProgram, MachineConfig, Plane,
-    Severity,
+    Severity, SpindleDirection,
 };
 pub use chipwise_kinematics::Joints;
 use chipwise_kinematics::{JointName, Kinematics, Point, Pose, add, cross, dot, norm, scale, sub};
 use chipwise_tools::RotarySide;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const MAX_SAMPLES: usize = 1_048_576;
 const CHORD_TOLERANCE: f64 = 0.01;
 const ANGLE_TOLERANCE: f64 = 0.5_f64.to_radians();
 const EPSILON: f64 = 1e-9;
+const PER_REV_SPINDLE_UNKNOWN: &str = "feed_per_rev_missing_spindle";
 const TCP_POSITION_RESOLUTION: f64 = 0.0001;
 const MAX_TCP_SPANS: usize = 65_536;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
@@ -49,8 +51,17 @@ pub enum MoveKind {
 pub enum Feed {
     /// In mm/min for a move with XYZ travel, or degrees/min for pure rotary motion.
     PerMin(f64),
+    /// In mm/revolution for XYZ travel, or degrees/revolution for pure rotary motion.
+    PerRev(f64),
     /// Raw LinuxCNC G93 F, expressed in inverse minutes.
     InverseTime(f64),
+}
+
+/// Identifies the move or sample in its canonical motion span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MoveSource {
+    pub span: u32,
+    pub index: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -70,8 +81,14 @@ pub struct JointMove {
     pub gauge_length: f64,
     /// Rapids have no programmed feed.
     pub feed: Option<Feed>,
-    pub tool: Option<u32>,
+    /// Active programmed spindle speed, used for per-revolution feed timing.
+    pub spindle_rpm: Option<f64>,
+    /// Index into the program's tool table.
+    pub tool: Option<usize>,
+    /// Index into the program's operation table.
     pub op: Option<usize>,
+    pub source: Option<MoveSource>,
+    pub semantic: Option<MoveSemantic>,
     pub line: usize,
     pub t0: f64,
     pub t1: f64,
@@ -87,8 +104,11 @@ pub struct Sample {
 
 #[derive(Clone, Copy, Debug)]
 pub struct OperationLines {
+    /// Inclusive one-based physical line range.
     pub first: usize,
     pub last: usize,
+    /// Index in the caller's operation table. For standalone G-code, use the
+    /// order returned by `comment_operations`.
     pub op: usize,
     pub planned_feed: Option<f64>,
 }
@@ -98,6 +118,8 @@ pub struct MotionFinding {
     pub code: String,
     pub message: String,
     pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<MoveSource>,
     pub op: Option<usize>,
     pub t: f64,
     pub location: Option<Point>,
@@ -107,6 +129,9 @@ pub struct MotionFinding {
 #[derive(Clone, Debug)]
 pub struct MotionProgram {
     pub moves: Vec<JointMove>,
+    /// Controller tool numbers indexed by `JointMove::tool`. Decoding orders
+    /// the used numbers in ascending order.
+    pub tools: Vec<u32>,
     pub findings: Vec<MotionFinding>,
     pub total: f64,
     pub timing: Timing,
@@ -118,9 +143,24 @@ pub struct MotionProgram {
 }
 
 impl MotionProgram {
+    /// Prefer the first executed occurrence of this physical line. If no
+    /// motion occurs there, find the nearest following line in the source.
+    pub fn move_at_line(&self, line: usize) -> Option<&JointMove> {
+        let mut following: Option<&JointMove> = None;
+        for motion in &self.moves {
+            if motion.line == line {
+                return Some(motion);
+            }
+            if motion.line > line && following.is_none_or(|next| motion.line < next.line) {
+                following = Some(motion);
+            }
+        }
+        following
+    }
+
     pub fn time_at_line(&self, line: usize) -> f64 {
-        let index = self.moves.partition_point(|motion| motion.line < line);
-        self.moves.get(index).map_or(self.total, |motion| motion.t0)
+        self.move_at_line(line)
+            .map_or(self.total, |motion| motion.t0)
     }
 }
 
@@ -180,7 +220,7 @@ pub fn interpret_with_kinematics(
     machine: &dyn Kinematics,
     gauge_lengths: &BTreeMap<u32, f64>,
 ) -> InterpretedProgram {
-    chipwise_gcode::linuxcnc::interpret_with_tcp_frames(
+    chipwise_gcode::linuxcnc::interpret_with_tcp_kinematics(
         source,
         config,
         |point, angles, entering, tool| {
@@ -197,6 +237,19 @@ pub fn interpret_with_kinematics(
                 Err("TCP transition produced an invalid tip position".into())
             }
         },
+        |tip, axis, angles, rotary_offsets, carriage_offsets, tool| {
+            let gauge = gauge_length(gauge_lengths, tool);
+            let near = machine.joints_for_tip(tip, joints(tip, angles), gauge);
+            let solved = machine
+                .inverse_with_machine_offsets(
+                    Pose { tip, axis },
+                    near,
+                    gauge,
+                    joints(carriage_offsets, rotary_offsets),
+                )
+                .map_err(|error| error.to_string())?;
+            Ok([solved.best[3], solved.best[4], solved.best[5]])
+        },
     )
 }
 
@@ -207,12 +260,13 @@ fn gauge_length(gauge_lengths: &BTreeMap<u32, f64>, number: Option<u32>) -> f64 
         .unwrap_or_default()
 }
 
-/// Recognize LinuxCNC post operation comments `(OP 1: Name)` or `(OP 1)`.
+/// Build the standalone operation table from LinuxCNC post comments
+/// `(OP 1: Name)` or `(OP 1)`. Indices follow source order.
 /// Native post callers can supply exact physical move ranges instead.
 pub fn comment_operations(source: &str) -> Vec<(String, OperationLines)> {
     let mut operations: Vec<(String, OperationLines)> = Vec::new();
     let mut line_count = 0;
-    for (index, line) in source.lines().enumerate() {
+    for (index, line) in chipwise_gcode::linuxcnc::source_lines(source).enumerate() {
         line_count = index + 1;
         let Some(comment) = line
             .trim()
@@ -296,6 +350,7 @@ pub fn from_interpreted_with_tools_until(
 ) -> Option<MotionProgram> {
     let mut output = MotionProgram {
         moves: Vec::with_capacity(program.segments.len()),
+        tools: Vec::new(),
         findings: Vec::new(),
         total: 0.0,
         timing: Timing::Trapezoid,
@@ -318,6 +373,13 @@ pub fn from_interpreted_with_tools_until(
     let mut exceeded_feed_by_op = BTreeSet::new();
     let mut tripped_limits = BTreeSet::new();
     let mut singular = false;
+    let mut tool_numbers = Vec::with_capacity(program.segments.len());
+    let mut missing_speed_lines: BTreeSet<_> = program
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.code == PER_REV_SPINDLE_UNKNOWN)
+        .filter_map(|finding| finding.line)
+        .collect();
     for (index, segment) in program.segments.iter().enumerate() {
         if canceled.load(Ordering::Relaxed) {
             return None;
@@ -357,14 +419,24 @@ pub fn from_interpreted_with_tools_until(
             from: joints(segment.start_work, segment.start_rotary()),
             to: joints(segment.end_work, segment.end_rotary()),
             gauge_length: gauge_length(gauge_lengths, segment.tool),
-            feed: segment.inverse_time.map(Feed::InverseTime).or_else(|| {
-                segment
-                    .feed_deg_min
-                    .or(segment.feed_mm_min)
-                    .map(Feed::PerMin)
-            }),
-            tool: segment.tool,
+            feed: segment
+                .inverse_time
+                .map(Feed::InverseTime)
+                .or_else(|| segment.feed_per_rev.map(Feed::PerRev))
+                .or_else(|| {
+                    segment
+                        .feed_deg_min
+                        .or(segment.feed_mm_min)
+                        .map(Feed::PerMin)
+                }),
+            spindle_rpm: (segment.spindle_direction != SpindleDirection::Off
+                && segment.spindle_rpm.is_finite()
+                && segment.spindle_rpm > 0.0)
+                .then_some(segment.spindle_rpm),
+            tool: None,
             op: operation.map(|operation| operation.op),
+            source: None,
+            semantic: segment.semantic,
             line,
             t0: output.total,
             t1: output.total,
@@ -416,6 +488,15 @@ pub fn from_interpreted_with_tools_until(
         }
         motion.profile = profile;
         motion.t1 = motion.t0 + profile.duration();
+        if motion.missing_per_rev_speed() && missing_speed_lines.insert(line) {
+            output.findings.push(motion.finding(
+                machine,
+                0.0,
+                PER_REV_SPINDLE_UNKNOWN,
+                "G95 timing requires an active spindle speed. Estimated this block using rapid joint rates.".into(),
+                Severity::Warning,
+            ));
+        }
         if !rates.accel_known {
             output.timing = Timing::Feed;
         }
@@ -482,6 +563,7 @@ pub fn from_interpreted_with_tools_until(
             && planned.is_finite()
             && planned > 0.0
             && motion.kind != MoveKind::Rapid
+            && !motion.missing_per_rev_speed()
         {
             let ratio = motion.peak_tip_speed(machine) * 60.0 / planned;
             if ratio.is_finite() {
@@ -502,6 +584,7 @@ pub fn from_interpreted_with_tools_until(
         }
         output.total = motion.t1;
         output.moves.push(motion);
+        tool_numbers.push(segment.tool);
         found_motion = true;
     }
     if !found_motion {
@@ -511,16 +594,38 @@ pub fn from_interpreted_with_tools_until(
         .filter(|event| event.kind == EventKind::ToolChange)
         .count();
     output.total += pending_tool_changes as f64 * tool_change_seconds.unwrap_or(0.0);
+    output.tools = tool_numbers
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for (motion, number) in output.moves.iter_mut().zip(tool_numbers) {
+        motion.tool = number.and_then(|number| output.tools.binary_search(&number).ok());
+    }
+    let mut first_time_by_line = BTreeMap::new();
+    if !program.diagnostics.is_empty() {
+        for motion in &output.moves {
+            first_time_by_line.entry(motion.line).or_insert(motion.t0);
+        }
+    }
     for finding in &program.diagnostics {
         output.findings.push(MotionFinding {
             code: finding.code.clone(),
             message: finding.message.clone(),
             line: finding.line,
+            source: None,
             op: finding
                 .line
                 .and_then(|line| operation_at(&lines, line))
                 .map(|range| range.op),
-            t: finding.line.map_or(0.0, |line| output.time_at_line(line)),
+            t: finding.line.map_or(0.0, |line| {
+                first_time_by_line
+                    .range(line..)
+                    .next()
+                    .map_or(output.total, |(_, &time)| time)
+            }),
             // The interpreter reports machine XYZ, which is not the part-frame location.
             location: None,
             severity: finding.severity,
@@ -570,8 +675,11 @@ impl JointMove {
             to,
             gauge_length: 0.0,
             feed: None,
+            spindle_rpm: None,
             tool: None,
             op: None,
+            source: None,
+            semantic: None,
             line: 0,
             t0,
             t1,
@@ -648,6 +756,23 @@ impl JointMove {
 
     pub fn has_rotary_motion(&self) -> bool {
         self.from[3..] != self.to[3..]
+    }
+
+    /// Explicit non-cutting semantics also apply to feed-rate links and retracts.
+    pub fn is_non_cutting(&self) -> bool {
+        self.kind == MoveKind::Rapid || self.semantic.is_some_and(MoveSemantic::is_non_cutting)
+    }
+
+    fn missing_per_rev_speed(&self) -> bool {
+        matches!(self.feed, Some(Feed::PerRev(_))) && self.spindle_rpm.is_none()
+    }
+
+    fn per_min_feed(&self) -> Option<f64> {
+        match self.feed {
+            Some(Feed::PerMin(feed)) => Some(feed),
+            Some(Feed::PerRev(feed)) => Some(feed * self.spindle_rpm?),
+            Some(Feed::InverseTime(_)) | None => None,
+        }
     }
 
     fn unsupported_rotary(&self, machine: &dyn Kinematics) -> Option<String> {
@@ -941,12 +1066,12 @@ impl JointMove {
                 Severity::Warning));
         }
         *singular = trace.ends_singular;
-        let (fraction_rate, severity) = match self.feed {
-            Some(Feed::PerMin(feed)) => {
-                (feed / (60.0 * self.commanded_distance()), Severity::Warning)
-            }
-            Some(Feed::InverseTime(feed)) => (feed / 60.0, Severity::Error),
-            None => return,
+        let (fraction_rate, severity) = if let Some(Feed::InverseTime(feed)) = self.feed {
+            (feed / 60.0, Severity::Error)
+        } else if let Some(feed) = self.per_min_feed() {
+            (feed / (60.0 * self.commanded_distance()), Severity::Warning)
+        } else {
+            return;
         };
         for joint in machine.joints() {
             let Some(limit) = joint.max_velocity else {
@@ -975,11 +1100,8 @@ impl JointMove {
             accel_known: true,
         };
         let delta = std::array::from_fn::<_, 6, _>(|i| (self.to[i] - self.from[i]).abs());
-        let linear_span = tcp.map_or_else(
-            || norm([delta[0], delta[1], delta[2]]),
-            |trace| norm(std::array::from_fn(|i| trace.speed[i])),
-        );
         let arc = self.arc();
+        let use_rapid_rates = self.kind == MoveKind::Rapid || self.missing_per_rev_speed();
         let mut fallback_xyz = false;
         for joint in machine.joints() {
             let i = joint.name.index();
@@ -999,7 +1121,7 @@ impl JointMove {
             }
             if let Some(velocity) = joint.max_velocity {
                 rates.max_fraction_velocity = rates.max_fraction_velocity.min(velocity / speed);
-            } else if self.kind == MoveKind::Rapid {
+            } else if use_rapid_rates {
                 fallback_xyz |= i < 3;
                 if joint.name.is_rotary() {
                     let rapid = match joint.name {
@@ -1031,20 +1153,27 @@ impl JointMove {
                 rates.accel_known = false;
             }
         }
-        if fallback_xyz && linear_span > 0.0 {
-            rates.max_fraction_velocity = rates
-                .max_fraction_velocity
-                .min(config.rapid_rate_mm_min / (60.0 * linear_span));
+        if fallback_xyz {
+            let linear_span = tcp.map_or_else(
+                || arc.map_or_else(|| norm([delta[0], delta[1], delta[2]]), ArcGeometry::length),
+                |trace| norm(std::array::from_fn(|i| trace.speed[i])),
+            );
+            if linear_span > 0.0 {
+                rates.max_fraction_velocity = rates
+                    .max_fraction_velocity
+                    .min(config.rapid_rate_mm_min / (60.0 * linear_span));
+            }
         }
         rates
     }
 
     fn timed_profile(&self, rates: &Rates) -> (Profile, bool) {
         let distance = self.commanded_distance();
-        let max_velocity = match self.feed {
-            Some(Feed::PerMin(feed)) => rates.max_fraction_velocity.min(feed / (60.0 * distance)),
-            _ => rates.max_fraction_velocity,
-        };
+        let max_velocity = self
+            .per_min_feed()
+            .map_or(rates.max_fraction_velocity, |feed| {
+                rates.max_fraction_velocity.min(feed / (60.0 * distance))
+            });
         let mut profile = if rates.accel_known && rates.max_fraction_acceleration.is_finite() {
             Profile::trapezoid(max_velocity, rates.max_fraction_acceleration)
         } else {
@@ -1239,7 +1368,8 @@ impl JointMove {
         MotionFinding {
             code: code.into(),
             message,
-            line: Some(self.line),
+            line: (self.line != 0).then_some(self.line),
+            source: self.source,
             op: self.op,
             t: self.time_at(f),
             location: Some(self.pose(machine, f).tip),

@@ -3,7 +3,7 @@
 //! removal sweep so the final result and playback share the same stock.
 
 use crate::{
-    motion::{JointMove, MoveKind},
+    motion::{JointMove, MoveSource},
     part::{PartMesh, SurfaceHit},
     sweep::{Range, Sweep},
     tool::{Component, Layer, Radius, Tool},
@@ -123,6 +123,8 @@ pub struct Summary {
 pub struct Collision {
     pub t: f64,
     pub line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<MoveSource>,
     pub op: Option<usize>,
     pub rotary: bool,
     pub component: Component,
@@ -148,6 +150,8 @@ pub struct Region {
     pub volume_mm3: f64,
     pub t: f64,
     pub line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<MoveSource>,
     pub op: Option<usize>,
     pub fingerprint: String,
 }
@@ -183,6 +187,7 @@ pub struct Simulation {
 struct RecordedMove {
     op: Option<usize>,
     line: usize,
+    source: Option<MoveSource>,
     timing: RecordedTiming,
 }
 
@@ -206,8 +211,8 @@ impl RecordedMove {
 }
 
 enum ReplayInput<'a> {
-    Joints(&'a dyn Kinematics, &'a [JointMove]),
-    Poses(&'a [PoseMove]),
+    Joints(&'a dyn Kinematics, &'a [JointMove], &'a [Tool]),
+    Poses(&'a [PoseMove], &'a BTreeMap<u32, Tool>),
 }
 
 /// A move between two part-frame tool poses, without any controller state.
@@ -525,11 +530,12 @@ fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
     point
 }
 
+/// Sweep timed joint moves. Each move's tool index addresses `tools`.
 pub fn simulate(
     machine: &dyn Kinematics,
     moves: &[JointMove],
     shape: StockShape,
-    tools: &BTreeMap<u32, Tool>,
+    tools: &[Tool],
     part: Option<&PartMesh>,
     settings: Settings,
 ) -> Result<Simulation, String> {
@@ -542,7 +548,7 @@ pub fn simulate_with_transfer(
     machine: &dyn Kinematics,
     moves: &[JointMove],
     shape: StockShape,
-    tools: &BTreeMap<u32, Tool>,
+    tools: &[Tool],
     part: Option<&PartMesh>,
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
@@ -565,16 +571,15 @@ pub fn simulate_with_transfer_until(
     machine: &dyn Kinematics,
     moves: &[JointMove],
     shape: StockShape,
-    tools: &BTreeMap<u32, Tool>,
+    tools: &[Tool],
     part: Option<&PartMesh>,
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
     simulate_input(
-        ReplayInput::Joints(machine, moves),
+        ReplayInput::Joints(machine, moves, tools),
         shape,
-        tools,
         part,
         settings,
         transfer,
@@ -605,9 +610,8 @@ pub fn simulate_poses_with_transfer(
     transfer: Option<StockTransfer<'_>>,
 ) -> Result<Simulation, String> {
     simulate_input(
-        ReplayInput::Poses(moves),
+        ReplayInput::Poses(moves, tools),
         shape,
-        tools,
         part,
         settings,
         transfer,
@@ -618,7 +622,6 @@ pub fn simulate_poses_with_transfer(
 fn simulate_input(
     input: ReplayInput<'_>,
     shape: StockShape,
-    tools: &BTreeMap<u32, Tool>,
     part: Option<&PartMesh>,
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
@@ -637,30 +640,36 @@ fn simulate_input(
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
     let grid = Grid::new(min, max, spacing)?;
-    let layers = tools
-        .iter()
-        .map(|(&number, tool)| Ok((number, tool.layers()?)))
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let (sweeps, moves) = match input {
-        ReplayInput::Joints(machine, moves) => {
+        ReplayInput::Joints(machine, moves, tools) => {
+            let layers = tools
+                .iter()
+                .map(Tool::layers)
+                .collect::<Result<Vec<_>, _>>()?;
             let sweeps = compile_sweeps(machine, moves, &layers, grid, canceled)?;
             let moves = moves
                 .iter()
                 .map(|&movement| RecordedMove {
                     op: movement.op,
                     line: movement.line,
+                    source: movement.source,
                     timing: RecordedTiming::Joint(movement),
                 })
                 .collect::<Vec<_>>();
             (sweeps, moves)
         }
-        ReplayInput::Poses(moves) => {
+        ReplayInput::Poses(moves, tools) => {
+            let layers = tools
+                .iter()
+                .map(|(&number, tool)| Ok((number, tool.layers()?)))
+                .collect::<Result<BTreeMap<_, _>, String>>()?;
             let sweeps = pose::compile(moves, &layers, grid, canceled)?;
             let moves = moves
                 .iter()
                 .map(|movement| RecordedMove {
                     op: movement.op,
                     line: movement.line,
+                    source: None,
                     timing: RecordedTiming::Linear {
                         start: movement.t0,
                         end: movement.t1,
@@ -707,6 +716,7 @@ fn simulate_input(
                     .or_insert(Collision {
                         t: time,
                         line: m.line,
+                        source: m.source,
                         op: m.op,
                         rotary: record.rotary,
                         component: record.component,
@@ -748,7 +758,7 @@ fn simulate_input(
 fn compile_sweeps(
     machine: &dyn Kinematics,
     moves: &[JointMove],
-    tools: &BTreeMap<u32, Vec<Layer>>,
+    tools: &[Vec<Layer>],
     grid: Grid,
     canceled: &AtomicBool,
 ) -> Result<Vec<RecordedSweep>, String> {
@@ -756,8 +766,8 @@ fn compile_sweeps(
     let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
     for (index, movement) in moves.iter().enumerate() {
         check_canceled(canceled)?;
-        let rapid = matches!(movement.kind, MoveKind::Rapid);
-        let Some(number) = movement.tool else {
+        let rapid = movement.is_non_cutting();
+        let Some(tool) = movement.tool else {
             if rapid {
                 continue;
             }
@@ -766,9 +776,9 @@ fn compile_sweeps(
                 movement.line
             ));
         };
-        let Some(layers) = tools.get(&number) else {
+        let Some(layers) = tools.get(tool) else {
             return Err(format!(
-                "No simulation geometry for T{number} on line {}",
+                "No simulation geometry at tool index {tool} on line {}",
                 movement.line
             ));
         };
@@ -1370,17 +1380,22 @@ impl Simulation {
             let fingerprint = fingerprint(kind, min, max, &queue, grid, &self.rays);
             let max_mm = f64::from(cells[deepest].distance);
             let indices = grid.xyz(deepest);
-            let (t, line, op) = match kind {
-                RegionKind::Leftover => (leftover_time, 0, None),
+            let (t, line, op, source) = match kind {
+                RegionKind::Leftover => (leftover_time, 0, None, None),
                 RegionKind::Gouge => {
                     if let Material::Removed { source, point } =
                         self.material(grid.point(indices), indices)
                     {
                         let record = &self.sweeps[source as usize];
                         let motion = &self.moves[record.motion];
-                        (contact_time(record, motion, point), motion.line, motion.op)
+                        (
+                            contact_time(record, motion, point),
+                            motion.line,
+                            motion.op,
+                            motion.source,
+                        )
                     } else {
-                        (0.0, 0, None)
+                        (0.0, 0, None, None)
                     }
                 }
             };
@@ -1393,6 +1408,7 @@ impl Simulation {
                 volume_mm3: queue.len() as f64 * grid.pitch.into_iter().product::<f64>(),
                 t,
                 line,
+                source,
                 op,
                 fingerprint,
             });
@@ -1529,25 +1545,22 @@ mod tests {
             &[],
             None,
         );
-        let tools = BTreeMap::from([(
-            1,
-            Tool {
-                id: "T1".to_owned(),
-                number: 1,
-                kind: ToolKind::Flat,
-                diameter: 2.0,
-                corner_radius: 0.0,
-                flute_length: 3.0,
-                stickout: 4.0,
-                gauge_length: None,
-                shank_diameter: 2.0,
-                holder: vec![],
-                tip_angle: 118.,
-                tip_diameter: 0.0,
-                neck_diameter: None,
-                neck_length: None,
-            },
-        )]);
+        let tools = [Tool {
+            id: "T1".to_owned(),
+            number: 1,
+            kind: ToolKind::Flat,
+            diameter: 2.0,
+            corner_radius: 0.0,
+            flute_length: 3.0,
+            stickout: 4.0,
+            gauge_length: None,
+            shank_diameter: 2.0,
+            holder: vec![],
+            tip_angle: 118.,
+            tip_diameter: 0.0,
+            neck_diameter: None,
+            neck_length: None,
+        }];
         let shape = StockShape::Box {
             min: [0.0; 3],
             max: [8.0, 8.0, 4.0],
@@ -1568,16 +1581,9 @@ mod tests {
         flip[10] = -1.0;
         flip[11] = 4.0;
         let transfer = StockTransfer::new(&first, flip).unwrap();
-        let second = simulate_with_transfer(
-            &machine,
-            &[],
-            shape,
-            &BTreeMap::new(),
-            None,
-            settings,
-            Some(transfer),
-        )
-        .unwrap();
+        let second =
+            simulate_with_transfer(&machine, &[], shape, &[], None, settings, Some(transfer))
+                .unwrap();
         assert!((first.summary.remaining_mm3 - second.summary.remaining_mm3).abs() < 1e-9);
         assert!(!second.contains([4.0, 4.0, 0.5], 0.0));
         assert!(second.contains([4.0, 4.0, 3.5], 0.0));
@@ -1592,28 +1598,25 @@ mod tests {
             ..MachineConfig::default()
         };
         let motion = decode("G90 G94\nG1 Z3 F120\nM2\n", &config, &machine, &[], None);
-        let tools = BTreeMap::from([(
-            1,
-            Tool {
-                id: "T1".to_owned(),
-                number: 1,
-                kind: ToolKind::Flat,
+        let tools = [Tool {
+            id: "T1".to_owned(),
+            number: 1,
+            kind: ToolKind::Flat,
+            diameter: 2.0,
+            corner_radius: 0.0,
+            flute_length: 1.0,
+            stickout: 3.0,
+            gauge_length: None,
+            shank_diameter: 2.0,
+            holder: vec![crate::tool::HolderSegment {
                 diameter: 2.0,
-                corner_radius: 0.0,
-                flute_length: 1.0,
-                stickout: 3.0,
-                gauge_length: None,
-                shank_diameter: 2.0,
-                holder: vec![crate::tool::HolderSegment {
-                    diameter: 2.0,
-                    length: 1.0,
-                }],
-                tip_angle: 118.0,
-                tip_diameter: 0.0,
-                neck_diameter: None,
-                neck_length: None,
-            },
-        )]);
+                length: 1.0,
+            }],
+            tip_angle: 118.0,
+            tip_diameter: 0.0,
+            neck_diameter: None,
+            neck_length: None,
+        }];
         let shape = StockShape::Box {
             min: [0.0; 3],
             max: [4.0, 4.0, 1.0],
@@ -1670,15 +1673,7 @@ mod tests {
             finish_tolerance: 0.01,
             ..Settings::default()
         };
-        let simulation = simulate(
-            &machine,
-            &[],
-            shape,
-            &BTreeMap::new(),
-            Some(&part),
-            settings,
-        )
-        .unwrap();
+        let simulation = simulate(&machine, &[], shape, &[], Some(&part), settings).unwrap();
         let volume = simulation.volume(64, 0.0);
         let n = volume.spec.dims.iter().product::<usize>();
         let class = &volume.bytes[3 * n..];

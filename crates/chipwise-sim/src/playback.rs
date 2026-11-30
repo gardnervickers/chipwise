@@ -1,6 +1,6 @@
 //! Shared machine and segment encoding for HTTP and CLI playback consumers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use chipwise_gcode::contract::{MachineConfig, RotaryAxis as ControllerRotary, TcpCodes};
 use chipwise_kinematics::{JointName, Joints, Kinematics, Transform};
@@ -8,7 +8,7 @@ use chipwise_tools::{LinearAxis, Machine, RotarySide};
 use serde::Serialize;
 
 use crate::{
-    motion::{JointMove, MoveKind},
+    motion::{JointMove, MotionProgram, MoveKind},
     tool::Tool,
 };
 
@@ -124,16 +124,38 @@ struct Arcs {
     sweep: Vec<f64>,
 }
 
-pub fn segments(
-    moves: &[JointMove],
-    joints: &[JointName],
-    tools: &BTreeMap<u32, Tool>,
-) -> Segments {
-    let tool_indices: HashMap<_, _> = tools
-        .keys()
-        .enumerate()
-        .map(|(i, &tool)| (tool, i as i64))
-        .collect();
+/// Bind decoded tool numbers to a geometry table in playback order. The
+/// caller may include defined but unused tools in the returned table.
+pub fn bind_tools(
+    motion: &mut MotionProgram,
+    tools: BTreeMap<u32, Tool>,
+) -> Result<Vec<Tool>, String> {
+    let numbers: Vec<_> = tools.keys().copied().collect();
+    let indices = motion
+        .tools
+        .iter()
+        .map(|number| {
+            numbers
+                .binary_search(number)
+                .map_err(|_| format!("No simulation geometry for T{number}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(index) = motion
+        .moves
+        .iter()
+        .filter_map(|movement| movement.tool)
+        .find(|index| *index >= indices.len())
+    {
+        return Err(format!("Unknown tool index {index}"));
+    }
+    for movement in &mut motion.moves {
+        movement.tool = movement.tool.map(|index| indices[index]);
+    }
+    motion.tools = numbers;
+    Ok(tools.into_values().collect())
+}
+
+pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
     let count = moves.len();
     let mut out = Segments {
         count,
@@ -168,12 +190,7 @@ pub fn segments(
         });
         out.interp.push(motion.interp as u8);
         out.op.push(motion.op.map_or(-1, |op| op as i64));
-        out.tool.push(
-            motion
-                .tool
-                .and_then(|number| tool_indices.get(&number).copied())
-                .unwrap_or(-1),
-        );
+        out.tool.push(motion.tool.map_or(-1, |tool| tool as i64));
         out.line.push(motion.line);
         out.from
             .extend(joints.iter().map(|joint| motion.from[joint.index()]));

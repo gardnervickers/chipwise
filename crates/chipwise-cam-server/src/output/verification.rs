@@ -313,6 +313,7 @@ pub(crate) fn format_verification(
                 "regionCount",
                 "volumeMm3",
                 "code",
+                "source",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -582,19 +583,25 @@ pub(crate) fn verification_response(report: &Value) -> Value {
     let mut groups = Vec::new();
     for members in by_message.into_values() {
         let first = members[0];
-        let locations: Vec<_> = members.iter().map(|problem| json!({
-            "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
-            "nearestOp":problem["nearestOp"],
-            "op":problem["op"], "line":problem["line"], "t":problem["t"], "moveIndex":problem["moveIndex"],
-            "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
-            "accepted":problem["accepted"], "fix":problem["fix"],
-            "bounds":problem["bounds"], "regionSize":problem["regionSize"],
-            "regionFingerprint":problem["regionFingerprint"],
-            "regionDescription":problem["regionDescription"],
-            "residualCells":problem["residualCells"], "regionCount":problem["regionCount"],
-            "stockReviewChanged":problem["stockReviewChanged"],
-            "text":problem["text"],
-        })).collect();
+        let locations: Vec<_> = members.iter().map(|problem| {
+            let mut location = json!({
+                "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
+                "nearestOp":problem["nearestOp"],
+                "op":problem["op"], "line":problem["line"], "t":problem["t"], "moveIndex":problem["moveIndex"],
+                "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
+                "accepted":problem["accepted"], "fix":problem["fix"],
+                "bounds":problem["bounds"], "regionSize":problem["regionSize"],
+                "regionFingerprint":problem["regionFingerprint"],
+                "regionDescription":problem["regionDescription"],
+                "residualCells":problem["residualCells"], "regionCount":problem["regionCount"],
+                "stockReviewChanged":problem["stockReviewChanged"],
+                "text":problem["text"],
+            });
+            if let Some(source) = problem.get("source") {
+                location["source"] = source.clone();
+            }
+            location
+        }).collect();
         let accepted = members.iter().all(|problem| problem["accepted"] == true);
         let mut group = json!({
             "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],
@@ -689,7 +696,7 @@ mod stock_scope_tests {
                 min: [0.; 3],
                 max: [4.; 3],
             },
-            &Default::default(),
+            &[],
             Some(&part),
             Settings {
                 spacing: Some(0.25),

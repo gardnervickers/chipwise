@@ -14,6 +14,8 @@ Supply `rotary_a`, `rotary_b`, or `rotary_c` to enable the named rotary axis. Ea
 
 A `tcp` object enables configured modal G words. Each entry is expressed in tenths, with `on:[434,435]` and `off:[490]` by default. The decoder supports a single fixed work offset while TCP is active. Select the work offset before enabling TCP and cancel TCP before G28, G30, G53, canned cycles, rigid tapping, or a tool change. M128 and TRAORI are dialect adapter hooks.
 
+While G43.5 is active, I/J/K on G0 or G1 specify a part-frame tool axis. Missing components are zero. The interpreter normalizes the vector and asks the inverse kinematics adapter to select continuous unwrapped ABC. A zero vector or a block combining the vector with explicit ABC produces an error. The resolved angles are modal for subsequent motion. G43.5 blocks without a vector retain normal angular-word behavior. I/J/K on G2 or G3 specify the arc center.
+
 <!-- example: machine -->
 
 ```json
@@ -60,7 +62,7 @@ Each motion requires `kind` (`rapid`, `feed`, or `arc`) and its `end` XYZ. Arcs 
 
 `feed_mm_min`, `rpm`, and `tool` constrain metadata when supplied. Comparison uses an effective RPM of zero for a stopped spindle. `op_id` lets the report summarize comparison by CAM operation. `tool_changes` is an optional ordered list of `{before_motion, tool, position_after_work?}` entries. Supply the full list to compare tool changes and their motion boundaries. `position_after_work` gives the work-coordinate start for the next motion after a controller-managed tool change. Set the corresponding machine-coordinate point in the machine config. Index `motions.length` refers to the boundary after the last motion. Include planned rapids such as approach and retract with their work-coordinate endpoints. Omit zero-distance linear moves. Expand planned canned cycles into comparable rapid and feed strokes.
 
-`start_a` gives initial work A in degrees and `start_bc` gives initial work B and C in that order. Omitted angles default to zero. Supply `end_a` or `end_bc` on a motion that changes those angles. Subsequent motions inherit the last values. For TCP motions set `interpolation:"tcp"`. A motion after a TCP switch needs an explicit `start` XYZ in the new frame. G94 pure rotary motions can specify `feed_deg_min`. G93 motions can specify `inverse_time` to compare the commanded reciprocal-minutes F word directly.
+`start_a` gives initial work A in degrees and `start_bc` gives initial work B and C in that order. Omitted angles default to zero. Supply `end_a` or `end_bc` on a motion that changes those angles. Subsequent motions inherit the last values. For TCP motions set `interpolation:"tcp"`. A motion after a TCP switch needs an explicit `start` XYZ in the new frame. G94 pure rotary motions can specify `feed_deg_min`. G93 motions can specify `inverse_time` to compare the commanded reciprocal-minutes F word directly. G95 motions can specify `feed_per_rev` to compare programmed feed per spindle revolution.
 
 <!-- example: planned -->
 
@@ -160,7 +162,9 @@ Each command emits `chipwise.gcode-report/1` under `--json`. `program` always co
 | `start_a`, `end_a`, `start_machine_a`, `end_machine_a` | Unwrapped endpoints of A in work and machine degrees. Omitted angles are zero. |
 | `start_bc`, `end_bc`, `start_machine_bc`, `end_machine_bc` | The corresponding B/C endpoints as arrays in axis order. |
 | `interpolation` | `tcp` when XYZ and arc geometry are in the part frame and rotations are coordinated in ABC. Omission means joint interpolation. |
-| `feed_mm_min`, `feed_deg_min`, `inverse_time` | Cartesian feed, pure rotary feed, and the G93 F word. G93 retains the corresponding effective feed as well. |
+| `tool_axis` | Normalized part-frame tool axis supplied by G43.5 I/J/K. ABC endpoints carry the resolved orientation. |
+| `semantic` | An optional CAM role from a source annotation. |
+| `feed_mm_min`, `feed_deg_min`, `inverse_time`, `feed_per_rev` | Cartesian feed, pure rotary feed, the G93 F word, and the G95 feed in mm/rev or deg/rev. G93 and G95 retain the corresponding effective feed when it can be determined. |
 | `spindle_rpm`, `spindle_direction` | Programmed S setpoint and `off`, `cw`, or `ccw` state. A stopped spindle can retain a setpoint. |
 | `tool`, `tool_length_offset` | Loaded tool when present and active `{h, length_mm}` when present. |
 | `work_offset`, `coolant` | Active work offset code and `{mist, flood}` booleans. |
@@ -168,7 +172,7 @@ Each command emits `chipwise.gcode-report/1` under `--json`. `program` always co
 | `cycle`, `cycle_motion` | Owning code such as `G83` and effective `rapid`, `feed`, or `dwell` on a cycle-derived segment. |
 | `dwell_seconds` | Dwell duration when applicable. |
 
-`totals.by_tool` entries contain optional `tool`, `rapid_mm`, and `feed_mm`. A missing tool groups motion and dwell with no loaded tool. Each configured axis has a `totals.rotary_a`, `totals.rotary_b`, or `totals.rotary_c` entry with its `start_machine_deg`, `end_machine_deg`, signed `net_turns`, and accumulated `travel_deg`. `totals.estimated_seconds` sums distance over feed or configured rapid rate, G93 times of 60/F seconds, and explicit dwell duration. Timing assumes constant programmed speed and models independent segment lengths. Acceleration, blending, spindle ramp and operator waits are outside this estimate.
+`totals.by_tool` entries contain optional `tool`, `rapid_mm`, and `feed_mm`. A missing tool groups motion and dwell with no loaded tool. Each configured axis has a `totals.rotary_a`, `totals.rotary_b`, or `totals.rotary_c` entry with its `start_machine_deg`, `end_machine_deg`, signed `net_turns`, and accumulated `travel_deg`. `totals.estimated_seconds` sums distance over feed or configured rapid rate, G93 times of 60/F seconds, and explicit dwell duration. For G95, the effective feed multiplies the programmed rate by the current running spindle speed. If that speed is unavailable, the estimate uses coordinated rapid timing and emits `feed_per_rev_missing_spindle`. Timing assumes constant programmed speed and models independent segment lengths. Acceleration, blending, spindle ramp and operator waits are outside this estimate.
 
 ### Events
 
@@ -199,7 +203,9 @@ Comparison works in sequence and aligns collinear feed splits and merges and cho
 
 The initial model is a stopped three-axis mill with no active tool or length offset, metric units, absolute linear positioning, relative arc centers, XY plane, feed per minute, G54, G99, and canceled motion. Supply a posted header to establish the intended modes. Recognized words on a block are applied in controller execution order. A G94 feed word uses the unit mode active before a same-block G20 or G21. Set the unit mode before the feed block when changing units. G93 requires F on every interpolated move. Decoding errors stop the verifier at the offending block and leave the interpreted prefix available for inspection.
 
-The verifier models XYZ line and arc interpolation, programmed feed and spindle, coordinate and tool-length translation, home moves, and canned cycles G73, G81, G82, G83, G84, G85, and G89. G84 models a floating tap with spindle reversal. G73 and G83 use the standard LinuxCNC peck backoff. Arc center-format validation uses the LinuxCNC 2.9 defaults for the active unit mode. Arc travel is evaluated at interior extrema as well as endpoints. For checking purposes, feed and arc moves are treated as cutting. The plunge limit applies to straight downward Z feeds. Safe Z applies to lateral rapids and downward Z rapids outside a canned cycle. Vertical retracts and internal vertical cycle moves can cross the clearance floor. [LinuxCNC 2.9 canned-cycle implementation](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc), [LinuxCNC 2.9 arc tolerances](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_internal.hh).
+The verifier models XYZ line and arc interpolation, programmed feed and spindle, coordinate and tool-length translation, home moves, and canned cycles G73, G81, G82, G83, G84, G85, and G89. G84 models a floating tap with spindle reversal. G73 and G83 use the standard LinuxCNC peck backoff. Arc center-format validation uses the LinuxCNC 2.9 defaults for the active unit mode. Arc travel is evaluated at interior extrema as well as endpoints. The checker treats feed and arc moves as cutting by default. The plunge limit applies to straight downward Z feeds. Safe Z applies to lateral rapids and downward Z rapids outside a canned cycle. Vertical retracts and internal vertical cycle moves can cross the clearance floor. [LinuxCNC 2.9 canned-cycle implementation](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc), [LinuxCNC 2.9 arc tolerances](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_internal.hh).
+
+Source annotations use exact move labels `Rapid`, `Lead`, `Plunge`, `Ramp`, `Cut`, `Link`, and `Retract`. Prefix forms include `(MOVE: Cut)`, `(MOVE Cut)`, `(CAM MOVE Ramp)`, and `; semantic=retract`. A standalone annotation applies to the next noncomment block. Only directly emitted motion receives a role. Annotated moves keep the existing MSG and DEBUG rules. Explicit Rapid, Link, and Retract feed moves are exempt from spindle and coolant cutting-state checks. Programmed feed and machine envelope checks still apply. The fixed safe-Z floor applies to commanded rapid motion.
 
 Local O-word subroutines may be declared before calling them with no arguments. Calls emit motions with the source lines of the subroutine body. The last active comment on a line can emit a MSG or DEBUG event. DEBUG content is preserved as text.
 
@@ -217,6 +223,6 @@ Use `verify(&str, &MachineConfig, &Limits, Option<&PlannedProgram>, &Tolerances)
 
 For separate stages, use `linuxcnc::interpret(&str, &MachineConfig) -> InterpretedProgram`, `check::check(&InterpretedProgram, &Limits) -> Vec<Finding>`, and `compare::compare(&InterpretedProgram, &PlannedProgram, &Tolerances) -> Comparison`.
 
-Use `linuxcnc::interpret_with_tcp_frames` to replay TCP. Supply a callback that takes the current work XYZ, ABC, transition direction, and active tool. It returns the same physical pose in the new command frame. Modal or incremental moves and arc geometry are then evaluated from that pose. Plain `interpret` reports a missing kinematic model at TCP activation.
+Use `linuxcnc::interpret_with_tcp_frames` to replay TCP. Supply a callback that takes the current work XYZ, ABC, transition direction, and active tool. It returns the same physical pose in the new command frame. Modal or incremental moves and arc geometry are then evaluated from that pose. Plain `interpret` reports a missing kinematic model at TCP activation. For G43.5 orientation vectors use `linuxcnc::interpret_with_tcp_kinematics` and supply the orientation solver as well. It receives the part-frame tip and axis, the previous work ABC, the rotary work-to-machine offsets, the XYZ carriage offsets including active tool length, and the active tool. Return work ABC from the selected inverse branch.
 
 The CLI uses exit 0 on a report without errors or comparison divergence, exit 1 on either verification failure, and exit 2 for invalid arguments, unreadable files, invalid input JSON, or output errors.

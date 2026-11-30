@@ -19,7 +19,7 @@ impl Interpreter<'_> {
         if x.is_some() || y.is_some() || z.is_none() {
             return Err(Problem::invalid("Vertical G33.1 requires Z and omits X/Y"));
         }
-        if self.inverse_time {
+        if self.feed_mode != FeedMode::PerMin {
             return Err(Problem::invalid(
                 "G33.1 requires G94 in the supported subset",
             ));
@@ -65,12 +65,12 @@ impl Interpreter<'_> {
         code: u16,
         line: usize,
     ) -> Result<(), Problem> {
-        if self.inverse_time {
+        if self.feed_mode == FeedMode::InverseTime {
             return Err(Problem::invalid(
                 "G93 inverse-time feed is unsupported for canned cycles",
             ));
         }
-        if self.feed_mm_min == 0.0 {
+        if self.modal_linear_feed == 0.0 {
             return Err(Problem::new(
                 "feed_zero",
                 "Canned cycle requires a positive feed rate",
@@ -235,7 +235,8 @@ impl Interpreter<'_> {
     ) -> Result<(), Problem> {
         let mut target = self.xyz;
         target[axis] = finite(work + self.offset()?[axis])?;
-        self.linear(target, feed.then_some(self.feed_mm_min), Some(code), line)
+        let feed = feed.then(|| self.modal_feed(false)).transpose()?;
+        self.linear_with_rotary(target, self.rotary, feed, Some(code), line)
     }
 
     fn tap_spindle(&mut self, direction: SpindleDirection, line: usize, code: &str) {

@@ -3,7 +3,10 @@ use std::{collections::BTreeSet, f64::consts::TAU};
 use chipwise_kinematics::{IDENTITY, Xyz};
 
 use super::*;
-use crate::tool::ToolKind;
+use crate::{
+    motion::{MoveKind, MoveSemantic},
+    tool::ToolKind,
+};
 
 const SHAPE: StockShape = StockShape::Box {
     min: [0.0; 3],
@@ -259,20 +262,99 @@ fn plane_cylinder_and_arbitrary_axis_queries_follow_side_cut() {
 }
 
 #[test]
+fn planner_source_follows_noncutting_and_gouge_witnesses() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let part = target_with_internal_cavity();
+    let mut tool = tools().remove(&1).unwrap();
+    tool.number = 42;
+    let mut movement = JointMove::new(
+        MoveKind::Linear,
+        [0., 2., 2., 0., 0., 0.],
+        [6., 2., 2., 0., 0., 0.],
+        0.,
+        2.,
+    );
+    movement.tool = Some(0);
+    movement.op = Some(3);
+    movement.line = 19;
+    let source = MoveSource { span: 7, index: 11 };
+    movement.source = Some(source);
+    let sweep = |movement| {
+        simulate(
+            &machine,
+            &[movement],
+            SHAPE,
+            std::slice::from_ref(&tool),
+            Some(&part),
+            Settings::default(),
+        )
+        .unwrap()
+    };
+
+    let mut rapid = movement;
+    rapid.kind = MoveKind::Rapid;
+    let expected = sweep(rapid);
+    for semantic in [
+        MoveSemantic::Rapid,
+        MoveSemantic::Link,
+        MoveSemantic::Retract,
+    ] {
+        movement.semantic = Some(semantic);
+        let result = sweep(movement);
+        assert_eq!(result.collisions.len(), 1);
+        let witness = &result.collisions[0];
+        assert_eq!(witness.component, Component::Cutter);
+        assert_eq!(
+            (witness.line, witness.op, witness.source),
+            (19, Some(3), Some(source))
+        );
+        assert_eq!(
+            serde_json::to_value(witness).unwrap()["source"],
+            serde_json::json!({"span":7,"index":11})
+        );
+        assert_eq!(
+            serde_json::to_value(&result.regions).unwrap(),
+            serde_json::to_value(&expected.regions).unwrap()
+        );
+        let volume = result.volume(32, 2.);
+        let n = volume.spec.dims.iter().product::<usize>();
+        assert!(volume.bytes[3 * n..].contains(&COLLISION));
+    }
+
+    movement.semantic = Some(MoveSemantic::Cut);
+    let result = sweep(movement);
+    assert!(result.collisions.is_empty());
+    let witness = result
+        .regions
+        .iter()
+        .find(|region| region.kind == RegionKind::Gouge)
+        .unwrap();
+    assert_eq!(
+        (witness.line, witness.op, witness.source),
+        (19, Some(3), Some(source))
+    );
+    movement.source = None;
+    let result = sweep(movement);
+    let witness = result
+        .regions
+        .iter()
+        .find(|region| region.kind == RegionKind::Gouge)
+        .unwrap();
+    assert!(
+        serde_json::to_value(witness)
+            .unwrap()
+            .get("source")
+            .is_none()
+    );
+}
+
+#[test]
 fn stale_stock_work_observes_cancellation_without_returning_partial_artifacts() {
     let machine = Xyz::new(IDENTITY).unwrap();
     let settings = Settings::default();
     let stopped = AtomicBool::new(true);
-    let canceled = simulate_with_transfer_until(
-        &machine,
-        &[],
-        SHAPE,
-        &BTreeMap::new(),
-        None,
-        settings,
-        None,
-        &stopped,
-    );
+    let canceled =
+        simulate_with_transfer_until(&machine, &[], SHAPE, &[], None, settings, None, &stopped);
     assert!(matches!(canceled, Err(message) if message.contains("canceled")));
     let sim = simulate_poses(&[], SHAPE, &BTreeMap::new(), None, settings).unwrap();
     assert!(sim.volume_until(64, 0.0, &stopped).is_none());
