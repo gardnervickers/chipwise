@@ -1,0 +1,325 @@
+use std::sync::{Arc, Mutex};
+
+use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use serde_json::json;
+
+use super::*;
+use crate::{
+    Planned, Planner, analyse_step,
+    engine::{NextPlanInput, NextRegistry, PlanChain},
+};
+
+const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
+
+#[derive(Clone, Default)]
+struct CountingPlanner(Arc<Mutex<Vec<String>>>);
+
+impl NextPlanner for CountingPlanner {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        _: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let op = input.operation;
+        self.0.lock().unwrap().push(op.id.clone());
+        let collision = op.overrides.get("test_collision") == Some(&Value::Bool(true));
+        let bounds = input.stock_bounds;
+        let y = bounds.min[1].midpoint(bounds.max[1]);
+        let z = input.part.bbox.max[2] - if collision { 0.5 } else { 0.0 };
+        let curve = Curve3::line(
+            Point3::new(bounds.min[0] - 20., y, z),
+            Point3::new(bounds.max[0] + 20., y, z),
+        )
+        .unwrap();
+        let tool = if op.overrides.get("test_unknown_tool") == Some(&Value::Bool(true)) {
+            "missing"
+        } else {
+            input.tool.unwrap()["id"].as_str().unwrap()
+        };
+        Ok(PlannedOperation {
+            path: Toolpath {
+                op: OpId(op.id.clone()),
+                tool: ToolId(tool.into()),
+                spans: vec![Span::ConstantAxis {
+                    axis: Unit3::Z,
+                    moves: vec![Move {
+                        curve,
+                        kind: if collision {
+                            MoveKind::Rapid
+                        } else {
+                            MoveKind::Cut
+                        },
+                        feed: if collision {
+                            Feed::Rapid
+                        } else {
+                            Feed::PerMinute(
+                                op.overrides
+                                    .get("test_feed")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(120.),
+                            )
+                        },
+                        tag: Default::default(),
+                    }],
+                }],
+                tolerance: Default::default(),
+            },
+            allowance: 0.0,
+        })
+    }
+}
+
+struct Coupon {
+    part: Part,
+    job: Job,
+    ids: [String; 3],
+    registry: NextRegistry,
+    planner: CountingPlanner,
+}
+
+impl Coupon {
+    fn new() -> Self {
+        let part = analyse_step(SAMPLE).unwrap();
+        let mut job = Planner::default()
+            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .unwrap()
+            .job;
+        let first = job
+            .operations
+            .iter()
+            .find(|op| op.kind == "facing")
+            .unwrap()
+            .id
+            .clone();
+        let second = job.duplicate_operation(&first).unwrap();
+        let third = job.duplicate_operation(&second).unwrap();
+        let planner = CountingPlanner::default();
+        let mut registry = NextRegistry::default();
+        registry.register("facing", planner.clone());
+        Self {
+            part,
+            job,
+            ids: [first, second, third],
+            registry,
+            planner,
+        }
+    }
+
+    fn plan(&self, cache: &mut Planner, job: &Job) -> Planned {
+        cache
+            .plan_preview_with_registry(&self.part, job.clone(), &self.registry)
+            .unwrap()
+    }
+
+    fn assert_calls(&self, expected: &[&str]) {
+        assert_eq!(
+            std::mem::take(&mut *self.planner.0.lock().unwrap()),
+            expected
+        );
+    }
+
+    fn assert_paths(&self, plan: &Planned, expected: &[&str]) {
+        assert_eq!(
+            plan.programs
+                .iter()
+                .flat_map(|setup| &setup.toolpaths)
+                .map(|path| path.op.0.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{:?}",
+            plan.export.blocking_reasons
+        );
+    }
+}
+
+fn operation<'a>(job: &'a mut Job, id: &str) -> &'a mut Operation {
+    job.operations
+        .iter_mut()
+        .find(|operation| operation.id == id)
+        .unwrap()
+}
+
+fn bytes(plan: &Planned) -> Vec<u8> {
+    serde_json::to_vec(plan).unwrap()
+}
+
+#[test]
+fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
+    let test = Coupon::new();
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &test.job);
+    test.assert_calls(&[first, second, third]);
+    test.assert_paths(&cold, &[first, second, third]);
+    assert_eq!(bytes(&cold), bytes(&test.plan(&mut cache, &test.job)));
+    test.assert_calls(&[]);
+
+    let mut edited = test.job.clone();
+    operation(&mut edited, second)
+        .overrides
+        .insert("test_feed".into(), json!(150.0));
+    let changed = test.plan(&mut cache, &edited);
+    test.assert_calls(&[second, third]);
+    assert_ne!(
+        cold.programs[0].toolpaths[1],
+        changed.programs[0].toolpaths[1]
+    );
+
+    operation(&mut edited, second)
+        .overrides
+        .insert("test_unused".into(), json!(true));
+    let unchanged = test.plan(&mut cache, &edited);
+    test.assert_calls(&[second]);
+    assert_eq!(
+        changed.programs[0].toolpaths,
+        unchanged.programs[0].toolpaths
+    );
+
+    operation(&mut edited, second).enabled = false;
+    test.assert_paths(&test.plan(&mut cache, &edited), &[first, third]);
+    test.assert_calls(&[third]);
+    operation(&mut edited, second).enabled = true;
+    assert_eq!(bytes(&unchanged), bytes(&test.plan(&mut cache, &edited)));
+    test.assert_calls(&[]);
+
+    let setup = &edited
+        .operations
+        .iter()
+        .find(|op| op.id == first)
+        .unwrap()
+        .setup
+        .clone();
+    let mut order = vec![first.into(), third.into(), second.into()];
+    order.extend(
+        edited
+            .operations
+            .iter()
+            .filter(|op| op.setup == *setup && op.kind != "facing")
+            .map(|op| op.id.clone()),
+    );
+    edited.reorder_operations(setup, &order).unwrap();
+    let reordered = test.plan(&mut cache, &edited);
+    test.assert_paths(&reordered, &[first, third, second]);
+    test.assert_calls(&[second]);
+    assert_eq!(
+        bytes(&reordered),
+        bytes(&test.plan(&mut Planner::default(), &edited))
+    );
+    test.assert_calls(&[first, third, second]);
+}
+
+#[test]
+fn corrupt_and_evicted_entries_are_misses() {
+    let test = Coupon::new();
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &test.job);
+    test.assert_calls(&[first, second, third]);
+    let warm = test.plan(&mut cache, &test.job);
+    test.assert_calls(&[]);
+    assert_eq!(bytes(&cold), bytes(&warm));
+    let cached = cache.operations.entries[1].1.result.as_mut().unwrap();
+    cached.planned.allowance = 42.0;
+    let repaired = test.plan(&mut cache, &test.job);
+    assert_eq!(bytes(&cold), bytes(&repaired));
+    test.assert_calls(&[second]);
+
+    // Fill the entry budget and verify the least recently used prefix left.
+    for index in 0..(MAX_ENTRIES - 2) {
+        let key = digest(index).unwrap();
+        cache.operations.insert(
+            key,
+            Entry {
+                result: Err(NextPlanError::UnsupportedKind {
+                    kind: index.to_string(),
+                }),
+                bytes: 1,
+            },
+        );
+    }
+    assert_eq!(cache.operations.entries.len(), MAX_ENTRIES);
+    let oldest = &cache.operations.entries.front().unwrap().1;
+    assert_eq!(oldest.result.as_ref().unwrap().planned.path.op.0, second);
+    // Leave room to insert the rebuilt prefix without evicting the suffix.
+    cache.operations.bytes -= cache.operations.entries.pop_back().unwrap().1.bytes;
+    let reloaded = test.plan(&mut cache, &test.job);
+    assert_eq!(bytes(&cold), bytes(&reloaded));
+    test.assert_calls(&[first]);
+    assert_eq!(
+        cold.committed_stock().unwrap().remaining_mm3(),
+        reloaded.committed_stock().unwrap().remaining_mm3()
+    );
+}
+
+#[test]
+fn oversize_stock_is_refused_at_the_authored_tolerance() {
+    let test = Coupon::new();
+    let mut job = test.job.clone();
+    job.finish_tolerance_mm = 0.001;
+    let refused = test.plan(&mut Planner::default(), &job);
+    test.assert_paths(&refused, &[]);
+    assert!(refused.committed_stock().is_none());
+    let reason = refused
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == test.ids[0])
+        .unwrap()["reason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("0.001 mm job tolerance") && reason.contains("budget"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
+    let test = Coupon::new();
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut edited = test.job.clone();
+    operation(&mut edited, second).enabled = false;
+    let mut cache = Planner::default();
+    let control = test.plan(&mut cache, &edited);
+    test.assert_calls(&[first, third]);
+    for (fault, diagnostic) in [
+        (
+            "test_unknown_tool",
+            "Tool missing is outside the effective catalog",
+        ),
+        ("test_collision", "Cutter collided with remaining stock"),
+    ] {
+        let mut edited = edited.clone();
+        let op = operation(&mut edited, second);
+        op.enabled = true;
+        op.overrides.insert(fault.into(), json!(true));
+        let refused = test.plan(&mut cache, &edited);
+        test.assert_calls(&[second]);
+        let outcome = refused
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == second)
+            .unwrap();
+        assert_eq!(outcome["status"], "refused");
+        let reason = outcome["reason"].as_str().unwrap();
+        assert!(reason.contains(diagnostic), "{reason}");
+        assert!(
+            reason.contains("Later operations use the last good stock"),
+            "{reason}"
+        );
+        assert_eq!(control.programs[0].toolpaths, refused.programs[0].toolpaths);
+        let stock = refused.committed_stock().unwrap();
+        assert_eq!(
+            control.committed_stock().unwrap().remaining_mm3(),
+            stock.remaining_mm3()
+        );
+        assert_eq!(
+            stock
+                .history()
+                .iter()
+                .map(|record| record.op.0.as_str())
+                .collect::<Vec<_>>(),
+            [first, third]
+        );
+    }
+}

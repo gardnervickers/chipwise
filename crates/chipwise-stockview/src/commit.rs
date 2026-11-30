@@ -75,6 +75,7 @@ pub struct CommitRecord {
 #[derive(Clone)]
 pub struct DexelStock {
     state: Arc<State>,
+    cache: Arc<Cache>,
     history: Option<Arc<History>>,
     time: f64,
     spindle: Option<f64>,
@@ -85,7 +86,6 @@ struct State {
     bounds: Aabb3,
     settings: Settings,
     sim: PlanningStock,
-    cache: Cache,
 }
 
 struct History {
@@ -130,8 +130,8 @@ impl DexelStock {
                 },
                 settings,
                 sim,
-                cache: Cache::default(),
             }),
+            cache: Arc::default(),
             history: None,
             time: 0.0,
             spindle: None,
@@ -160,6 +160,20 @@ impl DexelStock {
     }
     pub fn remaining_mm3(&self) -> f64 {
         self.state.sim.remaining_mm3()
+    }
+
+    /// Approximate resident size of the dexel grids and replay history,
+    /// excluding derived query views.
+    pub fn estimated_bytes(&self) -> usize {
+        self.state.sim.estimated_bytes()
+    }
+
+    /// Share the stock and history with a fresh cache for derived queries.
+    pub fn fresh_query_view(&self) -> Self {
+        Self {
+            cache: Arc::default(),
+            ..self.clone()
+        }
     }
 
     /// Historical occupancy including initial material and all accepted commits.
@@ -278,7 +292,6 @@ impl DexelStock {
                 bounds: self.state.bounds,
                 settings: self.state.settings,
                 sim: result.stock,
-                cache: Cache::default(),
             })
         };
         let history = Some(Arc::new(History {
@@ -295,6 +308,11 @@ impl DexelStock {
             },
         }));
         let next = Self {
+            cache: if Arc::ptr_eq(&state, &self.state) {
+                self.cache.clone()
+            } else {
+                Arc::default()
+            },
             state,
             history,
             time: replay.time,
@@ -377,7 +395,7 @@ impl Model for DexelStock {
     }
 
     fn cache(&self) -> &Cache {
-        &self.state.cache
+        &self.cache
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {

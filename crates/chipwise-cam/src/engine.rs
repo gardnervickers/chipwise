@@ -2,10 +2,19 @@
 
 #![forbid(unsafe_code)]
 
-use std::{cell::OnceCell, collections::BTreeMap, fmt, sync::OnceLock};
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    fmt,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
+use chipwise_stockview::StockView;
 use chipwise_toolpath::Toolpath;
 use serde_json::Value;
 
@@ -14,6 +23,7 @@ use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 pub mod environment;
 mod facing;
 mod next_surface;
+pub(crate) mod operation_cache;
 pub(crate) mod stock;
 
 use environment::{
@@ -23,6 +33,8 @@ use stock::JobStock;
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
+    /// Shared job settings. Planning must use the resolved operation and
+    /// setup below for local inputs, and the chain for incoming stock.
     pub job: &'a Job,
     pub operation: &'a Operation,
     /// Resolved operation targets and setup-local feature geometry.
@@ -44,7 +56,7 @@ pub struct NextPlanInput<'a> {
     pub machine_definition: &'a chipwise_tools::Machine,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum NextPlanError {
     OperationNotFound {
         operation: String,
@@ -91,6 +103,7 @@ impl fmt::Display for NextPlanError {
 impl std::error::Error for NextPlanError {}
 
 /// A validated operation produced by the app chain.
+#[derive(Clone)]
 pub struct PlannedOperation {
     pub(crate) path: Toolpath,
     pub(crate) allowance: f64,
@@ -99,7 +112,9 @@ pub struct PlannedOperation {
 pub type PlanChain<'a> =
     dyn Fn(&OpInput<'_>, LinkOptions) -> Result<PlannedOperation, NextPlanError> + 'a;
 
-/// A strategy builds the pipeline input and submits it to the app's chain.
+/// A strategy deterministically builds the pipeline input and submits it to
+/// the app's chain. Ordering and other operations' output fields are managed
+/// by the app. A cache hit can skip invoking the strategy.
 pub trait NextPlanner: Send + Sync {
     fn plan(
         &self,
@@ -111,33 +126,26 @@ pub trait NextPlanner: Send + Sync {
 #[derive(Default)]
 pub struct NextRegistry {
     planners: BTreeMap<String, Box<dyn NextPlanner>>,
+    pub(crate) revision: u64,
 }
 
 impl NextRegistry {
     pub fn production() -> &'static Self {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
-        REGISTRY.get_or_init(|| Self {
-            planners: BTreeMap::from([
-                // Register each strategy as ("kind".into(), Box::new(Planner) as Box<dyn NextPlanner>).
-                (
-                    "facing".into(),
-                    Box::new(facing::Planner) as Box<dyn NextPlanner>,
-                ),
-                (
-                    "parallel_finish".into(),
-                    Box::new(next_surface::FinishingPlanner) as Box<dyn NextPlanner>,
-                ),
-                (
-                    "waterline_finish".into(),
-                    Box::new(next_surface::FinishingPlanner) as Box<dyn NextPlanner>,
-                ),
-            ]),
+        REGISTRY.get_or_init(|| {
+            let mut registry = Self::default();
+            registry.register("facing", facing::Planner);
+            registry.register("parallel_finish", next_surface::FinishingPlanner);
+            registry.register("waterline_finish", next_surface::FinishingPlanner);
+            registry
         })
     }
 
     /// Register a planner for the native operation kind.
     pub fn register(&mut self, kind: impl Into<String>, planner: impl NextPlanner + 'static) {
+        static REVISION: AtomicU64 = AtomicU64::new(1);
         self.planners.insert(kind.into(), Box::new(planner));
+        self.revision = REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -206,6 +214,7 @@ pub(crate) struct JobInputs<'a> {
     pub machine: &'a MachineProfile,
     pub setup: &'a Value,
     pub chain_geometry: &'a ChainGeometry,
+    pub cache_scope: Option<operation_cache::Key>,
 }
 
 pub(crate) fn run(
@@ -223,6 +232,7 @@ pub(crate) fn run(
         machine,
         setup: resolved_setup,
         chain_geometry,
+        ..
     } = inputs;
     let setup = job
         .setups
@@ -285,6 +295,7 @@ pub(crate) fn run(
             .as_ref()
             .map_err(|message| invalid(message.clone()))
     };
+    let stock_view = stock.query_view();
     let result = planner.plan(input, &|op, link_options| {
         if op.op.0 != operation.id {
             return Err(invalid(format!(
@@ -310,7 +321,9 @@ pub(crate) fn run(
                 machine: &env.machine,
                 setup: &setup,
                 tolerance: env.tolerance,
-                stock: stock.incoming(&env.stock),
+                stock: stock_view
+                    .as_ref()
+                    .map_or(&env.stock as &dyn StockView, |stock| stock),
                 link_options,
             },
         )?;

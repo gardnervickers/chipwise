@@ -283,6 +283,24 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Approximate bytes owned by the replay grids and flat motion history.
+    pub fn estimated_bytes(&self) -> usize {
+        let sim = &self.stock;
+        let rays = sim
+            .rays
+            .iter()
+            .map(|grid| {
+                grid.capacity() * size_of::<Ray>()
+                    + grid
+                        .iter()
+                        .map(|ray| ray.intervals.capacity() * size_of::<Interval>())
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+        rays + sim.sweeps.capacity() * size_of::<RecordedSweep>()
+            + sim.moves.capacity() * size_of::<RecordedMove>()
+    }
+
     pub fn sampling_grid(&self) -> SamplingGrid {
         self.stock.sampling_grid()
     }

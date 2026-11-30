@@ -393,11 +393,11 @@ pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     Planner::default().plan_preview(part, job)
 }
 
-/// Caches STEP target recognition while a job is being edited.
-/// Strategy results are dispatched against the current job on every call.
+/// Caches STEP target recognition and committed operation results during job edits.
 #[derive(Default)]
 pub struct Planner {
     geometry: Option<(String, Value, Arc<Value>)>,
+    operations: engine::operation_cache::OperationCache,
 }
 
 impl Planner {
@@ -541,7 +541,9 @@ fn plan_inner(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let chain_geometry = std::cell::OnceCell::new();
-    let mut job_stock = engine::stock::JobStock::default();
+    let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
+    let cache_scope =
+        engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
@@ -616,7 +618,7 @@ fn plan_inner(
                     outcome["reason"] = target["refusal"].clone();
                     None
                 }
-                Ok(planner) => match engine::run(
+                Ok(planner) => match cache.operations.plan(
                     planner,
                     operation,
                     target,
@@ -628,6 +630,7 @@ fn plan_inner(
                         machine: &machine_profile,
                         setup,
                         chain_geometry: &chain_geometry,
+                        cache_scope,
                     },
                     &mut job_stock,
                 ) {
@@ -743,7 +746,7 @@ fn plan_inner(
         warnings,
         export,
         effective_post_options,
-        committed_stock: job_stock.committed,
+        committed_stock: job_stock.finish(),
     })
 }
 
