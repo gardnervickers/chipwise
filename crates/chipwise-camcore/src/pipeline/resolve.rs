@@ -19,8 +19,8 @@ use crate::{
 };
 
 use super::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions, Projection,
-    SmoothingOptions, Stage,
+    CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+    Projection, SmoothingOptions, Stage,
     collision::{Previous, Recovery, collision, validate_responses},
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
     precedence::{GuideCast, cast, displacement, iterate, request},
@@ -261,20 +261,27 @@ pub fn resolve_with_options(
     } else {
         checked
     };
+    let checked: Vec<_> = checked
+        .into_par_iter()
+        .map(|(work, mut checked)| {
+            env.cancellation.check(&job.op, Stage::Smoothing)?;
+            if let WorkGeometry::Guide(guide) = &work.geometry
+                && guide.projection == Projection::CheckOnly
+            {
+                for piece in &mut checked.passes {
+                    context.join_chart_arcs(piece, guide)?;
+                }
+            }
+            Ok((work, checked))
+        })
+        .collect();
     let mut passes = Vec::new();
-    for (work, mut checked) in checked {
-        env.cancellation.check(&job.op, Stage::Smoothing)?;
+    for result in checked {
+        let (work, checked) = result?;
         tolerance.merge(&checked.tolerance);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        if let WorkGeometry::Guide(guide) = &work.geometry
-            && guide.projection == Projection::CheckOnly
-        {
-            for piece in &mut checked.passes {
-                context.join_chart_arcs(piece, guide)?;
-            }
-        }
         passes.extend(checked.passes);
     }
     if passes.is_empty() {
@@ -455,6 +462,29 @@ struct Located {
     splits: Vec<Option<SplitReason>>,
     tolerance: ToleranceUse,
     explicit: bool,
+}
+
+struct SampleCheck {
+    blocking_pose: Result<Option<PoseReport>, PlanError>,
+    sweep: Option<Result<Option<f64>, PlanError>>,
+}
+
+fn chart_curve(
+    guide: Option<&WorkGuide>,
+    from: Option<f64>,
+    to: Option<f64>,
+    previous: &PoseSample,
+    sample: &PoseSample,
+) -> Option<Curve3> {
+    if previous.axis != sample.axis {
+        return None;
+    }
+    let guide = guide?;
+    guide.field.curve_at(
+        from? - guide.original_start,
+        to? - guide.original_start,
+        [previous.tip, sample.tip],
+    )
 }
 
 struct Checked {
@@ -789,7 +819,7 @@ impl PassResolver<'_, '_, '_> {
         mut located: Located,
         locator: Option<&Locator<'_>>,
     ) -> Result<Checked, PlanError> {
-        let ResolveCtx { job, env, sweep } = self.context;
+        let ResolveCtx { job, env, .. } = self.context;
         let guide = match &work.geometry {
             WorkGeometry::Guide(guide) => Some(guide),
             WorkGeometry::Explicit(_) => None,
@@ -822,6 +852,11 @@ impl PassResolver<'_, '_, '_> {
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
+        let ahead = (check_only
+            && matches!(job.collision_response, CollisionResponse::Fail)
+            && located.samples.len() >= 8)
+            .then(|| self.check_samples(&located, guide));
+        let mut previous_index = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
@@ -897,11 +932,17 @@ impl PassResolver<'_, '_, '_> {
                 axis_request = Some(request);
                 decision = Some(actual);
             }
-            let report = self.pose_report(&sample, Stage::Clearance)?;
+            let original_report;
+            let report = if let Some(checks) = &ahead {
+                checks[i].blocking_pose.as_ref().map_err(Clone::clone)?
+            } else {
+                original_report = self.blocking_pose(&sample)?;
+                &original_report
+            };
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
-            if !self.pose_clear(&report) {
+            if let Some(report) = report {
                 if let Some(outcome) = self.recover(Recovery {
                     locator,
                     sample: &sample,
@@ -913,7 +954,7 @@ impl PassResolver<'_, '_, '_> {
                         sample,
                         contact_guide: pieces.last_contact_guide,
                     }),
-                    report: &report,
+                    report,
                 })? {
                     sample = outcome.sample;
                     decision = outcome.decision;
@@ -932,22 +973,17 @@ impl PassResolver<'_, '_, '_> {
             }
             if let Some(previous) = pieces.samples.last() {
                 let modified = recovered || pieces.last_recovered;
-                let curve = if check_only && previous.axis == sample.axis {
-                    guide
-                        .zip(guide_s)
-                        .zip(
-                            pieces
-                                .guide_parameters
-                                .as_ref()
-                                .and_then(|s| s.last().copied()),
-                        )
-                        .and_then(|((guide, to), from)| {
-                            guide.field.curve_at(
-                                from - guide.original_start,
-                                to - guide.original_start,
-                                [previous.tip, sample.tip],
-                            )
-                        })
+                let curve = if check_only {
+                    chart_curve(
+                        guide,
+                        pieces
+                            .guide_parameters
+                            .as_ref()
+                            .and_then(|s| s.last().copied()),
+                        guide_s,
+                        previous,
+                        &sample,
+                    )
                 } else {
                     None
                 };
@@ -963,35 +999,19 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let checked =
-                    swept_clearance(env.scene, env.assembly, motion, sweep).map_err(|err| {
-                        PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
-                    })?;
-                let blocked = bad_parameter(checked.status);
-                let blocked = if modified
-                    && blocked.is_none()
-                    && !chord_admissible(env, previous.axis, sample.axis)
+                let blocked = match ahead
+                    .as_ref()
+                    .filter(|_| previous_index == i.checked_sub(1))
+                    .and_then(|checks| checks[i].sweep.as_ref())
                 {
-                    Some(0.5)
-                } else {
-                    blocked
-                };
-                let blocked = if (located.explicit || check_only || modified) && blocked.is_none() {
-                    let report = swept_gouge(
-                        env.scene,
-                        env.assembly,
+                    Some(result) => result.clone()?,
+                    None => self.check_sweep(
                         motion,
-                        SweepOptions {
-                            tolerance: env.tolerance.total(),
-                            ..sweep
-                        },
-                    )
-                    .map_err(|err| {
-                        PlanError::contact(&job.op, Stage::Clearance, Some(sample.tip), err)
-                    })?;
-                    bad_parameter(report.status)
-                } else {
-                    blocked
+                        previous,
+                        &sample,
+                        modified,
+                        located.explicit || check_only,
+                    )?,
                 };
                 if let Some(s) = blocked {
                     collision(
@@ -1027,6 +1047,7 @@ impl PassResolver<'_, '_, '_> {
                 pieces.retain_curve(curve, sample.tip);
             }
             pieces.samples.push(sample);
+            previous_index = Some(i);
             if let Some(decision) = decision {
                 pieces.decisions.push(decision);
             }
@@ -1047,6 +1068,89 @@ impl PassResolver<'_, '_, '_> {
             tolerance: located.tolerance,
             explicit_projection_rad,
         })
+    }
+
+    // Fail-only check paths keep the input poses. Collect independent
+    // queries in sample order and consume them at the original check sites.
+    // If the reduction skipped a sample, it checks the resulting chord.
+    fn check_samples(&self, located: &Located, guide: Option<&WorkGuide>) -> Vec<SampleCheck> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let parameter = |index| located.guide_parameters.as_ref().map(|s| s[index]);
+        located
+            .samples
+            .par_iter()
+            .enumerate()
+            .map(|(i, to)| {
+                let blocking_pose = env
+                    .cancellation
+                    .check(&job.op, Stage::Clearance)
+                    .and_then(|()| self.blocking_pose(to));
+                let sweep = i.checked_sub(1).and_then(|prior| {
+                    if located.splits[prior].is_some() || !matches!(blocking_pose, Ok(None)) {
+                        return None;
+                    }
+                    let from = &located.samples[prior];
+                    let curve = chart_curve(guide, parameter(prior), parameter(i), from, to);
+                    if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
+                        return None;
+                    }
+                    let blocked = match curve {
+                        Some(curve) => self.check_sweep(
+                            &FixedAxisCurve::new(curve, to.axis),
+                            from,
+                            to,
+                            false,
+                            true,
+                        ),
+                        None => linear_move(job, env, Stage::Clearance, pose(from), pose(to))
+                            .and_then(|motion| self.check_sweep(&motion, from, to, false, true)),
+                    };
+                    Some(blocked)
+                });
+                SampleCheck {
+                    blocking_pose,
+                    sweep,
+                }
+            })
+            .collect()
+    }
+
+    fn blocking_pose(&self, sample: &PoseSample) -> Result<Option<PoseReport>, PlanError> {
+        let report = self.pose_report(sample, Stage::Clearance)?;
+        Ok((!self.pose_clear(&report)).then_some(report))
+    }
+
+    fn check_sweep(
+        &self,
+        motion: &dyn PoseCurve,
+        from: &PoseSample,
+        to: &PoseSample,
+        modified: bool,
+        check_gouge: bool,
+    ) -> Result<Option<f64>, PlanError> {
+        let ResolveCtx { job, env, sweep } = self.context;
+        let error = |err| PlanError::contact(&job.op, Stage::Clearance, Some(to.tip), err);
+        let report = swept_clearance(env.scene, env.assembly, motion, sweep).map_err(error)?;
+        if let Some(at) = bad_parameter(report.status) {
+            return Ok(Some(at));
+        }
+        if modified && !chord_admissible(env, from.axis, to.axis) {
+            return Ok(Some(0.5));
+        }
+        if check_gouge || modified {
+            let report = swept_gouge(
+                env.scene,
+                env.assembly,
+                motion,
+                SweepOptions {
+                    tolerance: env.tolerance.total(),
+                    ..sweep
+                },
+            )
+            .map_err(error)?;
+            return Ok(bad_parameter(report.status));
+        }
+        Ok(None)
     }
     pub(super) fn pose_report(
         &self,

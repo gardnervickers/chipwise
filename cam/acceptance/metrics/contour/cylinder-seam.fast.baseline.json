@@ -275,5 +275,10 @@
   ],
   "mutations": [],
   "transforms": [],
-  "passed": true
+  "passed": true,
+  "timing": {
+    "plan_time_s": 0.233112,
+    "sim_time_s": 0.110625,
+    "elapsed_s": 0.350044
+  }
 }

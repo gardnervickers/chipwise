@@ -479,17 +479,31 @@ impl Checks<'_, '_, '_> {
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
-        for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
-            if matches!(curve, Curve3::Line { .. }) || !pair[1].kind.is_cutting() {
-                continue;
-            }
-            if let Some(at) = self.scene_blocked_at(&FixedAxisCurve::new(curve, pair[0].axis))? {
-                return Err(self.error(
+        let curves: Vec<_> = pass
+            .curves
+            .iter()
+            .zip(pass.samples.windows(2))
+            .filter(|(curve, pair)| {
+                !matches!(curve, Curve3::Line { .. }) && pair[1].kind.is_cutting()
+            })
+            .map(|(&curve, pair)| FixedAxisCurve::new(curve, pair[0].axis))
+            .collect();
+        let check = |curve: &FixedAxisCurve| {
+            if let Some(at) = self.scene_blocked_at(curve)? {
+                Err(self.error(
                     at,
                     PlanErrorKind::CollisionUnresolved,
                     "A curved cutting move cannot clear the part and fixed obstacles.",
-                ));
+                ))
+            } else {
+                Ok(())
             }
+        };
+        if curves.len() < 2 {
+            return curves.iter().try_for_each(check);
+        }
+        for result in curves.par_iter().map(check).collect::<Vec<_>>() {
+            result?;
         }
         Ok(())
     }
