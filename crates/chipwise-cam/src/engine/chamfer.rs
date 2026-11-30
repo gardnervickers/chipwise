@@ -21,7 +21,7 @@ use chipwise_camcore::{
         self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection,
         SplitReason,
     },
-    select::{Selection, Target},
+    select::{AvoidGeometry, Selection, Target},
 };
 use chipwise_geom::{FaceId, Point2, Point3, Rigid, Unit3, Vec3, plane2d::Seg2};
 use chipwise_ops_prismatic::chamfer::{Bevel, Chamfer, Edge, Settings, SkipNote, SkipReason};
@@ -450,6 +450,16 @@ fn selection(input: &NextPlanInput<'_>, overrides: &Value) -> Result<Selection, 
     } else {
         Selection::default()
     };
+    if let Some(zone) = selection
+        .avoid
+        .iter()
+        .find(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+    {
+        return Err(format!(
+            "Use a physical avoid volume for '{}' so chamfer leads and links can be checked.",
+            zone.name
+        ));
+    }
     let authored = input.operation.targets.as_ref().filter(|targets| {
         targets.filter.is_none()
             && targets.edges.is_empty()
