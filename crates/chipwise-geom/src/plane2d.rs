@@ -15,12 +15,14 @@ pub mod medial;
 mod offset;
 mod path;
 mod region;
+mod section;
 mod tabs;
 
 pub use boolean::{Boolean2, BooleanOp};
 pub use contour::{Contour2, Flattened2, Seg2};
 pub use offset::{Offset2, OffsetOptions, OffsetSide};
 pub use region::{Component2, Containment, Region2};
+pub use section::{SectionOptions, region_from_section, section_region};
 pub use tabs::{
     TabDepthKnot, TabDepthProfile, TabInterval, TabOptions, TabPlacement, TabPlan, TabShape,
     plan_tabs, tab_positions_on_path,
