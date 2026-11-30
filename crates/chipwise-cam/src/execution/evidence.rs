@@ -16,6 +16,7 @@ pub(crate) struct Evidence<'a> {
     pub coolant: PostCoolant,
     pub stock_result: Option<&'a str>,
     pub calculated: &'a HashMap<String, Value>,
+    pub finish_tolerance_mm: f64,
 }
 
 pub(super) struct Header<'a> {

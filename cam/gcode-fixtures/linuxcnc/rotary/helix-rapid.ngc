@@ -1,0 +1,11 @@
+(Rotary rapid starts before the tool has cleared stock)
+G21 G90 G17 G54 G80 G94 G61.1
+T2 M6
+S4000 M3
+(OP 1: Rapid through stock)
+G0 X4 Y0 Z18 A0
+G1 Z14 F40
+G0 A90 (rotary rapid at depth)
+G1 Z23 F100
+M5
+M30

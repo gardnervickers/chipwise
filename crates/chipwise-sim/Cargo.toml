@@ -1,0 +1,15 @@
+[package]
+name = "chipwise-sim"
+version = "0.1.0"
+edition = "2024"
+description = "Joint-space replay and volumetric stock verification for Chipwise CAM"
+
+[dependencies]
+chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-tools = { path = "../chipwise-tools" }
+rayon = "1"
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

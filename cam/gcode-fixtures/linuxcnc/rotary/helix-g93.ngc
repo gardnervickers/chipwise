@@ -1,0 +1,13 @@
+(Same groove as helix-g94.ngc at the same commanded block time)
+G21 G90 G17 G54 G80 G94 G61.1
+T2 M6
+S4000 M3
+(OP 1: Helical groove)
+G0 X4 Y0 Z18 A0
+G1 Z14 F40
+G93
+G1 X36 A720 F0.5625 (helical cut)
+G94
+G1 Z23 F100
+M5
+M30

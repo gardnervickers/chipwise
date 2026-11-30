@@ -286,8 +286,11 @@ dependencies = [
  "camlib",
  "chipwise-cam",
  "chipwise-gcode",
+ "chipwise-kinematics",
  "chipwise-post",
  "chipwise-report",
+ "chipwise-sim",
+ "chipwise-tools",
  "clap",
  "futures-util",
  "mime_guess",
@@ -359,6 +362,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-gcode-cli"
+version = "0.1.0"
+dependencies = [
+ "chipwise-cam",
+ "chipwise-gcode",
+ "chipwise-kinematics",
+ "chipwise-sim",
+ "chipwise-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chipwise-geom"
 version = "0.1.0"
 dependencies = [
@@ -372,6 +388,13 @@ dependencies = [
  "serde",
  "serde_json",
  "spade",
+]
+
+[[package]]
+name = "chipwise-kinematics"
+version = "0.1.0"
+dependencies = [
+ "chipwise-tools",
 ]
 
 [[package]]
@@ -439,6 +462,18 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "chipwise-sim"
+version = "0.1.0"
+dependencies = [
+ "chipwise-gcode",
+ "chipwise-kinematics",
+ "chipwise-tools",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

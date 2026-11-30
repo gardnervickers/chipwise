@@ -1,0 +1,356 @@
+use chipwise_gcode::contract::{RotaryAxis as ReadbackRotary, TcpCodes};
+use chipwise_kinematics::{IDENTITY, Joint, JointName, Xyz, for_machine};
+use chipwise_tools::{AxisMotion, LinearAxis, LinearMotion, RotarySide};
+
+use super::*;
+
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-8, "{a} != {b}");
+}
+
+fn names() -> [Joint; 3] {
+    [JointName::X, JointName::Y, JointName::Z].map(Joint::new)
+}
+
+fn pm728() -> Box<dyn Kinematics> {
+    let machines = chipwise_tools::bundled_machines().unwrap();
+    let machine = machines
+        .iter()
+        .find(|profile| profile.name == "pm728vt")
+        .unwrap();
+    for_machine(machine, IDENTITY).unwrap()
+}
+
+#[test]
+fn timings_are_contiguous_with_explicit_dwell_and_tool_change_gaps() {
+    let joints = names().map(|joint| Joint {
+        max_velocity: Some(4.0),
+        max_acceleration: Some(4.0),
+        ..joint
+    });
+    let machine = Xyz::with_joints(IDENTITY, joints).unwrap();
+    let source = "G21 G90 G94\nG0 X10\nG4 P2\nT2 M6\nG1 X20 F120\nG93\nG1 X30 F10\nM2";
+    let result = decode(source, &MachineConfig::default(), &machine, &[], Some(1.0));
+    assert_eq!(result.timing, Timing::Trapezoid);
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    let [rapid, feed, inverse] = result.moves.as_slice() else {
+        panic!("unexpected moves")
+    };
+    near(rapid.t1, 3.5);
+    near(feed.t0, 6.5);
+    near(feed.t1 - feed.t0, 5.5);
+    near(inverse.t0, feed.t1);
+    near(inverse.t1 - inverse.t0, 6.0);
+    near(inverse.time_at(0.5), inverse.t0 + 3.0);
+    assert!(inverse.time_at(0.02) > inverse.t0 + 0.12);
+    assert_eq!(feed.tool, Some(2));
+    assert_eq!(inverse.feed, Some(Feed::InverseTime(10.0)));
+}
+
+#[test]
+fn rotary_readback_preserves_turns_and_controller_feed_modes() {
+    let config = MachineConfig {
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let machine = pm728();
+    let source = "G21 G90 G94\nG0 Z14\n(OP 1: Wrap)\nG1 X40 A720 F240\nG93\nG1 X0 A0 F6\nM2";
+    let result = decode(source, &config, machine.as_ref(), &[], None);
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    assert_eq!(result.winding_turns, 2.0);
+    let g94 = result.moves[1];
+    assert_eq!(g94.op, Some(0));
+    assert_eq!(g94.feed, Some(Feed::PerMin(240.0)));
+    assert!(g94.t1 - g94.t0 >= 10.0);
+    near(result.moves[2].t1 - result.moves[2].t0, 10.0);
+    let samples = g94.samples(machine.as_ref(), 0.2).unwrap();
+    assert!(samples.len() > 1440);
+    assert_eq!(samples[0].pose.tip, [0.0, 0.0, 14.0]);
+    for window in samples.windows(2) {
+        assert!(norm(sub(window[0].pose.tip, window[1].pose.tip)) <= 0.1 + EPSILON);
+        let cosine = dot(window[0].pose.axis, window[1].pose.axis);
+        assert!(cosine + EPSILON >= ANGLE_TOLERANCE.cos());
+        assert!(window[0].time < window[1].time);
+    }
+}
+
+#[test]
+fn helix_rotates_xyz_in_plane_and_a_interpolates_in_degrees() {
+    let config = MachineConfig {
+        initial_machine_xyz: [5.0, 0.0, 0.0],
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let machine = pm728();
+    let result = decode(
+        "G21 G17 G90 G93\nG3 X5 Y0 Z-2 I-5 J0 A360 F6\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    let motion = result.moves[0];
+    let [x, y, z, a, ..] = motion.joints_at(0.25);
+    near(x, 0.0);
+    near(y, 5.0);
+    near(z, -0.5);
+    near(a, 90.0);
+    let part = motion.pose(machine.as_ref(), 0.25);
+    near(part.tip[1], -0.5);
+    near(part.tip[2], -5.0);
+}
+
+#[test]
+fn catches_inverse_time_and_travel_failures_on_physical_lines() {
+    let config = MachineConfig {
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let machine = pm728();
+    let result = decode(
+        "G21 G90 G93\nG1 A720 F600\nG0 A1000000\nG1 A0\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    assert_eq!(result.findings.len(), 3, "{:?}", result.findings);
+    assert_eq!(result.findings[0].code, "inverse_time_unachievable");
+    assert_eq!(result.findings[0].line, Some(2));
+    assert_eq!(result.findings[1].code, "joint_limit");
+    assert_eq!(result.findings[1].line, Some(3));
+    assert_eq!(result.findings[2].line, Some(4));
+    assert!(result.findings[2].message.contains("G93"));
+}
+
+#[test]
+fn feed_fallback_paces_three_axis_and_checks_interior_arc_limits() {
+    let mut joints = names();
+    joints[1].max = Some(4.0);
+    let machine = Xyz::with_joints(IDENTITY, joints).unwrap();
+    let result = decode(
+        "G21 G90 G94\nG0 X5\nG3 X-5 I-5 J0 F60\nM2",
+        &MachineConfig::default(),
+        &machine,
+        &[],
+        None,
+    );
+    assert_eq!(result.timing, Timing::Feed);
+    near(
+        result.moves[1].t1 - result.moves[1].t0,
+        std::f64::consts::PI * 5.0,
+    );
+    assert_eq!(result.findings[0].code, "joint_limit");
+    assert_eq!(result.findings[0].line, Some(3));
+}
+
+#[test]
+fn compares_coupled_tip_speed_with_planned_feed() {
+    let machine = pm728();
+    let config = MachineConfig {
+        initial_machine_xyz: [0.0, 0.0, 10.0],
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let range = OperationLines {
+        first: 2,
+        last: 2,
+        op: 4,
+        planned_feed: Some(100.0),
+    };
+    let result = decode(
+        "G21 G90 G94\nG1 A90 F900\nM2",
+        &config,
+        machine.as_ref(),
+        &[range],
+        None,
+    );
+    // The servo's requested cruise speed is 15 deg/s at radius 10 mm.
+    near(result.max_tip_feed_ratio, 1.5 * std::f64::consts::PI / 3.0);
+    assert_eq!(result.findings[0].code, "tip_feed");
+    assert_eq!(result.findings[0].op, Some(4));
+    assert_eq!(result.findings[0].line, Some(2));
+}
+
+#[test]
+fn stops_at_a_move_when_kinematics_has_no_rotary_axis() {
+    let config = MachineConfig {
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let result = decode(
+        "G21 G90 G94\nG0 A90\nM2",
+        &config,
+        &Xyz::default(),
+        &[],
+        None,
+    );
+    assert!(result.moves.is_empty());
+    assert_eq!(result.findings[0].code, "unsupported_rotary");
+    assert_eq!(result.findings[0].line, Some(2));
+}
+
+#[test]
+fn tcp_switches_frames_at_the_same_pose_and_holds_unspecified_axes() {
+    let machine = pm728();
+    let config = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        initial_machine_xyz: [0.0, 0.0, 10.0],
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let result = decode(
+        "G21 G90 G94\nG0 A90\nG43.4\nG1 X10 A180 F600\nG49\nG0 X20\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    let [entry, linear, exit] = result.moves.as_slice() else {
+        panic!("unexpected moves")
+    };
+    assert_eq!(linear.interp, Interpolation::Tcp);
+    assert_eq!(entry.interp, Interpolation::Joint);
+    assert_eq!(exit.interp, Interpolation::Joint);
+    let held_tip = [5.0, 10.0, 0.0];
+    for i in 0..3 {
+        near(entry.pose(machine.as_ref(), 1.0).tip[i], linear.from[i]);
+        near(linear.pose(machine.as_ref(), 0.5).tip[i], held_tip[i]);
+        near(linear.to[i], exit.pose(machine.as_ref(), 0.0).tip[i]);
+    }
+    let translated = linear.physical_joints(machine.as_ref(), 0.5);
+    near(translated[0], 5.0);
+    near(translated[1], -10.0 / 2_f64.sqrt());
+    near(translated[2], 10.0 / 2_f64.sqrt());
+    near(translated[3], 135.0);
+    let samples = linear.samples(machine.as_ref(), 0.2).unwrap();
+    assert!(samples.windows(2).all(|pair| {
+        dot(pair[0].pose.axis, pair[1].pose.axis) >= ANGLE_TOLERANCE.cos() - EPSILON
+    }));
+    assert!(
+        samples
+            .iter()
+            .all(|sample| (sample.pose.tip[1] - 10.0).abs() < EPSILON)
+    );
+}
+
+#[test]
+fn tcp_checks_interior_inverse_travel_velocity_and_singularity_on_the_posted_line() {
+    let mut profile = chipwise_tools::bundled_machines()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "pm728vt")
+        .unwrap();
+    let a = profile.rotary_axes()[0].clone();
+    let mut c = a.clone();
+    c.name = "C".into();
+    c.parallel_to = Some(LinearAxis::Z);
+    profile.rotary = None;
+    profile.axes = ["X", "Y", "Z", "A", "C"].map(String::from).to_vec();
+    profile.rotaries = vec![a, c];
+    profile.linear_motion = Some(LinearMotion {
+        x: AxisMotion {
+            max: Some(9.),
+            max_velocity: Some(4.),
+            ..AxisMotion::default()
+        },
+        ..LinearMotion::default()
+    });
+    let machine = for_machine(&profile, IDENTITY).unwrap();
+    let config = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        initial_machine_xyz: [0., -10., 0.],
+        rotary_a: Some(ReadbackRotary::default()),
+        rotary_c: Some(ReadbackRotary {
+            initial_deg: -90.,
+            ..ReadbackRotary::default()
+        }),
+        ..MachineConfig::default()
+    };
+    let result = decode(
+        "G21 G90 G93\nG43.5\nG1 C90 F60\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    let motion = &result.moves[0];
+    assert_eq!(motion.interp, Interpolation::Tcp);
+    assert!(motion.t1 > 1.0);
+    near(motion.physical_joints(machine.as_ref(), 0.0)[0], 0.0);
+    near(motion.physical_joints(machine.as_ref(), 1.0)[0], 0.0);
+    near(motion.physical_joints(machine.as_ref(), 0.5)[0], 10.0);
+    for code in [
+        "tcp_singularity",
+        "tcp_joint_velocity",
+        "joint_limit",
+        "inverse_time_unachievable",
+    ] {
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.line == Some(3) && finding.code == code),
+            "{code}: {:?}",
+            result.findings
+        );
+    }
+    assert_eq!(result.winding_turns_by_axis["c"], 0.25);
+}
+
+#[test]
+fn tcp_arcs_keep_their_plane_and_rise_attached_to_the_part() {
+    let machine = pm728();
+    let config = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        initial_machine_xyz: [5.0, 0.0, 0.0],
+        rotary_a: Some(ReadbackRotary::default()),
+        ..MachineConfig::default()
+    };
+    let result = decode(
+        "G21 G17 G90 G93\nG43.4\nG3 X0 Y5 Z-2 I-5 J0 A90 F6\nM2",
+        &config,
+        machine.as_ref(),
+        &[],
+        None,
+    );
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    let motion = result.moves[0];
+    assert_eq!(motion.interp, Interpolation::Tcp);
+    let pose = motion.pose(machine.as_ref(), 0.5);
+    near(pose.tip[0], 5.0 / 2_f64.sqrt());
+    near(pose.tip[1], 5.0 / 2_f64.sqrt());
+    near(pose.tip[2], -1.);
+    assert_eq!(motion.joints_at(0.5)[3], 45.);
+}
+
+#[test]
+fn head_pivot_uses_gauge_in_joint_mode_and_tcp_compensates_translation() {
+    let mut profile = chipwise_tools::bundled_machines()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "pm728vt")
+        .unwrap();
+    let mut head = profile.rotary_axes()[0].clone();
+    head.moves = RotarySide::Head;
+    profile.rotary = None;
+    profile.rotaries = vec![head];
+    let machine = for_machine(&profile, IDENTITY).unwrap();
+    let from = [0.; 6];
+    let to = [0., 0., 0., 90., 0., 0.];
+    let mut joint = JointMove::new(MoveKind::Linear, from, to, 0., 1.);
+    joint.gauge_length = 20.;
+    let mut tcp = JointMove::new_tcp(MoveKind::Linear, from, to, 0., 1.);
+    tcp.gauge_length = 20.;
+    let joint_pose = joint.pose(machine.as_ref(), 1.);
+    let tcp_pose = tcp.pose(machine.as_ref(), 1.);
+    near(joint_pose.tip[1], 20.);
+    near(joint_pose.tip[2], 20.);
+    assert_eq!(tcp_pose.tip, [0.0; 3]);
+    assert_eq!(tcp_pose.axis, joint_pose.axis);
+    let physical = tcp.physical_joints(machine.as_ref(), 1.);
+    near(physical[1], -20.);
+    near(physical[2], -20.);
+}

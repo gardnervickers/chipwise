@@ -368,3 +368,189 @@ fn oversized_cycle_and_coordinate_are_reported() {
     let overflow = interpret(&source, &MachineConfig::default());
     assert_eq!(overflow.diagnostics[0].code, "numeric_out_of_range");
 }
+#[test]
+fn xyza_preserves_multi_turn_commands_and_rotary_arc_feed() {
+    let machine = MachineConfig {
+        rotary_a: Some(RotaryAxis {
+            rapid_rate_deg_min: 720.0,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let program = interpret(
+        "G20 G90 G17\nT7 M6\nG43 H7\nG0 A360\nG1 A720 F180\nG1 X1 A900 F2\nG93 G3 X0 Y1 Z1 I-1 A1440 F30\nG1 A1800 F60\nG91 G94 G0 A-360\nM30",
+        &machine,
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let segments = &program.segments;
+    assert_eq!(segments.len(), 6);
+    assert_eq!((segments[0].start_a, segments[0].end_a), (0.0, 360.0));
+    assert_eq!(segments[1].feed_deg_min, Some(180.0));
+    assert_eq!(segments[1].feed_mm_min, None);
+    assert_eq!(segments[2].feed_mm_min, Some(50.8));
+    assert_eq!(segments[2].feed_deg_min, None);
+    assert_eq!(segments[3].line, 7);
+    assert_eq!(segments[3].tool, Some(7));
+    assert_eq!(segments[3].inverse_time, Some(30.0));
+    assert_eq!(
+        segments[3].arc.as_ref().unwrap().sweep_radians,
+        std::f64::consts::FRAC_PI_2
+    );
+    assert_eq!((segments[3].start_a, segments[3].end_a), (900.0, 1440.0));
+    assert_eq!(segments[4].inverse_time, Some(60.0));
+    assert_eq!((segments[5].start_a, segments[5].end_a), (1800.0, 1440.0));
+    assert_eq!(program.totals.estimated_seconds, 213.0);
+    let rotary = program.totals.rotary_a.unwrap();
+    assert_eq!(rotary.net_turns, 4.0);
+    assert_eq!(rotary.travel_deg, 2160.0);
+}
+
+#[test]
+fn rotary_motion_reports_invalid_blocks_and_checks_machine_a_limits() {
+    let machine = MachineConfig {
+        rotary_a: Some(RotaryAxis {
+            initial_deg: 100.0,
+            work_offsets: [("G54".into(), 100.0)].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let limits = Limits {
+        a_max_deg: Some(450.0),
+        ..Default::default()
+    };
+    let report = crate::verify(
+        "G0 A360\nM30",
+        &machine,
+        &limits,
+        None,
+        &Tolerances::default(),
+    );
+    let segment = &report.program.segments[0];
+    assert_eq!((segment.start_a, segment.end_a), (0.0, 360.0));
+    assert_eq!(
+        (segment.start_machine_a, segment.end_machine_a),
+        (100.0, 460.0)
+    );
+    let findings = report.findings.unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "a_travel_exceeded");
+    assert_eq!(findings[0].line, Some(1));
+
+    for (block, code) in [
+        ("G93 G1 A10", "invalid_block"),
+        ("G93 G1 A10 F0", "feed_zero"),
+        ("G81 A10 Z-5 R0", "invalid_block"),
+        ("G0 B10", "unsupported_word"),
+    ] {
+        let program = interpret(&format!("G0 A360\n{block}\nM30"), &machine);
+        assert_eq!(program.segments.len(), 1);
+        assert_eq!(program.diagnostics[0].line, Some(2));
+        assert_eq!(program.diagnostics[0].code, code, "{block}");
+    }
+}
+
+#[test]
+fn tcp_reframes_the_tool_tip_before_modal_lines_and_arcs() {
+    let machine = MachineConfig {
+        rotary_a: Some(RotaryAxis::default()),
+        rotary_c: Some(RotaryAxis::default()),
+        tcp: Some(TcpCodes::default()),
+        ..Default::default()
+    };
+    let source = "G21 G90 G17\nT7 M6\nG0 X2 Y3 Z10 A30 C90\n\
+        G43.4 H7 G1 X9 F100\nG91 G93 G1 Y2 C180 F30\n\
+        G90 G94 G3 X8 Y16 I-1 C450 F40\nG43.5\n\
+        G1 X10 F100\nG49 G1 Y0\nM30";
+    let program = interpret_with_tcp_frames(source, &machine, |xyz, abc, entering, tool| {
+        assert_eq!(abc[0], 30.);
+        assert_eq!(abc[1], 0.);
+        assert_eq!(abc[2], if entering { 90. } else { 450. });
+        assert_eq!(tool, Some(7));
+        let sign = if entering { 1. } else { -1. };
+        Ok([xyz[0] + 5. * sign, xyz[1] + 10. * sign, xyz[2]])
+    });
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let moves = &program.segments;
+    assert_eq!(moves.len(), 6);
+    assert_eq!(moves[0].interpolation, Interpolation::Joint);
+    assert_eq!(moves[1].interpolation, Interpolation::Tcp);
+    assert_eq!(moves[1].start_work, [7., 13., 10.]);
+    assert_eq!(moves[1].end_work, [9., 13., 10.]);
+    assert_eq!(moves[2].end_work, [9., 15., 10.]);
+    assert_eq!(moves[2].end_rotary(), [30., 0., 270.]);
+    assert_eq!(moves[2].inverse_time, Some(30.));
+    let arc = moves[3].arc.as_ref().unwrap();
+    assert_eq!(arc.center_work, [8., 15., 10.]);
+    assert_eq!(arc.sweep_radians, std::f64::consts::FRAC_PI_2);
+    assert_eq!(moves[3].end_rotary(), [30., 0., 450.]);
+    assert_eq!(moves[4].interpolation, Interpolation::Tcp);
+    assert_eq!(moves[4].start_work, [8., 16., 10.]);
+    assert_eq!(moves[5].interpolation, Interpolation::Joint);
+    assert_eq!(moves[5].start_work, [5., 6., 10.]);
+    assert_eq!(moves[5].end_work, [5., 0., 10.]);
+
+    let nominal = interpret(source, &machine);
+    assert_eq!(nominal.segments.len(), 1);
+    assert_eq!(nominal.diagnostics[0].line, Some(4));
+    assert_eq!(nominal.diagnostics[0].code, "tcp_requires_kinematics");
+    let bounds = Limits {
+        travel_min: Some([0.; 3]),
+        c_max_deg: Some(400.),
+        ..Default::default()
+    };
+    let findings = crate::check::check(&program, &bounds);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.code == "tcp_xyz_limits_require_ik")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| { finding.code == "c_travel_exceeded" && finding.line == Some(6) })
+    );
+}
+
+#[test]
+fn configurable_tcp_codes_and_bc_offsets_are_independent() {
+    let machine = MachineConfig {
+        rotary_b: Some(RotaryAxis {
+            initial_deg: 100.,
+            work_offsets: [("G54".into(), 100.)].into(),
+            ..Default::default()
+        }),
+        rotary_c: Some(RotaryAxis::default()),
+        tcp: Some(TcpCodes {
+            on: vec![435],
+            off: vec![491],
+        }),
+        ..Default::default()
+    };
+    let source = "G90 G94\nG43.5\nG1 B30 C40 F50\nG49.1\nG0 C450\nM30";
+    let program = interpret_with_tcp_frames(source, &machine, |xyz, _, _, _| Ok(xyz));
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let moves = &program.segments;
+    assert_eq!(moves[0].interpolation, Interpolation::Tcp);
+    assert_eq!(moves[0].end_rotary(), [0., 30., 40.]);
+    assert_eq!(moves[0].end_machine_rotary(), [0., 130., 40.]);
+    assert_eq!(moves[0].feed_deg_min, Some(50.));
+    assert_eq!(moves[1].interpolation, Interpolation::Joint);
+    assert_eq!(moves[1].end_rotary(), [0., 30., 450.]);
+    assert_eq!(program.totals.rotary_b.unwrap().travel_deg, 30.);
+    assert_eq!(program.totals.rotary_c.unwrap().travel_deg, 450.);
+    let seconds = 60. + 60. * 410. / 360.;
+    assert!((program.totals.estimated_seconds - seconds).abs() < 1e-12);
+
+    let mut wrapped = machine.clone();
+    wrapped.rotary_c.as_mut().unwrap().wrapped = true;
+    let result = interpret("G90 G0 C350\nM30", &wrapped);
+    assert_eq!(result.diagnostics[0].code, "unsupported_wrapped_rotary");
+    assert!(result.segments.is_empty());
+
+    let mut bad = machine;
+    bad.tcp.as_mut().unwrap().off = vec![10];
+    let result = interpret("G1 X1 F100", &bad);
+    assert_eq!(result.diagnostics[0].code, "invalid_machine_config");
+    assert!(result.segments.is_empty());
+}

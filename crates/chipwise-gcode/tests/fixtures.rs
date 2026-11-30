@@ -27,6 +27,8 @@ fn cases() -> Vec<PathBuf> {
     let cases: Vec<_> = directories(&fixtures_root())
         .iter()
         .flat_map(|post| directories(post))
+        // Rotary fixtures exercise the simulator with stock and tools.
+        .filter(|case| !case.ends_with("linuxcnc/rotary"))
         .collect();
     assert!(!cases.is_empty(), "no golden cases found");
     cases

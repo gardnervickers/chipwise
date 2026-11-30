@@ -1,0 +1,19 @@
+[package]
+name = "chipwise-gcode-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Command-line verification and stock simulation for Chipwise G-code"
+publish = false
+
+[[bin]]
+name = "chipwise-gcode"
+path = "src/main.rs"
+
+[dependencies]
+chipwise-cam = { path = "../chipwise-cam" }
+chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-sim = { path = "../chipwise-sim" }
+chipwise-tools = { path = "../chipwise-tools" }
+serde.workspace = true
+serde_json.workspace = true

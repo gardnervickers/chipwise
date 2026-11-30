@@ -75,7 +75,7 @@ impl Draft {
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
-                "simulation":{"tolerance":0.02}
+                "simulation":{"tolerance":engine.finish_tolerance_mm}
             }),
             engine,
             fixtures: json!({"items":[]}),
@@ -107,6 +107,9 @@ impl Draft {
         let mut job = self.engine.clone();
         let settings = &self.settings;
         validate_settings(settings)?;
+        if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
+            job.finish_tolerance_mm = tolerance;
+        }
         job.material = string(&settings["material"], "material")?.into();
         job.machine = cutting::machine_profile(string(
             &settings["machine"]["profileId"],
@@ -726,13 +729,6 @@ impl Draft {
                 "tools.maxStickout",
                 "Maximum permitted tool stickout",
             ),
-            (
-                settings["simulation"]["tolerance"]
-                    .as_f64()
-                    .is_some_and(|value| value != 0.02),
-                "simulation.tolerance",
-                "Configurable simulation tolerance",
-            ),
         ];
         for (active, field, label) in rules {
             if active {
@@ -839,8 +835,11 @@ fn merge(target: &mut Value, patch: &Value) {
 }
 
 fn validate_settings(settings: &Value) -> Result<(), String> {
-    for group in ["machine", "origin", "stock", "prefs", "tools", "simulation"] {
+    for group in ["machine", "origin", "stock", "prefs", "tools"] {
         object(&settings[group], group)?;
+    }
+    if !settings["simulation"].is_null() {
+        object(&settings["simulation"], "simulation")?;
     }
     for (group, fields) in [
         (
@@ -867,6 +866,9 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
             };
             if value <= 0. {
                 return Err(format!("{group}.{field} must be positive"));
+            }
+            if group == "simulation" && !(1e-7..=1.).contains(&value) {
+                return Err("simulation.tolerance must be between 0.0000001 and 1 mm".into());
             }
             if *field == "maxEngagementPct" && value > 100. {
                 return Err("prefs.maxEngagementPct must be at most 100".into());

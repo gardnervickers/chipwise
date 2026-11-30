@@ -1,0 +1,25 @@
+name: fixture-head-b
+description: Synthetic four-axis B-head profile for TCP readback
+min_rpm: 100
+max_rpm: 6000
+peak_torque_rpm: 2000
+max_feed_mm_min: 6000
+spindle_power_kw: 1
+controller: linuxcnc
+axes: [X, Y, Z, B]
+linear_motion:
+  x: {min: -150, max: 150, max_velocity: 100, max_acceleration: 400}
+  y: {min: -150, max: 150, max_velocity: 100, max_acceleration: 400}
+  z: {min: -150, max: 150, max_velocity: 100, max_acceleration: 400}
+rotaries:
+  - name: B
+    parallel_to: y
+    moves: head
+    center: [0, 0, 12]
+    sign: 1
+    wrapped: false
+    min: -120
+    max: 120
+    max_velocity: 60
+    max_acceleration: 180
+tcp: {}

@@ -1,0 +1,8 @@
+[package]
+name = "chipwise-kinematics"
+version = "0.1.0"
+edition = "2021"
+description = "Machine joint and tool pose transforms for Chipwise CAM"
+
+[dependencies]
+chipwise-tools = { path = "../chipwise-tools" }

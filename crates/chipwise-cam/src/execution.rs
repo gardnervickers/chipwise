@@ -23,7 +23,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
-    sync::{Arc, OnceLock, atomic::AtomicBool},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 mod evidence;
@@ -32,6 +35,7 @@ mod thread_stock;
 
 pub(crate) use evidence::Evidence;
 pub(crate) use residual::OppositeStock;
+pub use residual::StockReviewScope;
 
 const MAX_MOTIONS: u64 = 350_000;
 
@@ -1008,6 +1012,10 @@ impl Simulation {
         json!({"setup":self.setup, "stock":sample_stock(&self.stock)})
     }
 
+    pub(crate) fn heightfield_stock(&self, setup: &str) -> Option<&Stock> {
+        (self.setup == setup).then_some(&self.stock)
+    }
+
     pub(crate) fn remaining_stock(&self) -> Option<crate::Bounds> {
         let spec = self.stock.spec();
         if !self.checked_stock {
@@ -1033,35 +1041,52 @@ impl Simulation {
             hi[1] = hi[1].max(spec.min_mm[1] + (y + 1.) * dy);
             hi[2] = hi[2].max(cell.upper_mm);
         }
-        hi[2].is_finite().then_some(crate::Bounds { min: lo, max: hi })
+        hi[2]
+            .is_finite()
+            .then_some(crate::Bounds { min: lo, max: hi })
     }
 
-    pub(crate) fn report(&self, opposite: &[OppositeStock<'_>]) -> Value {
-        let comparison = self.comparison.get_or_init(|| {
-            let _timing = timing::stage("final stock verification");
-            let input = self
-                .input
-                .lock()
-                .expect("simulation input")
-                .take()
-                .expect("first stock comparison");
-            stock_summary(
-                &self.setup,
-                &self.stock,
-                input.surface,
-                &input.timeline,
-                input.problems,
-                input.has_program,
-                &input.allowances,
-                &self.stock_intent,
-                &AtomicBool::new(false),
-            )
-        });
+    pub(crate) fn report(
+        &self,
+        opposite: &[OppositeStock<'_>],
+        tolerance: f64,
+        canceled: &AtomicBool,
+    ) -> Option<Value> {
+        if self.comparison.get().is_none() {
+            let mut pending = self.input.lock().expect("simulation input");
+            if canceled.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(input) = pending.as_ref() {
+                let _timing = timing::stage("final stock verification");
+                let comparison = stock_summary(
+                    &self.setup,
+                    &self.stock,
+                    input.surface.clone(),
+                    &input.timeline,
+                    input.problems.clone(),
+                    input.has_program,
+                    &input.allowances,
+                    &self.stock_intent,
+                    tolerance,
+                    canceled,
+                );
+                if canceled.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let _ = self.comparison.set(comparison);
+                pending.take();
+            }
+        }
+        let comparison = self.comparison.get()?;
         let mut report = comparison.report.clone();
         if let Some((review, target)) = &comparison.residual {
             let mut review = review.clone();
             review.exclude_cleared_margin(&self.stock, opposite);
             report["leftover"]["stock_review"] = review.summary();
+            report["leftover"]["review_scope"] = self
+                .stock_intent
+                .volumetric_scope(&self.stock, Some(&review));
             let problems = report["problems"].as_array_mut().expect("stock problems");
             review.append_problems(
                 &self.setup,
@@ -1071,8 +1096,11 @@ impl Simulation {
                 problems,
                 &self.stock_intent,
             );
+        } else {
+            report["leftover"]["review_scope"] =
+                self.stock_intent.volumetric_scope(&self.stock, None);
         }
-        report
+        Some(report)
     }
 
     pub(crate) fn opposite_stock<'a>(&self, other: &'a Self) -> Option<OppositeStock<'a>> {
@@ -1109,6 +1137,7 @@ fn stock_summary(
     has_program: bool,
     allowances: &[Allowance],
     stock_intent: &residual::Intent,
+    tolerance: f64,
     cancel: &AtomicBool,
 ) -> StockComparison {
     let spec = stock.spec();
@@ -1138,7 +1167,7 @@ fn stock_summary(
             finishing: None,
         }
         .prepare(MaterialOptions {
-            comparison_tolerance_mm: 0.1,
+            comparison_tolerance_mm: tolerance,
             max_findings: 32,
             ..Default::default()
         })?;

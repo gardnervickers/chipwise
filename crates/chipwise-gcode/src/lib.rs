@@ -6,7 +6,7 @@ pub mod contract;
 mod geometry;
 pub mod linuxcnc;
 
-use contract::{Limits, MachineConfig, PlannedProgram, Report, Tolerances};
+use contract::{InterpretedProgram, Limits, MachineConfig, PlannedProgram, Report, Tolerances};
 
 /// Interpret posted G-code once, then check limits and optionally compare the CAM plan.
 ///
@@ -19,7 +19,22 @@ pub fn verify(
     planned: Option<&PlannedProgram>,
     tolerances: &Tolerances,
 ) -> Report {
-    let mut report = Report::new(linuxcnc::interpret(source, machine));
+    verify_program(
+        linuxcnc::interpret(source, machine),
+        limits,
+        planned,
+        tolerances,
+    )
+}
+
+/// Apply the verifier to a program decoded with controller-specific frames.
+pub fn verify_program(
+    program: InterpretedProgram,
+    limits: &Limits,
+    planned: Option<&PlannedProgram>,
+    tolerances: &Tolerances,
+) -> Report {
+    let mut report = Report::new(program);
     report.findings = Some(check::check(&report.program, limits));
     report.comparison = planned.map(|planned| {
         let mut tolerances = tolerances.clone();

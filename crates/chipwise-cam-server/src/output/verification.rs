@@ -3,7 +3,8 @@
 use camlib::motion::{Curve, MoveKind, Vec3};
 use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;
-use chipwise_cam::{Bounds, Part, Planned};
+use chipwise_cam::{Bounds, Part, Planned, StockReviewScope};
+use chipwise_sim::stock::{LeftoverReview, Region, Simulation};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -12,6 +13,7 @@ use crate::{
     draft::Draft,
     geometry,
     presentation::{DiagnosticLabels, rounded},
+    simulation::Simulations,
 };
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
@@ -31,15 +33,154 @@ pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
         .map(|fingerprint| format!("region:{fingerprint}"))
 }
 
-pub fn verification(
+pub(crate) fn simulation_evidence(
+    part: &Part,
+    planned: &Planned,
+    draft: &Draft,
+    snapshot: &Value,
+    simulations: &Simulations,
+    rev: u64,
+    progress: impl Fn(u8) + Sync,
+) -> Option<Value> {
+    let mut evidence = chipwise_cam::simulate_with_progress_until(
+        planned,
+        |pct| progress(pct / 3),
+        simulations.canceled(),
+    )?;
+    let setups = evidence["setups"]
+        .as_array_mut()
+        .expect("native setup reports");
+    let count = setups.len().max(1);
+    for (index, setup) in setups.iter_mut().enumerate() {
+        if !simulations.is_current() {
+            return None;
+        }
+        let id = setup["setup"].as_str().unwrap_or_default().to_owned();
+        let result = simulations.get(rev, &id, part, planned, draft, snapshot);
+        if !simulations.is_current() {
+            return None;
+        }
+        let scoped_review = setup["leftover"]["status"] == "compared";
+        let scope = StockReviewScope::from_evidence(&setup["leftover"]["review_scope"]);
+        let issues = setup["problems"].as_array_mut().expect("native findings");
+        match result {
+            Ok(simulation) => {
+                let scoped_review = scoped_review && simulation.has_axial_stock_model();
+                // Keep plan-time refusals and workholding findings. The posted
+                // simulation owns stock contacts and target comparisons. An
+                // axial plan also supplies the existing material review scope.
+                issues.retain(|issue| {
+                    if issue["kind"] == "left" {
+                        return scoped_review && review_region_has_excess(issue, &simulation.stock);
+                    }
+                    issue["with"] != "posted G-code"
+                        && issue["what"] != "stock comparison"
+                        && !(issue["kind"] == "gouge"
+                            && issue["op"].as_str().is_some_and(str::is_empty))
+                        && !(issue["contact_body"] == "stock" && issue["line"].is_number())
+                });
+                for issue in issues.iter_mut() {
+                    if issue["kind"] == "left" {
+                        issue["t"] = json!(simulation.stock_review_time());
+                    } else if let Some(line) = issue["line"].as_u64() {
+                        issue["t"] = json!(simulation.time_at_line(line as usize));
+                    }
+                }
+                issues.extend(simulation.issues.iter().cloned());
+                let result = scope.and_then(|scope| {
+                    review_leftover(
+                        &simulation.stock,
+                        &scope,
+                        scoped_review,
+                        simulations.canceled(),
+                    )
+                });
+                if !simulations.is_current() {
+                    return None;
+                }
+                let mut in_scope_max = None;
+                match result {
+                    Ok(review) => {
+                        in_scope_max = Some(review.max_mm);
+                        issues.extend(review.regions.iter().map(|region| {
+                            supplemental_leftover(
+                                region,
+                                simulation.stock_review_time(),
+                                scoped_review,
+                            )
+                        }));
+                    }
+                    Err(message) => issues.push(json!({
+                        "kind":"limit", "severity":"error", "line":null, "t":0.,
+                        "message":format!("Stock review scope unavailable: {message}"),
+                    })),
+                }
+                setup["leftover"] = json!({
+                    "status":"compared", "tolerance_mm":simulation.tolerance,
+                    "inScopeMaxMm":in_scope_max,
+                });
+            }
+            Err(message) => {
+                issues.push(json!({
+                    "kind":"limit", "severity":"error", "t":0., "line":null,
+                    "message":format!("Posted simulation unavailable: {message}"),
+                }));
+                setup["leftover"]["status"] = json!("unavailable");
+            }
+        }
+        progress(30 + (65 * (index + 1) / count) as u8);
+    }
+    simulations.is_current().then_some(evidence)
+}
+
+fn review_leftover(
+    stock: &Simulation,
+    scope: &StockReviewScope,
+    represented: bool,
+    canceled: &std::sync::atomic::AtomicBool,
+) -> Result<LeftoverReview, String> {
+    stock.leftover_review_where(
+        |point, hit| scope.includes(point, hit.point),
+        |point, _| represented && scope.represents(point),
+        canceled,
+    )
+}
+
+fn supplemental_leftover(region: &Region, time: f64, scoped_review: bool) -> Value {
+    let size: Vec3 = std::array::from_fn(|i| region.max[i] - region.min[i]);
+    let center: Vec3 = std::array::from_fn(|i| (region.max[i] + region.min[i]) * 0.5);
+    json!({
+        "kind":"left", "severity":if scoped_review {"note"} else {"warning"},
+        "message":"Excess stock remains after the posted motions",
+        "contact_body":"stock", "tool_part":"cutter", "t":time, "line":null,
+        "xyz":center, "depth":region.max_mm, "volumeMm3":region.volume_mm3,
+        "bounds":{"min":region.min,"max":region.max},
+        "regionSize":size, "regionFingerprint":region.fingerprint,
+        "regionDescription":"Unaddressed stock remains after the posted motions",
+        "blocksPost":!scoped_review,
+    })
+}
+
+fn review_region_has_excess(review: &Value, stock: &chipwise_sim::stock::Simulation) -> bool {
+    let center: Option<Vec3> = serde_json::from_value(review["xyz"].clone()).ok();
+    let size: Option<Vec3> = serde_json::from_value(review["regionSize"].clone()).ok();
+    let Some((center, size)) = center.zip(size) else {
+        return false;
+    };
+    stock.has_leftover(
+        std::array::from_fn(|i| center[i] - size[i] / 2. - 0.001),
+        std::array::from_fn(|i| center[i] + size[i] / 2. + 0.001),
+    )
+}
+
+pub(crate) fn format_verification(
     part: &Part,
     planned: &Planned,
     draft: &Draft,
     rev: u64,
     deviation_mesh: &str,
-    progress: impl Fn(u8) + Sync,
+    simulation: &Value,
 ) -> Value {
-    let simulation = chipwise_cam::simulate_with_progress(planned, progress);
     let labels = DiagnosticLabels::new(Some(draft), Some(planned));
     let features = feature_anchors(part, planned);
     let faces = face_anchors(part, planned);
@@ -47,6 +188,7 @@ pub fn verification(
     let mut deviation_tolerance = None;
     let mut problems = Vec::new();
     let mut compared_setups = Vec::new();
+    let mut in_scope_max_by_setup = BTreeMap::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
         if Some(&setup["setup"]) == display_setup {
@@ -54,6 +196,9 @@ pub fn verification(
         }
         if setup["leftover"]["status"] == "compared" {
             compared_setups.push(setup_id);
+        }
+        if let Some(maximum) = setup["leftover"]["inScopeMaxMm"].as_f64() {
+            in_scope_max_by_setup.insert(setup_id, maximum);
         }
         let program = planned
             .programs
@@ -144,14 +289,14 @@ pub fn verification(
                 });
             let mut problem = json!({
                 "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
-                "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
+                "setup":setup_id, "op":issue["op"], "line":issue["line"], "t":issue["t"], "moveIndex":move_index,
                 "xyz":xyz, "depth":issue["depth"],
                 "text":labels.text(region_text.as_deref().unwrap_or(message)),
                 "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
                 "contactStatus":issue["status"],
                 "nearestFeature":nearest_feature.map(|feature| json!({"id":feature.id,"name":feature.name})),
                 "nearestOp":nearest_op,
-                "accepted":issue["accepted"],
+                "accepted":issue["accepted"] == true,
             });
             if kind == "left"
                 && issue["blocksPost"] != true
@@ -166,6 +311,8 @@ pub fn verification(
                 "stockReview",
                 "residualCells",
                 "regionCount",
+                "volumeMm3",
+                "code",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -173,7 +320,9 @@ pub fn verification(
             }
             if let Some(size) = region_size {
                 problem["regionSize"] = json!(size);
-                if let Some(center) = xyz {
+                if issue["bounds"].is_null()
+                    && let Some(center) = xyz
+                {
                     problem["bounds"] = json!({
                         "min": std::array::from_fn::<_, 3, _>(|i| center[i] - size[i] / 2.),
                         "max": std::array::from_fn::<_, 3, _>(|i| center[i] + size[i] / 2.),
@@ -215,7 +364,7 @@ pub fn verification(
             .unwrap_or("Operation verification was incomplete");
         problems.push(json!({
             "id":problems.len() + 1, "kind":"limit", "severity":"error",
-            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text),
+            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
             "accepted":false,
             "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},
         }));
@@ -224,6 +373,7 @@ pub fn verification(
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
         "comparedStockSetups":compared_setups,
+        "leftoverInScopeMaxBySetup":in_scope_max_by_setup,
     })
 }
 
@@ -435,7 +585,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         let locations: Vec<_> = members.iter().map(|problem| json!({
             "problem":problem["id"], "xyz":problem["xyz"], "nearestFeature":problem["nearestFeature"],
             "nearestOp":problem["nearestOp"],
-            "op":problem["op"], "line":problem["line"], "moveIndex":problem["moveIndex"],
+            "op":problem["op"], "line":problem["line"], "t":problem["t"], "moveIndex":problem["moveIndex"],
             "attemptedMoveIndex":problem["attemptedMoveIndex"], "depth":problem["depth"],
             "accepted":problem["accepted"], "fix":problem["fix"],
             "bounds":problem["bounds"], "regionSize":problem["regionSize"],
@@ -488,4 +638,87 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         "deviationTolerance":report["deviationTolerance"],
         "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
     })
+}
+
+#[cfg(test)]
+mod stock_scope_tests {
+    use super::*;
+    use chipwise_kinematics::{IDENTITY, Xyz};
+    use chipwise_sim::{
+        part::PartMesh,
+        stock::{Settings, StockShape, simulate},
+    };
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn side_open_undercut_adds_review_with_unchanged_top_height() {
+        // A C-section with a side opening at X >= 2 and 1 < Z < 3.
+        let section = [
+            [0., 0.],
+            [4., 0.],
+            [4., 1.],
+            [2., 1.],
+            [2., 3.],
+            [4., 3.],
+            [4., 4.],
+            [0., 4.],
+        ];
+        let vertices = [0., 4.]
+            .into_iter()
+            .flat_map(|y| section.into_iter().map(move |[x, z]| [x, y, z]))
+            .collect();
+        let cap = [
+            [0, 1, 2],
+            [0, 2, 3],
+            [0, 3, 4],
+            [0, 4, 7],
+            [4, 5, 6],
+            [4, 6, 7],
+        ];
+        let mut triangles = cap.to_vec();
+        triangles.extend(cap.map(|[a, b, c]| [a + 8, c + 8, b + 8]));
+        for a in 0..8 {
+            let b = (a + 1) % 8;
+            triangles.extend([[a, b + 8, b], [a, a + 8, b + 8]]);
+        }
+        let part = PartMesh::new(vertices, triangles).unwrap();
+        let stock = simulate(
+            &Xyz::new(IDENTITY).unwrap(),
+            &[],
+            StockShape::Box {
+                min: [0.; 3],
+                max: [4.; 3],
+            },
+            &Default::default(),
+            Some(&part),
+            Settings {
+                spacing: Some(0.25),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stock.top_z([2.5, 2.]), Some(4.));
+        let scope = StockReviewScope::from_evidence(&json!({
+            "keepouts":[{"min":[3.,0.,1.],"max":[4.,4.,3.]}],
+            "grid":{"origin":[0.,0.],"dimensions":[1,1],"pitch":[4.,4.],
+                "residual":{"0":[3.5,4.]},"opposing":{}},
+        }))
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let review = review_leftover(&stock, &scope, true, &cancel).unwrap();
+        assert_eq!(review.regions.len(), 1);
+        let region = &review.regions[0];
+        assert_eq!(region.min, [2., 0., 1.]);
+        assert_eq!(region.max, [3., 4., 3.]);
+        let finding = supplemental_leftover(region, 12., true);
+        assert_eq!(finding["kind"], "left");
+        assert_eq!(finding["depth"].as_f64(), Some(review.max_mm));
+        assert_eq!(
+            review_leftover(&stock, &scope, true, &cancel)
+                .unwrap()
+                .regions[0]
+                .fingerprint,
+            region.fingerprint,
+        );
+    }
 }

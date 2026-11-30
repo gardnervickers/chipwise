@@ -33,6 +33,7 @@ fn bundled_profiles_load_in_both_rust_models() {
         "pm728vt",
         "tormach_770",
         "generic-mill",
+        "generic-tcp-trunnion",
         "compact-er11-router",
         "bt30-carousel-vmc",
     ] {

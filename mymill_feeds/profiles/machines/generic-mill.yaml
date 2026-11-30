@@ -1,4 +1,5 @@
 name: generic-mill
+axes: [X, Y, Z]
 description: Generic three-axis LinuxCNC mill with a modeled 2.2 kW spindle and 12-pocket automatic tool changer.
 min_rpm: 300
 max_rpm: 24000

@@ -1,4 +1,5 @@
 name: pm728vt
+axes: [X, Y, Z, A]
 description: >-
   Precision Matthews PM-728VT bench mill. Tuned for conservative feeds and
   speeds on the 110V 1 HP belt-drive spindle, with peak torque modeled lower
@@ -12,3 +13,16 @@ power_scale: 0.9
 torque_scale: 0.9
 surface_speed_scale: 0.9
 chipload_scale: 0.9
+# Unwrapped A coordinates for offline simulation. Measure the installed
+# pivot and confirm the physical sign when registering a rotary setup.
+rotary:
+  name: A
+  parallel_to: x
+  moves: table
+  center: [0, 0, 0]
+  sign: 1
+  wrapped: false
+  min: -999999
+  max: 999999
+  max_velocity: 180
+  max_acceleration: 600

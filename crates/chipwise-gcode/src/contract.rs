@@ -46,6 +46,14 @@ pub struct MachineConfig {
     pub block_delete: bool,
     pub initial_machine_xyz: Xyz,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotary_a: Option<RotaryAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotary_b: Option<RotaryAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotary_c: Option<RotaryAxis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<TcpCodes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_tool: Option<u32>,
     /// Assumed machine positions at the end of controller-managed M6s,
     /// keyed by the one-based physical line containing M6.
@@ -68,6 +76,10 @@ impl Default for MachineConfig {
             rapid_rate_mm_min: 3000.0,
             block_delete: false,
             initial_machine_xyz: [0.0; 3],
+            rotary_a: None,
+            rotary_b: None,
+            rotary_c: None,
+            tcp: None,
             initial_tool: None,
             tool_change_xyz_by_line: BTreeMap::new(),
             tool_change_retract_lines: BTreeSet::new(),
@@ -76,6 +88,14 @@ impl Default for MachineConfig {
 }
 
 impl MachineConfig {
+    pub fn rotary_axes(&self) -> [Option<&RotaryAxis>; 3] {
+        [
+            self.rotary_a.as_ref(),
+            self.rotary_b.as_ref(),
+            self.rotary_c.as_ref(),
+        ]
+    }
+
     pub(crate) fn validation_error(&self) -> Option<String> {
         if self.schema != MACHINE_SCHEMA {
             return Some(format!("Expected machine schema {MACHINE_SCHEMA}."));
@@ -95,11 +115,26 @@ impl MachineConfig {
             return Some("Machine positions and work offsets must be finite.".into());
         }
         for name in self.work_offsets.keys() {
-            if !matches!(
-                name.as_str(),
-                "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
-            ) {
+            if !valid_work_offset(name) {
                 return Some(format!("{name} is not a supported work offset."));
+            }
+        }
+        for (axis, name) in self.rotary_axes().into_iter().zip(['A', 'B', 'C']) {
+            let Some(a) = axis else { continue };
+            if !a.initial_deg.is_finite()
+                || !a.rapid_rate_deg_min.is_finite()
+                || a.rapid_rate_deg_min <= 0.0
+                || [a.g28, a.g30]
+                    .into_iter()
+                    .flatten()
+                    .any(|angle| !angle.is_finite())
+                || a.work_offsets
+                    .iter()
+                    .any(|(name, value)| !valid_work_offset(name) || !value.is_finite())
+            {
+                return Some(format!(
+                    "{name} needs finite positions, valid WCS names and a positive rapid rate."
+                ));
             }
         }
         for (number, tool) in &self.tools {
@@ -127,6 +162,61 @@ impl MachineConfig {
     }
 }
 
+/// Modal G words encoded as tenths (G43.4 is 434). M words and named
+/// commands belong to the controller dialect adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TcpCodes {
+    pub on: Vec<u16>,
+    pub off: Vec<u16>,
+}
+
+impl Default for TcpCodes {
+    fn default() -> Self {
+        Self {
+            on: vec![434, 435],
+            off: vec![490],
+        }
+    }
+}
+
+fn valid_work_offset(name: &str) -> bool {
+    matches!(
+        name,
+        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3"
+    )
+}
+
+/// A rotary axis with degree units in either G20 or G21.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RotaryAxis {
+    pub initial_deg: f64,
+    pub rapid_rate_deg_min: f64,
+    /// Wrapped controllers need a directional address model before replay.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wrapped: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub work_offsets: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub g28: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub g30: Option<f64>,
+}
+
+impl Default for RotaryAxis {
+    fn default() -> Self {
+        Self {
+            initial_deg: 0.0,
+            rapid_rate_deg_min: 360.0,
+            wrapped: false,
+            work_offsets: BTreeMap::new(),
+            g28: None,
+            g30: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tool {
@@ -141,6 +231,18 @@ pub struct Limits {
     pub schema: String,
     pub travel_min: Option<Xyz>,
     pub travel_max: Option<Xyz>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a_min_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a_max_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b_min_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b_max_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c_min_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c_max_deg: Option<f64>,
     pub rpm_min: Option<f64>,
     pub rpm_max: Option<f64>,
     pub max_feed_mm_min: Option<f64>,
@@ -156,6 +258,12 @@ impl Default for Limits {
             schema: LIMITS_SCHEMA.into(),
             travel_min: None,
             travel_max: None,
+            a_min_deg: None,
+            a_max_deg: None,
+            b_min_deg: None,
+            b_max_deg: None,
+            c_min_deg: None,
+            c_max_deg: None,
             rpm_min: None,
             rpm_max: None,
             max_feed_mm_min: None,
@@ -167,12 +275,24 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    pub fn rotary_bounds(&self) -> [(Option<f64>, Option<f64>); 3] {
+        [
+            (self.a_min_deg, self.a_max_deg),
+            (self.b_min_deg, self.b_max_deg),
+            (self.c_min_deg, self.c_max_deg),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tolerances {
     #[serde(deserialize_with = "tolerances_schema")]
     pub schema: String,
     pub position_mm: f64,
+    #[serde(skip_serializing_if = "is_default_rotary_tolerance")]
+    pub rotary_deg: f64,
     pub chord_mm: f64,
     pub feed_percent: f64,
     pub rpm_percent: f64,
@@ -184,12 +304,17 @@ impl Default for Tolerances {
         Self {
             schema: TOLERANCES_SCHEMA.into(),
             position_mm: 0.01,
+            rotary_deg: 0.01,
             chord_mm: 0.05,
             feed_percent: 1.0,
             rpm_percent: 1.0,
             safe_z_mm: None,
         }
     }
+}
+
+fn is_default_rotary_tolerance(value: &f64) -> bool {
+    *value == 0.01
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -208,10 +333,35 @@ pub struct Segment {
     pub end_work: Xyz,
     pub start_machine: Xyz,
     pub end_machine: Xyz,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub start_a: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub end_a: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub start_machine_a: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub end_machine_a: f64,
+    #[serde(default, skip_serializing_if = "is_zero_bc")]
+    pub start_bc: [f64; 2],
+    #[serde(default, skip_serializing_if = "is_zero_bc")]
+    pub end_bc: [f64; 2],
+    #[serde(default, skip_serializing_if = "is_zero_bc")]
+    pub start_machine_bc: [f64; 2],
+    #[serde(default, skip_serializing_if = "is_zero_bc")]
+    pub end_machine_bc: [f64; 2],
+    /// TCP work endpoints and arc centers are in the part frame. TCP machine
+    /// XYZ values are nominal offset bookkeeping until resolved by kinematics.
+    #[serde(default, skip_serializing_if = "Interpolation::is_joint")]
+    pub interpolation: Interpolation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arc: Option<Arc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feed_mm_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_deg_min: Option<f64>,
+    /// The commanded G93 F word in reciprocal minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inverse_time: Option<f64>,
     pub spindle_rpm: f64,
     pub spindle_direction: SpindleDirection,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -229,7 +379,53 @@ pub struct Segment {
     pub dwell_seconds: Option<f64>,
 }
 
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn is_zero_bc(value: &[f64; 2]) -> bool {
+    *value == [0.0; 2]
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    #[default]
+    Joint,
+    Tcp,
+}
+
+impl Interpolation {
+    pub fn is_joint(&self) -> bool {
+        *self == Self::Joint
+    }
+}
+
 impl Segment {
+    pub fn start_rotary(&self) -> Xyz {
+        [self.start_a, self.start_bc[0], self.start_bc[1]]
+    }
+
+    pub fn end_rotary(&self) -> Xyz {
+        [self.end_a, self.end_bc[0], self.end_bc[1]]
+    }
+
+    pub fn start_machine_rotary(&self) -> Xyz {
+        [
+            self.start_machine_a,
+            self.start_machine_bc[0],
+            self.start_machine_bc[1],
+        ]
+    }
+
+    pub fn end_machine_rotary(&self) -> Xyz {
+        [
+            self.end_machine_a,
+            self.end_machine_bc[0],
+            self.end_machine_bc[1],
+        ]
+    }
+
     pub fn is_rapid(&self) -> bool {
         self.kind == SegmentKind::Rapid || self.cycle_motion == Some(CycleMotion::Rapid)
     }
@@ -357,6 +553,20 @@ pub enum EventKind {
 pub struct Totals {
     pub by_tool: Vec<ToolTotals>,
     pub estimated_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotary_a: Option<RotaryTotals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotary_b: Option<RotaryTotals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotary_c: Option<RotaryTotals>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RotaryTotals {
+    pub start_machine_deg: f64,
+    pub end_machine_deg: f64,
+    pub net_turns: f64,
+    pub travel_deg: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -400,6 +610,10 @@ pub struct PlannedProgram {
     pub schema: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_work: Option<Xyz>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_zero_bc")]
+    pub start_bc: [f64; 2],
     #[serde(default = "default_work_offset")]
     pub work_offset: String,
     pub motions: Vec<PlannedMotion>,
@@ -412,6 +626,8 @@ impl Default for PlannedProgram {
         Self {
             schema: PLANNED_SCHEMA.into(),
             start_work: None,
+            start_a: None,
+            start_bc: [0.; 2],
             work_offset: default_work_offset(),
             motions: Vec::new(),
             tool_changes: Vec::new(),
@@ -423,7 +639,17 @@ impl Default for PlannedProgram {
 #[serde(deny_unknown_fields)]
 pub struct PlannedMotion {
     pub kind: PlannedKind,
+    /// Start XYZ in the current interpolation frame after a planned TCP toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Xyz>,
     pub end: Xyz,
+    /// Unwrapped A endpoint in degrees, or an unchanged A value when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_bc: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Interpolation::is_joint")]
+    pub interpolation: Interpolation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<Xyz>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -434,6 +660,10 @@ pub struct PlannedMotion {
     pub turns: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feed_mm_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_deg_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inverse_time: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rpm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -442,6 +672,13 @@ pub struct PlannedMotion {
     pub op_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_offset: Option<String>,
+}
+
+impl PlannedMotion {
+    pub fn end_rotary(&self, start: Xyz) -> Xyz {
+        let [b, c] = self.end_bc.unwrap_or([start[1], start[2]]);
+        [self.end_a.unwrap_or(start[0]), b, c]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

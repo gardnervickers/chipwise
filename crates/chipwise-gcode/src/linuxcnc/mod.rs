@@ -1,4 +1,4 @@
-//! Interpret the posted, three-axis subset of LinuxCNC RS274NGC.
+//! Interpret the posted XYZABC subset, including controller-selected TCP modes.
 
 mod cycle;
 mod lex;
@@ -19,8 +19,37 @@ const MILLIMETERS_PER_INCH: f64 = 25.4;
 /// Expand a LinuxCNC program into commanded motions, preserving physical source
 /// line numbers. An invalid or unsupported block ends the usable prefix.
 pub fn interpret(source: &str, machine: &MachineConfig) -> InterpretedProgram {
-    let mut interpreter = Interpreter::new(machine);
-    if let Some(message) = machine.validation_error() {
+    interpret_impl(source, machine, None)
+}
+
+/// Supply the geometric frame conversion for a TCP mode switch. The callback
+/// receives the old work XYZ, the active work ABC, whether TCP is being
+/// entered, and the active tool. It returns XYZ in the new command frame for
+/// the same physical pose. The subsequent modal move can omit axes, use
+/// incremental coordinates, or define an arc about that rebased start.
+pub fn interpret_with_tcp_frames(
+    source: &str,
+    machine: &MachineConfig,
+    reframe: impl Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String>,
+) -> InterpretedProgram {
+    interpret_impl(source, machine, Some(&reframe))
+}
+
+type Reframe<'a> = dyn Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String> + 'a;
+
+fn interpret_impl(
+    source: &str,
+    machine: &MachineConfig,
+    reframe: Option<&Reframe<'_>>,
+) -> InterpretedProgram {
+    let mut interpreter = Interpreter::new(machine, reframe);
+    if let Some(message) = machine.validation_error().or_else(|| {
+        machine
+            .tcp
+            .as_ref()
+            .filter(|codes| !validate_tcp_codes(codes))
+            .map(|_| "TCP needs distinct on/off G codes without another modal meaning.".into())
+    }) {
         interpreter.report.diagnostics.push(Finding {
             severity: Severity::Error,
             code: "invalid_machine_config".into(),
@@ -31,10 +60,11 @@ pub fn interpret(source: &str, machine: &MachineConfig) -> InterpretedProgram {
         return interpreter.report;
     }
     if let Err((line, problem)) = interpreter.run(source) {
-        interpreter
-            .report
-            .diagnostics
-            .push(finding(line, interpreter.xyz, problem));
+        let mut diagnostic = finding(line, interpreter.xyz, problem);
+        if interpreter.interpolation == Interpolation::Tcp {
+            diagnostic.xyz = None;
+        }
+        interpreter.report.diagnostics.push(diagnostic);
     }
     interpreter.summarize();
     interpreter.report
@@ -42,8 +72,11 @@ pub fn interpret(source: &str, machine: &MachineConfig) -> InterpretedProgram {
 
 struct Interpreter<'a> {
     machine: &'a MachineConfig,
+    reframe: Option<&'a Reframe<'a>>,
     report: InterpretedProgram,
     xyz: Xyz,
+    rotary: Xyz,
+    interpolation: Interpolation,
     work_offset: &'static str,
     tool: Option<u32>,
     selected_tool: Option<u32>,
@@ -60,15 +93,21 @@ struct Interpreter<'a> {
     absolute_center: bool,
     inverse_time: bool,
     feed_mm_min: f64,
+    feed_deg_min: f64,
     retract_to_initial: bool,
 }
 
 impl<'a> Interpreter<'a> {
-    fn new(machine: &'a MachineConfig) -> Self {
+    fn new(machine: &'a MachineConfig, reframe: Option<&'a Reframe<'a>>) -> Self {
         Self {
             machine,
+            reframe,
             report: InterpretedProgram::default(),
             xyz: machine.initial_machine_xyz,
+            rotary: machine
+                .rotary_axes()
+                .map(|axis| axis.map_or(0.0, |axis| axis.initial_deg)),
+            interpolation: Interpolation::Joint,
             work_offset: "G54",
             tool: machine.initial_tool,
             selected_tool: machine.initial_tool,
@@ -88,6 +127,7 @@ impl<'a> Interpreter<'a> {
             absolute_center: false,
             inverse_time: false,
             feed_mm_min: 0.0,
+            feed_deg_min: 0.0,
             retract_to_initial: false,
         }
     }
@@ -128,7 +168,13 @@ impl<'a> Interpreter<'a> {
                     ));
                 }
             }
-            let parsed = lex::parse(raw, self.machine.block_delete).map_err(|err| (line, err))?;
+            let parsed = lex::parse_with_rotary(
+                raw,
+                self.machine.block_delete,
+                self.machine.rotary_axes().map(|axis| axis.is_some()),
+                self.machine.tcp.as_ref(),
+            )
+            .map_err(|err| (line, err))?;
             i += 1;
             match parsed {
                 Line::Skip => {}
@@ -219,11 +265,12 @@ impl<'a> Interpreter<'a> {
 
     fn execute(&mut self, block: &Block, line: usize) -> Result<(), Problem> {
         let motion = self.motion_for(block)?;
-        Self::validate_words(block, motion)?;
+        self.validate_words(block, motion)?;
         if self.machine.tool_change_retract_lines.contains(&line)
             && (block.g(NONMODAL) != Some(280)
                 || block.g(DISTANCE) != Some(910)
-                || block.axes() != [None, None, Some(0.)])
+                || block.axes() != [None, None, Some(0.)]
+                || block.has_rotaries())
         {
             return Err(Problem::invalid(
                 "Expected an incremental Z-only G28 tool-change retract",
@@ -232,8 +279,12 @@ impl<'a> Interpreter<'a> {
         let before_segment = self.report.segments.len();
         let before_event = self.report.events.len();
         let start = self.xyz;
+        let start_rotary = self.rotary;
+        let start_interpolation = self.interpolation;
         if let Err(error) = self.execute_ordered(block, motion, line) {
             self.xyz = start;
+            self.rotary = start_rotary;
+            self.interpolation = start_interpolation;
             self.report.segments.truncate(before_segment);
             self.report.events.truncate(before_event);
             return Err(error);
@@ -258,12 +309,14 @@ impl<'a> Interpreter<'a> {
             self.inverse_time = mode == 930;
             if !self.inverse_time {
                 self.feed_mm_min = 0.0;
+                self.feed_deg_min = 0.0;
             }
         }
         if let Some(feed) = block.word(b'F') {
             nonnegative(feed, "Feed F")?;
             if !self.inverse_time {
                 self.feed_mm_min = finite(feed * self.scale())?;
+                self.feed_deg_min = feed;
             }
         }
         self.tool_and_spindle(block, line)?;
@@ -335,7 +388,7 @@ impl<'a> Interpreter<'a> {
     }
 
     fn motion_for(&self, block: &Block) -> Result<Option<u16>, Problem> {
-        let axes = block.axes().iter().any(Option::is_some);
+        let axes = block.axes().iter().any(Option::is_some) || block.has_rotaries();
         let home = matches!(block.g(NONMODAL), Some(280 | 300));
         let explicit = block.g(MOTION);
         if home && explicit.is_some_and(|code| code != 800) {
@@ -371,15 +424,46 @@ impl<'a> Interpreter<'a> {
         Ok(None)
     }
 
-    fn validate_words(block: &Block, motion: Option<u16>) -> Result<(), Problem> {
+    fn validate_words(&self, block: &Block, motion: Option<u16>) -> Result<(), Problem> {
         let arc = motion.is_some_and(is_arc);
         let cycle = motion.is_some_and(is_cycle);
         let peck = matches!(motion, Some(730 | 830));
         let cycle_dwell = matches!(motion, Some(820 | 840 | 890));
         let dwell = block.g(NONMODAL) == Some(40);
         let blend = block.g(PATH_CONTROL) == Some(640);
-        if block.g(NONMODAL) == Some(921) && block.axes().iter().any(Option::is_some) {
+        if block.g(NONMODAL) == Some(921)
+            && (block.axes().iter().any(Option::is_some) || block.has_rotaries())
+        {
             return Err(Problem::invalid("G92.1 does not accept axis words"));
+        }
+        if block.has_rotaries() && (cycle || motion == Some(331)) {
+            return Err(Problem::invalid(
+                "Rotary axes are unsupported in canned cycles and rigid tapping",
+            ));
+        }
+        let length_code = block.g(TOOL_LENGTH);
+        let next_tcp = length_code
+            .and_then(|code| self.tcp_mode(code))
+            .unwrap_or(self.interpolation)
+            == Interpolation::Tcp;
+        if next_tcp
+            && (cycle || motion == Some(331) || matches!(block.g(NONMODAL), Some(280 | 300 | 530)))
+        {
+            return Err(Problem::invalid(
+                "Cancel TCP before machine-coordinate moves, canned cycles, or rigid tapping",
+            ));
+        }
+        if self.interpolation == Interpolation::Tcp && block.m(TOOL_CHANGE).is_some() {
+            return Err(Problem::invalid("Cancel TCP before a tool change"));
+        }
+        if next_tcp
+            && block
+                .g(WORK_OFFSET)
+                .is_some_and(|code| offset_code(code) != self.work_offset)
+        {
+            return Err(Problem::invalid(
+                "Select the work offset before engaging TCP",
+            ));
         }
         let digital_output = block.m(DIGITAL_OUTPUT).is_some();
         if digital_output {
@@ -402,7 +486,12 @@ impl<'a> Interpreter<'a> {
             ));
         }
         for (word, accepted) in [
-            (b'H', block.g(TOOL_LENGTH) == Some(430)),
+            (
+                b'H',
+                length_code.is_some_and(|code| {
+                    code == 430 || self.tcp_mode(code) == Some(Interpolation::Tcp)
+                }),
+            ),
             (b'I', arc),
             (b'J', arc),
             (b'K', arc || motion == Some(331)),
@@ -457,8 +546,46 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
+    fn tcp_mode(&self, code: u16) -> Option<Interpolation> {
+        let codes = self.machine.tcp.as_ref()?;
+        if codes.on.contains(&code) {
+            Some(Interpolation::Tcp)
+        } else if codes.off.contains(&code) {
+            Some(Interpolation::Joint)
+        } else {
+            None
+        }
+    }
+
     fn set_tool_length(&mut self, block: &Block, code: u16, line: usize) -> Result<(), Problem> {
-        self.tool_length = if code == 430 {
+        let mode = self.tcp_mode(code);
+        let work_after_switch = mode
+            .filter(|mode| *mode != self.interpolation)
+            .map(|mode| {
+                let reframe = self.reframe.ok_or_else(|| {
+                    Problem::new(
+                        "tcp_requires_kinematics",
+                        "TCP readback requires a kinematic frame conversion",
+                    )
+                })?;
+                let rotaries = finite_point(std::array::from_fn(|i| {
+                    self.rotary[i] - self.rotary_work_offset(i)
+                }))?;
+                reframe(
+                    self.work(self.xyz)?,
+                    rotaries,
+                    mode == Interpolation::Tcp,
+                    self.tool,
+                )
+                .map_err(|message| Problem::new("tcp_frame_conversion", message))
+            })
+            .transpose()?;
+        if self.interpolation == Interpolation::Tcp && mode.is_none() {
+            return Err(Problem::invalid(
+                "Use a configured TCP cancellation code before changing tool length mode",
+            ));
+        }
+        self.tool_length = if code == 430 || mode == Some(Interpolation::Tcp) {
             let h = block
                 .word(b'H')
                 .map(|value| whole_number(value, "Length offset H"))
@@ -473,6 +600,12 @@ impl<'a> Interpreter<'a> {
         } else {
             None
         };
+        if let Some(mode) = mode {
+            self.interpolation = mode;
+        }
+        if let Some(work) = work_after_switch {
+            self.xyz = self.machine_point(work)?;
+        }
         self.offset()?;
         let mut event = self.event(EventKind::ToolLengthOffsetChange, line, g_name(code));
         event.tool_length_offset = self.tool_length;
@@ -508,7 +641,9 @@ impl<'a> Interpreter<'a> {
             .get(self.work_offset)
             .copied()
             .unwrap_or_default();
-        offset[2] += self.tool_length.as_ref().map_or(0.0, |tool| tool.length_mm);
+        if self.interpolation == Interpolation::Joint {
+            offset[2] += self.tool_length.as_ref().map_or(0.0, |tool| tool.length_mm);
+        }
         finite_point(offset)
     }
 
@@ -540,6 +675,40 @@ impl<'a> Interpreter<'a> {
         finite_point(next)
     }
 
+    fn rotary_work_offset(&self, axis: usize) -> f64 {
+        self.machine.rotary_axes()[axis]
+            .and_then(|axis| axis.work_offsets.get(self.work_offset).copied())
+            .unwrap_or_default()
+    }
+
+    fn rotary_target(&self, words: [Option<f64>; 3], g53: bool) -> Result<Xyz, Problem> {
+        let mut target = self.rotary;
+        for (axis, word) in words.into_iter().enumerate() {
+            let Some(word) = word else { continue };
+            if !self.incremental
+                && !g53
+                && self.machine.rotary_axes()[axis].is_some_and(|a| a.wrapped)
+            {
+                let name = ['A', 'B', 'C'][axis];
+                return Err(Problem::new(
+                    "unsupported_wrapped_rotary",
+                    format!(
+                        "Absolute wrapped {name} addresses require a controller-specific direction model."
+                    ),
+                ));
+            }
+            let base = if g53 {
+                0.0
+            } else if self.incremental {
+                self.rotary[axis]
+            } else {
+                self.rotary_work_offset(axis)
+            };
+            target[axis] = finite(word + base)?;
+        }
+        Ok(target)
+    }
+
     fn scale(&self) -> f64 {
         if self.inches {
             MILLIMETERS_PER_INCH
@@ -550,10 +719,17 @@ impl<'a> Interpreter<'a> {
 
     fn home(&mut self, block: &Block, code: u16, line: usize) -> Result<(), Problem> {
         let axes = block.axes();
-        let specified = axes.iter().any(Option::is_some);
+        let words = block.rotaries();
+        let specified = axes.iter().any(Option::is_some) || block.has_rotaries();
         if specified {
             let intermediate = self.target(axes, false)?;
-            self.linear(intermediate, None, None, line)?;
+            self.linear_with_rotary(
+                intermediate,
+                self.rotary_target(words, false)?,
+                None,
+                None,
+                line,
+            )?;
         }
         let home = if code == 280 {
             self.machine.g28
@@ -567,7 +743,26 @@ impl<'a> Interpreter<'a> {
                 self.xyz[i]
             }
         });
-        self.linear(target, None, None, line)
+        let mut rotary = self.rotary;
+        for (i, (axis, word)) in self
+            .machine
+            .rotary_axes()
+            .into_iter()
+            .zip(words)
+            .enumerate()
+        {
+            if let Some(axis) = axis
+                && (!specified || word.is_some())
+            {
+                let name = ['A', 'B', 'C'][i];
+                rotary[i] = (if code == 280 { axis.g28 } else { axis.g30 }).ok_or_else(|| {
+                    Problem::invalid(format!(
+                        "{name} home position is required for rotary G28/G30"
+                    ))
+                })?;
+            }
+        }
+        self.linear_with_rotary(target, rotary, None, None, line)
     }
 
     fn perform_motion(&mut self, block: &Block, motion: u16, line: usize) -> Result<(), Problem> {
@@ -583,12 +778,17 @@ impl<'a> Interpreter<'a> {
         match motion {
             0 | 10 => {
                 let target = self.target(block.axes(), g53)?;
+                let rotary = self.rotary_target(block.rotaries(), g53)?;
                 let feed = if motion == 10 {
-                    Some(self.feed(block, distance(self.xyz, target))?)
+                    Some(self.feed(
+                        block,
+                        distance(self.xyz, target),
+                        distance(self.rotary, rotary),
+                    )?)
                 } else {
                     None
                 };
-                self.linear(target, feed, None, line)?;
+                self.linear_with_rotary(target, rotary, feed, None, line)?;
             }
             20 | 30 => self.arc(block, motion == 20, line)?,
             331 => self.rigid_tap(block, line)?,
@@ -599,8 +799,9 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
-    fn feed(&self, block: &Block, length: f64) -> Result<f64, Problem> {
-        let feed = if self.inverse_time {
+    fn feed(&self, block: &Block, length: f64, degrees: f64) -> Result<MotionFeed, Problem> {
+        let pure_rotary = length == 0.0 && degrees > 0.0;
+        if self.inverse_time {
             let f = required(
                 block.word(b'F'),
                 "G93 requires a new F word for each feed or arc",
@@ -608,28 +809,60 @@ impl<'a> Interpreter<'a> {
             if f == 0.0 {
                 return Err(Problem::new("feed_zero", "Inverse-time F must be positive"));
             }
-            length * f
+            let mut rate = MotionFeed {
+                inverse_time: Some(f),
+                ..MotionFeed::default()
+            };
+            if pure_rotary {
+                rate.deg_min = Some(finite(degrees * f)?);
+            } else {
+                rate.mm_min = Some(finite(length * f)?);
+            }
+            Ok(rate)
         } else {
-            if self.feed_mm_min == 0.0 {
+            let value = if pure_rotary {
+                self.feed_deg_min
+            } else {
+                self.feed_mm_min
+            };
+            if value == 0.0 {
                 return Err(Problem::new(
                     "feed_zero",
                     "Feed motion requires a positive feed rate",
                 ));
             }
-            self.feed_mm_min
-        };
-        finite(feed)
+            Ok(if pure_rotary {
+                MotionFeed {
+                    deg_min: Some(value),
+                    ..MotionFeed::default()
+                }
+            } else {
+                MotionFeed::linear(value)
+            })
+        }
     }
 
     fn segment(&self, kind: SegmentKind, line: usize) -> Segment {
+        let [a, b, c] = self.rotary;
         Segment {
             kind,
             start_work: [0.0; 3],
             end_work: [0.0; 3],
             start_machine: self.xyz,
             end_machine: self.xyz,
+            start_a: 0.0,
+            end_a: 0.0,
+            start_machine_a: a,
+            end_machine_a: a,
+            start_bc: [0.; 2],
+            end_bc: [0.; 2],
+            start_machine_bc: [b, c],
+            end_machine_bc: [b, c],
+            interpolation: self.interpolation,
             arc: None,
             feed_mm_min: None,
+            feed_deg_min: None,
+            inverse_time: None,
             spindle_rpm: self.spindle_rpm,
             spindle_direction: self.spindle_direction,
             tool: self.tool,
@@ -650,7 +883,24 @@ impl<'a> Interpreter<'a> {
         cycle: Option<u16>,
         line: usize,
     ) -> Result<(), Problem> {
-        if end_machine == self.xyz {
+        self.linear_with_rotary(
+            end_machine,
+            self.rotary,
+            feed.map(MotionFeed::linear),
+            cycle,
+            line,
+        )
+    }
+
+    fn linear_with_rotary(
+        &mut self,
+        end_machine: Xyz,
+        end_rotary: Xyz,
+        feed: Option<MotionFeed>,
+        cycle: Option<u16>,
+        line: usize,
+    ) -> Result<(), Problem> {
+        if end_machine == self.xyz && end_rotary == self.rotary {
             return Ok(());
         }
         let mut segment = self.segment(
@@ -662,7 +912,12 @@ impl<'a> Interpreter<'a> {
             line,
         );
         segment.end_machine = finite_point(end_machine)?;
-        segment.feed_mm_min = feed;
+        let [a, b, c] = end_rotary;
+        segment.end_machine_a = a;
+        segment.end_machine_bc = [b, c];
+        if let Some(feed) = feed {
+            feed.record(&mut segment);
+        }
         if let Some(code) = cycle {
             segment.cycle = Some(g_name(code));
             segment.cycle_motion = Some(if feed.is_some() {
@@ -693,6 +948,7 @@ impl<'a> Interpreter<'a> {
 
     fn arc(&mut self, block: &Block, clockwise: bool, line: usize) -> Result<(), Problem> {
         let end_machine = self.target(block.axes(), false)?;
+        let end_rotary = self.rotary_target(block.rotaries(), false)?;
         let start = self.work(self.xyz)?;
         let end = self.work(end_machine)?;
         let [a, b, axial] = plane_axes(self.plane);
@@ -751,6 +1007,9 @@ impl<'a> Interpreter<'a> {
             line,
         );
         segment.end_machine = end_machine;
+        let [a, b, c] = end_rotary;
+        segment.end_machine_a = a;
+        segment.end_machine_bc = [b, c];
         segment.arc = Some(Arc {
             center_work: path.center,
             center_machine: self.machine_point(path.center)?,
@@ -758,23 +1017,56 @@ impl<'a> Interpreter<'a> {
             turns,
             sweep_radians: path.sweep,
         });
-        segment.feed_mm_min = Some(self.feed(block, path.inverse_time_length())?);
+        self.feed(block, path.inverse_time_length(), 0.0)?
+            .record(&mut segment);
         self.append(segment, path.length())
     }
 
     fn append(&mut self, mut segment: Segment, length: f64) -> Result<(), Problem> {
         finite(length)?;
+        let start_rotary = segment.start_machine_rotary();
+        let end_rotary = segment.end_machine_rotary();
+        finite(distance(end_rotary, start_rotary))?;
         finite(self.duration(&segment, length))?;
         segment.start_work = self.work(segment.start_machine)?;
         segment.end_work = self.work(segment.end_machine)?;
+        let work = |position: Xyz| {
+            finite_point(std::array::from_fn(|i| {
+                position[i] - self.rotary_work_offset(i)
+            }))
+        };
+        let [a, b, c] = work(start_rotary)?;
+        segment.start_a = a;
+        segment.start_bc = [b, c];
+        let [a, b, c] = work(end_rotary)?;
+        segment.end_a = a;
+        segment.end_bc = [b, c];
         self.xyz = segment.end_machine;
+        self.rotary = end_rotary;
         self.report.segments.push(segment);
         Ok(())
     }
 
     fn duration(&self, segment: &Segment, length: f64) -> f64 {
+        let start = segment.start_machine_rotary();
+        let end = segment.end_machine_rotary();
         if let Some(seconds) = segment.dwell_seconds {
             seconds
+        } else if let Some(rate) = segment.inverse_time {
+            60.0 / rate
+        } else if let Some(rate) = segment.feed_deg_min {
+            60.0 * (distance(start, end) / rate)
+        } else if segment.is_rapid() {
+            let xyz = 60.0 * (length / self.machine.rapid_rate_mm_min);
+            self.machine
+                .rotary_axes()
+                .iter()
+                .enumerate()
+                .fold(xyz, |time, (i, axis)| {
+                    axis.map_or(time, |axis| {
+                        time.max(60.0 * ((end[i] - start[i]).abs() / axis.rapid_rate_deg_min))
+                    })
+                })
         } else {
             let feed = segment
                 .feed_mm_min
@@ -786,6 +1078,14 @@ impl<'a> Interpreter<'a> {
     fn summarize(&mut self) {
         let mut by_tool = BTreeMap::new();
         let mut estimated_seconds = 0.0;
+        let mut rotary = self.machine.rotary_axes().map(|axis| {
+            axis.map(|axis| RotaryTotals {
+                start_machine_deg: axis.initial_deg,
+                end_machine_deg: axis.initial_deg,
+                net_turns: 0.0,
+                travel_deg: 0.0,
+            })
+        });
         for segment in &self.report.segments {
             let length = segment
                 .arc
@@ -816,7 +1116,15 @@ impl<'a> Interpreter<'a> {
                 &mut tool_totals.feed_mm
             };
             let distance = *tool_distance + length;
-            if !distance.is_finite() || !seconds.is_finite() {
+            let start = segment.start_machine_rotary();
+            let end = segment.end_machine_rotary();
+            let angular_distance: Xyz = std::array::from_fn(|i| {
+                rotary[i].map_or(0.0, |axis| axis.travel_deg + (end[i] - start[i]).abs())
+            });
+            if !distance.is_finite()
+                || !seconds.is_finite()
+                || angular_distance.iter().any(|value| !value.is_finite())
+            {
                 self.report.diagnostics.push(finding(
                     segment.line,
                     segment.end_machine,
@@ -826,10 +1134,21 @@ impl<'a> Interpreter<'a> {
             }
             *tool_distance = distance;
             estimated_seconds = seconds;
+            for (i, axis) in rotary.iter_mut().enumerate() {
+                if let Some(axis) = axis {
+                    axis.end_machine_deg = end[i];
+                    axis.net_turns = axis.end_machine_deg / 360.0 - axis.start_machine_deg / 360.0;
+                    axis.travel_deg = angular_distance[i];
+                }
+            }
         }
+        let [rotary_a, rotary_b, rotary_c] = rotary;
         self.report.totals = Totals {
             by_tool: by_tool.into_values().collect(),
             estimated_seconds,
+            rotary_a,
+            rotary_b,
+            rotary_c,
         };
     }
 
@@ -878,6 +1197,28 @@ impl<'a> Interpreter<'a> {
         };
         let event = self.event(kind, line, command);
         self.report.events.push(event);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MotionFeed {
+    mm_min: Option<f64>,
+    deg_min: Option<f64>,
+    inverse_time: Option<f64>,
+}
+
+impl MotionFeed {
+    fn linear(mm_min: f64) -> Self {
+        Self {
+            mm_min: Some(mm_min),
+            ..Self::default()
+        }
+    }
+
+    fn record(self, segment: &mut Segment) {
+        segment.feed_mm_min = self.mm_min;
+        segment.feed_deg_min = self.deg_min;
+        segment.inverse_time = self.inverse_time;
     }
 }
 

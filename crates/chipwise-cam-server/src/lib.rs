@@ -30,6 +30,7 @@ mod plan_cache;
 mod presentation;
 mod sessions;
 mod setup_context;
+mod simulation;
 
 pub use api::router;
 

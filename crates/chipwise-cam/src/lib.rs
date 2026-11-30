@@ -30,12 +30,13 @@ pub mod verification;
 
 pub use catalogs::job_library as effective_tool_library;
 pub use model::{
-    Bounds, Coolant, GeometryFrame, Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY,
-    OriginZ, Reference, Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary,
-    Workholding,
+    Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation, OperationRegion,
+    Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup, SetupFixture, SideOffsets,
+    StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
+pub use execution::StockReviewScope;
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
 use camlib::motion::Motion;
@@ -162,12 +163,57 @@ pub fn simulation_preview(planned: &Planned) -> Value {
     planned.sampled_stock().clone()
 }
 
+/// Full-resolution planning stock, for native verifier comparisons.
+#[doc(hidden)]
+pub fn planning_heightfield<'a>(
+    planned: &'a Planned,
+    setup: &str,
+) -> Option<&'a camlib::stock::Stock> {
+    planned
+        .simulations
+        .iter()
+        .find_map(|result| result.simulation.heightfield_stock(setup))
+}
+
 /// Compare checked end stock and read back the reference post. Progress stops
 /// short of 100 until the API has published the completed result.
 pub fn simulate_with_progress(planned: &Planned, progress: impl Fn(u8) + Sync) -> Value {
     let checked = planned
         .verification
         .get_or_init(|| verification::check_plan(planned, &progress));
+    simulation_report(planned, checked, progress)
+}
+
+/// Compare stock and reference posts while the caller's revision is current.
+/// Cancellation leaves an unfinished comparison available for another caller.
+pub fn simulate_with_progress_until(
+    planned: &Planned,
+    progress: impl Fn(u8) + Sync,
+    canceled: &std::sync::atomic::AtomicBool,
+) -> Option<Value> {
+    use std::sync::atomic::Ordering;
+    if canceled.load(Ordering::Relaxed) {
+        return None;
+    }
+    if planned.verification.get().is_none() {
+        let checked = verification::check_plan_until(planned, &progress, canceled)?;
+        let _ = planned.verification.set(checked);
+    }
+    if canceled.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(simulation_report(
+        planned,
+        planned.verification.get()?,
+        progress,
+    ))
+}
+
+fn simulation_report(
+    planned: &Planned,
+    checked: &verification::CheckedPlan,
+    progress: impl Fn(u8) + Sync,
+) -> Value {
     progress(90);
     let problems: Vec<_> = checked
         .reports
@@ -673,6 +719,7 @@ fn plan_inner(part: &Part, mut job: Job, cache: &mut Planner) -> Result<Planned,
             coolant: effective_coolant,
             stock_result: (setup["side"] == rough_from).then_some(stock_result.as_str()),
             calculated: &calculated,
+            finish_tolerance_mm: job.finish_tolerance_mm,
         };
         let result = cache.execute(native, setup, offset, evidence)?;
         if let Some(bounds) = plan::stock_bounds(incoming_stock, setup, false) {

@@ -152,6 +152,7 @@ impl Planner {
             .map(|job| PrefixKey::from_native(job, setup, &offset, evidence))
             .transpose()?;
         let mut hash = setup_context(setup, &offset)?;
+        hash_value(&mut hash, &evidence.finish_tolerance_mm)?;
         if let Some(native) = native {
             hash_evidence_context(&mut hash, evidence)?;
             hash_value(&mut hash, &native.manifest)?;

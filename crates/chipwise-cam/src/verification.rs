@@ -9,7 +9,7 @@ use crate::{
 use camlib::motion::{Curve, Event, MoveKind, Plane as CamPlane};
 use chipwise_gcode::contract::{
     ArcDirection, Limits, MachineConfig, Plane, PlannedKind, PlannedMotion, PlannedProgram,
-    PlannedToolChange, Report, Severity, Tolerances,
+    PlannedToolChange, Report, RotaryAxis, Severity, Tolerances,
 };
 use chipwise_post::{
     LinuxCncPrecision, PostCoolant, PostOptions, PostedProgram, ToolChangePolicy,
@@ -21,7 +21,7 @@ use std::{
     f64::consts::TAU,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -171,12 +171,18 @@ impl ProgramVerification {
                         .transpose()?;
                     intended.motions.push(PlannedMotion {
                         kind,
+                        start: None,
                         end,
+                        end_bc: None,
+                        interpolation: Default::default(),
+                        end_a: None,
                         center,
                         plane,
                         direction,
                         turns,
                         feed_mm_min,
+                        feed_deg_min: None,
+                        inverse_time: None,
                         rpm: Some(posted_rpm),
                         tool,
                         op_id: Some(motion.operation.clone()),
@@ -265,6 +271,30 @@ pub struct ProgramVerification {
 }
 
 impl ProgramVerification {
+    pub fn machine_config(&self) -> &MachineConfig {
+        &self.machine
+    }
+
+    pub fn with_rotary_a(
+        mut self,
+        axis: RotaryAxis,
+        min_deg: Option<f64>,
+        max_deg: Option<f64>,
+    ) -> Self {
+        self.intended.start_a = Some(
+            axis.initial_deg
+                - axis
+                    .work_offsets
+                    .get(&self.intended.work_offset)
+                    .copied()
+                    .unwrap_or_default(),
+        );
+        self.machine.rotary_a = Some(axis);
+        self.limits.a_min_deg = min_deg;
+        self.limits.a_max_deg = max_deg;
+        self
+    }
+
     pub fn append(&mut self, mut next: Self, line_offset: usize) {
         let motion_offset = self.intended.motions.len();
         self.fed_clearance.extend(
@@ -300,10 +330,17 @@ impl ProgramVerification {
     }
 
     pub fn verify(&self, source: &str) -> Report {
+        self.verify_with_interpreter(source, chipwise_gcode::linuxcnc::interpret)
+    }
+
+    pub fn verify_with_interpreter(
+        &self,
+        source: &str,
+        interpret: impl FnOnce(&str, &MachineConfig) -> chipwise_gcode::contract::InterpretedProgram,
+    ) -> Report {
         let source = linuxcnc_verification_source(source, self.digital_air);
-        let mut report = chipwise_gcode::verify(
-            &source,
-            &self.machine,
+        let mut report = chipwise_gcode::verify_program(
+            interpret(&source, &self.machine),
             &self.limits,
             Some(&self.intended),
             &self.tolerances,
@@ -338,6 +375,14 @@ pub fn leftover_count<'a>(problems: impl IntoIterator<Item = &'a Value>) -> usiz
 }
 
 pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> CheckedPlan {
+    check_plan_until(planned, progress, &AtomicBool::new(false)).expect("uncanceled verification")
+}
+
+pub(crate) fn check_plan_until(
+    planned: &Planned,
+    progress: &(impl Fn(u8) + Sync),
+    canceled: &AtomicBool,
+) -> Option<CheckedPlan> {
     let _timing = timing::stage("verification checks");
     let reports: Vec<_> = planned
         .simulations
@@ -354,7 +399,7 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
     let worker = || {
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            if index >= total {
+            if index >= total || canceled.load(Ordering::Relaxed) {
                 break;
             }
             if index < stock_count {
@@ -364,7 +409,11 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
                     .iter()
                     .filter_map(|other| simulation.opposite_stock(&other.simulation))
                     .collect();
-                let _ = reports[index].set(simulation.report(&opposite));
+                if let Some(report) =
+                    simulation.report(&opposite, planned.job.finish_tolerance_mm, canceled)
+                {
+                    let _ = reports[index].set(report);
+                }
             } else {
                 let index = index - stock_count;
                 let result = check_setup_post(
@@ -389,6 +438,9 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
         }
         worker();
     });
+    if canceled.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut reports: Vec<_> = reports
         .into_iter()
         .map(|report| report.into_inner().expect("checked stock report"))
@@ -459,11 +511,11 @@ pub(crate) fn check_plan(planned: &Planned, progress: &(impl Fn(u8) + Sync)) -> 
             }
         }
     }
-    CheckedPlan {
+    Some(CheckedPlan {
         reports,
         posts,
         blocking_reasons,
-    }
+    })
 }
 
 type CheckedPost = (PostedProgram, Option<Value>, Vec<Value>);
