@@ -449,6 +449,9 @@ name = "chipwise-toolpath"
 version = "0.1.0"
 dependencies = [
  "chipwise-geom",
+ "glam",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
