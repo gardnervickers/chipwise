@@ -2,11 +2,13 @@
 
 use std::fmt;
 
-use chipwise_tools::{Machine, RotaryAxis};
+use chipwise_tools::{Machine, RotaryAxis, RotarySide};
 
+mod chain;
 mod math;
+pub use chain::RotaryChain;
 use math::Frame;
-pub use math::{add, cross, dot, norm, normalize, rotate, scale, sub, Point, Transform, IDENTITY};
+pub use math::{IDENTITY, Point, Transform, add, cross, dot, norm, normalize, rotate, scale, sub};
 
 /// Canonical XYZABC slots, in millimeters and degrees.
 pub type Joints = [f64; 6];
@@ -39,6 +41,18 @@ impl JointName {
 
     pub const fn is_rotary(self) -> bool {
         matches!(self, Self::A | Self::B | Self::C)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "x" | "X" => Some(Self::X),
+            "y" | "Y" => Some(Self::Y),
+            "z" | "Z" => Some(Self::Z),
+            "a" | "A" => Some(Self::A),
+            "b" | "B" => Some(Self::B),
+            "c" | "C" => Some(Self::C),
+            _ => None,
+        }
     }
 }
 
@@ -108,7 +122,50 @@ pub trait Kinematics: Send + Sync {
     fn work_from_part(&self) -> Transform;
     fn rotary(&self) -> &[RotaryAxis];
     fn forward(&self, joints: Joints) -> Pose;
+    /// Resolve a physical tip and holder direction using the active gauge length.
+    fn forward_with_gauge(&self, joints: Joints, _: f64) -> Pose {
+        self.forward(joints)
+    }
+    /// Exact TCP inverse for an authoritative part-frame tip and commanded physical angles.
+    /// XYZ is the zero-head-angle tip reference. Apply machine carriage offsets and
+    /// check physical joint limits separately, since these belong to the active work offset.
+    fn joints_for_tip(&self, tip: Point, mut commanded: Joints, gauge_length: f64) -> Joints {
+        commanded[..3].fill(0.0);
+        let delta = sub(tip, self.forward_with_gauge(commanded, gauge_length).tip);
+        let matrix = self.work_from_part();
+        let mut xyz = std::array::from_fn(|i| {
+            dot([matrix[4 * i], matrix[4 * i + 1], matrix[4 * i + 2]], delta)
+        });
+        for axis in self
+            .rotary()
+            .iter()
+            .filter(|axis| axis.moves == RotarySide::Table)
+        {
+            let i = JointName::parse(&axis.name)
+                .expect("validated rotary name")
+                .index();
+            xyz = rotate(
+                xyz,
+                axis.axis,
+                (axis.sign * (commanded[i] % TURN)).to_radians(),
+            );
+        }
+        commanded[..3].copy_from_slice(&xyz);
+        commanded
+    }
     fn inverse(&self, pose: Pose, near: Joints) -> Result<InverseSolutions, Error>;
+    fn inverse_with_gauge(
+        &self,
+        pose: Pose,
+        near: Joints,
+        _: f64,
+    ) -> Result<InverseSolutions, Error> {
+        self.inverse(pose, near)
+    }
+    /// Check whether a physical rotary has negligible authority over tool orientation.
+    fn rotary_singular(&self, joints: Joints) -> bool {
+        chain::rotary_singular(self.rotary(), joints)
+    }
 }
 
 pub struct InverseSolutions {
@@ -150,7 +207,9 @@ pub enum Error {
     InvalidFrame,
     InvalidJoint(JointName),
     InvalidRotary,
+    InvalidLayout(String),
     UnsupportedRotary(String),
+    UnsupportedRotaryInverse,
     InvalidPose,
     UnreachableOrientation,
     UnreachablePosition,
@@ -162,7 +221,9 @@ impl fmt::Display for Error {
             Self::InvalidFrame => f.write_str("The part-to-work transform must be rigid."),
             Self::InvalidJoint(joint) => write!(f, "Invalid limits for joint {}.", joint.as_str()),
             Self::InvalidRotary => f.write_str("Invalid rotary axis, pivot or rotation sign."),
+            Self::InvalidLayout(message) => f.write_str(message),
             Self::UnsupportedRotary(name) => write!(f, "Unsupported rotary joint {name}."),
+            Self::UnsupportedRotaryInverse => f.write_str("Pose-only inverse supports up to two rotary joints. Use the TCP inverse with explicit angles for this chain."),
             Self::InvalidPose => f.write_str("The tool pose must have a finite tip and axis."),
             Self::UnreachableOrientation => f.write_str("The tool orientation is unreachable."),
             Self::UnreachablePosition => f.write_str("The tool position is outside joint travel."),
@@ -179,6 +240,9 @@ pub fn for_machine(
     machine: &Machine,
     work_from_part: Transform,
 ) -> Result<Box<dyn Kinematics>, Error> {
+    machine
+        .validate_kinematic_layout()
+        .map_err(Error::InvalidLayout)?;
     let motion = machine.linear_motion.unwrap_or_default();
     let fallback_velocity = machine.max_rapid_mm_min.map(|per_min| per_min / 60.0);
     let fallback_acceleration = machine
@@ -196,17 +260,22 @@ pub fn for_machine(
             wrapped: false,
         }
     });
-    match machine.rotary.clone() {
-        Some(rotary) => {
-            let mut machine = XyzA::with_joints(work_from_part, linear, rotary)?;
+    match machine.rotary_axes() {
+        [axis] if axis.name == "A" && axis.moves == RotarySide::Table => {
+            let mut machine = XyzA::with_joints(work_from_part, linear, axis.clone())?;
             machine.linear_limits_in_work_frame = false;
             Ok(Box::new(machine))
         }
-        None => {
+        [] => {
             let mut machine = Xyz::with_joints(work_from_part, linear)?;
             machine.linear_limits_in_work_frame = false;
             Ok(Box::new(machine))
         }
+        rotary => Ok(Box::new(RotaryChain::new(
+            work_from_part,
+            linear,
+            rotary.to_vec(),
+        )?)),
     }
 }
 
@@ -267,6 +336,11 @@ impl Kinematics for Xyz {
         }
     }
 
+    fn joints_for_tip(&self, tip: Point, mut commanded: Joints, _: f64) -> Joints {
+        commanded[..3].copy_from_slice(&self.frame.work_point(tip));
+        commanded
+    }
+
     fn inverse(&self, pose: Pose, _: Joints) -> Result<InverseSolutions, Error> {
         let (tip, axis) = work_pose(self.frame, pose)?;
         if norm(sub(axis, SPINDLE_AXIS)) > AXIS_EPS {
@@ -299,11 +373,11 @@ impl XyzA {
         linear: [Joint; 3],
         mut rotary: RotaryAxis,
     ) -> Result<Self, Error> {
-        if rotary.name != "A" {
+        if rotary.name != "A" || rotary.moves != RotarySide::Table {
             return Err(Error::UnsupportedRotary(rotary.name));
         }
         validate_linear(&linear)?;
-        rotary.axis = normalize(rotary.axis).ok_or(Error::InvalidRotary)?;
+        rotary.axis = normalize(rotary.direction()).ok_or(Error::InvalidRotary)?;
         if !finite_point(rotary.center) || !matches!(rotary.sign, -1.0 | 1.0) {
             return Err(Error::InvalidRotary);
         }
@@ -434,6 +508,12 @@ impl Kinematics for XyzA {
         }
     }
 
+    fn joints_for_tip(&self, tip: Point, mut commanded: Joints, _: f64) -> Joints {
+        let xyz = self.point_at_angle(self.frame.work_point(tip), commanded[3]);
+        commanded[..3].copy_from_slice(&xyz);
+        commanded
+    }
+
     fn inverse(&self, pose: Pose, near: Joints) -> Result<InverseSolutions, Error> {
         let (tip, axis) = work_pose(self.frame, pose)?;
         let rotary = &self.rotary;
@@ -525,6 +605,7 @@ impl AngleRange {
     }
 }
 
+#[derive(Clone, Copy)]
 struct WindingRange {
     phase: AngleRange,
     first: f64,

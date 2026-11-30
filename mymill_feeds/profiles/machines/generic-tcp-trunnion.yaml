@@ -1,0 +1,41 @@
+name: generic-tcp-trunnion
+description: Example AC trunnion with a TCP-capable controller and unwrapped rotary addresses.
+min_rpm: 200
+max_rpm: 12000
+peak_torque_rpm: 3000
+max_feed_mm_min: 5000
+spindle_power_kw: 7.5
+max_rapid_mm_min: 9000
+travel: {x: 600, y: 400, z: 500}
+linear_motion:
+  x: {min: -300, max: 300, max_velocity: 150, max_acceleration: 600}
+  y: {min: -200, max: 200, max_velocity: 150, max_acceleration: 600}
+  z: {min: -250, max: 250, max_velocity: 100, max_acceleration: 500}
+axes: [X, Y, Z, A, C]
+rotaries:
+  - name: C
+    parallel_to: z
+    moves: table
+    center: [0, 0, 0]
+    min: -999999
+    max: 999999
+    max_velocity: 180
+    max_acceleration: 600
+    wrapped: false
+  - name: A
+    parallel_to: x
+    moves: table
+    center: [0, 0, 35]
+    min: -120
+    max: 120
+    max_velocity: 100
+    max_acceleration: 350
+    wrapped: false
+tcp:
+  "on": [G43.4, G43.5]
+  "off": [G49]
+tool_changer: {kind: carousel, capacity: 20, tool_change_time_s: 6}
+spindle_taper: BT30
+coolant: [flood, mist, air]
+controller: linuxcnc
+default_post: linuxcnc
