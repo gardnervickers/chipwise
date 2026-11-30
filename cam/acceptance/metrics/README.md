@@ -15,13 +15,13 @@ Measured on the arm64 Mac for WP-08.
 
 | Check | Wall time |
 | --- | ---: |
-| Fast, camcheck CLI change with warm dependencies | 54.85 s |
+| Fast, camcheck CLI change with warm dependencies | 28.65 s |
 | Fast, docs-only change | 0.29 s |
 | Full source suite | 37m 14.38s |
 
-The camcheck measurement includes rebuilding the changed CLI. The full
-measurement includes 29m 21s for the Rust workspace test build. Both used
-four Cargo jobs.
+The camcheck measurement includes rebuilding the changed CLI and used seven
+Cargo jobs. The full measurement includes 29m 21s for the Rust workspace
+test build and used four Cargo jobs.
 
 ## Baseline review
 
