@@ -1942,6 +1942,19 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
     let all_features: &[Value] = analysis["features"]
         .as_array()
         .ok_or("features is not a list")?;
+    let hole_faces: HashMap<_, _> = all_features
+        .iter()
+        .filter(|feature| feature["family"] == "holes")
+        .filter_map(|feature| {
+            let walls: Vec<_> = feature["faces"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64)
+                .filter(|id| faces.get(id).is_some_and(|face| face["kind"] == "cylinder"))
+                .collect();
+            Some((feature["id"].as_str()?, json!(walls)))
+        })
+        .collect();
     let cx = Context {
         frames: &frames,
         preferred: &preferred,
@@ -2234,16 +2247,28 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             continue;
         }
         let drill_ops = hole_operations(holes);
-        ops.extend(operation_geometry::spots(&drill_ops));
-        ops.extend(drill_ops);
-        ops.extend(counterbore_operations(holes));
+        let mut hole_ops = operation_geometry::spots(&drill_ops);
+        hole_ops.extend(drill_ops);
+        hole_ops.extend(counterbore_operations(holes));
         let mut thread_ops = thread_operations(holes);
         for thread in &mut thread_ops {
             if options.tap_threads || operation_geometry::sample_tap(analysis, thread) {
                 thread["kind"] = json!("tap");
             }
         }
-        ops.extend(thread_ops);
+        hole_ops.extend(thread_ops);
+        for operation in &mut hole_ops {
+            operation["hole_faces"] = Value::Object(
+                operation["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|id| Some((id.to_owned(), hole_faces.get(id)?.clone())))
+                    .collect(),
+            );
+        }
+        ops.extend(hole_ops);
         let has_profile = outside_profile.is_some();
         if let (Some(m), Some(all), true) = (
             mesh,

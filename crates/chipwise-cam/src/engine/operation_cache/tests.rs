@@ -38,6 +38,7 @@ impl NextPlanner for CountingPlanner {
             input.tool.unwrap()["id"].as_str().unwrap()
         };
         Ok(PlannedOperation {
+            hole_notes: Vec::new(),
             path: Toolpath {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool.into()),

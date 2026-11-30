@@ -35,10 +35,24 @@ impl ProgramGeometry {
             tolerance.total(),
         )
         .map_err(|e| e.to_string())?;
+        let mut machine = chipwise_kinematics::profiles::named("xyz").map_err(|e| e.to_string())?;
+        let catalog = crate::catalogs::machine_profile(&job.machine)?;
+        let canned_cycles = catalog.additional_fields.get("canned_cycles");
+        let rigid_tapping = job.rigid_tapping();
+        if rigid_tapping != machine.machine().rigid_tapping || canned_cycles.is_some() {
+            let mut profile = machine.machine().clone();
+            profile.rigid_tapping = rigid_tapping;
+            if let Some(value) = canned_cycles {
+                profile
+                    .additional_fields
+                    .insert("canned_cycles".into(), value.clone());
+            }
+            machine = MachineModel::from_machine(&profile).map_err(|e| e.to_string())?;
+        }
         Ok(Self {
             part: part_mesh(part)?,
             stock,
-            machine: chipwise_kinematics::profiles::named("xyz").map_err(|e| e.to_string())?,
+            machine,
             tolerance,
         })
     }

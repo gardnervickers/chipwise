@@ -108,9 +108,18 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
         json!([
+            "bore",
+            "counterbore",
+            "drilling",
             "facing",
+            "holes",
             "outside_profile",
             "parallel_finish",
+            "reaming",
+            "spot",
+            "spot_drill",
+            "tap",
+            "tapping",
             "waterline_finish"
         ])
     );

@@ -326,14 +326,49 @@ pub fn operation_catalog() -> Value {
                 "containment",
             ],
         ),
-        ("spot", "Spot drill", &["tool"]),
-        ("tap", "Tap", &["tool", "tap_mode"]),
+        (
+            "spot",
+            "Spot drill",
+            &["tool", "spot_diameter_mm", "dwell_s", "depth_z_mm"],
+        ),
+        (
+            "tap",
+            "Tap",
+            &[
+                "tool",
+                "tap_mode",
+                "tap_drill_mm",
+                "pitch_mm",
+                "tap_lead_mm",
+            ],
+        ),
+        (
+            "drilling",
+            "Drill",
+            &[
+                "tool",
+                "cycle",
+                "peck_mm",
+                "chip_break_mm",
+                "dwell_s",
+                "depth_z_mm",
+                "pilot_diameter_mm",
+            ],
+        ),
+        (
+            "reaming",
+            "Ream",
+            &["tool", "cycle", "dwell_s", "floor_z_mm"],
+        ),
         (
             "holes",
             "Drill or bore holes",
             &[
                 "tool",
+                "cycle",
                 "peck_mm",
+                "chip_break_mm",
+                "dwell_s",
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
@@ -342,7 +377,14 @@ pub fn operation_catalog() -> Value {
         (
             "counterbore",
             "Counterbore",
-            &["tool", "plunge_mm_min", "stepdown_mm", "stepover_mm"],
+            &[
+                "tool",
+                "plunge_mm_min",
+                "stepdown_mm",
+                "stepover_mm",
+                "dwell_s",
+                "floor_z_mm",
+            ],
         ),
         (
             "slot",
@@ -710,9 +752,19 @@ fn plan_inner(
                     planning = Some(activity);
                     match result {
                         Ok(result) => {
-                            outcome["status"] = json!("planned");
-                            allowances.insert(id.clone(), result.allowance);
-                            Some(result.path)
+                            if !result.hole_notes.is_empty() {
+                                outcome["hole_notes"] = engine::hole_notes(&result.hole_notes);
+                            }
+                            if result.path.spans.is_empty() {
+                                outcome["status"] = json!("skipped");
+                                outcome["reason"] =
+                                    json!("No selected holes require machining in this setup.");
+                                None
+                            } else {
+                                outcome["status"] = json!("planned");
+                                allowances.insert(id.clone(), result.allowance);
+                                Some(result.path)
+                            }
                         }
                         Err(error) => {
                             outcome["status"] = json!("refused");
@@ -733,6 +785,9 @@ fn plan_inner(
             publish_operation(operation, &outcome);
             if !registry.supports(&operation.kind) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
+            }
+            if let Some(notes) = outcome.get("hole_notes") {
+                operation.readouts["holeNotes"] = notes.clone();
             }
             target["params"] = operation.params.clone();
             target["readouts"] = operation.readouts.clone();

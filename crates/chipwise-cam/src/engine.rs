@@ -23,6 +23,8 @@ use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 mod contour;
 pub mod environment;
 mod facing;
+mod holes;
+pub(crate) use holes::hole_notes;
 mod next_surface;
 pub(crate) mod operation_cache;
 pub(crate) mod stock;
@@ -55,6 +57,7 @@ pub struct NextPlanInput<'a> {
     pub machine: &'a MachineProfile,
     /// The catalog machine, including its travel and rotary configuration.
     pub machine_definition: &'a chipwise_tools::Machine,
+    chain: &'a OperationChain<'a>,
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +111,17 @@ impl std::error::Error for NextPlanError {}
 pub struct PlannedOperation {
     pub(crate) path: Toolpath,
     pub(crate) allowance: f64,
+    pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
+}
+
+impl PlannedOperation {
+    fn new(path: Toolpath, allowance: f64) -> Self {
+        Self {
+            path,
+            allowance,
+            hole_notes: Vec::new(),
+        }
+    }
 }
 
 pub type PlanChain<'a> =
@@ -146,6 +160,15 @@ impl NextRegistry {
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
+            registry.register("spot_drill", holes::Planner);
+            registry.register("drilling", holes::Planner);
+            registry.register("reaming", holes::Planner);
+            registry.register("tapping", holes::Planner);
+            registry.register("counterbore", holes::Planner);
+            registry.register("bore", holes::Planner);
+            registry.register("spot", holes::Planner);
+            registry.register("holes", holes::Planner);
+            registry.register("tap", holes::Planner);
             // The production registry is versioned by the server build.
             registry.revision = 0;
             registry
@@ -244,7 +267,6 @@ pub(crate) fn run(
         library,
         machine,
         setup: resolved_setup,
-        chain_geometry,
         ..
     } = inputs;
     let setup = job
@@ -287,6 +309,12 @@ pub(crate) fn run(
         .transpose()?;
     let machine_definition = crate::catalogs::machine_profile(&job.machine)
         .map_err(|message| input_error(operation, message))?;
+    let stock_view = stock.query_view();
+    let operation_chain = OperationChain {
+        inputs,
+        operation,
+        stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
+    };
     let input = NextPlanInput {
         job,
         operation,
@@ -300,23 +328,49 @@ pub(crate) fn run(
         tool: tool.as_ref(),
         machine,
         machine_definition,
+        chain: &operation_chain,
     };
-    let invalid = |message| input_error(operation, message);
-    let chain_environment = || {
-        chain_geometry
-            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
-            .as_ref()
-            .map_err(|message| invalid(message.clone()))
-    };
-    let stock_view = stock.query_view();
     planner.plan(input, &|op, link_options| {
+        operation_chain.with_input(op, link_options, |input| {
+            let planned = chain::plan_and_link(op, input)?;
+            Ok(PlannedOperation::new(planned.path, op.allowance))
+        })
+    })
+}
+
+struct OperationChain<'a> {
+    inputs: JobInputs<'a>,
+    operation: &'a Operation,
+    stock: Option<&'a dyn StockView>,
+}
+
+impl OperationChain<'_> {
+    fn with_input<T>(
+        &self,
+        op: &OpInput<'_>,
+        link_options: LinkOptions,
+        plan: impl FnOnce(chain::PlanInput<'_, '_>) -> Result<T, NextPlanError>,
+    ) -> Result<T, NextPlanError> {
+        let operation = self.operation;
+        let invalid = |message| input_error(operation, message);
         if op.op.0 != operation.id {
             return Err(invalid(format!(
                 "Pipeline input belongs to operation {}",
                 op.op.0
             )));
         }
-        let (env, library) = chain_environment()?;
+        let JobInputs {
+            chain_geometry,
+            part,
+            job,
+            library,
+            setup: resolved_setup,
+            ..
+        } = self.inputs;
+        let (env, library) = chain_geometry
+            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
+            .as_ref()
+            .map_err(|message| invalid(message.clone()))?;
         let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
         let assembly = assembly(library, &tool).map_err(invalid)?;
         let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
@@ -325,26 +379,17 @@ pub(crate) fn run(
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-        let planned = chain::plan_and_link(
-            op,
-            chain::PlanInput {
-                part: &env.part,
-                fixtures: &fixtures,
-                assembly: &assembly,
-                machine: &env.machine,
-                setup: &setup,
-                tolerance: env.tolerance,
-                stock: stock_view
-                    .as_ref()
-                    .map_or(&env.stock as &dyn StockView, |stock| stock),
-                link_options,
-            },
-        )?;
-        Ok(PlannedOperation {
-            path: planned.path,
-            allowance: op.allowance,
+        plan(chain::PlanInput {
+            part: &env.part,
+            fixtures: &fixtures,
+            assembly: &assembly,
+            machine: &env.machine,
+            setup: &setup,
+            tolerance: env.tolerance,
+            stock: self.stock.unwrap_or(&env.stock),
+            link_options,
         })
-    })
+    }
 }
 
 fn prepare_sweep(
