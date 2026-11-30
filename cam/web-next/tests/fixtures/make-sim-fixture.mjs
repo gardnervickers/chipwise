@@ -144,6 +144,7 @@ function stress() {
   const bounds = {min:[-48,-45,-44],max:[48,45,44]};
   const radius = 22, pointsPerTurn = 512, count = pointsPerTurn*407;
   const step = 2*Math.PI/pointsPerTurn;
+  const secondsPerSegment = .04;
   const ring = Array.from({length:pointsPerTurn},(_,i) => [radius*Math.cos(i*step),radius*Math.sin(i*step)]);
   const p = program([radius,0,40,0]);
   p.start('Dense roughing',0);
@@ -151,8 +152,8 @@ function stress() {
   for (let i = 1; i < count; i++) {
     if (i === 104_448) p.start('Dense finishing',1);
     const next = [...ring[i % pointsPerTurn],39,0];
-    if (i % 4 === 0) p.move(next,.02,3,{center:[0,0,39],normal:[0,0,1],sweep:step});
-    else p.move(next,.02);
+    if (i % 4 === 0) p.move(next,secondsPerSegment,3,{center:[0,0,39],normal:[0,0,1],sweep:step});
+    else p.move(next,secondsPerSegment);
   }
   const problems = [
     {id:1,kind:'left',severity:'note',op:'op-1',xyz:[22,0,39],depth:.28,t:p.segments.t1[1],line:p.segments.line[1],
@@ -168,7 +169,7 @@ function stress() {
         const xx = center(0,x), yy = center(1,y);
         if (Math.abs(Math.hypot(xx,yy)-radius) < 3) {
           const angle = (Math.atan2(yy,xx)+2*Math.PI) % (2*Math.PI);
-          cut[y*nx+x] = Math.ceil((.5 + angle/step*.02)/scale);
+          cut[y*nx+x] = Math.ceil((.5 + angle/step*secondsPerSegment)/scale);
         }
       }
       const removal = new DataView(buffer.buffer,buffer.byteOffset,2*n);

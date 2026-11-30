@@ -12,6 +12,15 @@ const closeTo = (a,b,delta = 1e-7) => Math.abs(a-b) < delta;
 const distance = (a,b) => Math.hypot(...a.map((value,i) => value-b[i]));
 const percentile = (values,p) => [...values].sort((a,b) => a-b)[Math.ceil(p*values.length)-1];
 const volumeAt = (page,resolution) => page.waitForFunction((r) => window.playbackWorkbench.viewport.volumeResolution === r,resolution);
+const softwareRenderer = (driver) => /swiftshader|llvmpipe|softpipe|lavapipe|software rasterizer/i.test(driver);
+
+function rendererName(page) {
+  return page.evaluate(() => {
+    const gl = window.playbackWorkbench.viewport.renderer.getContext();
+    const debug = gl.getExtension('WEBGL_debug_renderer_info');
+    return gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+  });
+}
 
 async function load(page,url,name) {
   const api = (path) => new URL('/api/jobs'+path,url).href;
@@ -78,14 +87,12 @@ function maxTipSpeed({segments,joints}) {
   return maximum;
 }
 
-async function checkPlayback(page,manifest,name,rate,{cold}) {
+async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
   const start = name === 'pocket' ? 16 : name === 'rotary' ? 36 : 20;
   await seek(page,start);
   await page.locator('#speed').selectOption(String(rate));
-  const driver = await page.evaluate(() => {
+  await page.evaluate(() => {
     const {s,viewport} = window.playbackWorkbench;
-    const gl = viewport.renderer.getContext();
-    const debug = gl.getExtension('WEBGL_debug_renderer_info');
     const draw = viewport.draw.bind(viewport);
     const frame = viewport.onFrame;
     let stamp, pulse;
@@ -119,7 +126,6 @@ async function checkPlayback(page,manifest,name,rate,{cold}) {
       viewport.draw = draw;
       return trace;
     };
-    return gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
   });
 
   const requests = [];
@@ -130,17 +136,25 @@ async function checkPlayback(page,manifest,name,rate,{cold}) {
   const context = page.context();
   context.on('request',observeRequest);
   const click = (phase) => page.evaluate((value) => window.playbackClick(value),phase);
-  const waitForDraw = (phase,resolution) => page.waitForFunction(({phase,resolution}) => {
-    const last = window.playbackTrace.draws.at(-1);
-    return last?.phase === phase && last.resolution === resolution;
-  },{phase,resolution});
+  const waitForDraw = async (phase,resolution) => {
+    const result = await page.waitForFunction(({phase,resolution}) => {
+      const {s} = window.playbackWorkbench;
+      const last = window.playbackTrace.draws.at(-1);
+      if (last?.phase === phase && last.resolution === resolution) return {ready:true};
+      if (s.simError || s.simFallback || (last && phase !== 'pause' && s.playhead.time >= s.timeline.total)) {
+        return {error:s.simError?.message || s.simFallback || 'Playback reached the end before the volume swap'};
+      }
+    },{phase,resolution});
+    const outcome = await result.jsonValue();
+    assert.equal(outcome.ready,true,outcome.error);
+  };
   let trace, firstRequests;
   try {
     await click('first-play');
     await waitForDraw('first-play',192);
     firstRequests = requests.length;
     assert.equal(requests.filter(({pathname,searchParams}) => pathname.endsWith('/volume') &&
-      searchParams.get('resolution') === '192').length, cold ? 1 : 0,'Coarse stock only downloads on the first Play');
+      searchParams.get('resolution') === '192').length,cold ? 1 : 0,'Playback should only fetch coarse stock when cold');
 
     await click('pause');
     await waitForDraw('pause',384);
@@ -168,18 +182,18 @@ async function checkPlayback(page,manifest,name,rate,{cold}) {
   for (const [phase,resolution] of [['pause',384],['resume',192]]) {
     assert.equal(draws.find((entry) => entry.phase === phase)?.resolution,resolution,`Cached ${resolution} stock should appear on the first draw after ${phase}`);
   }
+  const beforeCoarse = draws.slice(0,draws.indexOf(firstDraw('first-play',192)));
   if (cold) {
-    const beforeCoarse = draws.slice(0,draws.indexOf(firstDraw('first-play',192)));
     assert.ok(beforeCoarse.length > 0 && beforeCoarse.every(({resolution}) => resolution === 384),
       'Fine stock should stay displayed until the first coarse upload finishes');
-  } else assert.equal(draws[0].resolution,192);
+  } else assert.equal(beforeCoarse.length,0,'Cached coarse stock should appear on the first playback frame');
 
   const firstResume = draws.findIndex(({phase,playing}) => phase === 'resume' && playing);
   const resumed = draws.slice(firstResume);
   const first = resumed[0], last = resumed.find(({stamp}) => stamp-first.stamp >= 3000);
   const steady = resumed.slice(0,resumed.indexOf(last)+1);
   assert.ok(steady.every(({resolution}) => resolution === 192),'Coarse stock must stay visible during steady playback');
-  const software = /swiftshader|llvmpipe|softpipe|lavapipe|software rasterizer/i.test(driver);
+  const software = softwareRenderer(driver);
   const gapLimitMs = software ? 250 : 50;
   assert.ok(new Set(steady.map(({tip}) => tip.join(','))).size > (software ? 10 : 45),'The drawn tool must move during playback');
   const maxSpeed = maxTipSpeed(manifest)*rate;
@@ -196,7 +210,7 @@ async function checkPlayback(page,manifest,name,rate,{cold}) {
     if (budget > 0) maxMotionRatio = Math.max(maxMotionRatio,jump/budget);
     assert.ok(jump <= budget*1.5+1e-7,`Tool jump ${jump} mm exceeds ${budget*1.5} mm over ${gap} ms`);
   }
-  const stats = {fixture:name,rate,driver,rendererClass:software ? 'software' : 'hardware',gapLimitMs,
+  const stats = {fixture:name,rate,driver,rendererClass:software ? 'software' : 'hardware',gapLimitMs,cold,
     frames:steady.length,durationMs:last.stamp-first.stamp,
     p50Ms:percentile(intervals,.5),p95Ms:percentile(intervals,.95),maxMs:Math.max(...intervals,...drawIntervals),
     firstCoarseMs:phaseLatency('first-play',192),cachedFineMs:phaseLatency('pause',384),
@@ -279,7 +293,8 @@ async function checkTransport(page,manifest) {
 
 export async function checkSimulationFixtures(browser,url,names = ['pocket','rotary','stress']) {
   const timing = [];
-  for (const name of names) {
+  const runs = names.map((name) => ({name,rate:25}));
+  for (const {name,rate} of runs) {
     const context = await browser.newContext({viewport:{width:1360,height:900}});
     try {
       const page = await context.newPage();
@@ -290,10 +305,13 @@ export async function checkSimulationFixtures(browser,url,names = ['pocket','rot
         if (message.type() === 'error' && /WebGL|shader/i.test(message.text())) errors.push(message.text());
       });
       const manifest = await load(page,url,name);
+      const driver = await rendererName(page);
       if (name === 'rotary') await checkRotary(page,manifest);
-      timing.push(await checkPlayback(page,manifest,name,25,{cold:true}));
-      if (name === 'stress') timing.push(await checkPlayback(page,manifest,name,500,{cold:false}));
-      else {
+      timing.push(await checkPlayback(page,manifest,name,rate,driver));
+      if (name === 'stress' && rate === 25) {
+        if (softwareRenderer(driver)) timing.push(await checkPlayback(page,manifest,name,500,driver,false));
+        else runs.push({name,rate:500});
+      } else if (name !== 'stress') {
         await checkScreens(page,manifest,name);
         await checkTransport(page,manifest);
       }
