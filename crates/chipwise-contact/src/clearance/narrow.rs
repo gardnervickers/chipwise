@@ -130,7 +130,13 @@ fn distance_impl(
         if lower < precision.cutoff + precision.tolerance / 2.0 {
             return None;
         }
-        let (hit, probe_lower) = axis.nearest(source.boundary_bvh()?, origin, direction, plane)?;
+        let (hit, probe_lower) = axis.ray_witness(
+            source.boundary_bvh()?,
+            origin,
+            direction,
+            plane,
+            precision.tolerance,
+        )?;
         let upper = solid.distance(placed.local(hit.point), fast).0;
         precision
             .can_prune(lower, upper)
@@ -161,6 +167,8 @@ fn distance_impl(
     let axis = gap.max_position();
     let mut separated = axial_hit.is_some();
     if let Some((_, _, lower)) = axial_hit {
+        #[cfg(test)]
+        super::profile::count_axial_prune();
         scan.lower = lower;
     } else if gap[axis] > 0.0 {
         // A world-coordinate plane separates the entire obstacle and tool.
@@ -318,8 +326,8 @@ fn distance_impl(
             stats.inside_calls += usize::from(distance > 0.0);
             stats.inside += elapsed;
         });
-        // A ray at the support plane brackets the nearest distance. Use
-        // the plane side for an exterior certificate and restore the exact
+        // The support plane and the ray witness bracket the nearest distance.
+        // Use the plane side for an exterior certificate and restore the exact
         // nearest query when a buried witness is needed.
         let probe_lower = axial_hit.map(|(_, lower, _)| lower);
         if inside && probe_lower.is_some() {

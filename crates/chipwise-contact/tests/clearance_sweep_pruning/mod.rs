@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::{
+    profile::profile,
     test_support::{
         LegacyMesh, assembly, box_mesh,
         mold::{Seed, mold},
@@ -322,6 +323,67 @@ fn long_moves_match_pre_pruning_and_legacy_sweeps() {
     );
 }
 
+#[test]
+fn axial_ray_prunes_seeded_long_moves_over_an_oblique_support_edge() {
+    // Every axis sees the top-right edge as the mesh support. Move along it
+    // with the ray hitting just inside the top face, within the query tolerance
+    // of the support, so the face normal is never the tool axis.
+    let mesh = box_mesh(Point3::new(-3.0, -14.0, -2.0), Point3::new(0.0, 14.0, 0.0));
+    let scenes = scenes(&mesh, true, 0.012, 0.008);
+    let tool = assembly(
+        Cutter::new(CutterShape::Flat { diameter: 0.35 }, 0.5).unwrap(),
+        1.5,
+        0.35,
+    );
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let mut seed = Seed(0x241e_9bd1_4c23_b774);
+    let options = SweepOptions {
+        required_margin: 0.018,
+        ..SweepOptions::default()
+    };
+    const MOVES: usize = 24;
+    let mut pruned = 0;
+    for i in 0..MOVES {
+        let tilt = (12.0 + 63.0 * seed.uniform()).to_radians();
+        let axis = tilted_axis(tilt, 0.0);
+        assert!((0..mesh.triangles().len() as u32).all(|face| {
+            axis.get()
+                .cross(mesh.triangle_normal(face).unwrap().get())
+                .length()
+                > 0.1
+        }));
+        let length = 5.0 + 15.0 * seed.uniform();
+        let height = 1.0 + 4.0 * seed.uniform();
+        let origin = Point3::new(-0.000_02, -length / 2.0, 0.0) + axis.get() * height;
+        let start = ToolPose { tip: origin, axis };
+        let end = ToolPose {
+            tip: origin + Vec3::Y * length,
+            axis,
+        };
+        let curve = LinearMove::new(start, end, &tool).unwrap();
+        let dense = dense_minima(&scenes[0], &tool, &curve, options.tolerance, &pool);
+        let (stats, status) = profile(|| {
+            compare_move(
+                &scenes,
+                &tool,
+                &curve,
+                options,
+                dense,
+                &format!("oblique edge move {i}"),
+            )
+        });
+        assert_eq!(status, [0, 0], "oblique edge move {i}");
+        pruned += usize::from(stats.axial_prunes != 0);
+    }
+    assert!(
+        pruned >= MOVES * 3 / 4,
+        "axial ray pruned {pruned}/{MOVES} moves"
+    );
+}
+
 fn rotated(mesh: &TriMesh, rotation: DQuat) -> TriMesh {
     mesh.transformed(&Rigid::<Part, Part>::from_rotation_translation(rotation, Vec3::ZERO).unwrap())
         .unwrap()
@@ -346,49 +408,51 @@ fn grazing_an_edge_between_clear_endpoints_preserves_the_margin_decision() {
         let rotation = DQuat::from_rotation_y(degrees.to_radians());
         let mesh = rotated(&mesh, rotation);
         let scenes = scenes(&mesh, true, 0.0, 0.0);
-        let axis = Unit3::new(rotation * Vec3::Z).unwrap();
-        for gap in [-0.01, -0.002, 0.002, 0.01] {
-            let tol = 0.0004;
-            let tip = rotation * normal * (0.5 + gap) - axis.get() * 0.5;
-            let pose = |y| ToolPose {
-                tip: tip + Vec3::Y * y,
-                axis,
-            };
-            let [start, mid, end] = [pose(-4.0), pose(0.0), pose(4.0)];
-            let curve = LinearMove::new(start, end, &tool).unwrap();
-            let context = format!("{degrees}° and {gap} mm at the edge");
-            for endpoint in [start, end] {
-                assert!(
-                    clearance(&scenes[0], &tool, endpoint, tol)
-                        .unwrap()
-                        .lower_bound
-                        > 0.015,
-                    "{context}"
-                );
-                assert!(
-                    gouge(&scenes[0], &tool, endpoint, tol).unwrap().lower_bound > 0.015,
-                    "{context}"
-                );
-            }
-            for distance in [
-                clearance(&scenes[0], &tool, mid, tol).unwrap().min_margin,
-                gouge(&scenes[0], &tool, mid, tol).unwrap().min_distance,
-            ] {
-                assert!((distance - gap).abs() <= tol, "{context}: got {distance}");
-            }
-            let dense = dense_minima(&scenes[0], &tool, &curve, tol, &pool);
-            for required_margin in [0.0, 0.015] {
-                let options = SweepOptions {
-                    tolerance: tol,
-                    required_margin,
-                    ..SweepOptions::default()
+        for direction in [Vec3::Z, normal] {
+            let axis = Unit3::new(rotation * direction).unwrap();
+            for gap in [-0.01, -0.002, 0.002, 0.01] {
+                let tol = 0.0004;
+                let tip = rotation * normal * (0.5 + gap) - axis.get() * 0.5;
+                let pose = |y| ToolPose {
+                    tip: tip + Vec3::Y * y,
+                    axis,
                 };
-                let statuses = compare_move(&scenes, &tool, &curve, options, dense, &context);
-                let expected = usize::from(gap < required_margin);
-                assert_eq!(
-                    statuses, [expected; 2],
-                    "{context}, margin {required_margin}"
-                );
+                let [start, mid, end] = [pose(-4.0), pose(0.0), pose(4.0)];
+                let curve = LinearMove::new(start, end, &tool).unwrap();
+                let context = format!("{degrees}°, axis {axis:?}, {gap} mm at the edge");
+                for endpoint in [start, end] {
+                    assert!(
+                        clearance(&scenes[0], &tool, endpoint, tol)
+                            .unwrap()
+                            .lower_bound
+                            > 0.015,
+                        "{context}"
+                    );
+                    assert!(
+                        gouge(&scenes[0], &tool, endpoint, tol).unwrap().lower_bound > 0.015,
+                        "{context}"
+                    );
+                }
+                for distance in [
+                    clearance(&scenes[0], &tool, mid, tol).unwrap().min_margin,
+                    gouge(&scenes[0], &tool, mid, tol).unwrap().min_distance,
+                ] {
+                    assert!((distance - gap).abs() <= tol, "{context}: got {distance}");
+                }
+                let dense = dense_minima(&scenes[0], &tool, &curve, tol, &pool);
+                for required_margin in [0.0, 0.015] {
+                    let options = SweepOptions {
+                        tolerance: tol,
+                        required_margin,
+                        ..SweepOptions::default()
+                    };
+                    let statuses = compare_move(&scenes, &tool, &curve, options, dense, &context);
+                    let expected = usize::from(gap < required_margin);
+                    assert_eq!(
+                        statuses, [expected; 2],
+                        "{context}, margin {required_margin}"
+                    );
+                }
             }
         }
     }

@@ -13,10 +13,15 @@
 //! end planes by `d` and their individual radii reduced by `d`.
 //! Roundoff widens all tests before either pruning step.
 //!
-//! A known mesh projection can tighten the positive-distance test. A point
+//! The mesh's axial range can tighten the positive-distance test. A point
 //! within distance `d` of a band has axial displacement at most `d`. If
-//! the band and mesh projections are separated by `g`, the radial
-//! displacement is at most `sqrt(d² - g²)` by orthogonality.
+//! the projected gap is `g`, radial displacement is at most
+//! `sqrt(d² - g²)`. For disjoint ranges, the nearest axis point is a
+//! single band endpoint. With axial displacement `h >= g`, its squared
+//! distance is bounded by `h² + (r + sqrt(d² - h²))²`, maximized at `g`.
+//! Intersect the endpoint's enclosing cube with the projected world box
+//! and query that intersection directly. For overlapping ranges, clip
+//! the original segment to the possible nearest axial points.
 //!
 //! A sampled boundary point provides the upper bound, so a discarded
 //! triangle cannot improve it or reduce the certified minimum. Burial
@@ -71,36 +76,52 @@ pub(super) fn visit(
         if lo > hi || radius < 0.0 {
             continue;
         }
-        let (lo, hi, capsule_radius, extent) =
-            if let Some([mesh_lo, mesh_hi]) = axial_range.filter(|_| upper > 0.0) {
-                let gap = (mesh_lo - hi).max(lo - mesh_hi).max(0.0);
-                let lo = (lo - pad).max(mesh_lo);
-                let hi = (hi + pad).min(mesh_hi);
-                if lo > hi || gap > pad {
-                    continue;
-                }
-                let radial_pad = ((pad - gap) * (pad + gap)).sqrt();
-                let capsule_radius = radius + radial_pad + guard;
-                (lo, hi, capsule_radius, radial * capsule_radius + guard)
-            } else {
-                (lo, hi, radius + pad, radial * radius + pad)
-            };
-        let a = placed.part(Point3::Z * lo);
-        let b = placed.part(Point3::Z * hi);
-        let band_bounds = Aabb3 {
+        let mut a = placed.part(Point3::Z * lo);
+        let mut b = placed.part(Point3::Z * hi);
+        let capsule_radius = radius + pad;
+        let mut box_only = axial;
+        let extent = radial * radius + pad;
+        let mut band_bounds = Aabb3 {
             min: (a.min(b) - extent).max(bounds.min),
             max: (a.max(b) + extent).min(bounds.max),
         };
+        if let Some([mesh_lo, mesh_hi]) = axial_range.filter(|_| upper > 0.0) {
+            let gap = (mesh_lo - hi).max(lo - mesh_hi).max(0.0);
+            let mesh_lo = (lo - pad).max(mesh_lo);
+            let mesh_hi = (hi + pad).min(mesh_hi);
+            if mesh_lo > mesh_hi || gap > pad {
+                continue;
+            }
+            if mesh_lo > lo - pad || mesh_hi < hi + pad {
+                let radial_pad = ((pad - gap) * (pad + gap)).sqrt();
+                let transverse = radius + radial_pad;
+                let extent = radial * transverse + guard;
+                let mesh_a = placed.part(Point3::Z * mesh_lo);
+                let mesh_b = placed.part(Point3::Z * mesh_hi);
+                band_bounds.min = band_bounds.min.max(mesh_a.min(mesh_b) - extent);
+                band_bounds.max = band_bounds.max.min(mesh_a.max(mesh_b) + extent);
+                if gap > 0.0 {
+                    let endpoint = if mesh_lo > hi { b } else { a };
+                    let reach = capsule_radius.min(transverse.hypot(gap) + guard);
+                    band_bounds.min = band_bounds.min.max(endpoint - reach);
+                    band_bounds.max = band_bounds.max.min(endpoint + reach);
+                    box_only = true;
+                } else {
+                    a = placed.part(Point3::Z * mesh_lo.clamp(lo, hi));
+                    b = placed.part(Point3::Z * mesh_hi.clamp(lo, hi));
+                }
+            }
+        }
         if !band_bounds.min.cmple(band_bounds.max).all() {
             continue;
         }
-        if axial {
+        if box_only {
             bvh.triangles_in_aabb(&band_bounds, &mut band_indices)
         } else {
             bvh.triangles_near_segment_cylinder(a, b, capsule_radius, &mut band_indices)
         }
         .map_err(|error| invalid(tip, error.to_string()))?;
-        if !axial {
+        if !box_only {
             band_indices.retain(|&index| {
                 mesh.triangle(index).is_some_and(|[a, b, c]| {
                     band_bounds.min.cmple(a.max(b).max(c)).all()

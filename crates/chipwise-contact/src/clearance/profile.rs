@@ -23,6 +23,10 @@ mod link_timing;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Stats {
     pub poses: usize,
+    pub axial_prunes: usize,
+    pub support_hits: usize,
+    pub support_queries: usize,
+    pub support: Duration,
     pub triangles: usize,
     pub cells: usize,
     pub nearest_calls: usize,
@@ -71,7 +75,25 @@ pub(super) fn count_pose() {
     });
 }
 
-fn profile(run: impl FnOnce() -> usize) -> (Stats, usize) {
+pub(super) fn count_support_hit() {
+    STATS.with(|stats| {
+        if let Some(mut data) = stats.get() {
+            data.support_hits += 1;
+            stats.set(Some(data));
+        }
+    });
+}
+
+pub(super) fn count_axial_prune() {
+    STATS.with(|stats| {
+        if let Some(mut data) = stats.get() {
+            data.axial_prunes += 1;
+            stats.set(Some(data));
+        }
+    });
+}
+
+pub(super) fn profile<T>(run: impl FnOnce() -> T) -> (Stats, T) {
     STATS.set(Some(Stats::default()));
     let evaluations = run();
     (STATS.take().unwrap(), evaluations)
@@ -273,6 +295,23 @@ fn clearance_pruning_benchmark() {
 #[test]
 #[ignore = "release replay with separate work counting and timing passes"]
 fn clearance_link_timing_work() {
+    let mesh = mold();
+    let source = MeshSource::new(&mesh);
+    let placed = super::solid::PlacedTool::new(ToolPose {
+        tip: Point3::ZERO,
+        axis: tilted_axis(0.5, 0.75),
+    });
+    let cold = median(
+        || {
+            let cache = super::axial::AxialCache::default();
+            black_box(cache.get(&source, &placed).unwrap());
+        },
+        1,
+    );
+    println!(
+        "mold axial support cold setup: {:.3} ms",
+        cold.as_secs_f64() * 1e3
+    );
     link_timing::benchmark(|count, run| {
         let (stats, evaluations) = profile(run);
         let n = count as f64;
@@ -282,7 +321,7 @@ fn clearance_link_timing_work() {
             print!(" ({:.2} measured poses/q)", average(stats.poses));
         }
         print!(
-            " | {:.1} tris/q {:.1} cells/q | ms/q gather {:.4} narrow {:.4} nearest {:.2}x/{:.4} inside {:.2}x/{:.4} outside {:.4}",
+            " | {:.1} tris/q {:.1} cells/q | ms/q gather {:.4} narrow {:.4} nearest {:.2}x/{:.4} inside {:.2}x/{:.4} outside {:.4} | axial prunes {:.2}/q, support {:.2} hits + {:.2} queries/q in {:.4} ms/q",
             average(stats.triangles),
             average(stats.cells),
             ms(stats.candidates.saturating_sub(stats.narrow)),
@@ -292,6 +331,10 @@ fn clearance_link_timing_work() {
             average(stats.inside_calls),
             ms(stats.inside),
             ms(stats.outside),
+            average(stats.axial_prunes),
+            average(stats.support_hits),
+            average(stats.support_queries),
+            ms(stats.support),
         );
     });
 }
