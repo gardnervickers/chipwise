@@ -296,7 +296,7 @@ fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
     let fixture_edit = json!({
-        "vise":{"gripDepth":6,"jawWidth":140},
+        "vise":{"gripDepth":6,"jawWidth":140,"underStockClearance":6},
         "items":[
             {"id":"jaw-stop","name":"Jaw stop","kind":"box","min":[3,4,1],"max":[6,7,5],"appliesTo":["operation-1"]},
             {"id":"datum","kind":"keepout","corner":"-X-Y","size":[8,9],"depth":2}
@@ -308,6 +308,7 @@ fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
     let native = serde_json::to_value(draft.prepare(&part).unwrap().fixtures).unwrap();
     assert_eq!(native["vise"]["axis"], "X");
     assert_eq!(native["vise"]["jawThickness"], 15.);
+    assert_eq!(native["vise"]["underStockClearance"], 6.);
     assert_eq!(native["items"][0]["name"], "Jaw stop");
     assert_eq!(native["items"][0]["appliesTo"], json!(["operation-1"]));
     assert_eq!(native["items"][1]["corner"], "-X-Y");
@@ -315,6 +316,9 @@ fn fixture_edits_preserve_scope_labels_and_corner_geometry() {
 
     let mut invalid = fixture_edit.clone();
     invalid["items"][0]["max"] = json!([2, 3, 0]);
+    assert!(draft.edit("fixtures", None, &invalid, None, &part).is_err());
+    invalid = fixture_edit.clone();
+    invalid["vise"]["underStockClearance"] = json!(-0.1);
     assert!(draft.edit("fixtures", None, &invalid, None, &part).is_err());
     assert_eq!(draft.fixtures, fixture_edit);
 }

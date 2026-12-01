@@ -13,7 +13,9 @@ use crate::{
 
 use super::{
     StandardLinker,
-    check::{CURVE_EPS, Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
+    check::{
+        CURVE_EPS, Checks, LineCertificates, LinkAvoids, Motion, StockCertificates, SupportCache,
+    },
     clearance::assembly_radius,
     contact_error,
     stock::{LocalStock, corners},
@@ -145,6 +147,7 @@ impl StandardLinker<'_> {
             stock_support: support.as_slice().as_flattened(),
             support_cache: &SupportCache::default(),
             line_certificates: &LineCertificates::default(),
+            stock_certificates: &StockCertificates::default(),
             virtual_stock: false,
             #[cfg(test)]
             test_fault: self.test_fault,
@@ -153,6 +156,7 @@ impl StandardLinker<'_> {
             stock_bounds,
             stock: None,
             local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
+            entry_screen: None,
             incoming_stock: Some(stock),
             count: &AtomicUsize::new(0),
             radius: assembly_radius(env.assembly),

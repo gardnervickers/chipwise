@@ -12,7 +12,7 @@ use std::{
 
 use chipwise_camcheck::{
     Case, Error, L4Options, RunOptions, Tier, cases, coupon::selectable_cases, lab,
-    posted::post_case, run_case, run_case_with_l4, sweep::Level,
+    metrics::CollisionKind, posted::post_case, run_case, run_case_with_l4, sweep::Level,
 };
 use serde::Serialize;
 
@@ -178,6 +178,8 @@ struct Entry {
     failed_gates: Vec<String>,
     failed_mutations: Vec<String>,
     failed_transforms: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_collision: Option<String>,
     error: Option<String>,
 }
 
@@ -199,6 +201,7 @@ fn run(
             failed_gates: Vec::new(),
             failed_mutations: Vec::new(),
             failed_transforms: Vec::new(),
+            machine_collision: None,
             error: None,
         };
         let report = match (options.level, l4) {
@@ -208,6 +211,23 @@ fn run(
         match report {
             Ok(report) => {
                 entry.passed = report.passed;
+                entry.machine_collision = report.metrics.as_ref().and_then(|metrics| {
+                    let hit = metrics
+                        .collisions
+                        .iter()
+                        .find(|hit| hit.kind == CollisionKind::MachineBody)?;
+                    let detail = if hit.unresolved {
+                        "Unresolved machine clearance"
+                    } else {
+                        "Machine collision or clearance violation"
+                    };
+                    Some(format!(
+                        "{detail} between {:?} and {:?} on NC line {}",
+                        hit.component,
+                        hit.fixture.as_deref().unwrap_or("unknown"),
+                        hit.line
+                    ))
+                });
                 entry.failed_gates = report
                     .gates
                     .iter()

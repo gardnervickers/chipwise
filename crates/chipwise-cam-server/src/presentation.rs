@@ -444,13 +444,14 @@ pub(crate) fn snapshot(
                     notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
-            if verification.is_none() {
-                notes.extend(
-                    rows(&plan.readiness["notes"])
-                        .filter(|note| note["target"]["fixture"].is_string())
-                        .cloned(),
-                );
-            }
+            notes.extend(
+                rows(&plan.readiness["notes"])
+                    .filter(|note| {
+                        note["kind"] == "coolant_fallback"
+                            || (verification.is_none() && note["target"]["fixture"].is_string())
+                    })
+                    .cloned(),
+            );
         }
         if let Some(verification) = verification {
             for problem in
@@ -1363,11 +1364,13 @@ pub(crate) fn operation_motion_summary(
             let z = |joints: chipwise_kinematics::Joints| {
                 frame.work([joints[0], joints[1], joints[2]])[2]
             };
+            if movement.semantic.is_cutting() {
+                let low = z(movement.from).min(z(movement.to));
+                summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
+            }
             match movement.semantic {
                 MoveKind::Cut => {
                     summary.cutting += movement.achievable_duration_s();
-                    let low = z(movement.from).min(z(movement.to));
-                    summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
                 }
                 MoveKind::Ramp | MoveKind::Plunge => {
                     summary.ramps += movement.achievable_duration_s();

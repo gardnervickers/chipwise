@@ -1,8 +1,10 @@
 //! Part-frame inputs shared by job planning and program lowering.
 
+use std::sync::OnceLock;
+
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
-    Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, Rigid,
+    Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, PointIn, Rigid,
     SurfaceHint, TriMesh, Unit3, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{MachineModel, Setup};
@@ -44,21 +46,12 @@ impl ProgramGeometry {
         )
         .map_err(|e| e.to_string())?;
         let catalog = crate::catalogs::machine_profile(&job.machine)?;
-        let mut machine = machine_model(catalog)?;
-        let rigid_tapping = job.rigid_tapping();
-        let canned_cycles = catalog.additional_fields.get("canned_cycles");
-        if rigid_tapping != machine.machine().rigid_tapping
-            || canned_cycles != machine.machine().additional_fields.get("canned_cycles")
-        {
-            let mut profile = machine.machine().clone();
-            profile.rigid_tapping = rigid_tapping;
-            if let Some(value) = canned_cycles {
-                profile
-                    .additional_fields
-                    .insert("canned_cycles".into(), value.clone());
-            }
-            machine = MachineModel::from_machine(&profile).map_err(|e| e.to_string())?;
-        }
+        let mut machine = crate::catalogs::machine_model(&job.machine)?;
+        let canned_cycles = catalog
+            .additional_fields
+            .get("canned_cycles")
+            .and_then(|value| value.as_bool());
+        machine.set_cycle_options(job.rigid_tapping(), canned_cycles);
         Ok(Self {
             part: mesh()?,
             stock,
@@ -69,14 +62,24 @@ impl ProgramGeometry {
 }
 
 pub(crate) fn machine_model(definition: &chipwise_tools::Machine) -> Result<MachineModel, String> {
-    if definition.rotary_axes().is_empty() || definition.tcp.is_none() {
-        // Some profiles describe an offline rotary fixture without TCP.
-        // Their existing Workbench jobs continue to use XYZ lowering.
-        chipwise_kinematics::profiles::named("xyz")
-    } else {
-        MachineModel::from_machine(definition)
+    if definition.tcp.is_some() {
+        return MachineModel::from_machine(definition).map_err(|error| error.to_string());
     }
-    .map_err(|error| error.to_string())
+    // Feeds-only and offline rotary profiles retain the existing XYZ
+    // lowering defaults. These profiles supply no machine collision model.
+    static FALLBACK: OnceLock<Result<MachineModel, String>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            let mut source = chipwise_kinematics::profiles::named("xyz")
+                .map_err(|error| error.to_string())?
+                .machine()
+                .clone();
+            source.additional_fields.remove("table_linear");
+            source.additional_fields.remove("bodies");
+            source.additional_fields.remove("body_collision_exclusions");
+            MachineModel::from_machine(&source).map_err(|error| error.to_string())
+        })
+        .clone()
 }
 
 pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
@@ -176,6 +179,29 @@ impl ResolvedFixture {
             clearance_mm: 0.0,
         }
     }
+}
+
+/// Bound the vise base below the verified gap, across the stock footprint.
+pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+    let Some(gap) = setup["vise"]["underStockClearance"].as_f64() else {
+        return Ok(None);
+    };
+    let stock: Bounds = read(&setup["stock"], "vise stock bounds")?;
+    let (frame, _) = operation_frame(setup)?;
+    let floor = stock.min[2] - gap;
+    let [xmin, ymin, _] = stock.min;
+    let [xmax, ymax, top] = stock.max;
+    let to_part = |x, y, z| {
+        frame
+            .apply_point(PointIn::new(Point3::new(x, y, z)))
+            .into_inner()
+    };
+    let a = to_part(xmin, ymin, floor - (top - stock.min[2]).max(1.0));
+    let b = to_part(xmax, ymax, floor);
+    Ok(Some(ResolvedFixture {
+        name: "Vise base below stock".into(),
+        mesh: box_mesh(a.min(b), a.max(b))?,
+    }))
 }
 
 /// The job currently supplies resolved workholding boxes and vise jaws. Mesh

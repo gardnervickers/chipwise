@@ -5,11 +5,14 @@ edition = "2021"
 description = "Machine joint and tool pose transforms for Chipwise CAM"
 
 [dependencies]
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 serde.workspace = true
+serde_yaml = "0.9"
 
 [dev-dependencies]
 serde_json.workspace = true

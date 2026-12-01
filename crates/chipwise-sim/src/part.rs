@@ -21,6 +21,11 @@ pub struct PartMesh {
 #[derive(Clone, Debug)]
 struct Triangle {
     vertices: [Point; 3],
+    ab: Point,
+    ac: Point,
+    bc: Point,
+    normal: Point,
+    normal_squared: f64,
     bounds: Bounds,
     center: Point,
     face: usize,
@@ -70,12 +75,20 @@ impl PartMesh {
             let [Some(&a), Some(&b), Some(&c)] = points else {
                 return Err("Part mesh index is out of bounds".into());
             };
-            let normal = cross(sub(b, a), sub(c, a));
-            if dot(normal, normal) < 1e-24 {
+            let ab = sub(b, a);
+            let ac = sub(c, a);
+            let normal = cross(ab, ac);
+            let normal_squared = dot(normal, normal);
+            if normal_squared < 1e-24 {
                 continue;
             }
             faces.push(Triangle {
                 vertices: [a, b, c],
+                ab,
+                ac,
+                bc: sub(c, b),
+                normal,
+                normal_squared,
                 bounds: Bounds {
                     min: std::array::from_fn(|i| a[i].min(b[i]).min(c[i])),
                     max: std::array::from_fn(|i| a[i].max(b[i]).max(c[i])),
@@ -113,6 +126,14 @@ impl PartMesh {
         best.0.sqrt()
     }
 
+    /// The same distance and face used by the full surface hit, without
+    /// computing a contact point or normal.
+    pub(crate) fn distance_and_face(&self, point: Point) -> (f64, usize) {
+        let mut best = (f64::INFINITY, 0);
+        self.nearest(0, point, &mut best);
+        (best.0.sqrt(), self.triangles[best.1].face)
+    }
+
     /// Distance and face provenance on the nearest triangle.
     pub fn nearest_surface(&self, point: Point) -> Option<SurfaceHit> {
         if !point.into_iter().all(f64::is_finite) {
@@ -121,12 +142,11 @@ impl PartMesh {
         let mut best = (f64::INFINITY, 0);
         self.nearest(0, point, &mut best);
         let triangle = &self.triangles[best.1];
-        let [a, b, c] = triangle.vertices;
-        let normal = cross(sub(b, a), sub(c, a));
+        let normal = triangle.normal;
         Some(SurfaceHit {
             face: triangle.face,
             point: triangle.closest_point(point),
-            normal: scale(normal, norm(normal).recip()),
+            normal: scale(normal, triangle.normal_squared.sqrt().recip()),
             distance: best.0.sqrt(),
         })
     }
@@ -200,9 +220,6 @@ impl PartMesh {
 
     fn nearest(&self, index: usize, point: Point, best: &mut (f64, usize)) {
         let node = &self.nodes[index];
-        if node.bounds.distance_squared(point) > best.0 {
-            return;
-        }
         match &node.contents {
             Contents::Triangles(range) => {
                 for i in range.clone() {
@@ -218,14 +235,19 @@ impl PartMesh {
                 }
             }
             Contents::Branch { left, right } => {
-                let distance = |i: usize| self.nodes[i].bounds.distance_squared(point);
-                let (near, far) = if distance(*left) <= distance(*right) {
-                    (*left, *right)
+                let left = (*left, self.nodes[*left].bounds.distance_squared(point));
+                let right = (*right, self.nodes[*right].bounds.distance_squared(point));
+                let (near, far) = if left.1 <= right.1 {
+                    (left, right)
                 } else {
-                    (*right, *left)
+                    (right, left)
                 };
-                self.nearest(near, point, best);
-                self.nearest(far, point, best);
+                if near.1.partial_cmp(&best.0) != Some(std::cmp::Ordering::Greater) {
+                    self.nearest(near.0, point, best);
+                }
+                if far.1.partial_cmp(&best.0) != Some(std::cmp::Ordering::Greater) {
+                    self.nearest(far.0, point, best);
+                }
             }
         }
     }
@@ -278,9 +300,8 @@ impl Bounds {
 
 impl Triangle {
     fn crossing(&self, axis: usize, [x, y]: [f64; 2]) -> Option<f64> {
-        let [a, b, c] = self.vertices;
-        let ab = sub(b, a);
-        let ac = sub(c, a);
+        let [a, ..] = self.vertices;
+        let (ab, ac) = (self.ab, self.ac);
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
         let dx = x - a[u];
@@ -296,19 +317,17 @@ impl Triangle {
 
     fn distance_squared(&self, p: Point) -> f64 {
         let [a, b, c] = self.vertices;
-        let ab = sub(b, a);
-        let ac = sub(c, a);
-        let bc = sub(c, b);
+        let (ab, ac, bc) = (self.ab, self.ac, self.bc);
         let ap = sub(p, a);
         let bp = sub(p, b);
         let cp = sub(p, c);
-        let n = cross(ab, ac);
+        let n = self.normal;
         if dot(cross(ab, ap), n) >= 0.0
             && dot(cross(bc, bp), n) >= 0.0
             && dot(cross(cp, ac), n) >= 0.0
         {
             let h = dot(ap, n);
-            return h * h / dot(n, n);
+            return h * h / self.normal_squared;
         }
         segment_distance(ap, ab)
             .min(segment_distance(bp, bc))
@@ -317,18 +336,16 @@ impl Triangle {
 
     fn closest_point(&self, p: Point) -> Point {
         let [a, b, c] = self.vertices;
-        let ab = sub(b, a);
-        let ac = sub(c, a);
-        let bc = sub(c, b);
+        let (ab, ac, bc) = (self.ab, self.ac, self.bc);
         let ap = sub(p, a);
         let bp = sub(p, b);
         let cp = sub(p, c);
-        let n = cross(ab, ac);
+        let n = self.normal;
         if dot(cross(ab, ap), n) >= 0.0
             && dot(cross(bc, bp), n) >= 0.0
             && dot(cross(cp, ac), n) >= 0.0
         {
-            return sub(p, scale(n, dot(ap, n) / dot(n, n)));
+            return sub(p, scale(n, dot(ap, n) / self.normal_squared));
         }
         [(a, ap, ab), (b, bp, bc), (c, cp, scale(ac, -1.0))]
             .iter()

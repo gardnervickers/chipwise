@@ -146,6 +146,7 @@ fn checked_column(
             motion: false,
         },
         Separation {
+            threshold_only: false,
             simd,
             cartesian: true,
             axial: None,

@@ -8,7 +8,7 @@ use std::{
 
 use chipwise_contact::{
     ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
-    SweepStatus, ToolPose, swept_clearance, swept_gouge,
+    SweepStatus, ToolPose, swept_clearance,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{
@@ -196,6 +196,40 @@ impl LineCertificates {
     }
 }
 
+type StockKey = (LineKey, u64);
+
+/// Results for this one stock snapshot. Sweep subdivision can depend on
+/// direction, so keep the endpoints in execution order.
+#[derive(Default)]
+pub(super) struct StockCertificates(Mutex<BTreeMap<StockKey, bool>>);
+
+impl StockCertificates {
+    fn query(
+        &self,
+        from: ToolPose,
+        to: ToolPose,
+        margin: f64,
+        sweep: impl FnOnce() -> Result<bool, PlanError>,
+    ) -> Result<bool, PlanError> {
+        let key = |point: Point3| point.to_array().map(f64::to_bits);
+        let key = (
+            (key(from.tip), key(to.tip), key(from.axis.get())),
+            margin.to_bits(),
+        );
+        let cache = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&clear) = cache().get(&key) {
+            return Ok(clear);
+        }
+        let clear = sweep()?;
+        let mut entries = cache();
+        if entries.len() == 512 {
+            entries.clear();
+        }
+        entries.insert(key, clear);
+        Ok(clear)
+    }
+}
+
 pub(super) struct LinkAvoids<'a> {
     scenes: &'a AvoidScenes<'a>,
     block: Mutex<Option<AvoidHit<'a>>>,
@@ -226,6 +260,12 @@ impl<'a> LinkAvoids<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct EntryScreen<'a> {
+    pub(super) stock: &'a dyn StockView,
+    pub(super) sweep_cutting_entries: bool,
+}
+
 pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
@@ -236,6 +276,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
+    pub(super) stock_certificates: &'a StockCertificates,
     pub(super) virtual_stock: bool,
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
@@ -244,6 +285,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) local_stock: Option<LocalStock<'a>>,
+    pub(super) entry_screen: Option<EntryScreen<'a>>,
     pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
@@ -300,6 +342,9 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn scene_clear(&self, path: &dyn PoseCurve) -> Result<bool, PlanError> {
+        if self.entry_screen.is_some() {
+            return Ok(self.sampled_scene_clear(path, 0));
+        }
         Ok(self.scene_blocked_at(path)?.is_none())
     }
 
@@ -324,8 +369,7 @@ impl<'a> Checks<'a, '_, '_> {
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
-        let report =
-            swept_clearance(self.env.scene, self.env.assembly, path, clearance).map_err(map)?;
+        let report = self.fixed.swept_clearance(path, clearance).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
         if let Some(at) = blocked_at(path, report.status) {
             return Ok(Some(at));
@@ -338,7 +382,7 @@ impl<'a> Checks<'a, '_, '_> {
             tolerance: self.env.tolerance.total(),
             ..clearance
         };
-        let report = swept_gouge(self.env.scene, self.env.assembly, path, gouge).map_err(map)?;
+        let report = self.fixed.swept_gouge(path, gouge).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
         Ok(blocked_at(path, report.status))
     }
@@ -374,6 +418,9 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn line_clear(&self, motion: Motion) -> Result<bool, PlanError> {
+        if self.entry_screen.is_some() {
+            return Ok(self.sampled_scene_clear(&motion.path(), 0));
+        }
         if motion.curve.validate(CURVE_EPS).is_err() {
             return Ok(false);
         }
@@ -389,13 +436,16 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(true);
         }
         let path = motion.path();
-        let clear = if exterior
-            && (self
-                .local_stock
-                .as_ref()
-                .is_some_and(LocalStock::allows_boundary_fallback)
-                && self.fixed_bands_disjoint(motion)
-                || self.exterior_scene(motion))
+        let clear = if self
+            .fixed
+            .sweep_bounds_clear(&path, self.env.tolerance.total())
+            || exterior
+                && (self
+                    .local_stock
+                    .as_ref()
+                    .is_some_and(LocalStock::allows_boundary_fallback)
+                    && self.fixed_bands_disjoint(motion)
+                    || self.exterior_scene(motion))
         {
             match &self.avoid {
                 Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
@@ -662,6 +712,17 @@ impl<'a> Checks<'a, '_, '_> {
         self.stock_sweep(&motion.path(), cutting, margin)
     }
 
+    pub(super) fn approach_stock_clear(&self, motion: Motion) -> Result<bool, PlanError> {
+        if self.entry_screen.is_some() {
+            return self.stock_clear(motion, false, 0.0);
+        }
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        self.stock_certificates
+            .query(motion.start(), motion.end(), 0.0, || {
+                self.stock_clear(motion, false, 0.0)
+            })
+    }
+
     fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
         self.above_stock(motion, margin, cutting)
             || cutting
@@ -738,6 +799,19 @@ impl<'a> Checks<'a, '_, '_> {
             super::TestFault::IgnoreStockMargin => 0.0,
             _ => margin,
         };
+        if let Some(screen) = self.entry_screen {
+            // A miss is provisionally clear only for the refusal screen.
+            return Ok([0.0, 1.0, 0.5].into_iter().all(|s| {
+                !self
+                    .fixed
+                    .sampled_stock_violation(path.pose(s), cutting, margin, |point| {
+                        screen
+                            .stock
+                            .occupied(point)
+                            .is_ok_and(|sample| sample.inside)
+                    })
+            }));
+        }
         if let Some(stock) = self.scoped_stock() {
             self.count.fetch_add(1, Ordering::Relaxed);
             return Ok(stock.swept_clear(path, self.env.assembly, cutting, margin));
@@ -824,7 +898,13 @@ impl<'a> Checks<'a, '_, '_> {
         }
         let path = LinearMove::new(pose, pose, self.env.assembly)
             .map_err(|e| self.contact(pose.tip, e))?;
-        self.stock_sweep(&path, false, margin)
+        if self.entry_screen.is_some() {
+            return self.stock_sweep(&path, false, margin);
+        }
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        self.stock_certificates.query(pose, pose, margin, || {
+            self.stock_sweep(&path, false, margin)
+        })
     }
 
     pub(super) fn checked(
@@ -838,11 +918,35 @@ impl<'a> Checks<'a, '_, '_> {
         {
             return Ok(false);
         }
+        if let Some(screen) = self.entry_screen {
+            let turns = match motion.curve {
+                Curve3::Helix { turns, .. } => turns,
+                _ => 0,
+            };
+            let path = motion.path();
+            return Ok(self.sampled_scene_clear(&path, turns)
+                && (!cutting
+                    || !screen.sweep_cutting_entries
+                    || self.fixed_scene_blocked_at(&path)?.is_none()));
+        }
         if self.options.prefer_local_link && self.avoid.is_none() {
             self.certified_line(motion, false)
         } else {
             self.scene_clear(&motion.path())
         }
+    }
+
+    fn sampled_scene_clear(&self, path: &dyn PoseCurve, turns: u32) -> bool {
+        if self
+            .fixed
+            .sweep_bounds_clear(path, self.env.tolerance.total())
+        {
+            return true;
+        }
+        let step = 0.25 / (f64::from(turns) + 1.0);
+        [1.0, 1.0 - step, 1.0 - 2.0 * step, 1.0 - 3.0 * step, 0.0]
+            .into_iter()
+            .all(|s| !self.fixed.sampled_violation(path.pose(s)))
     }
 
     /// Reserve downstream deviation around the analytic pose curve so exact
@@ -1130,13 +1234,18 @@ impl<'a> Checks<'a, '_, '_> {
         if cut_here
             && ordinary
             && is_withdrawal
-            && stock_top + margin < flute
             && flute <= self.env.assembly.profile().z_range().1
             && flute <= self.env.assembly.stickout()
-            && self.above_stock(motion, margin, true)
+            && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
+            && self.stock_enclosure_clear(motion, true, margin)
         {
             if !self.line_clear(motion)? {
                 return Ok(None);
+            }
+            // Either withdrawal reaches the same pose. A refusal screen
+            // only needs to retain the possibility of the fed withdrawal.
+            if self.entry_screen.is_some() {
+                return Ok(Some(vec![motion]));
             }
             // The terminal pose can clear the actual stock even when its
             // enclosure overlaps the cutter. Reserve the downstream motion
@@ -1195,6 +1304,42 @@ impl<'a> Checks<'a, '_, '_> {
             (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
                 .then(|| vec![motion]),
         )
+    }
+
+    fn withdrawal_above_flutes_is_clear(
+        &self,
+        from: ToolPose,
+        stock_top: f64,
+        margin: f64,
+    ) -> bool {
+        let cutter = self.env.assembly.cutter();
+        let flute = cutter.flute_length();
+        if stock_top + margin < flute {
+            return true;
+        }
+        let Some(stock) = self
+            .local_stock
+            .as_ref()
+            .filter(|stock| stock.allows_boundary_fallback())
+        else {
+            return false;
+        };
+        // Stock outside the bore can keep the blank's global enclosure high
+        // after facing. Look for material above the flute end only over the
+        // terminal cutter's footprint. The full cutter radius also covers
+        // a relieved neck that might be narrower than the flutes.
+        let axis = from.axis.get();
+        let bottom = from.tip + axis * (flute - margin);
+        let top = from.tip + axis * (stock_top + margin);
+        let radial = Vec3::new(
+            axis.y.hypot(axis.z),
+            axis.x.hypot(axis.z),
+            axis.x.hypot(axis.y),
+        ) * (cutter.profile().max_radius() + margin);
+        stock.excludes(Aabb3 {
+            min: bottom.min(top) - radial,
+            max: bottom.max(top) + radial,
+        })
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
@@ -1386,14 +1531,24 @@ impl<'a> Checks<'a, '_, '_> {
         {
             return self.curve_stock_clear(pass, bounds);
         }
+        if self.linear_cut_enclosed(pass, bounds) {
+            return Ok(true);
+        }
+        let poses: Vec<_> = pass.samples.iter().map(at).collect();
+        let path = PolylineMove::new(&poses, self.env.assembly)
+            .map_err(|e| self.contact(poses[0].tip, e))?;
+        self.stock_sweep(&path, true, 0.0)
+    }
+
+    fn linear_cut_enclosed(&self, pass: &ResolvedPass, bounds: Aabb3) -> bool {
         let samples = &pass.samples;
         if !Aabb3::from_points(samples.iter().map(|s| s.tip))
             .expanded(self.radius)
             .intersects(&bounds)
         {
-            return Ok(true);
+            return true;
         }
-        if samples.windows(2).all(|pair| {
+        samples.windows(2).all(|pair| {
             pair[0].axis == pair[1].axis && {
                 Motion::line(pair[0].tip, pair[1].tip, pair[0].axis, MoveKind::Cut).is_some_and(
                     |m| {
@@ -1402,13 +1557,37 @@ impl<'a> Checks<'a, '_, '_> {
                     },
                 )
             }
-        }) {
-            return Ok(true);
+        })
+    }
+
+    // Earlier pieces must not have a separate stock failure that the
+    // entry screen would hide. Use only the normal linker's enclosure proof.
+    pub(super) fn cut_enclosed(&self, pass: &ResolvedPass) -> bool {
+        let Some(bounds) = self.stock_bounds else {
+            return true;
+        };
+        if pass
+            .curves
+            .iter()
+            .all(|curve| matches!(curve, Curve3::Line { .. }))
+        {
+            return self.linear_cut_enclosed(pass, bounds);
         }
-        let poses: Vec<_> = samples.iter().map(at).collect();
-        let path = PolylineMove::new(&poses, self.env.assembly)
-            .map_err(|e| self.contact(poses[0].tip, e))?;
-        self.stock_sweep(&path, true, 0.0)
+        pass.curves
+            .iter()
+            .zip(pass.samples.windows(2))
+            .all(|(&curve, pair)| {
+                !curve.bounds().expanded(self.radius).intersects(&bounds)
+                    || self.stock_enclosure_clear(
+                        Motion {
+                            axis: pair[0].axis,
+                            curve,
+                            kind: pair[1].kind,
+                        },
+                        true,
+                        0.0,
+                    )
+            })
     }
 
     fn curve_stock_clear(&self, pass: &ResolvedPass, bounds: Aabb3) -> Result<bool, PlanError> {

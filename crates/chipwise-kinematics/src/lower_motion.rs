@@ -5,7 +5,7 @@ use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
 use chipwise_toolpath::{CubicSpline, Feed, MoveKind, MoveTag, Pose};
 use chipwise_tools::RotarySide;
 
-use crate::{JointName, Joints};
+use crate::{JointName, Joints, MachineCollision};
 
 use super::{
     Context, Location, LoweredItem, LoweredSpline, LoweringError, MoveFlags, Source, State,
@@ -152,7 +152,8 @@ impl Context<'_> {
             .map_err(|_| LoweringError::Tessellation { at: at.clone() })?;
         let native_travel_checked = tip(start.joints) == curve.start()
             && start.joints[3..] == end.joints[3..]
-            && self.spline_hull_in_travel(curve, start.joints);
+            && self.spline_hull_in_travel(curve, start.joints)
+            && self.spline_clears_machine(curve, start.joints, end.joints);
         let flags = MoveFlags {
             singular_hold: start.singular || end.singular,
             subdivided: polyline.points.len() > 2,
@@ -191,6 +192,31 @@ impl Context<'_> {
             native_travel_checked,
         });
         Ok(())
+    }
+
+    fn spline_clears_machine(&self, curve: CubicSpline, from: Joints, to: Joints) -> bool {
+        let Some(checker) = self.machine_checker else {
+            return true;
+        };
+        // The derivative is a quadratic Bézier with three scaled control edges.
+        let [first, second, third, last] = curve.control_points();
+        let speed = 3.0
+            * second
+                .distance(first)
+                .max(third.distance(second))
+                .max(last.distance(third));
+        checker
+            .check_motion(
+                self.assembly,
+                self.obstacles,
+                self.gauge,
+                from,
+                to,
+                |fraction| curve.point(fraction),
+                speed,
+                false,
+            )
+            .is_none()
     }
 
     fn spline_hull_in_travel(&self, curve: CubicSpline, fixed: Joints) -> bool {
@@ -396,7 +422,48 @@ impl Context<'_> {
             .sum()
     }
 
+    pub(super) fn machine_hit(&self, movement: &Motion<'_>) -> Option<MachineCollision> {
+        let checker = self.machine_checker?;
+        checker.check_motion(
+            self.assembly,
+            self.obstacles,
+            self.gauge,
+            movement.from,
+            movement.to,
+            |f| tip(movement.at(f)),
+            movement.length(),
+            movement.curve.and_then(|curve| curve.sweep()).is_none(),
+        )
+    }
+
+    pub(super) fn machine_failure(
+        at: &Location,
+        collision: MachineCollision,
+        reposition: bool,
+    ) -> LoweringError {
+        LoweringError::MachineCollision {
+            at: Location {
+                tip: collision.tip,
+                ..at.clone()
+            },
+            collision,
+            reposition,
+        }
+    }
+
     pub(super) fn timed(
+        &mut self,
+        movement: Motion<'_>,
+        at: &Location,
+    ) -> Result<TcpMove, LoweringError> {
+        self.control.check()?;
+        if let Some(collision) = self.machine_hit(&movement) {
+            return Err(Self::machine_failure(at, collision, false));
+        }
+        self.timed_certified(movement, at)
+    }
+
+    pub(super) fn timed_certified(
         &mut self,
         movement: Motion<'_>,
         at: &Location,
