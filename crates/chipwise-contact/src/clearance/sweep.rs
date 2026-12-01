@@ -472,7 +472,10 @@ fn authorized_sweep(
     path: &dyn PoseCurve,
     options: SweepOptions,
 ) -> Option<SweptGouge> {
-    if scene.authorized_removal.is_empty() || options.validate().is_err() {
+    if scene.authorized_removal.cells().next().is_none()
+        || scene.authorized_removal.has_cylinders()
+        || options.validate().is_err()
+    {
         return None;
     }
     let (curve, axis) = path.fixed_curve()?;

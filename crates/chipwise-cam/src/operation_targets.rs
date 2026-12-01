@@ -51,6 +51,15 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
     })
 }
 
+pub(crate) fn roughing_alias(kind: &str, overrides: &mut Map<String, Value>) {
+    let strategy = match kind {
+        "adaptive" => "adaptive",
+        "pocket" | "pocket_roughing" => "pocket",
+        _ => return,
+    };
+    overrides.entry("strategy").or_insert(json!(strategy));
+}
+
 impl Job {
     /// Create an operation for a selected setup. Geometry and calculated values
     /// are resolved from the current part the next time the job is planned.
@@ -70,9 +79,7 @@ impl Job {
         if !self.setups.iter().any(|candidate| candidate.id == setup) {
             return Err(format!("unknown setup {setup}"));
         }
-        if kind == "adaptive" {
-            overrides.entry("strategy").or_insert(json!("adaptive"));
-        }
+        roughing_alias(kind, &mut overrides);
         if kind == "bore" {
             overrides.entry("hole_method").or_insert(json!("bore"));
         }
@@ -414,28 +421,53 @@ pub(crate) fn geometry(
             .filter(|value| *value > 0.0)
             .ok_or("Supply a positive tap_drill_mm for the finished hole selection.")?;
         for candidate in &mut matches {
-            let diameter = candidate["diameter"]
+            let recognized = candidate["thread"].clone();
+            let model_diameter = recognized["model_diameter"]
                 .as_f64()
+                .or_else(|| candidate["diameter"].as_f64())
                 .ok_or("Missing finished thread diameter.")?;
+            // An explicit pilot smaller than a tentative tap-drill match
+            // still supports saved operations on a modelled major diameter.
+            let use_recognized_thread = recognized["major"].is_number()
+                && (recognized["basis"] != "tap_drill_diameter"
+                    || (pilot - model_diameter).abs() <= 1e-6);
+            let diameter = if use_recognized_thread {
+                recognized["major"].as_f64().unwrap_or(model_diameter)
+            } else {
+                model_diameter
+            };
             if pilot >= diameter {
                 return Err(
                     "The pilot diameter must be smaller than the finished thread diameter.".into(),
                 );
             }
+            if let Some(fields) = recognized.as_object().filter(|_| use_recognized_thread) {
+                for (key, value) in fields {
+                    candidate[key] = value.clone();
+                }
+            } else {
+                candidate["top_z"] = candidate["bore_top_z"].clone();
+                candidate["through"] = json!(candidate["bottom"] == "through");
+                candidate["finished_thread_diameter"] = json!(true);
+            }
             candidate["major"] = json!(diameter);
             candidate["start_diameter"] = json!(pilot);
-            candidate["pitch"] = operation
-                .overrides
-                .get("pitch_mm")
-                .cloned()
-                .unwrap_or(Value::Null);
-            candidate["top_z"] = candidate["bore_top_z"].clone();
-            candidate["through"] = json!(candidate["bottom"] == "through");
-            candidate["finished_thread_diameter"] = json!(true);
+            if candidate["pitch"].is_null() || recognized["basis"] == "nominal_major_diameter" {
+                candidate["pitch"] = operation
+                    .overrides
+                    .get("pitch_mm")
+                    .cloned()
+                    .unwrap_or_else(|| candidate["pitch"].clone());
+            }
         }
     }
     match matches.len() {
-        0 if no_targets && matches!(source_kind, "holes" | "spot" | "tap" | "counterbore") => {
+        0 if no_targets
+            && matches!(
+                source_kind,
+                "holes" | "spot" | "tap" | "thread" | "counterbore"
+            ) =>
+        {
             Ok(json!({"centers": []}))
         }
         0 if kind == "edge_chamfer" && no_targets => Ok(json!({"regions":[]})),

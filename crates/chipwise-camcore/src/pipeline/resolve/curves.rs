@@ -215,7 +215,51 @@ impl PassResolver<'_, '_, '_> {
         if candidates.is_empty() {
             return Ok(());
         }
-        let checked = self.check_chart_joins(&candidates, piece.info.depth);
+        // A planar clearance level certifies whole joined curves at once.
+        // Check only the candidates it cannot prove in the exact scene.
+        let level = (!self.has_filters && self.avoids.is_none())
+            .then(|| {
+                self.planar_clearance
+                    .for_path(self.context.env, &piece.samples)
+            })
+            .flatten();
+        let certified: Vec<bool> = candidates
+            .iter()
+            .map(|&(_, curve, axis)| {
+                level.as_ref().is_some_and(|level| {
+                    curve
+                        .validate(super::super::validation_options(self.context.env).continuity)
+                        .is_ok()
+                        && if level.has_open_boundary {
+                            level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
+                                self.checker.open_probes_clear(midpoint, axis, travel)
+                            })
+                        } else {
+                            level.orbit_clear(curve)
+                        }
+                })
+            })
+            .collect();
+        let unproven: Vec<_> = candidates
+            .iter()
+            .zip(&certified)
+            .filter(|&(_, &certified)| !certified)
+            .map(|(candidate, _)| candidate.clone())
+            .collect();
+        let mut unproven = self
+            .check_chart_joins(&unproven, piece.info.depth)
+            .into_iter();
+        let checked: Vec<CheckedJoin> = candidates
+            .iter()
+            .zip(certified)
+            .map(|(&(_, curve, _), certified)| {
+                if certified {
+                    (Ok(Some(curve)), PlanWork::default())
+                } else {
+                    unproven.next().expect("one check per unproven candidate")
+                }
+            })
+            .collect();
         let mut output = Vec::new();
         let mut end = 0;
         for ((run, _, _), (result, work)) in candidates.into_iter().zip(checked) {

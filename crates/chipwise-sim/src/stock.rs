@@ -207,13 +207,45 @@ pub struct Volume {
     pub bytes: Vec<u8>,
 }
 
-/// Membership in the closed removal volumes authorized for one operation.
+/// Distance to the closed removal volumes authorized for one operation.
 ///
 /// The first argument is the operation index on the replay move. The second
-/// is a point in the replay's stock frame. This predicate affects gouge
-/// classification for cutting sweeps only. It is shared by all sampling
-/// workers and must return the same result for repeated queries.
-pub type RemovalAuthorization = Arc<dyn Fn(usize, Point) -> bool + Send + Sync>;
+/// is a point in the replay's stock frame. This query affects gouge
+/// classification for cutting sweeps only and must be deterministic.
+#[derive(Clone)]
+pub struct RemovalAuthorization(Arc<dyn Fn(usize, Point) -> f64 + Send + Sync>);
+
+impl RemovalAuthorization {
+    /// Supply zero for a permitted point, its distance to permitted removal
+    /// if known, or positive infinity if there is no local permission.
+    pub fn distance(query: impl Fn(usize, Point) -> f64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(query))
+    }
+
+    /// Use an exact membership predicate when a distance query is unavailable.
+    pub fn membership(query: impl Fn(usize, Point) -> bool + Send + Sync + 'static) -> Self {
+        Self::distance(move |op, point| if query(op, point) { 0.0 } else { f64::INFINITY })
+    }
+
+    /// Query the distance at a replay point for the specified operation.
+    pub fn at(&self, operation: usize, point: Point) -> f64 {
+        let distance = (self.0)(operation, point);
+        if distance.is_nan() {
+            f64::INFINITY
+        } else {
+            distance.max(0.0)
+        }
+    }
+}
+
+impl<F> From<Arc<F>> for RemovalAuthorization
+where
+    F: Fn(usize, Point) -> bool + Send + Sync + 'static + ?Sized,
+{
+    fn from(predicate: Arc<F>) -> Self {
+        Self::membership(move |op, point| predicate(op, point))
+    }
+}
 
 pub struct Simulation {
     pub summary: Summary,
@@ -1122,6 +1154,12 @@ fn append_span(
     Ok(())
 }
 
+struct TransverseRows {
+    across: usize,
+    first: usize,
+    sections: Vec<Option<Range>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sweep_grid(
     grid: Grid,
@@ -1151,16 +1189,70 @@ fn sweep_grid(
             }
         })
         .collect();
-    let mut projected = Vec::with_capacity(sweeps.len());
+    let footprints: Vec<_> = sweeps
+        .iter()
+        .map(|record| {
+            let swept = record.sweep;
+            (
+                grid.coord_index(swept.min),
+                grid.coord_index(swept.max),
+                swept.planar_axis(),
+            )
+        })
+        .collect();
+    // The transverse ray intersection is identical for every spindle
+    // coordinate within a horizontal cylindrical band. Cache each radial
+    // row once across all tiles, using the original intersection solver.
+    const MAX_CACHED_ROWS: usize = 4_000_000;
+    let mut row_budget = MAX_CACHED_ROWS;
+    let mut rows_to_prepare = Vec::with_capacity(sweeps.len());
+    for &(min, max, spindle) in &footprints {
+        let rows = spindle
+            .filter(|&spindle| spindle != axis)
+            .and_then(|spindle| {
+                let across = if spindle == v { u } else { v };
+                let count = max[across] - min[across] + 1;
+                // The cache is only useful when a band spans multiple axial tiles.
+                if count > row_budget || max[spindle] - min[spindle] < TILE {
+                    return None;
+                }
+                row_budget -= count;
+                Some((spindle, across, min[across]..=max[across]))
+            });
+        rows_to_prepare.push(rows);
+    }
+    let transverse_rows: Vec<_> = sweeps
+        .par_iter()
+        .zip(rows_to_prepare)
+        .map(|(record, rows)| {
+            let Some((spindle, across, rows)) = rows else {
+                return Ok(None);
+            };
+            check_canceled(canceled)?;
+            let swept = record.sweep;
+            let middle = swept.min[spindle].midpoint(swept.max[spindle]);
+            let first = *rows.start();
+            let sections = rows
+                .map(|index| {
+                    let mut point = [0.0; 3];
+                    point[spindle] = middle;
+                    point[across] = grid.coordinate(across, index);
+                    swept.ray(point, axis, limits)
+                })
+                .collect();
+            Ok::<_, String>(Some(TransverseRows {
+                across,
+                first,
+                sections,
+            }))
+        })
+        .collect::<Result<_, _>>()?;
     let mut references = 0usize;
-    for (index, record) in sweeps.iter().enumerate() {
+    for index in 0..sweeps.len() {
         if index % 128 == 0 {
             check_canceled(canceled)?;
         }
-        let min = grid.coord_index(record.sweep.min);
-        let max = grid.coord_index(record.sweep.max);
-        let axial = Range::new(record.sweep.min[axis], record.sweep.max[axis]);
-        projected.push(([min[u], min[v]], [max[u], max[v]], axial));
+        let (min, max, _) = footprints[index];
         for b in min[v] / TILE..=max[v] / TILE {
             for a in min[u] / TILE..=max[u] / TILE {
                 references += 1;
@@ -1174,10 +1266,9 @@ fn sweep_grid(
             }
         }
     }
-    let u_coordinates: Vec<_> = (0..grid.dims[u]).map(|i| grid.coordinate(u, i)).collect();
-    let v_coordinates: Vec<_> = (0..grid.dims[v]).map(|i| grid.coordinate(v, i)).collect();
     let empty = Ray::default();
-    let compact = interval_budget.is_some() && grid.count() > DENSE_CLASS_LIMIT;
+    let track_intervals = interval_budget.is_some();
+    let compact = track_intervals && grid.count() > DENSE_CLASS_LIMIT;
     let sweep_tile = |[a0, b0]: [usize; 2], [a1, b1]: [usize; 2], sources: &[u32]| {
         check_canceled(canceled)?;
         let width = a1 - a0;
@@ -1225,56 +1316,97 @@ fn sweep_grid(
         // original archived intervals until a ray actually loses material.
         let mut changed = Vec::with_capacity(rays.len());
         changed.resize_with(rays.len(), || None::<RaySweep>);
+        let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         let mut tile_intervals = 0;
         for (i, &source) in sources.iter().enumerate() {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
-            let source_index = source as usize;
-            let swept = &sweeps[source_index].sweep;
-            let (min, max, axial) = projected[source_index];
-            let mut point = [0.0; 3];
-            let rows = b0.max(min[1])..b1.min(max[1] + 1);
-            let columns = a0.max(min[0])..a1.min(max[0] + 1);
-            if rows.is_empty() || columns.is_empty() {
+            let swept = sweeps[source as usize].sweep;
+            let (min, max, spindle) = footprints[source as usize];
+            let columns = a0.max(min[u])..a1.min(max[u] + 1);
+            let rows = b0.max(min[v])..b1.min(max[v] + 1);
+            if columns.is_empty() || rows.is_empty() {
                 continue;
             }
-            for (row, &coordinate) in v_coordinates[rows.clone()].iter().enumerate() {
-                point[v] = coordinate;
-                if !(point[v] >= swept.min[v] && point[v] <= swept.max[v]) {
-                    continue;
+            let caps = Range::new(swept.min[axis], swept.max[axis]);
+            let mut axial = if spindle == Some(axis) {
+                // An axial ray loses the complete band interval on the
+                // first hit. Preserve the first sweep and skip proven
+                // empty intervals on future sweeps at those exact heights.
+                let key = [caps.low.to_bits(), caps.high.to_bits()];
+                if axial_rows.len() >= 64 && !axial_rows.contains_key(&key) {
+                    axial_rows.clear();
                 }
-                let offset = (rows.start + row - b0) * width + columns.start - a0;
-                for (column, &coordinate) in u_coordinates[columns.clone()].iter().enumerate() {
-                    point[u] = coordinate;
-                    if !(point[u] >= swept.min[u] && point[u] <= swept.max[u]) {
-                        continue;
-                    }
-                    let index = offset + column;
+                Some(axial_rows.entry(key).or_insert([0; TILE]))
+            } else {
+                None
+            };
+            let transverse = &transverse_rows[source as usize];
+            for b in rows {
+                let mut completed = axial.as_ref().map_or(0, |rows| rows[b - b0]);
+                let low_bit = columns.start - a0;
+                let high_bit = columns.end - a0;
+                let mut pending = ((1_u32 << high_bit) - (1_u32 << low_bit)) & !completed;
+                while pending != 0 {
+                    let bit = pending.trailing_zeros();
+                    let a = a0 + bit as usize;
+                    pending &= pending - 1;
+                    let index = (a - a0) + (b - b0) * width;
                     let original = &rays[index];
                     let ray = &mut changed[index];
                     let material = ray.as_ref().map_or(original.material, |ray| ray.material);
-                    let Some(limits) = material.and_then(|range| range.intersect(axial)) else {
+                    let Some(limits) = material.and_then(|range| range.intersect(caps)) else {
+                        completed |= 1 << bit;
                         continue;
                     };
-                    if ray.as_ref().map_or_else(
-                        || original.has_material(limits),
-                        |ray| ray.has_material(limits),
-                    ) && let Some(removed) = swept.ray(point, axis, limits)
+                    let p = ray_point(grid, axis, a, b);
+                    if p[u] < swept.min[u]
+                        || p[u] > swept.max[u]
+                        || p[v] < swept.min[v]
+                        || p[v] > swept.max[v]
+                    {
+                        continue;
+                    }
+                    let removed = match transverse {
+                        Some(rows) => {
+                            let radial = if rows.across == u { a } else { b };
+                            rows.sections[radial - rows.first]
+                                .and_then(|range| range.intersect(limits))
+                        }
+                        None => swept.ray(p, axis, limits),
+                    };
+                    if let Some(removed) = removed
+                        && ray.as_ref().map_or_else(
+                            || original.has_material(removed),
+                            |ray| ray.has_material(removed),
+                        )
                     {
                         let updated = ray.get_or_insert_with(|| {
                             // Keep the archived allocation charged while a
                             // changed ray is being rebuilt.
-                            tile_intervals += original.intervals.len();
+                            if track_intervals {
+                                tile_intervals += original.intervals.len();
+                            }
                             RaySweep::from_ray(original)
                         });
-                        let before = updated.removed.len() + updated.live.len();
-                        updated.remove(removed, source + source_offset);
-                        tile_intervals += updated.removed.len() + updated.live.len() - before;
-                        if interval_budget.is_some() && tile_intervals > MAX_TILE_INTERVALS {
-                            return Ok(None);
+                        if track_intervals {
+                            let before = updated.removed.len() + updated.live.len();
+                            updated.remove(removed, source + source_offset);
+                            tile_intervals += updated.removed.len() + updated.live.len() - before;
+                            if tile_intervals > MAX_TILE_INTERVALS {
+                                return Ok(None);
+                            }
+                        } else {
+                            updated.remove(removed, source + source_offset);
                         }
                     }
+                    if removed.is_some() {
+                        completed |= 1 << bit;
+                    }
+                }
+                if let Some(rows) = &mut axial {
+                    rows[b - b0] = completed;
                 }
             }
         }
@@ -1283,7 +1415,9 @@ fn sweep_grid(
         for (original, updated) in rays.iter_mut().zip(changed) {
             if let Some(updated) = updated {
                 let ray = updated.finish(compact);
-                bytes += ray.intervals.bytes();
+                if track_intervals {
+                    bytes += ray.intervals.bytes();
+                }
                 *original = ray;
             }
         }
@@ -1393,12 +1527,15 @@ enum Material {
 }
 
 impl Simulation {
-    fn removal_is_authorized(&self, sweep: &RecordedSweep, point: Point) -> bool {
-        !sweep.collision
-            && self.removal.as_ref().is_some_and(|allows| {
-                self.moves[sweep.motion]
-                    .op
-                    .is_some_and(|op| allows(op, point))
+    fn authorized_distance(&self, sweep: &RecordedSweep, point: Point) -> f64 {
+        if sweep.collision {
+            return f64::INFINITY;
+        }
+        self.removal
+            .as_ref()
+            .zip(self.moves[sweep.motion].op)
+            .map_or(f64::INFINITY, |(authorization, op)| {
+                authorization.at(op, point)
             })
     }
 
@@ -1653,18 +1790,18 @@ impl Simulation {
                 let y_coord = grid.coordinate(1, y);
                 let z_coord = grid.coordinate(2, z);
                 for x in 0..grid.dims[0] {
-                    let point = [grid.coordinate(0, x), y_coord, z_coord];
-                    let indices = self.grid.coord_index(point);
+                    let voxel = [grid.coordinate(0, x), y_coord, z_coord];
+                    let indices = self.grid.coord_index(voxel);
                     let beyond = |inside: bool, fallback: u8| {
                         if let Some((part, crossings)) = exact.zip(crossings.as_ref()) {
-                            part.contains_with_vertical(point, &crossings[x + y * grid.dims[0]])
+                            part.contains_with_vertical(voxel, &crossings[x + y * grid.dims[0]])
                                 == Some(inside)
-                                && part.beyond_tolerance(point, self.finish_tolerance)
+                                && part.beyond_tolerance(voxel, self.finish_tolerance)
                         } else {
                             self.classes.at(self.grid.index(indices)) == fallback
                         }
                     };
-                    let (time, op, class) = match self.material(point, indices) {
+                    let (time, op, class) = match self.material(voxel, indices) {
                         Material::Air => (0u16, 255, AIR),
                         Material::Stock => (
                             65535,
@@ -1687,8 +1824,9 @@ impl Simulation {
                             let op = motion.op.filter(|&op| op < 255).map_or(255, |op| op as u8);
                             let class = if sweep.collision {
                                 COLLISION
-                            } else if beyond(true, GOUGE)
-                                && !self.removal_is_authorized(sweep, point)
+                            } else if (exact.is_none()
+                                || self.authorized_distance(sweep, voxel) > self.finish_tolerance)
+                                && beyond(true, GOUGE)
                             {
                                 GOUGE
                             } else {
@@ -1796,14 +1934,18 @@ impl Simulation {
         };
         if let Some((part, crossings)) = target
             && part.contains_with_vertical(point, crossings) == Some(inside)
-            && sweep.is_none_or(|sweep| !self.removal_is_authorized(sweep, point))
         {
-            let distance = part.distance(point);
-            if distance > tolerance {
-                return Cell {
-                    class: beyond,
-                    distance: distance as f32,
-                };
+            let allowed = sweep.map_or(f64::INFINITY, |sweep| {
+                self.authorized_distance(sweep, point)
+            });
+            if allowed > tolerance {
+                let distance = part.distance(point).min(allowed);
+                if distance > tolerance {
+                    return Cell {
+                        class: beyond,
+                        distance: distance as f32,
+                    };
+                }
             }
         }
         Cell {

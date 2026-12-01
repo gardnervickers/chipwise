@@ -82,7 +82,11 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     };
     let analysis = {
         let _timing = timing::stage("STEP analysis");
-        api::analyse(&loaded).map_err(|error| error.to_string())?
+        let mut analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
+        analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
+            &loaded, &analysis
+        ));
+        analysis
     };
     let _timing = timing::stage("STEP mesh");
     // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
@@ -268,6 +272,7 @@ pub fn operation_catalog() -> Value {
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
                 "max_engagement_pct",
+                "strategy",
                 "cut_direction",
             ],
         ),
@@ -397,6 +402,10 @@ pub fn operation_catalog() -> Value {
                 "tap_drill_mm",
                 "pitch_mm",
                 "tap_lead_mm",
+                "radial_passes",
+                "spring_passes",
+                "thread_direction",
+                "thread_hand",
             ],
         ),
         (
@@ -458,7 +467,14 @@ pub fn operation_catalog() -> Value {
         (
             "thread",
             "Thread mill",
-            &["tool", "plunge_mm_min", "radial_passes", "spring_passes"],
+            &[
+                "tool",
+                "plunge_mm_min",
+                "radial_passes",
+                "spring_passes",
+                "thread_direction",
+                "thread_hand",
+            ],
         ),
         (
             "wall_finish",
@@ -613,10 +629,49 @@ impl Planner {
 
 fn plan_inner(
     part: &Part,
+    job: Job,
+    cache: &mut Planner,
+    registry: &engine::NextRegistry,
+    final_stock: bool,
+) -> Result<Planned, String> {
+    let mut assemblies = job_policy::SetupAssemblies::default();
+    let mut prior_planning = HashMap::<String, f64>::new();
+    loop {
+        let mut planned =
+            plan_with_assemblies(part, job.clone(), cache, registry, final_stock, &assemblies)?;
+        // Indexed targets and the set of actual users depend on successful
+        // preceding paths. Replan from the original job with the shared
+        // assemblies so feeds, clearance, and incoming stock agree.
+        if !assemblies.reconcile(&planned)? {
+            for outcome in &mut planned.operation_outcomes {
+                if let Some(time_ms) = outcome["id"].as_str().and_then(|id| prior_planning.get(id))
+                {
+                    outcome.planning = Some(OperationPlanning {
+                        source: OperationPlanningSource::Planned,
+                        time_ms: *time_ms + outcome.planning.map_or(0., |item| item.time_ms),
+                    });
+                }
+            }
+            return Ok(planned);
+        }
+        for outcome in &planned.operation_outcomes {
+            if let Some(item) = outcome.planning
+                && item.source == OperationPlanningSource::Planned
+                && let Some(id) = outcome["id"].as_str()
+            {
+                *prior_planning.entry(id.to_owned()).or_default() += item.time_ms;
+            }
+        }
+    }
+}
+
+fn plan_with_assemblies(
+    part: &Part,
     mut job: Job,
     cache: &mut Planner,
     registry: &engine::NextRegistry,
     final_stock: bool,
+    assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
     for op in &mut job.operations {
         finish_selection::normalize_slopes(&mut op.overrides);
@@ -661,6 +716,19 @@ fn plan_inner(
             primary_frame.stock.max[2] - primary_frame.stock.min[2],
         )
         .filter(|depth| *depth > 0.);
+    let saved_tapping = job
+        .operations
+        .iter()
+        .filter(|operation| {
+            matches!(operation.kind.as_str(), "tap" | "thread")
+                && operation.targets.is_none()
+                && operation.geometry.is_none()
+                && operation
+                    .id
+                    .starts_with(&format!("{}-{}-", operation.setup, operation.kind))
+        })
+        .map(|operation| operation.kind == "tap")
+        .max();
     let options = plan::Options {
         stock: Some(stock),
         rough_from: rough_from.clone(),
@@ -670,14 +738,7 @@ fn plan_inner(
         origin: job.origin,
         finish_outer,
         flip_grip,
-        tap_threads: !job.operations.iter().any(|operation| {
-            operation.kind == "thread"
-                && operation.targets.is_none()
-                && operation.geometry.is_none()
-                && operation
-                    .id
-                    .starts_with(&format!("{}-thread-", operation.setup))
-        }),
+        tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
         ..plan::Options::default()
     };
     let setup_geometry = {
@@ -694,7 +755,8 @@ fn plan_inner(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let mut outcomes = normalize_operations(&mut geometry, &mut job, part)?;
+    let (mut outcomes, suggestions) = normalize_operations(&mut geometry, &mut job, part)?;
+    let production_registry = std::ptr::eq(registry, engine::NextRegistry::production());
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?;
     let shortest_stickout = job
@@ -739,6 +801,7 @@ fn plan_inner(
         .ok_or("invalid setup geometry")?
     {
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
+        let setup_stickouts = assemblies.stickouts_for(&setup_id);
         let offset = setup["work_offset"]
             .as_str()
             .ok_or("setup has no work offset")?
@@ -761,10 +824,19 @@ fn plan_inner(
             .then(|| engine::environment::setup_mount(setup))
             .transpose()?;
         let mut setup_operations = std::mem::take(&mut setup["operations"]);
-        for target in setup_operations
+        let targets = setup_operations
             .as_array_mut()
-            .ok_or("setup has no operations")?
-        {
+            .ok_or("setup has no operations")?;
+        let last_finish = |kind: &str| {
+            targets.iter().rposition(|target| {
+                target["enabled"] == true
+                    && target["kind"] == kind
+                    && target.get("refusal").is_none()
+            })
+        };
+        let wall_finish = last_finish("wall_finish");
+        let outside_profile = last_finish("outside_profile");
+        for (target_index, target) in targets.iter_mut().enumerate() {
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
@@ -774,8 +846,9 @@ fn plan_inner(
                 .iter()
                 .position(|op| op.id == id)
                 .ok_or("operation is missing from the job")?;
-            let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
+            let suggested = production_registry && suggestions.contains(&id);
+            let operation = &job.operations[operation_index];
             let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
                 operation.overrides.get(key)
             });
@@ -846,9 +919,18 @@ fn plan_inner(
                 setup: indexed_cut_inputs.as_ref().unwrap_or(&setup_inputs),
                 stickout_cap: job.tools.max_stickout,
                 shortest_stickout,
+                setup_stickouts,
                 preferences: &job.prefs,
+                // A later wall finish needs exterior clearance to the full
+                // floor unless a profile will remove the lower stock.
+                roughing_full_depth: wall_finish.is_some_and(|finish| finish > target_index)
+                    && outside_profile.is_none_or(|profile| profile <= target_index),
             };
             inputs.update_operation(operation, target);
+            if let Some(error) = assemblies.refusal(operation) {
+                outcome["diagnostic"] = error.diagnostic(setup);
+                target["refusal"] = json!(error.to_string());
+            }
             operation.params["rigidTap"] = settings::rigid_tap_param(rigid_tap);
             operation.planned_order = None;
             operation.tool_ids.clear();
@@ -869,7 +951,7 @@ fn plan_inner(
                     None
                 }
                 Err(error) => {
-                    if operation.enabled {
+                    if operation.enabled && !suggested {
                         outcome["status"] = json!("unavailable");
                         block_unavailable(operation, &mut unavailable);
                     }
@@ -951,6 +1033,13 @@ fn plan_inner(
                 }
             };
             let operation = &mut job.operations[operation_index];
+            // A suggestion becomes part of the default job only when the
+            // strategy can plan it against the selected tool and incoming stock.
+            if suggested && outcome["status"] != "planned" {
+                operation.enabled = false;
+                target["enabled"] = json!(false);
+                outcome["status"] = json!("disabled");
+            }
             if operation.orientation.is_some() && index.is_some() {
                 let frame = operation_setup.as_ref().unwrap_or(setup);
                 operation.readouts["selectionFrame"] = json!({
@@ -1231,7 +1320,7 @@ fn normalize_operations(
     plan: &mut Value,
     job: &mut Job,
     part: &Part,
-) -> Result<HashMap<String, Value>, String> {
+) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
         if operation.targets.is_some()
@@ -1239,12 +1328,7 @@ fn normalize_operations(
                 && operation_targets::canonical_kind(&operation.kind)
                     .is_some_and(operation_targets::rest_kind)
         {
-            if operation.kind == "adaptive" {
-                operation
-                    .overrides
-                    .entry("strategy")
-                    .or_insert(json!("adaptive"));
-            }
+            operation_targets::roughing_alias(&operation.kind, &mut operation.overrides);
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
             }
@@ -1266,6 +1350,8 @@ fn normalize_operations(
         }
     }
     let mut outcomes = HashMap::new();
+    let mut suggestions = HashSet::new();
+    let rigid_tap = job.rigid_tapping();
     let setups = plan["setups"].as_array_mut().ok_or("plan has no setups")?;
     let auto = job.setups.is_empty();
     let mut used_offsets = settings::effective_setups(job)
@@ -1387,9 +1473,31 @@ fn normalize_operations(
                 .as_str()
                 .ok_or("missing operation kind")?
                 .to_owned();
-            let operation_id = operation_id(&id, &kind, &geometry);
-            let mut operation = authored.remove(&operation_id).unwrap_or_default();
-            operation.id = operation_id;
+            let template_id = operation_id(&id, &kind, &geometry);
+            if geometry["optional_thread"] == true && !authored.contains_key(&template_id) {
+                continue;
+            }
+            let mut saved = authored.remove(&template_id);
+            if saved.is_none() && kind == "thread" && !rigid_tap {
+                let tap_id = operation_id(&id, "tap", &geometry);
+                if authored.get(&tap_id).is_some_and(|op| {
+                    op.geometry.is_none()
+                        && op.targets.is_none()
+                        && op.orientation.is_none()
+                        && op.overrides.is_empty()
+                }) {
+                    saved = authored.remove(&tap_id);
+                    if let Some(op) = &mut saved {
+                        op.name.clear();
+                    }
+                    suggestions.insert(template_id.clone());
+                }
+            }
+            if saved.is_none() {
+                suggestions.insert(template_id.clone());
+            }
+            let mut operation = saved.unwrap_or_default();
+            operation.id = template_id;
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
@@ -1462,7 +1570,12 @@ fn normalize_operations(
             } else {
                 "disabled"
             };
-            let outcome = json!({"id":operation.id, "setup":operation.setup, "kind":operation.kind, "name":operation.name, "status":status});
+            let mut outcome = json!({"id":operation.id, "setup":operation.setup, "kind":operation.kind, "name":operation.name, "status":status});
+            if !operation.enabled
+                && let Some(reason) = &operation.reason
+            {
+                outcome["reason"] = json!(reason);
+            }
             if outcomes.insert(operation.id.clone(), outcome).is_some() {
                 return Err("generated operation identities are ambiguous".into());
             }
@@ -1494,7 +1607,7 @@ fn normalize_operations(
         job.operations.push(operation);
     }
     job.setups = normalized_setups;
-    Ok(outcomes)
+    Ok((outcomes, suggestions))
 }
 
 fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {

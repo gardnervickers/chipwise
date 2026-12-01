@@ -112,16 +112,27 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
 #[test]
 fn operations_without_a_strategy_block_export_until_disabled() {
     let part = analyse_step(MM).unwrap();
-    let planned = plan(&part, Job::default()).unwrap();
-    assert!(planned.has_toolpaths());
-    let skipped: Vec<_> = planned
-        .job
+    let defaults = plan(&part, Job::default()).unwrap();
+    assert!(defaults.has_toolpaths());
+    assert!(defaults.export.eligible);
+    let mut job = defaults.job;
+    let skipped: Vec<_> = job
         .operations
-        .iter()
-        .filter(|op| op.enabled && op.status.as_deref() == Some("unavailable"))
-        .map(|op| op.id.clone())
+        .iter_mut()
+        .filter(|op| {
+            !op.enabled
+                && op
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with("no strategy available yet for "))
+        })
+        .map(|op| {
+            op.enabled = true;
+            op.id.clone()
+        })
         .collect();
     assert!(!skipped.is_empty());
+    let planned = plan(&part, job).unwrap();
     assert!(!planned.export.eligible);
     assert_eq!(planned.readiness["state"], "blocked");
     let blocked: Vec<_> = planned.readiness["blockers"]

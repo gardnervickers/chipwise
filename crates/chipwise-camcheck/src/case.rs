@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_geom::{
     Aabb3, FaceId, Part, Point3, PointIn, Rigid, TriMesh, Unit3, UnitIn, Vec3, VecIn,
-    tolerance::ToleranceBudget,
+    removal::RemovalVolumes, tolerance::ToleranceBudget,
 };
 use chipwise_sim::{
     stock::StockShape,
@@ -41,6 +41,8 @@ pub struct Case {
     pub tools: Vec<ToolDefinition>,
     /// Operation order is the simulator's zero-based operation index.
     pub operations: Vec<Operation>,
+    /// Finite cutting permissions keyed by canonical operation ID.
+    pub authorized_removal: BTreeMap<String, RemovalVolumes>,
     /// Nominal deviation tolerance in mm before grid error.
     pub tolerance_mm: f64,
     /// Optional Fast replay pitch for features smaller than the default grid.
@@ -162,7 +164,13 @@ impl ToolDefinition {
                 )));
             }
         };
-        let cutter = Cutter::new(shape, tool.flute_length.min(tool.stickout)).map_err(invalid)?;
+        let cutter = if self.definition.kind == chipwise_tools::ToolKind::ThreadMill {
+            // The stock sweep uses the same cylindrical cutting volume.
+            // Keep the thread head's cutting shoulder in contact queries.
+            Cutter::from_tool(&self.definition).map_err(invalid)?.cutter
+        } else {
+            Cutter::new(shape, tool.flute_length.min(tool.stickout)).map_err(invalid)?
+        };
         let holder = (!tool.holder.is_empty()).then(|| Holder {
             segments: tool
                 .holder
@@ -307,6 +315,7 @@ impl Case {
             fixtures: Vec::new(),
             tools: Vec::new(),
             operations: Vec::new(),
+            authorized_removal: BTreeMap::new(),
             tolerance_mm: 0.05,
             fast_replay_spacing_mm: None,
             full_replay_spacing_mm: None,
@@ -385,6 +394,11 @@ impl Case {
             for span in &mut op.path.spans {
                 transform_span(span, rigid)?;
             }
+        }
+        for volumes in result.authorized_removal.values_mut() {
+            *volumes = volumes.transformed(rigid).ok_or_else(|| {
+                Error::Invalid("Transformed removal volume exceeds coordinate range".into())
+            })?;
         }
         result.expectations = self
             .expectations

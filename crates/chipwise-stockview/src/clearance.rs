@@ -15,6 +15,30 @@ pub struct StockDistance<'a> {
     model: &'a dyn Occupied,
     bounds: Option<Aabb3>,
     mesh: Option<&'a TriMesh>,
+    analytic_blank: Option<StockBlank>,
+}
+
+impl StockDistance<'_> {
+    /// Upper projection of an analytic cylinder along an axis through `origin`.
+    ///
+    /// Uses the closed-form blank, including material between a circular
+    /// boundary and its inscribed boundary triangles. Other stock models can
+    /// use [DistanceSource::bounds] as their enclosing box.
+    pub fn cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
+        let StockBlank::Cylinder { start, end, radius } = self.analytic_blank? else {
+            return None;
+        };
+        let cylinder = end - start;
+        let length = cylinder.length();
+        let axis = cylinder / length;
+        let direction = direction.get();
+        let [start, end] = [start - origin, end - origin];
+        let axial = start.dot(direction).max(end.dot(direction));
+        let radial = radius * axis.cross(direction).length();
+        let scale = start.abs().max(end.abs()).max_element() + radius + length;
+        let support = axial + radial + 64.0 * f64::EPSILON * scale;
+        support.is_finite().then_some(support)
+    }
 }
 
 // Keep the adapter object safe without exposing the internal model trait.
@@ -51,6 +75,7 @@ pub(crate) fn source<'a>(
         model,
         bounds: mesh.map(|mesh| model.bounds().union(&mesh.bounds())),
         mesh,
+        analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
     })
 }
 
