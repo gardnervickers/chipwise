@@ -247,6 +247,15 @@ impl Assembly {
     /// the modeled cutter and neck length. Use mapping notes and [`Self::check`]
     /// to identify assumptions before relying on reach and clearance.
     pub fn from_tool(tool: &Tool, holder: Option<&Holder>) -> Result<MappedAssembly, CutterError> {
+        Self::from_tool_with_spindle(tool, holder, None)
+    }
+
+    /// Map a catalog assembly and include the machine's spindle-nose envelope.
+    pub fn from_tool_with_spindle(
+        tool: &Tool,
+        holder: Option<&Holder>,
+        spindle_nose: Option<AxialCylinder>,
+    ) -> Result<MappedAssembly, CutterError> {
         let holder = holder.or_else(|| tool.inline_holder());
         if holder.is_none()
             && let Some(HolderRef::Id(id)) = &tool.holder
@@ -328,7 +337,7 @@ impl Assembly {
             shank_diameter,
             neck,
             gauge_length,
-            spindle_nose: None,
+            spindle_nose,
         };
         Ok(MappedAssembly {
             assembly: Self::new(cutter, geometry, holder)?,

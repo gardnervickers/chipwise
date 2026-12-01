@@ -193,7 +193,7 @@ fn blade_slice<'a>(
 }
 
 #[test]
-fn blade_lead_lean_wrap_reports_blocked_stock_entry() {
+fn blade_lead_lean_wrap_passes_posted_stock_replay() {
     let blade = BladeParams::default();
     let chart = BladeChart(blade);
     let pattern = Wrap(blade);
@@ -201,33 +201,28 @@ fn blade_lead_lean_wrap_reports_blocked_stock_entry() {
     let op = finishing_op(&case, &chart, &pattern, &WRAP_POLICY);
     let targets = AIRFOIL_FACES.map(String::from);
     for machine in MACHINES {
-        // WP-26 must turn this into a full gate pass once linker rapids and
-        // retracts into stock are fixed.
-        let error =
-            GateRun::verify(&blade_slice(&case, &op, &targets, machine, "iso-tcp")).unwrap_err();
-        eprintln!("{machine}: {error}");
-        let prefix = format!("Link: {} (Linking) at [", op.op.0);
-        let (coordinate_text, reason) = error
-            .strip_prefix(&prefix)
-            .and_then(|detail| detail.split_once("] mm — "))
-            .unwrap_or_else(|| panic!("{machine}: expected a located Link error, got {error}"));
-        assert_eq!(
-            reason,
-            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
-            "{machine}: {error}"
-        );
-        let coordinates: Vec<f64> = coordinate_text
-            .split(", ")
-            .map(|value| value.parse().unwrap())
-            .collect();
-        let location = Point3::from_array(coordinates.try_into().unwrap());
-        // The smoothed wrap reaches earlier guide sections before this
-        // remaining stock opening blocks entry.
-        let expected = Point3::new(-4.79260397, 0.17847543, 69.43666501);
+        let report = GateRun::run(&blade_slice(&case, &op, &targets, machine, "iso-tcp"));
+        let metrics = report
+            .metrics
+            .as_ref()
+            .unwrap_or_else(|| panic!("{machine}: {:?}", report.failure));
+        assert!(report.stages.contains(&Stage::Simulate));
         assert!(
-            location.distance(expected) <= case.tolerance_mm,
-            "{machine}: expected stock entry near {expected}, got {error}"
+            metrics.collisions.is_empty(),
+            "{machine}: {:?}",
+            metrics.collisions
         );
+        // This one near-tip wrap exercises entry and posted motion. The
+        // full airfoil coverage and cycle targets belong to the authored
+        // blade program in camcheck.
+        for gate in &report.gates {
+            let full_blade = gate.name.starts_with("leftover/")
+                || gate.name.starts_with("leftover-mean/")
+                || (gate.name.starts_with("cusp/")
+                    && (gate.name.ends_with("/height") || gate.name.ends_with("/coverage")))
+                || gate.name == "cycle-time/nominal";
+            assert!(gate.pass || full_blade, "{machine}: {gate:?}");
+        }
     }
 }
 

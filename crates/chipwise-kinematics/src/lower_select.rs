@@ -372,6 +372,75 @@ pub(super) fn inverse_pose(pose: Pose) -> crate::Pose {
     }
 }
 
+pub(super) fn pinned(
+    ctx: &Context<'_>,
+    nodes: &[Node],
+    initial: Option<&State>,
+    index: Joints,
+) -> Result<Vec<Visit>, LoweringError> {
+    let Some(first) = nodes.first() else {
+        return Ok(Vec::new());
+    };
+    if !ctx
+        .machine
+        .rotaries()
+        .iter()
+        .all(|rotary| rotary.travel.contains(index[rotary.name.index()]))
+    {
+        return Err(LoweringError::UnreachableOrientation {
+            at: first.at.clone(),
+        });
+    }
+    let leading_reposition = nodes.get(1).is_some_and(|node| {
+        matches!(node.arrival, Arrival::Reposition(_))
+            && initial.is_some_and(|state| {
+                state.pose.tip.distance(first.pose.tip) <= 1e-6
+                    && state.pose.axis.angle_to(&first.pose.axis) <= ANGULAR_EPS
+            })
+    });
+    if ctx.op > 0
+        && !leading_reposition
+        && initial.is_some_and(|state| {
+            ctx.machine.rotaries().iter().any(|rotary| {
+                let slot = rotary.name.index();
+                (state.joints[slot] - index[slot]).abs() > ANGULAR_EPS
+            })
+        })
+    {
+        return Err(LoweringError::MissingIndexReposition {
+            at: first.at.clone(),
+        });
+    }
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(offset, node)| {
+            let mut joints = if offset == 0 && leading_reposition {
+                initial.map_or(index, |state| state.joints)
+            } else {
+                index
+            };
+            joints[..3].copy_from_slice(&node.pose.tip.to_array());
+            let state = State {
+                pose: node.pose,
+                joints,
+                branch: OrientationBranch::Common,
+                singular: false,
+            };
+            if !ctx.valid_axis(&state) {
+                return Err(LoweringError::UnreachableOrientation {
+                    at: node.at.clone(),
+                });
+            }
+            Ok(Visit {
+                node: offset,
+                state,
+                rewind: None,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn select(
     ctx: &Context<'_>,
     nodes: &[Node],
