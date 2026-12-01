@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/scallop-sphere/ball2",
+  "tier": "full",
+  "level": "l3",
+  "spacing_mm": 0.08,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.025521,
+    "leftover_p95_mm": 0.036949,
+    "leftover_volume_mm3": 0.09216,
+    "faces": {
+      "working-surface": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.025521,
+        "leftover_p95_mm": 0.043728,
+        "leftover_volume_mm3": 0.09216,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.48,
+            1.04,
+            -0.2
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "scallop": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.025521,
+          "leftover_p95_mm": 0.036949,
+          "leftover_volume_mm3": 0.09216,
+          "leftover_location": {
+            "op_id": "scallop",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.48,
+              1.04,
+              -0.2
+            ]
+          }
+        },
+        "faces": {
+          "working-surface": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.025521,
+            "leftover_p95_mm": 0.043728,
+            "leftover_volume_mm3": 0.09216,
+            "leftover_location": {
+              "op_id": "scallop",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                0.48,
+                1.04,
+                -0.2
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 14.364393
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 108,
+      "gouge_count": 0,
+      "max_mm": 0.025521,
+      "volume_mm3": 0.09216
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 1.777934,
+    "cycle_time_s": 14.364393,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "scallop": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 491,
+    "sim_spacing_mm": 0.08,
+    "validation": [],
+    "expectations": {}
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.195,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/scallop/working-surface",
+      "metric": "leftover_max_mm",
+      "value": 0.025521,
+      "limit": 0.195,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [],
+  "transforms": [],
+  "passed": true
+}
