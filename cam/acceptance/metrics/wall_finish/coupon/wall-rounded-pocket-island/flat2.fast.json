@@ -1,0 +1,469 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/wall-rounded-pocket-island/flat2",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.009982,
+    "leftover_p95_mm": 0.06,
+    "leftover_volume_mm3": 1.20809,
+    "faces": {
+      "island-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.077393,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "pocket-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.009982,
+        "leftover_p95_mm": 0.068406,
+        "leftover_volume_mm3": 1.20809,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            5.573034,
+            4.217949,
+            -2.25
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "finish-wall": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.009982,
+          "leftover_p95_mm": 0.06,
+          "leftover_volume_mm3": 1.20809,
+          "leftover_location": {
+            "op_id": "finish-wall",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              5.573034,
+              4.217949,
+              -2.25
+            ]
+          }
+        },
+        "faces": {
+          "island-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.077393,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "pocket-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.009982,
+            "leftover_p95_mm": 0.068406,
+            "leftover_volume_mm3": 1.20809,
+            "leftover_location": {
+              "op_id": "finish-wall",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                5.573034,
+                4.217949,
+                -2.25
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 11.547967
+      },
+      "roughing-reference": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.468501,
+          "leftover_p95_mm": 0.516859,
+          "leftover_volume_mm3": 59.951461,
+          "leftover_location": {
+            "op_id": "roughing-reference",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.009971,
+              -1.280867,
+              -1.391499
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 17.607798
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 16,
+      "gouge_count": 0,
+      "max_mm": 0.009982,
+      "volume_mm3": 1.208096
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 260.132794,
+    "cycle_time_s": 31.155765,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "finish-wall": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "roughing-reference": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 446,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "analytic/island-wall": {
+        "value": -0.051685,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            1.348315,
+            0.0,
+            -1.1
+          ]
+        }
+      },
+      "analytic/pocket-corner": {
+        "value": -0.009257,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            5.420759,
+            -4.420759,
+            -1.1
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-wall/pocket-wall",
+      "metric": "leftover_max_mm",
+      "value": 0.009982,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-wall/island-wall",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/pocket-corner",
+      "metric": "absolute_error",
+      "value": 0.009257,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/island-wall",
+      "metric": "absolute_error",
+      "value": 0.051685,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "ignore-cutter-radius",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.51571,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "finish-wall",
+            "span": 4,
+            "item": 2,
+            "point_mm": [
+              -0.359551,
+              -0.807692,
+              -2.25
+            ]
+          }
+        },
+        {
+          "name": "analytic/pocket-corner",
+          "metric": "absolute_error",
+          "value": 0.540528,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              5.796425,
+              -4.796425,
+              -1.1
+            ]
+          }
+        },
+        {
+          "name": "analytic/island-wall",
+          "metric": "absolute_error",
+          "value": 0.591011,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.808989,
+              0.0,
+              -1.1
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/pocket-corner",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                4.614214,
+                -5.214214,
+                -1.9
+              ],
+              "max_mm": [
+                6.214214,
+                -3.614214,
+                -0.3
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        },
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "finish-wall",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "excessive-wall-allowance",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/finish-wall/pocket-wall",
+          "metric": "leftover_max_mm",
+          "value": 0.4494,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "finish-wall",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -5.393258,
+              -3.679487,
+              -1.89
+            ]
+          }
+        },
+        {
+          "name": "leftover/finish-wall/island-wall",
+          "metric": "leftover_max_mm",
+          "value": 0.468501,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "finish-wall",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.078652,
+              -1.525641,
+              -1.89
+            ]
+          }
+        },
+        {
+          "name": "analytic/pocket-corner",
+          "metric": "absolute_error",
+          "value": 0.404477,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              5.128205,
+              -4.128205,
+              -1.1
+            ]
+          }
+        },
+        {
+          "name": "analytic/island-wall",
+          "metric": "absolute_error",
+          "value": 0.48764,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.88764,
+              0.0,
+              -1.1
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/island-wall",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                0.6,
+                -0.8,
+                -1.9
+              ],
+              "max_mm": [
+                2.2,
+                0.8,
+                -0.3
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        },
+        {
+          "expected": {
+            "gate": "leftover/finish-wall/island-wall",
+            "window": {
+              "op_id": "finish-wall",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}
