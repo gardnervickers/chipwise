@@ -92,6 +92,7 @@ fn operation<'a>(
 
 fn verify(case: &Case, operation: &OpInput<'_>, machine: &str) -> Result<GateRun, String> {
     GateRun::verify(&Slice {
+        preparation: &[],
         case,
         operation,
         machine,

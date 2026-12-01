@@ -281,7 +281,14 @@ pub(super) fn axial_approach(
         return Ok(Some(Vec::new()));
     };
     if checks.approach_stock_clear(motion)? && checks.line_clear(motion)? {
-        Ok(Some(vec![motion]))
+        if checks.options.allow_rapids_inside_stock_bound {
+            let clear = checks.rapid_axial_breakpoint(to, from)?;
+            let rapid = Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid);
+            let plunge = Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge);
+            Ok(Some(rapid.into_iter().chain(plunge).collect()))
+        } else {
+            Ok(Some(vec![motion]))
+        }
     } else {
         Ok(None)
     }
@@ -297,6 +304,19 @@ pub(super) fn candidates(
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
     let rise = (checks.entry_stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
+    let incline_rises = || {
+        let mut local = None;
+        if checks.options.allow_rapids_inside_stock_bound {
+            let upper = raised(target, rise);
+            let near = checks.rapid_axial_breakpoint(target, upper)?;
+            if near.tip != upper.tip {
+                local = Some(near.tip.distance(target.tip).max(4.0 * CURVE_EPS));
+            }
+        }
+        // The axial sweep only suggests a height. The entry and its access
+        // still need their own stock and scene checks at each candidate.
+        Ok::<_, PlanError>([local, Some(rise)].into_iter().flatten())
+    };
     let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
     let frame = if let Some(motion) = first_lead {
         let tangent = motion.curve.tangent_at(0.0);
@@ -338,14 +358,14 @@ pub(super) fn candidates(
         } => {
             if let Some(frame) = frame {
                 let radius = diameter * radius_fraction;
-                let turns = (rise / (TAU * radius * ramp_angle.tan())).ceil().max(1.0);
-                if turns <= f64::from(MAX_ENTRY_TURNS) {
+                let sides = frame.sides(&samples[0], checks.options.lead_side);
+                for rise in incline_rises()? {
+                    let turns = (rise / (TAU * radius * ramp_angle.tan())).ceil().max(1.0);
+                    if turns > f64::from(MAX_ENTRY_TURNS) {
+                        continue;
+                    }
                     let from = raised(target, rise).tip;
-                    for side in frame
-                        .sides(&samples[0], checks.options.lead_side)
-                        .into_iter()
-                        .flatten()
-                    {
+                    for side in sides.into_iter().flatten() {
                         if let Some(curve) = exact_helix(
                             from,
                             target.tip,
@@ -365,7 +385,6 @@ pub(super) fn candidates(
         }
         EntryStyle::RampAlongPass { ramp_angle } | EntryStyle::RampZigzag { ramp_angle } => {
             if let Some(frame) = frame {
-                let length = rise / ramp_angle.tan();
                 let travel = first_lead.map_or_else(
                     || {
                         straight_run(
@@ -379,27 +398,30 @@ pub(super) fn candidates(
                     },
                     |motion| motion.curve.length(),
                 );
-                if length <= travel {
-                    if let Some(motion) = Motion::line(
-                        raised(target, rise).tip + frame.tangent.get() * length,
-                        target.tip,
-                        target.axis,
-                        MoveKind::Ramp,
-                    ) {
-                        add(vec![motion]);
-                    }
-                } else if matches!(style, EntryStyle::RampZigzag { .. }) && travel > CURVE_EPS {
-                    let legs = (length / travel / 2.0).ceil().max(1.0) * 2.0;
-                    if legs <= f64::from(MAX_ENTRY_TURNS) * 2.0 {
-                        let run = length / legs;
-                        let points = (0..=legs as u32)
-                            .map(|i| {
-                                let axial = rise * (1.0 - f64::from(i) / legs);
-                                let lateral = f64::from(i % 2) * run;
-                                raised(target, axial).tip + frame.tangent.get() * lateral
-                            })
-                            .collect::<Vec<_>>();
-                        add(lines(&points, target.axis, MoveKind::Ramp));
+                for rise in incline_rises()? {
+                    let length = rise / ramp_angle.tan();
+                    if length <= travel {
+                        if let Some(motion) = Motion::line(
+                            raised(target, rise).tip + frame.tangent.get() * length,
+                            target.tip,
+                            target.axis,
+                            MoveKind::Ramp,
+                        ) {
+                            add(vec![motion]);
+                        }
+                    } else if matches!(style, EntryStyle::RampZigzag { .. }) && travel > CURVE_EPS {
+                        let legs = (length / travel / 2.0).ceil().max(1.0) * 2.0;
+                        if legs <= f64::from(MAX_ENTRY_TURNS) * 2.0 {
+                            let run = length / legs;
+                            let points = (0..=legs as u32)
+                                .map(|i| {
+                                    let axial = rise * (1.0 - f64::from(i) / legs);
+                                    let lateral = f64::from(i % 2) * run;
+                                    raised(target, axial).tip + frame.tangent.get() * lateral
+                                })
+                                .collect::<Vec<_>>();
+                            add(lines(&points, target.axis, MoveKind::Ramp));
+                        }
                     }
                 }
             }

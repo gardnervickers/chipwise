@@ -121,6 +121,7 @@ fn replay(
     link_options: LinkOptions,
 ) -> GateRun {
     GateRun::run(&Slice {
+        preparation: &[],
         case,
         operation: op,
         machine,

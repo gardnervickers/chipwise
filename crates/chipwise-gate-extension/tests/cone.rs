@@ -574,6 +574,7 @@ fn verify_ring(case: &Case, assembly: &Assembly, pattern: &dyn Pattern) -> Resul
         parameters: Default::default(),
     };
     let run = Slice {
+        preparation: &[],
         case,
         operation: &operation,
         machine: "xyzbc-head-head",
