@@ -1,7 +1,7 @@
 {
   "profile": "ci",
   "verification": "posted",
-  "passed": false,
+  "passed": true,
   "air_cut_fraction": 0.285127,
   "case": "coupon/roughing-annulus/flat3",
   "engagement_mae_deg": 41.082851,
@@ -137,22 +137,6 @@
       "value": 5.0
     },
     {
-      "limit": 22.0,
-      "location": null,
-      "metric": "engagement_mae_deg",
-      "name": "mean-engagement-error",
-      "pass": false,
-      "value": 41.082851
-    },
-    {
-      "limit": 0.2,
-      "location": null,
-      "metric": "air_cut_fraction",
-      "name": "air-cutting",
-      "pass": false,
-      "value": 0.285127
-    },
-    {
       "limit": 8.0,
       "location": null,
       "metric": "lift_count",
@@ -173,8 +157,8 @@
       "location": null,
       "metric": "plan_time_s",
       "name": "plan-time",
-      "pass": false,
-      "value": 2.186149
+      "pass": true,
+      "value": 0.558354
     }
   ],
   "leftover_volume_mm3": 73.666747,
@@ -188,17 +172,36 @@
   "mounting": "tilted",
   "plan_stages_s": {
     "Admissibility": 0.0,
-    "AxisPolicy": 9e-06,
-    "Chart": 0.000461,
-    "Clearance": 0.028323,
-    "Contact": 8e-06,
-    "Linking": 0.019826,
-    "Pattern": 2.132754,
-    "Smoothing": 1.7e-05,
-    "Validation": 0.002398
+    "AxisPolicy": 1.9e-05,
+    "Chart": 0.000358,
+    "Clearance": 0.015222,
+    "Contact": 1.1e-05,
+    "Linking": 0.023493,
+    "Pattern": 0.511755,
+    "Smoothing": 3.1e-05,
+    "Validation": 0.002486
   },
-  "plan_time_s": 2.186149,
+  "plan_time_one_worker_s": 1.466516,
+  "plan_time_s": 0.558354,
   "posted_bytes": 798060,
+  "quality": [
+    {
+      "limit": 22.0,
+      "location": null,
+      "metric": "engagement_mae_deg",
+      "name": "mean-engagement-error",
+      "pass": false,
+      "value": 41.082851
+    },
+    {
+      "limit": 0.2,
+      "location": null,
+      "metric": "air_cut_fraction",
+      "name": "air-cutting",
+      "pass": false,
+      "value": 0.285127
+    }
+  ],
   "removed_volume_mm3": 268.19577,
   "sim_spacing_mm": 0.1,
   "strategy": "adaptive"

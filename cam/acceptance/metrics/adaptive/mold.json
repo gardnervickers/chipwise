@@ -10,7 +10,7 @@
     "gouge_location": null,
     "leftover_max_mm": 7.555024,
     "leftover_p95_mm": 3.5,
-    "leftover_volume_mm3": 43975.671875,
+    "leftover_volume_mm3": 43098.84375,
     "faces": {},
     "per_operation": {
       "top-roughing-94b94e787248beee": {
@@ -20,7 +20,7 @@
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 7.555024,
           "leftover_p95_mm": 3.5,
-          "leftover_volume_mm3": 43975.671875,
+          "leftover_volume_mm3": 43098.84375,
           "leftover_location": {
             "op_id": "top-roughing-94b94e787248beee",
             "span": null,
@@ -34,7 +34,7 @@
         },
         "faces": {},
         "collision_count": 0,
-        "motion_window_s": 3243.684719
+        "motion_window_s": 3572.253064
       }
     },
     "cusp_height_mm": {},
@@ -42,15 +42,15 @@
     "engagement_max_deg": 50.0,
     "engagement_p95_deg": 44.0,
     "axial_engagement_max_mm": null,
-    "air_cut_fraction": 0.18329,
-    "removed_volume_mm3": 48800.064056,
-    "cycle_time_s": 3243.684719,
+    "air_cut_fraction": 0.191036,
+    "removed_volume_mm3": 49662.144634,
+    "cycle_time_s": 3572.253064,
     "rotary_rate_max": 0.0,
     "joint_limit_margin": 380.9914,
     "tolerance_used": {
       "top-roughing-94b94e787248beee": {
         "used": {
-          "tessellation": 0.028052,
+          "tessellation": 0.029464,
           "contact": 0.0,
           "orientation": 0.0,
           "fitting": 0.0,
@@ -58,8 +58,8 @@
         }
       }
     },
-    "point_count": 68027,
-    "sweep_move_count": 71060,
+    "point_count": 74113,
+    "sweep_move_count": 89656,
     "sim_spacing_mm": 0.25,
     "validation": [],
     "expectations": {},
@@ -68,7 +68,7 @@
       "count": 2,
       "gouge_count": 0,
       "max_mm": 7.555024,
-      "volume_mm3": 43975.671875
+      "volume_mm3": 43098.84375
     }
   },
   "validation": [],
@@ -108,7 +108,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
-      "value": 7.7e-05,
+      "value": 8e-05,
       "limit": 0.01,
       "pass": true,
       "location": null
@@ -132,9 +132,9 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 3.789163,
+      "value": 5.713899,
       "limit": 5.0,
-      "pass": true,
+      "pass": false,
       "location": null
     },
     {
@@ -148,24 +148,15 @@
     {
       "name": "mold-reachable-cavity-coverage",
       "metric": "reachable_leftover_max_mm",
-      "value": 3.631302,
+      "value": 0.647835,
       "limit": 0.8,
-      "pass": false,
-      "location": {
-        "op_id": null,
-        "span": null,
-        "item": null,
-        "point_mm": [
-          29.875,
-          13.625,
-          32.625
-        ]
-      }
+      "pass": true,
+      "location": null
     },
     {
       "name": "lifts",
       "metric": "lift_count",
-      "value": 6.0,
+      "value": 16.0,
       "limit": 18.0,
       "pass": true,
       "location": null
@@ -173,7 +164,7 @@
     {
       "name": "lift-time",
       "metric": "lift_time_s",
-      "value": 0.578699,
+      "value": 1.327031,
       "limit": 4.0,
       "pass": true,
       "location": null
@@ -181,7 +172,7 @@
     {
       "name": "cutting-air-fraction",
       "metric": "air_cut_fraction",
-      "value": 0.18329,
+      "value": 0.191036,
       "limit": 0.4,
       "pass": true,
       "location": null
@@ -197,7 +188,7 @@
     {
       "name": "engagement-mean-error",
       "metric": "engagement_mean_absolute_error_deg",
-      "value": 14.37496,
+      "value": 15.081495,
       "limit": 25.0,
       "pass": true,
       "location": null
@@ -209,48 +200,77 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 3.789163,
-    "operation_ms": 3406.016553,
+    "elapsed_s": 5.713899,
+    "operation_ms": 5256.510922,
     "limit_s": 5.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "e0df977606b48561b084279730640c4003d7df4522e4c07a6126287a47872356",
+    "plan_sha256": "70c03bf2cb8978b46c62353da7039d79ede2b61fd59da10973dd179437a3fe05",
     "sections_per_level_ms": [
-      10.955,
-      112.943,
-      230.505,
-      128.956
+      0.36,
+      0.352,
+      0.339,
+      7.307,
+      9.639,
+      46.508,
+      19.3,
+      7.456,
+      43.491,
+      83.843,
+      80.08,
+      102.815,
+      92.386,
+      86.62,
+      99.89,
+      49.07,
+      161.925,
+      75.245,
+      219.368,
+      123.207,
+      123.511,
+      133.891
     ],
     "kernel_per_level_ms": [
-      1106.015,
-      2437.136,
-      638.614,
-      260.033
+      122.317,
+      67.435,
+      139.102,
+      818.856,
+      59.883,
+      64.244,
+      63.494,
+      95.636,
+      120.094,
+      51.973,
+      2827.19,
+      470.501,
+      58.345,
+      6.101,
+      57.376
     ],
     "pipeline_wall_ms": {
-      "pattern_ms": 2550.387613,
-      "axis_ms": 11.630827,
-      "contact_ms": 0.088697,
-      "clearance_ms": 679.733736,
+      "pattern_ms": 3049.272584,
+      "axis_ms": 28.110192,
+      "contact_ms": 2.873027,
+      "clearance_ms": 1551.840371,
       "selection_ms": 0.0,
-      "smoothing_ms": 31.383142,
-      "linking_ms": 80.728322,
-      "validation_ms": 3.450789
+      "smoothing_ms": 427.262219,
+      "linking_ms": 134.073566,
+      "validation_ms": 6.406692
     },
     "pipeline_work": {
-      "passes": 11,
-      "guide_samples": 68703,
-      "axis_policy_queries": 6484,
+      "passes": 31,
+      "guide_samples": 76150,
+      "axis_policy_queries": 14232,
       "locate_calls": 0,
       "pose_gouge_checks": 0,
       "pose_clearance_checks": 0,
-      "swept_checks": 70,
-      "sweep_evaluations": 342,
-      "bounded_path_checks": 131,
-      "planar_path_chords": 17489,
+      "swept_checks": 391,
+      "sweep_evaluations": 1022,
+      "bounded_path_checks": 221,
+      "planar_path_chords": 22742,
       "smoothing_iterations": 0,
       "smoothing_rate_passes": 0,
-      "link_candidates_tried": 43,
+      "link_candidates_tried": 123,
       "selection_derivations": 0,
       "selection_pose_checks": 0,
       "selection_chord_checks": 0,
@@ -258,12 +278,12 @@
       "avoid_swept_checks": 0,
       "avoid_scenes": 0
     },
-    "posted_bytes": 2975557,
-    "posted_motion_blocks": 68026,
-    "posted_arc_blocks": 598
+    "posted_bytes": 3243144,
+    "posted_motion_blocks": 74112,
+    "posted_arc_blocks": 760
   },
   "failures": [
-    "Gate { name: \"mold-reachable-cavity-coverage\", metric: \"reachable_leftover_max_mm\", value: Some(3.6313016414642334), limit: 0.8, pass: false, location: Some(Location { op_id: None, span: None, item: None, point_mm: Some(DVec3(29.875, 13.625, 32.625)) }) }"
+    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(5.713898814), limit: 5.0, pass: false, location: None }"
   ],
   "geometry": {
     "min_radius_mm": 3.000017,
@@ -276,13 +296,13 @@
     "limit_deg": 50.130296,
     "max_deg": 50.0,
     "p95_deg": 44.0,
-    "mean_abs_error_deg": 14.37496,
-    "samples": 58183,
-    "worst_line": 397,
-    "lifts": 6,
-    "lift_time_s": 0.578699,
-    "air_cut_fraction": 0.18329,
-    "enclosed_ramps": 5,
+    "mean_abs_error_deg": 15.081495,
+    "samples": 65426,
+    "worst_line": 2289,
+    "lifts": 16,
+    "lift_time_s": 1.327031,
+    "air_cut_fraction": 0.191036,
+    "enclosed_ramps": 16,
     "entry_violations": 0
   },
   "wall": {
@@ -298,22 +318,30 @@
     "gate": {
       "name": "mold-reachable-cavity-coverage",
       "metric": "reachable_leftover_max_mm",
-      "value": 3.631302,
+      "value": 0.647835,
       "limit": 0.8,
-      "pass": false,
-      "location": {
-        "op_id": null,
-        "span": null,
-        "item": null,
-        "point_mm": [
-          29.875,
-          13.625,
-          32.625
-        ]
-      }
+      "pass": true,
+      "location": null
     },
-    "reachable_volume_mm3": 179.375,
+    "reachable_volume_mm3": 17.5,
     "rest_machining_volume_mm3": 154.609375,
     "rest_machining_max_mm": 1.367908
+  },
+  "coverage": {
+    "reachable_volume_mm3": 22783.796875,
+    "reachable_max_mm": 7.555024,
+    "reachable_location_mm": [
+      -7.625,
+      6.625,
+      32.625
+    ],
+    "rest_machining_volume_mm3": 2209.046875,
+    "rest_machining_max_mm": 2.125,
+    "pitch_mm": [
+      0.25,
+      0.25,
+      0.25
+    ],
+    "floor_mm": 23.1598
   }
 }

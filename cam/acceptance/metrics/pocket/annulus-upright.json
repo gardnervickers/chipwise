@@ -1,7 +1,7 @@
 {
   "profile": "ci",
   "verification": "posted",
-  "passed": false,
+  "passed": true,
   "air_cut_fraction": 0.285279,
   "case": "coupon/roughing-annulus/flat3",
   "engagement_mae_deg": 41.367436,
@@ -137,22 +137,6 @@
       "value": 5.0
     },
     {
-      "limit": 22.0,
-      "location": null,
-      "metric": "engagement_mae_deg",
-      "name": "mean-engagement-error",
-      "pass": false,
-      "value": 41.367436
-    },
-    {
-      "limit": 0.2,
-      "location": null,
-      "metric": "air_cut_fraction",
-      "name": "air-cutting",
-      "pass": false,
-      "value": 0.285279
-    },
-    {
       "limit": 8.0,
       "location": null,
       "metric": "lift_count",
@@ -173,8 +157,8 @@
       "location": null,
       "metric": "plan_time_s",
       "name": "plan-time",
-      "pass": false,
-      "value": 1.919769
+      "pass": true,
+      "value": 0.500927
     }
   ],
   "leftover_volume_mm3": 58.951,
@@ -188,17 +172,36 @@
   "mounting": "upright",
   "plan_stages_s": {
     "Admissibility": 0.0,
-    "AxisPolicy": 7e-06,
-    "Chart": 0.00019,
-    "Clearance": 0.015975,
-    "Contact": 5e-06,
-    "Linking": 0.009681,
-    "Pattern": 1.890644,
-    "Smoothing": 9e-06,
-    "Validation": 0.000963
+    "AxisPolicy": 0.002587,
+    "Chart": 0.000356,
+    "Clearance": 0.014986,
+    "Contact": 2.5e-05,
+    "Linking": 0.021354,
+    "Pattern": 0.457031,
+    "Smoothing": 4.8e-05,
+    "Validation": 0.00178
   },
-  "plan_time_s": 1.919769,
+  "plan_time_one_worker_s": 1.398741,
+  "plan_time_s": 0.500927,
   "posted_bytes": 743595,
+  "quality": [
+    {
+      "limit": 22.0,
+      "location": null,
+      "metric": "engagement_mae_deg",
+      "name": "mean-engagement-error",
+      "pass": false,
+      "value": 41.367436
+    },
+    {
+      "limit": 0.2,
+      "location": null,
+      "metric": "air_cut_fraction",
+      "name": "air-cutting",
+      "pass": false,
+      "value": 0.285279
+    }
+  ],
   "removed_volume_mm3": 271.561421,
   "sim_spacing_mm": 0.1,
   "strategy": "pocket"

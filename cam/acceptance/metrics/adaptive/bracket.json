@@ -132,7 +132,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 3.504343,
+      "value": 4.406333,
       "limit": 3.0,
       "pass": false,
       "location": null
@@ -192,35 +192,35 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 3.504343,
-    "operation_ms": 3365.613751,
+    "elapsed_s": 4.406333,
+    "operation_ms": 4226.796318,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "66c6b5f7240dd5717758d01c07d22ee77115b79a958224ed15dde177c79a5362",
+    "plan_sha256": "0366bd3d77aaf04e6b5511cdff6253f4b794cff4093f177e825a12a5d11bd0ac",
     "sections_per_level_ms": [
-      69.715,
-      44.53,
-      214.188,
-      181.528,
-      293.281
+      111.897,
+      57.48,
+      309.369,
+      192.83,
+      376.497
     ],
     "kernel_per_level_ms": [
-      1226.597,
-      1116.327,
-      435.991,
-      909.88,
-      784.402
+      1910.049,
+      1703.207,
+      380.637,
+      749.95,
+      1254.638
     ],
     "pipeline_wall_ms": {
-      "pattern_ms": 2375.140701,
-      "axis_ms": 5.169353,
-      "contact_ms": 0.048772,
-      "clearance_ms": 796.081101,
+      "pattern_ms": 2350.830259,
+      "axis_ms": 12.853961,
+      "contact_ms": 0.120338,
+      "clearance_ms": 1606.875633,
       "selection_ms": 0.0,
-      "smoothing_ms": 30.543304,
-      "linking_ms": 102.953098,
-      "validation_ms": 6.318186
+      "smoothing_ms": 129.996112,
+      "linking_ms": 63.638604,
+      "validation_ms": 6.002648
     },
     "pipeline_work": {
       "passes": 15,
@@ -229,9 +229,9 @@
       "locate_calls": 0,
       "pose_gouge_checks": 0,
       "pose_clearance_checks": 0,
-      "swept_checks": 425,
-      "sweep_evaluations": 1755,
-      "bounded_path_checks": 215,
+      "swept_checks": 379,
+      "sweep_evaluations": 1319,
+      "bounded_path_checks": 233,
       "planar_path_chords": 21538,
       "smoothing_iterations": 0,
       "smoothing_rate_passes": 0,
@@ -248,7 +248,7 @@
     "posted_arc_blocks": 182
   },
   "failures": [
-    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(3.504342756), limit: 3.0, pass: false, location: None }"
+    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(4.406332856), limit: 3.0, pass: false, location: None }"
   ],
   "geometry": {
     "min_radius_mm": 3.000017,
@@ -269,5 +269,22 @@
     "air_cut_fraction": 0.279218,
     "enclosed_ramps": 5,
     "entry_violations": 0
+  },
+  "coverage": {
+    "reachable_volume_mm3": 12848.390625,
+    "reachable_max_mm": 5.939802,
+    "reachable_location_mm": [
+      -57.375,
+      -0.125,
+      25.875
+    ],
+    "rest_machining_volume_mm3": 8275.375,
+    "rest_machining_max_mm": 5.875,
+    "pitch_mm": [
+      0.25,
+      0.25,
+      0.25
+    ],
+    "floor_mm": 6.2
   }
 }

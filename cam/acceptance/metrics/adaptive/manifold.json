@@ -132,7 +132,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 7.770189,
+      "value": 8.21739,
       "limit": 3.0,
       "pass": false,
       "location": null
@@ -192,43 +192,44 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 7.770189,
-    "operation_ms": 7625.303143,
+    "elapsed_s": 8.21739,
+    "operation_ms": 7995.298846,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "21d7b40553005d56ca06bc166bf4ea668d6d5f5a0486f13b504c8e9069801693",
+    "plan_sha256": "78b67948a20ca32ac652aef168174f20648f7bc9769927872f1635d8d1a1b10d",
     "sections_per_level_ms": [
-      156.798,
-      242.422,
-      209.648,
-      109.345,
-      95.775,
-      5.094,
-      5.196,
-      10.935,
-      11.047
+      249.465,
+      131.706,
+      298.466,
+      354.046,
+      194.94,
+      123.682,
+      4.69,
+      16.929,
+      31.833,
+      24.896
     ],
     "kernel_per_level_ms": [
-      1493.871,
-      2688.351,
-      2790.071,
-      2278.019,
-      2323.619,
-      129.261,
-      125.193,
-      107.853,
-      117.892
+      1283.847,
+      1812.197,
+      2038.995,
+      2770.693,
+      1779.628,
+      44.49,
+      147.158,
+      81.626,
+      44.23
     ],
     "pipeline_wall_ms": {
-      "pattern_ms": 5549.623772,
-      "axis_ms": 12.231813,
-      "contact_ms": 0.129495,
-      "clearance_ms": 1730.102532,
+      "pattern_ms": 4489.628776,
+      "axis_ms": 26.237744,
+      "contact_ms": 0.19498,
+      "clearance_ms": 2867.738003,
       "selection_ms": 0.0,
-      "smoothing_ms": 76.495594,
-      "linking_ms": 178.191893,
-      "validation_ms": 8.037879
+      "smoothing_ms": 220.955679,
+      "linking_ms": 251.879161,
+      "validation_ms": 12.899267
     },
     "pipeline_work": {
       "passes": 30,
@@ -237,9 +238,9 @@
       "locate_calls": 0,
       "pose_gouge_checks": 0,
       "pose_clearance_checks": 0,
-      "swept_checks": 648,
-      "sweep_evaluations": 2642,
-      "bounded_path_checks": 362,
+      "swept_checks": 560,
+      "sweep_evaluations": 1727,
+      "bounded_path_checks": 397,
       "planar_path_chords": 35001,
       "smoothing_iterations": 0,
       "smoothing_rate_passes": 0,
@@ -256,7 +257,7 @@
     "posted_arc_blocks": 262
   },
   "failures": [
-    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(7.770188545), limit: 3.0, pass: false, location: None }"
+    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(8.217389933), limit: 3.0, pass: false, location: None }"
   ],
   "geometry": {
     "min_radius_mm": 3.000017,
@@ -277,5 +278,22 @@
     "air_cut_fraction": 0.262965,
     "enclosed_ramps": 12,
     "entry_violations": 0
+  },
+  "coverage": {
+    "reachable_volume_mm3": 14979.21875,
+    "reachable_max_mm": 6.375,
+    "reachable_location_mm": [
+      -12.875,
+      -13.625,
+      36.375
+    ],
+    "rest_machining_volume_mm3": 11332.59375,
+    "rest_machining_max_mm": 3.218099,
+    "pitch_mm": [
+      0.25,
+      0.25,
+      0.25
+    ],
+    "floor_mm": 6.5
   }
 }
