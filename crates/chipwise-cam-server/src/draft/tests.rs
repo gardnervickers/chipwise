@@ -442,6 +442,29 @@ fn legacy_contour_containment_reaches_the_planner_until_cleared() {
 }
 
 #[test]
+fn flat_finish_containment_reaches_the_planner_until_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "floor".into(),
+        kind: "flat_finish".into(),
+        ..Operation::default()
+    });
+    let rectangle = json!({"minX":0,"maxX":10,"minY":0,"maxY":10});
+    draft
+        .edit_op(None, "floor", &json!({"params":{"containment":rectangle}}))
+        .unwrap();
+    assert_eq!(
+        draft.prepare(&part).unwrap().operations[0].overrides["containment"],
+        rectangle
+    );
+    draft
+        .edit_op(None, "floor", &json!({"reset":["containment"]}))
+        .unwrap();
+    assert!(draft.prepare(&part).unwrap().operations.is_empty());
+}
+
+#[test]
 fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);

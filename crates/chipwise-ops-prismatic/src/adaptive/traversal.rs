@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_geom::{
-    Aabb2, Chart, Part, Point2, PointIn, Region2, Rigid, StandardChart, Unit3, UnitIn,
+    Aabb2, BooleanOp, Chart, Part, Point2, PointIn, Region2, Rigid, StandardChart, Unit3, UnitIn,
     plane2d::{EdgeKind, OffsetOptions},
     tolerance::ToleranceStage,
 };
@@ -64,6 +64,8 @@ pub(super) fn clear_level(
     // well as the gap at the grazing point used by the steering search.
     let station_gap = (4.0 * tolerance).max(0.4).min(radius * 0.35);
     let entry_height = top + station_gap;
+    let selected = ctx.region.is_some();
+    let approach_stock = section.approach_stock.as_ref().unwrap_or(&section.stock);
     let air = air_candidates(
         &section.edges,
         &section.stock,
@@ -114,6 +116,24 @@ pub(super) fn clear_level(
             wall_tolerance,
         )
         .map_err(|err| geometry(err.to_string()))?;
+        if let Some(extent) = ctx.region {
+            // An air-side component can overlap the cut by its cutter edge
+            // without admitting the cutter centre anywhere in the pocket.
+            let inside = component
+                .boolean(
+                    extent,
+                    BooleanOp::Intersection,
+                    OffsetOptions {
+                        tolerance_mm: wall_tolerance,
+                    },
+                )
+                .map_err(|err| geometry(err.to_string()))?;
+            if inside.region.components().is_empty()
+                || !stock.has_reachable_residue(&section.removable, &component, tolerance)
+            {
+                continue;
+            }
+        }
         let mut starts = air
             .iter()
             .copied()
@@ -134,14 +154,15 @@ pub(super) fn clear_level(
         };
         let mut helical_chart = None;
         let first_air = starts.next();
-        let open = first_air.is_some()
-            || section.edges.iter().any(|edge| {
-                edge.kind == EdgeKind::Open
-                    && component.signed_clearance(
-                        edge.segment
-                            .point_at(edge.fraction.start.midpoint(edge.fraction.end)),
-                    ) >= -radius
-            });
+        let mut open = first_air.is_some()
+            || !selected
+                && section.edges.iter().any(|edge| {
+                    edge.kind == EdgeKind::Open
+                        && component.signed_clearance(
+                            edge.segment
+                                .point_at(edge.fraction.start.midpoint(edge.fraction.end)),
+                        ) >= -radius
+                });
         stock.set_open_component(open);
         let mut full_open_wall = false;
         if open {
@@ -157,7 +178,7 @@ pub(super) fn clear_level(
             let contour = branch.open_contour(
                 &mut stock,
                 &walls,
-                &section.stock,
+                approach_stock,
                 &component,
                 radius,
                 station_gap,
@@ -173,21 +194,26 @@ pub(super) fn clear_level(
                     let start = (1..=24)
                         .map(|i| point - heading * (radius * f64::from(i) / 8.0))
                         .find(|&start| {
-                            section.stock.signed_clearance(start) <= -radius - station_gap
+                            approach_stock.signed_clearance(start) <= -radius - station_gap
                         })?;
-                    let trimmed = air_station(&section.stock, start, point, radius + station_gap);
+                    let trimmed = air_station(approach_stock, start, point, radius + station_gap);
                     [trimmed, start]
                         .into_iter()
                         .find(|&at| stock.swept_clear(at, at) && admissible(&stock, at, next))
                         .map(|at| (at, next))
                 });
-                let Some((start, next)) = launch else {
+                if let Some((start, next)) = launch {
+                    branch.start(start, MoveKind::Cut);
+                    branch.cut(&mut stock, next);
+                } else if selected {
+                    open = false;
+                } else {
                     continue;
-                };
-                branch.start(start, MoveKind::Cut);
-                branch.cut(&mut stock, next);
+                }
             }
-        } else {
+        }
+        if !open {
+            stock.set_open_component(false);
             // A component of the expanded stock that is wholly on the air
             // side needs no entry. Air-only appendages can arise at rest edges.
             let bounds = component.bounds();
@@ -317,7 +343,7 @@ pub(super) fn clear_level(
                 component_before - stock.residue_area(),
             );
         }
-        if branch.cut_count == 0 && stock.residue_area() == component_before {
+        if (selected || branch.cut_count == 0) && stock.residue_area() == component_before {
             continue;
         }
         // A retrace only serves the next cut. End the piece at its last
@@ -389,7 +415,7 @@ pub(super) fn clear_level(
             material_before,
         );
     }
-    if passes.len() == first && !local {
+    if passes.len() == first && !local && !selected {
         return Err(error(
             ctx,
             PlanErrorKind::NoAdmissibleEntry,

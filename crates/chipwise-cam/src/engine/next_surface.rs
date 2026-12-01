@@ -19,7 +19,7 @@ use chipwise_ops_surface::{
 use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
-use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, HeightSpec};
+use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -280,6 +280,7 @@ impl NextPlanner for FinishingPlanner {
             });
             let mut options = LinkOptions {
                 stock_linking: StockLinking::Incoming,
+                full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 ..LinkOptions::default()
             };
             // A straight raster can usually enter across the blank edge.
@@ -502,10 +503,7 @@ pub(super) fn selection_for_target(
         .collect::<Result<_, _>>()
         .map_err(error)?;
     let height = value("height")
-        .map(|v| serde_json::from_value::<HeightSpec>(v.clone()))
-        .transpose()
-        .map_err(|err| error(format!("Finishing height range: {err}")))?
-        .map(|height| height.range())
+        .map(|height| height_range(&input.operation.kind, height))
         .transpose()
         .map_err(error)?;
     Ok(Selection {
@@ -727,7 +725,8 @@ mod tests {
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
-            .filter(|id| id.contains("_finish"))
+            // Other registered strategies may also publish; only check finishing.
+            .filter(|id| id.contains("-parallel_finish-") || id.contains("-waterline_finish-"))
             .collect();
         assert_eq!(published, ["top-parallel_finish-acce26915cf2086f"]);
         assert_eq!(ENTRY_PROBE_REFUSALS.get(), 3);

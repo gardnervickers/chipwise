@@ -193,6 +193,7 @@ impl<'a> Library<'a> {
         material: &str,
         machine: &MachineProfile,
         coolant: CoolantMode,
+        roughing_allowance: f64,
     ) -> Result<(&'a Value, &'static str), String> {
         let kind = operation.kind.as_str();
         let thread_pilot = target["thread"]["optional_thread"] != true
@@ -390,7 +391,29 @@ impl<'a> Library<'a> {
                 "facing" => self
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
-                "roughing" => self.preferred(&["end_mill"], |_| true),
+                "roughing" => {
+                    let footprint: Option<chipwise_geom::Region2> = target
+                        .get("roughing_region")
+                        .map(|region| serde_json::from_value(region.clone()))
+                        .transpose()
+                        .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
+                    footprint
+                        .and_then(|region| {
+                            self.preferred(&["end_mill"], |tool| {
+                                region
+                                    .offset(
+                                        -diameter(tool) / 2.0 - roughing_allowance - 0.05,
+                                        chipwise_geom::OffsetOptions {
+                                            tolerance_mm: 0.005,
+                                        },
+                                    )
+                                    .is_ok_and(|inset| !inset.region.components().is_empty())
+                            })
+                        })
+                        // A cutter can overhang an open edge. The pattern
+                        // checks the actual stock and part before cutting.
+                        .or_else(|| self.preferred(&["end_mill"], |_| true))
+                }
                 "rest_rough" | "rest" | "pencil" => {
                     let shapes: &[&str] = if kind == "pencil" {
                         &["ball_mill"]
@@ -415,7 +438,23 @@ impl<'a> Library<'a> {
                 }
                 "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "slot" => self.preferred(&["end_mill"], slot),
-                "flat_finish" | "wall_finish" | "outside_profile" => {
+                "flat_finish" => {
+                    let limit = flat_tool_limit(target).unwrap_or(f64::INFINITY);
+                    self.preferred(&["end_mill", "bull_mill"], |tool| {
+                        finish(tool) && diameter(tool) <= limit
+                    })
+                    .or_else(|| {
+                        self.tools
+                            .iter()
+                            .copied()
+                            .filter(|tool| {
+                                matches!(tool["type"].as_str(), Some("end_mill" | "bull_mill"))
+                                    && finish(tool)
+                            })
+                            .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
+                    })
+                }
+                "wall_finish" | "outside_profile" => {
                     self.preferred(&["end_mill", "bull_mill"], finish)
                 }
                 "parallel_finish" | "waterline_finish" | "scallop_finish" => {
@@ -528,6 +567,69 @@ pub(crate) fn chamfer_tip_offset(wanted: &Value, tool: &Value) -> Result<Option<
     }
 }
 
+fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
+    let eligible = regions
+        .iter()
+        .filter(|region| !region["refusal"].is_string());
+    let lowest = eligible.clone().min_by(|a, b| {
+        flat_level(a)
+            .unwrap_or(f64::INFINITY)
+            .total_cmp(&flat_level(b).unwrap_or(f64::INFINITY))
+    })?;
+    let mut combined = lowest.clone();
+    if let Some(limit) = eligible
+        .clone()
+        .filter_map(|region| region["max_tool_diameter"].as_f64())
+        .min_by(f64::total_cmp)
+    {
+        combined["max_tool_diameter"] = json!(limit);
+    }
+    if let Some(limit) = eligible.filter_map(flat_tool_limit).reduce(f64::min) {
+        combined["channel_tool_diameter"] = json!(limit);
+    }
+    Some(combined)
+}
+
+fn flat_tool_limit(target: &Value) -> Option<f64> {
+    // A projected span is a sizing hint. The strategy still computes the
+    // actual reachable region, including open edges and gaps around walls.
+    let span = target["flat_levels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|level| {
+            let mut min = [f64::INFINITY; 2];
+            let mut max = [f64::NEG_INFINITY; 2];
+            for point in level["triangles"]
+                .as_array()?
+                .iter()
+                .flat_map(|triangle| triangle.as_array().into_iter().flatten())
+            {
+                for axis in 0..2 {
+                    let value = point[axis].as_f64()?;
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+            let diameter = (max[0] - min[0]).min(max[1] - min[1]) - 0.06;
+            (diameter.is_finite() && diameter > 0.0).then_some(diameter)
+        })
+        .reduce(f64::min);
+    span.into_iter()
+        .chain(target["channel_tool_diameter"].as_f64())
+        .reduce(f64::min)
+}
+
+fn flat_level(target: &Value) -> Option<f64> {
+    target["flat_levels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|level| level["z"].as_f64())
+        .min_by(f64::total_cmp)
+        .or_else(|| target["floor_z"].as_f64())
+}
+
 fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
     let eligible = regions
         .iter()
@@ -594,11 +696,13 @@ impl CutContext<'_> {
             }
         };
         let values = if let Some(regions) = target["regions"].as_array() {
-            // This strategy posts one tool and feed set across all edge
-            // groups. Size it for the widest cut and deepest reachable level.
-            let (results, values) = if operation.kind == "edge_chamfer"
-                && let Some(combined) = chamfer_calculation_target(regions, &wanted)
-            {
+            // These strategies post one tool and feed set across every target.
+            let combined = match operation.kind.as_str() {
+                "edge_chamfer" => chamfer_calculation_target(regions, &wanted),
+                "flat_finish" => floor_calculation_target(regions),
+                _ => None,
+            };
+            let (results, values) = if let Some(combined) = combined {
                 let values = calculate(&combined);
                 let results = regions
                     .iter()
@@ -684,6 +788,10 @@ impl CutContext<'_> {
             self.job_material,
             self.machine,
             coolant,
+            wanted["radial_allowance_mm"]
+                .as_f64()
+                .unwrap_or_else(|| self.preferences.finish_allowance.values().0)
+                .max(0.0),
         )?;
         let fractional_stepover = if kind == "facing"
             && wanted.get("stepover_mm").is_none()
@@ -707,16 +815,27 @@ impl CutContext<'_> {
             .as_f64()
             .unwrap_or(self.tools.breakthrough);
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
-        let floor = target["selected_floor_z"]
-            .as_f64()
-            .or_else(|| {
-                (kind == "roughing" && !self.roughing_full_depth)
-                    .then(|| target["feature_floor_z"].as_f64())
-                    .flatten()
-            })
-            .or_else(|| target["floor_z"].as_f64())
-            .or_else(|| target["bottom_z"].as_f64())
-            .or_else(|| target["flat_levels"][0]["z"].as_f64());
+        let floor = if kind == "flat" {
+            // Generated floor_z has a legacy negative offset. Use the actual
+            // floor for display and reach, including for a grouped operation.
+            flat_level(target)
+        } else {
+            None
+        };
+        let floor = floor.or_else(|| {
+            target["selected_floor_z"]
+                .as_f64()
+                .or_else(|| {
+                    if kind == "roughing" && !self.roughing_full_depth {
+                        target["feature_floor_z"].as_f64()
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| target["floor_z"].as_f64())
+                .or_else(|| target["bottom_z"].as_f64())
+                .or_else(|| target["flat_levels"][0]["z"].as_f64())
+        });
         let width = if kind == "chamfer" {
             chamfer_width(target, wanted)
         } else {
@@ -801,6 +920,45 @@ impl CutContext<'_> {
                 settings.set("floor_z_mm", default_floor, "calc");
             }
         }
+        if kind == "facing" {
+            let face_z = floor.ok_or("Facing requires a target face level.")?;
+            let requested_floor = cut["floor_z_mm"].as_f64().unwrap_or(face_z);
+            let allowance = match wanted.get("bottom_allowance_mm") {
+                Some(value) => value
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .ok_or("Facing bottom_allowance_mm must be finite and nonnegative.")?,
+                None => 0.0,
+            };
+            settings.resolve("bottom_allowance_mm", wanted, &Value::Null, json!(0.0));
+            // Facing stops at the first limit reached from the stock top.
+            let allowable_floor = if allowance > 0.0 {
+                requested_floor.max(face_z + allowance)
+            } else {
+                requested_floor
+            };
+            let automatic_depth = json!((stock_top - allowable_floor).max(0.0));
+            let effective_floor = match wanted.get("total_depth_mm") {
+                Some(value) => {
+                    let depth = value
+                        .as_f64()
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                        .ok_or("Facing total_depth_mm must be finite and positive.")?;
+                    settings.resolve("total_depth_mm", wanted, &Value::Null, automatic_depth);
+                    allowable_floor.max(stock_top - depth)
+                }
+                None => {
+                    settings.set("total_depth_mm", automatic_depth, "calc");
+                    allowable_floor
+                }
+            };
+            if effective_floor != requested_floor {
+                let effective = json!(effective_floor);
+                cut["floor_z_mm"] = effective.clone();
+                cut["bottom_z_mm"] = effective.clone();
+                settings.set("floor_z_mm", effective, "calc");
+            }
+        }
         if crate::operation_targets::rest_kind(&operation.kind) {
             operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
         }
@@ -818,6 +976,11 @@ impl CutContext<'_> {
                 "one-way"
             };
             settings.resolve("linking", wanted, &Value::Null, json!(link));
+        }
+        if kind == "flat" {
+            for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
+                settings.resolve(field, wanted, &Value::Null, json!(0.0));
+            }
         }
         if !matches!(kind, "drilling" | "thread_mill" | "tapping" | "bore") {
             settings.resolve(
@@ -842,6 +1005,7 @@ impl CutContext<'_> {
                     self.job_material,
                     self.machine,
                     coolant,
+                    0.0,
                 )
                 .is_ok()
             {
@@ -1054,6 +1218,7 @@ mod bore_tools {
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
+                    0.0,
                 )
                 .unwrap();
             assert_eq!(kind, "bore");

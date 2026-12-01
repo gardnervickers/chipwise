@@ -15,7 +15,7 @@ pub(super) fn orientation(a: Point2, b: Point2, c: Point2) -> f64 {
     orient2d(coord(a), coord(b), coord(c))
 }
 
-pub(super) fn union(
+pub(crate) fn union(
     mut vertices: Vec<Point2>,
     triangles: impl IntoIterator<Item = [u32; 3]>,
 ) -> Result<Vec<Polyline2>, GeomError> {

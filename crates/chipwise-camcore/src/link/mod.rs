@@ -5,6 +5,7 @@ mod clearance;
 mod cleared_plane;
 mod cycles;
 mod entry;
+mod finish_stock;
 mod in_piece;
 mod links;
 mod options;
@@ -14,8 +15,8 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
-    OrderingMode, StockLinking, WindingBalance,
+    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
+    LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 
 use std::{
@@ -77,7 +78,7 @@ pub enum LinkKind {
     Start,
     /// Short fed chord through cleared space.
     Direct,
-    /// Small-lift fed link through cleared space.
+    /// Small-lift link in air or a fed connection within the finishing region.
     StayDown,
     /// Local retraction and approach over stock support.
     MinimumLift,
@@ -330,6 +331,20 @@ impl<'a> StandardLinker<'a> {
             .stock
             .zip(local_scope)
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
+        let finish_stock = self
+            .options
+            .finish_stock
+            .map(|limits| {
+                finish_stock::Check::new(
+                    job,
+                    env,
+                    self.stock,
+                    local_incoming.as_ref(),
+                    limits,
+                    witness,
+                )
+            })
+            .transpose()?;
         let probe_stock = self.stock.filter(|_| {
             probe.is_some()
                 && !self.local_stock
@@ -506,6 +521,7 @@ impl<'a> StandardLinker<'a> {
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
+                    finish_stock: finish_stock.as_ref(),
                     count: &count,
                     radius,
                 };
@@ -556,8 +572,12 @@ impl<'a> StandardLinker<'a> {
                 let mut linked = 0;
                 for (item, (pass, work)) in chunk.iter().zip(checked) {
                     stats::record(|total| total.merge(work));
+                    let pass = pass?;
+                    if let Some(check) = &finish_stock {
+                        check.pass(pass.as_ref())?;
+                    }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
-                    let result = state.piece(&checks, surface, pass?.as_ref(), *item);
+                    let result = state.piece(&checks, surface, pass.as_ref(), *item);
                     let profile = link_profile
                         .as_mut()
                         .zip(before)
@@ -575,8 +595,7 @@ impl<'a> StandardLinker<'a> {
                         // An accepted prefix may already have opened this entry.
                         // Commit just that prefix and retry the unchanged piece.
                         Err(error)
-                            if scoped.is_some()
-                                && simulate
+                            if simulate
                                 && linked > 0
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry =>
                         {
@@ -656,6 +675,9 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
+        if let Some(check) = &finish_stock {
+            check.entries(&state.spans)?;
+        }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {
                 add_local_stats(&mut work, stock);

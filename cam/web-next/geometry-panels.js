@@ -82,8 +82,8 @@ export function geometryRows(s, op, kind) {
   }
   const surface = surfaceKinds.includes(kind);
   const savedBoundary = op.params?.boundary?.source === 'override' || op.params?.containment?.source === 'override';
-  if (savedBoundary || surface && (canEdit(s,op,'boundary') || canEdit(s,op,'containment'))) {
-    add('boundary','Boundary',Boolean(savedBoundary),true);
+  if (savedBoundary || (surface || kind === 'flatFinish') && (canEdit(s,op,'boundary') || canEdit(s,op,'containment'))) {
+    add('boundary','Boundary',savedBoundary,true);
   }
   if (surface || kind === 'contour') {
     const key = surface ? 'limits' : 'depth';

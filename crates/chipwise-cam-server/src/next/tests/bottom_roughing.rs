@@ -1,10 +1,13 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use chipwise_cam::{
-    Job, Planner, analyse_step,
+    Job, Part, Planned, Planner, SetupProgram, analyse_step,
     engine::environment::{assembly_for_machine, fixture_meshes, part_mesh, setup_mount},
 };
-use chipwise_camcheck::{Case, Fixture, Operation, ToolDefinition, posted::PostedCase};
+use chipwise_camcheck::{
+    Case, Fixture, Operation, ToolDefinition,
+    posted::{PostedCase, PostedReplay},
+};
 use chipwise_sim::{
     part::PartMesh,
     stock::{RegionKind, Settings, StockShape, StockTransfer, simulate_poses_with_transfer},
@@ -46,83 +49,7 @@ fn manifold_bottom_roughing_posted_replay() {
     let mut report = json!({"spacing_mm": SPACING});
 
     for program in [top, bottom] {
-        let setup = geometry::display_setup(&planned, Some(&program.setup)).unwrap();
-        let ids: Vec<_> = program
-            .toolpaths
-            .iter()
-            .map(|path| path.op.0.as_str())
-            .collect();
-        let mut case = Case::from_mesh(
-            "wp22/manifold-flip",
-            "Manifold",
-            mesh.clone(),
-            stock.clone(),
-        );
-        case.tolerance_mm = planned.job.finish_tolerance_mm;
-        case.authorized_removal
-            .clone_from(&program.authorized_removal);
-        case.fixtures = fixture_meshes(setup, &ids)
-            .unwrap()
-            .into_iter()
-            .map(|fixture| Fixture {
-                name: fixture.name,
-                mesh: fixture.mesh,
-            })
-            .collect();
-        case.operations = program
-            .toolpaths
-            .iter()
-            .map(|path| Operation {
-                path: path.clone(),
-                allowance_mm: program
-                    .allowances
-                    .get(&path.op.0)
-                    .copied()
-                    .unwrap_or_default(),
-                target_faces: Vec::new(),
-            })
-            .collect();
-        let lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
-        let mut levers = BTreeMap::new();
-        for (id, definition) in &lowered.definitions {
-            levers.insert(
-                id.clone(),
-                assembly_for_machine(&lowered.library, definition, &lowered.lowering.machine)
-                    .unwrap()
-                    .reach(),
-            );
-            case.tools.push(ToolDefinition {
-                definition: definition.clone(),
-                holder: lowered.library.holder_for(definition).cloned(),
-                tool_number: lowered.assignments[id].number,
-            });
-        }
-        let dialect = output::lookup(&planned.job.postprocessor).unwrap();
-        let checked = output::post_setup(
-            &part,
-            &planned,
-            program,
-            dialect.as_ref(),
-            &Default::default(),
-            1001,
-            &DiagnosticLabels::new(None, Some(&planned)),
-            &[],
-        )
-        .unwrap();
-        let evidence = PostedCase::from_program(
-            lowered.lowering.machine,
-            setup_mount(setup).unwrap(),
-            lowered.lowering.lowered,
-            checked,
-            levers,
-        )
-        .unwrap();
-        let replay = evidence.replay(&case, SPACING).unwrap();
-        assert!(
-            replay.fidelity_gates.iter().all(|gate| gate.pass),
-            "{:?}",
-            replay.fidelity_gates
-        );
+        let (case, replay) = posted_replay(&part, &planned, program, SPACING);
         assert!(replay.sweep.fixture_collisions.is_empty());
         assert!(replay.sweep.part_collisions.is_empty());
 
@@ -196,4 +123,94 @@ fn manifold_bottom_roughing_posted_replay() {
         serde_json::to_vec_pretty::<Value>(&report).unwrap(),
     )
     .unwrap();
+}
+
+pub(super) fn posted_replay(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    spacing_mm: f64,
+) -> (Case, PostedReplay) {
+    let setup = geometry::display_setup(planned, Some(&program.setup)).unwrap();
+    let ids: Vec<_> = program
+        .toolpaths
+        .iter()
+        .map(|path| path.op.0.as_str())
+        .collect();
+    let bounds = planned.job.stock.bounds(part.bbox).unwrap();
+    let mut case = Case::from_mesh(
+        format!("picked-machining/{}", program.setup),
+        "Picked machining",
+        part_mesh(part).unwrap(),
+        StockShape::Box {
+            min: bounds.min,
+            max: bounds.max,
+        },
+    );
+    case.tolerance_mm = planned.job.finish_tolerance_mm;
+    case.authorized_removal
+        .clone_from(&program.authorized_removal);
+    case.fixtures = fixture_meshes(setup, &ids)
+        .unwrap()
+        .into_iter()
+        .map(|fixture| Fixture {
+            name: fixture.name,
+            mesh: fixture.mesh,
+        })
+        .collect();
+    case.operations = program
+        .toolpaths
+        .iter()
+        .map(|path| Operation {
+            path: path.clone(),
+            allowance_mm: program
+                .allowances
+                .get(&path.op.0)
+                .copied()
+                .unwrap_or_default(),
+            target_faces: Vec::new(),
+        })
+        .collect();
+    let lowered = LoweredSetup::build(part, planned, program, None).unwrap();
+    let mut levers = BTreeMap::new();
+    for (id, definition) in &lowered.definitions {
+        levers.insert(
+            id.clone(),
+            assembly_for_machine(&lowered.library, definition, &lowered.lowering.machine)
+                .unwrap()
+                .reach(),
+        );
+        case.tools.push(ToolDefinition {
+            definition: definition.clone(),
+            holder: lowered.library.holder_for(definition).cloned(),
+            tool_number: lowered.assignments[id].number,
+        });
+    }
+    let dialect = output::lookup(&planned.job.postprocessor).unwrap();
+    let checked = output::post_setup(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        &Default::default(),
+        1001,
+        &DiagnosticLabels::new(None, Some(planned)),
+        &[],
+    )
+    .unwrap();
+    let evidence = PostedCase::from_program(
+        lowered.lowering.machine,
+        setup_mount(setup).unwrap(),
+        lowered.lowering.lowered,
+        checked,
+        levers,
+    )
+    .unwrap();
+    let replay = evidence.replay(&case, spacing_mm).unwrap();
+    assert!(
+        replay.fidelity_gates.iter().all(|gate| gate.pass),
+        "{:?}",
+        replay.fidelity_gates
+    );
+    (case, replay)
 }

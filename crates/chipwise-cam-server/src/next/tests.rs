@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     body::{Body, to_bytes},
@@ -31,6 +31,10 @@ use super::*;
 mod bottom_roughing;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/picked_facing.rs"]
+mod picked_facing;
+#[path = "tests/picked_roughing.rs"]
+mod picked_roughing;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 
@@ -78,12 +82,21 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
     // An uploaded STEP can plan a full default job with roughing and stock commits.
-    timeout(Duration::from_secs(60), async {
+    wait_for_plan_with_deadline(app, job, Duration::from_secs(60)).await
+}
+
+async fn wait_for_plan_with_deadline(app: &Router, job: &str, deadline: Duration) -> Value {
+    timeout(deadline, async {
         loop {
             let snapshot = call(app, "GET", job, Value::Null, StatusCode::OK).await;
             if !snapshot["planRevision"].is_null() {
                 return snapshot;
             }
+            assert_ne!(
+                snapshot["planning"], false,
+                "{job}: {}",
+                snapshot["readiness"]
+            );
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -248,6 +261,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "drilling",
             "edge_chamfer",
             "facing",
+            "flat_finish",
             "holes",
             "outside_profile",
             "parallel_finish",
@@ -268,15 +282,27 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "waterline_finish"
         ])
     );
-    let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
-    let operation = snapshot["setups"][0]["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|operation| operation["kind"] == "flatFinish")
-        .unwrap();
-    let id = operation["id"].as_str().unwrap();
-    assert_eq!(operation["status"], "disabled");
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    let (job, _) = create_job(&recognized, "cube.step", CUBE).await;
+    let mut draft = call(
+        &recognized,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let id = "3c1275d1-1008-407e-ba03-abb216640731";
+    let setup = draft["engine"]["setups"][0]["id"].clone();
+    let operations = draft["engine"]["operations"].as_array_mut().unwrap();
+    for operation in operations.iter_mut() {
+        operation["enabled"] = json!(false);
+    }
+    operations.push(json!({
+        "id": id, "kind": "wall_finish", "setup": setup, "targets": {}, "enabled": false
+    }));
+    let (job, _) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
     let result = call(
         &app,
         "POST",
@@ -303,6 +329,205 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             .await
             .unwrap();
         assert_eq!(result.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn flat_finish_fresh_samples_require_roughing() {
+    let server = App::open(None, None, None).unwrap();
+    let app = super::super::router_for(server.clone());
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    for (sample, step, expected_floors) in [
+        ("bracket", BRACKET, 4),
+        (
+            "manifold",
+            include_bytes!("../../../../cam/samples/manifold.step").as_slice(),
+            6,
+        ),
+        (
+            "mold",
+            include_bytes!("../../../../cam/samples/mold.step").as_slice(),
+            4,
+        ),
+    ] {
+        let result = call(
+            &recognized,
+            "POST",
+            "/api/jobs",
+            json!({"sample":sample}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let recognized_job = format!("/api/jobs/{}", result["jobId"].as_str().unwrap());
+        wait_for_plan(&recognized, &recognized_job).await;
+        let mut draft = call(
+            &recognized,
+            "GET",
+            &format!("{recognized_job}/file"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let facing_and_floors: Vec<_> = draft["engine"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter_map(|op| {
+                let enabled = matches!(op["kind"].as_str(), Some("facing" | "flat_finish"));
+                op["enabled"] = json!(enabled);
+                enabled.then(|| op["id"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        for id in facing_and_floors {
+            draft["ops"][id]["enabledEdited"] = json!(true);
+        }
+        let start = Instant::now();
+        let job = submit_step(&app, &format!("{sample}.step"), step, Some(&draft)).await;
+        let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(150)).await;
+        let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+        let planned = session.lock().unwrap().require_plan().unwrap();
+        let operation_times: Vec<_> = planned.operation_outcomes.iter().filter_map(|outcome| {
+            let timing = outcome.planning?;
+            Some(json!({"name":outcome["name"],"setup":outcome["setup"],"kind":outcome["kind"],"status":outcome["status"],"plan_ms":timing.time_ms}))
+        }).collect();
+        let floors: Vec<_> = snapshot["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|setup| {
+                setup["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|op| op["kind"] == "flatFinish" && op["enabled"] == true)
+                    .map(move |op| (setup, op))
+            })
+            .collect();
+        assert_eq!(floors.len(), expected_floors, "{sample}");
+        let statuses: Vec<_> = floors.iter().map(|(setup, floor)| {
+            json!({"setup":setup["side"],"name":floor["name"],"status":floor["status"],"reason":floor["reason"]})
+        }).collect();
+        eprintln!(
+            "{}",
+            json!({"sample":sample,"plan_ms":plan_ms,"operation_times":operation_times,"floors":statuses})
+        );
+        for (setup, floor) in &floors {
+            assert!(floor["params"]["stepover"]["value"].is_number(), "{floor}");
+            assert_eq!(floor["params"]["leaveWalls"]["value"], 0.0, "{floor}");
+            assert_eq!(floor["params"]["leaveFloors"]["value"], 0.0, "{floor}");
+            let expected_z: f64 = floor["name"]
+                .as_str()
+                .unwrap()
+                .rsplit_once(" Z")
+                .unwrap()
+                .1
+                .parse()
+                .unwrap();
+            let facing = setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| {
+                    op["kind"] == "facing"
+                        && op["status"] == "generated"
+                        && op["n"].as_u64().unwrap() < floor["n"].as_u64().unwrap()
+                })
+                .expect("default facing precedes the floor finish");
+            if expected_z == -1.0 {
+                assert_eq!(floor["status"], "generated", "{floor}");
+                let timing = &floor["timeBreakdown"];
+                let cutting = timing["cutting"].as_f64().unwrap();
+                let ramps = timing["ramps"].as_f64().unwrap();
+                eprintln!(
+                    "{sample} {}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+                    setup["side"],
+                    floor["playbackTime"].as_f64().unwrap(),
+                );
+                assert!(ramps < 0.75 * cutting, "{floor}");
+                continue;
+            }
+            assert_eq!(floor["status"], "refused", "{floor}");
+            let refusal = &floor["refusal"];
+            assert_eq!(refusal["code"], "finish_stock", "{floor}");
+            assert_eq!(refusal["at"]["frame"], "setup", "{floor}");
+            let [x, y, z]: [f64; 3] = serde_json::from_value(refusal["at"]["xyz"].clone()).unwrap();
+            assert!((z - expected_z).abs() < 0.01, "{floor}");
+            let expected_top = facing["params"]["floorZ"]["value"].as_f64().unwrap();
+            let detail = refusal["detail"].as_str().unwrap();
+            let (height, remainder) = detail
+                .strip_prefix("Incoming stock stands ")
+                .and_then(|detail| detail.split_once(" mm above the floor at setup "))
+                .unwrap_or_else(|| panic!("{floor}"));
+            let height: f64 = height.parse().unwrap();
+            assert!(
+                (height - (expected_top - expected_z)).abs() <= 0.02,
+                "{floor}"
+            );
+            assert!(
+                remainder.starts_with(&format!("X{x:.2}, Y{y:.2}, Z{z:.2} mm.")),
+                "{floor}"
+            );
+            assert!(detail.contains("Rough this area first"), "{floor}");
+            let id = floor["id"].as_str().unwrap();
+            let response = call(
+                &app,
+                "POST",
+                &format!("{job}/ops/{id}/next/plan"),
+                Value::Null,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+            assert!(
+                response["error"].as_str().unwrap().contains(detail),
+                "{response}"
+            );
+        }
+        // Posting compares the verifier's snapshot at the start and end of
+        // the request. Wait for the import's automatic verification first.
+        let verification = session.lock().unwrap().verification_run();
+        assert!(server.start_verification(&session, snapshot["planRevision"].as_u64().unwrap()));
+        timeout(Duration::from_secs(60), verification.wait_for_report())
+            .await
+            .expect("waiting for sample verification before posting");
+        let verified = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+        assert_eq!(verified["readiness"]["state"], "blocked", "{sample}");
+        let post = call(
+            &app,
+            "POST",
+            &format!("{job}/post"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+        let export = &post["export"];
+        eprintln!(
+            "{}",
+            json!({"sample":sample,"post_blockers":export["blockedReasons"]})
+        );
+        assert_eq!(export["eligible"], false, "{post}");
+        assert_eq!(export["canPostAnyway"], false, "{post}");
+        let blockers = export["mustResolveReasons"].as_array().unwrap();
+        let sections = post["sections"].as_array().unwrap();
+        for (_, floor) in floors {
+            let section = sections.iter().find(|section| section["op"] == floor["id"]);
+            if floor["status"] == "generated" {
+                let section = section.expect("generated top floor present in post preview");
+                assert!(section["spindleSpeedsRpm"][0].is_number(), "{section}");
+                continue;
+            }
+            assert!(section.is_none(), "{floor}: {post}");
+            let name = floor["name"].as_str().unwrap();
+            let detail = floor["refusal"]["detail"].as_str().unwrap();
+            assert!(
+                blockers.iter().any(|reason| {
+                    let reason = reason.as_str().unwrap();
+                    reason.starts_with(name) && reason.contains(detail)
+                }),
+                "{floor}: {post}"
+            );
+        }
     }
 }
 

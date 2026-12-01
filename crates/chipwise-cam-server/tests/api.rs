@@ -486,6 +486,19 @@ fn assert_params(op: &Value, expected: &Value) {
     }
 }
 
+fn assert_efficient_floor(op: &Value) {
+    assert_eq!(op["status"], "generated", "{op}");
+    let timing = &op["timeBreakdown"];
+    let cutting = timing["cutting"].as_f64().unwrap();
+    let ramps = timing["ramps"].as_f64().unwrap();
+    eprintln!(
+        "{}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+        op["toolId"],
+        op["playbackTime"].as_f64().unwrap(),
+    );
+    assert!(ramps < 0.75 * cutting, "{op}");
+}
+
 async fn bracket() -> (Job, Value) {
     let job = Job::sample("bracket").await;
     let snapshot = job.plan(1).await;
@@ -494,11 +507,21 @@ async fn bracket() -> (Job, Value) {
 
 #[tokio::test]
 async fn operations_the_user_disables_are_not_reported_as_switched_off() {
-    let job = Job::cube().await;
-    let initial = job.plan(1).await;
+    // Floor finishing now plans on the cube, so take the first default job
+    // whose planner still switches off one of its suggestions.
+    let mut found = None;
+    for sample in ["bracket", "manifold", "mold"] {
+        let job = Job::sample(sample).await;
+        let initial = job.plan(1).await;
+        if ops(&initial).any(|op| op["switchedOff"].is_string()) {
+            found = Some((job, initial));
+            break;
+        }
+    }
+    let (job, initial) = found.expect("a default job with a suggestion the planner switched off");
     let off = ops(&initial)
         .find(|op| op["switchedOff"].is_string())
-        .expect("a suggestion the planner switched off");
+        .unwrap();
     let id = off["id"].as_str().unwrap();
     let edit = job
         .edit(
@@ -972,7 +995,8 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let selected = job.plan(rev(&patched)).await;
     let flat = op_by_id(&selected, id);
     assert_eq!(flat["targets"], targets);
-    assert_eq!(flat["status"], "unavailable", "{flat}");
+    assert_efficient_floor(flat);
+    assert_eq!(flat["targetsAuthored"], true);
     assert_eq!(flat["params"]["cutDirection"]["source"], "override");
 
     let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
@@ -1446,9 +1470,11 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
             rev(&added),
         )
         .await;
-    assert_eq!(changed["op"]["status"], "unavailable", "{}", changed["op"]);
-    assert_eq!(changed["op"]["toolId"], tool_id);
-    assert_eq!(changed["op"]["toolNumber"], tool["number"]);
+    let planned = job.plan(rev(&changed)).await;
+    let finish = op_by_id(&planned, finish["id"].as_str().unwrap());
+    assert_efficient_floor(finish);
+    assert_eq!(finish["toolId"], tool_id);
+    assert_eq!(finish["toolNumber"], tool["number"]);
 
     let edited = job
         .edit(
@@ -1513,7 +1539,8 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
     current = job.plan(rev(&selected)).await;
     let before = op_by_id(&current, &id);
     assert_eq!(before["name"], names[1]);
-    assert_eq!(before["status"], "unavailable", "{before}");
+    assert_efficient_floor(before);
+    assert_eq!(before["targets"], targets);
     assert_eq!(before["toolId"], "em4");
     assert_eq!(before["params"]["feed"]["value"], 1111);
     assert_eq!(before["params"]["feed"]["source"], "override");
@@ -2199,7 +2226,14 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         }
         assert!(!fields.iter().any(|field| field == "boundary"));
     }
-    for id in ["flatFinish", "wallFinish", "slot"] {
+    let flat = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "flatFinish")
+        .unwrap();
+    assert_ne!(flat["available"], false, "flatFinish has a strategy");
+    for id in ["wallFinish", "slot"] {
         let entry = kinds
             .as_array()
             .unwrap()
@@ -2266,8 +2300,24 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
     let mut snapshot = job.plan(1).await;
+    let floor = ops(&snapshot)
+        .find(|op| op["kind"] == "flatFinish" && op["status"] == "generated")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Keep the floor enabled as an authored choice when its facing pass is removed.
+    let enabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{floor}"),
+            json!({"enabled": true}),
+            rev(&snapshot),
+        )
+        .await;
+    snapshot = job.plan(rev(&enabled)).await;
     let planned: Vec<_> = ops(&snapshot)
-        .filter(|op| op["enabled"] == true && op["status"] != "unavailable")
+        .filter(|op| op["id"] != floor && op["enabled"] == true && op["status"] != "unavailable")
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
     assert!(!planned.is_empty());
@@ -2285,7 +2335,15 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     let revision = rev(&snapshot);
     assert_eq!(snapshot["programEmpty"], true);
     assert_eq!(snapshot["programMessage"], MESSAGE);
-    assert!(ops(&snapshot).all(|op| op["status"] == "disabled"));
+    let floor = op_by_id(&snapshot, &floor);
+    assert_eq!(floor["enabled"], true);
+    assert_eq!(floor["status"], "refused", "{floor}");
+    assert_eq!(floor["refusal"]["code"], "finish_stock", "{floor}");
+    assert!(
+        ops(&snapshot)
+            .filter(|op| op["id"] != floor["id"])
+            .all(|op| op["status"] == "disabled")
+    );
 
     assert_eq!(get(&job.path("/toolpaths")).await["ops"], json!([]));
     let simulation = get(&job.path("/sim")).await;
@@ -2361,11 +2419,13 @@ fn cli_post_refuses_operations_without_a_strategy() {
     let mut job = chipwise_cam::plan(&part, chipwise_cam::Job::default())
         .unwrap()
         .job;
-    job.operations
-        .iter_mut()
-        .find(|op| op.kind == "flat_finish")
-        .unwrap()
-        .enabled = true;
+    job.operations.push(chipwise_cam::Operation {
+        id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
+        setup: job.setups[0].id.clone(),
+        kind: "wall_finish".into(),
+        targets: Some(Default::default()),
+        ..Default::default()
+    });
     fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
         .arg("post")
@@ -2404,10 +2464,18 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
 async fn readiness_names_operations_without_a_strategy_until_disabled() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
-    let finish = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
-    let id = finish["id"].as_str().unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"wallFinish","setup":initial["setups"][0]["id"],"enabled":false}),
+            rev(&initial),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap();
     let route = format!("/ops/{id}");
-    assert_eq!(finish["status"], "disabled");
+    let initial = job.plan(rev(&added)).await;
+    assert_eq!(op_by_id(&initial, id)["status"], "disabled");
     let enabled = job
         .edit("PATCH", &route, json!({"enabled": true}), rev(&initial))
         .await;

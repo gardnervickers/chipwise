@@ -4,9 +4,10 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
         CancellationToken, CollisionResponse, DirectRetractLinker, MoveFeeds, OpInput, PlanEnv,
-        PlanError, PlanErrorKind, ProgressSink, ResolvedOperation, SplitReason, Stage, plan,
-        resolve,
+        PlanError, PlanErrorKind, PlanOptions, ProgressSink, ResolvedOperation, SplitReason, Stage,
+        plan, resolve, resolve_with_options,
     },
+    select::{Selection, Target},
 };
 use chipwise_contact::{
     AdaptiveInterval, AdaptiveOptions, AdaptivePath, ClearanceScene, Guide, GuideAxes,
@@ -419,6 +420,58 @@ fn fixture_trim_returns_clear_pieces_and_fail_reports_collision_location() {
         serde_json::from_slice::<ResolvedOperation>(&bytes).unwrap(),
         result
     );
+}
+
+#[test]
+fn fixture_trim_preserves_selected_explicit_contact_chords() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let fixture = box_mesh(Point3::new(-0.5, 0.25, 0.0), Point3::new(0.5, 2.5, 1.5));
+    let (bvh, mut scene) = (Bvh::new(&part), scene(&part));
+    scene
+        .add_mesh("vise jaw", ObstacleKind::Fixture, &fixture, 0.0)
+        .unwrap();
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let samples = [-4.0, 4.0].map(|x| {
+        let tip = Point3::new(x, 0.0, 0.0);
+        PoseSample {
+            contact: Some(Contact {
+                point: tip,
+                normal: Unit3::Z,
+            }),
+            tag: MoveTag {
+                pass: Some(17),
+                ..MoveTag::default()
+            },
+            ..explicit(tip)
+        }
+    });
+    let pattern = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(17, 0.0),
+        samples: samples.to_vec(),
+    }]);
+    let selection = Selection {
+        target: Target::Faces(vec![FaceId(42)]),
+        slope: Some((0.0, 0.1)),
+        ..Selection::default()
+    };
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let job = job.with_selection(&selection);
+    let resolved = resolve_with_options(&job.as_input(), &env, &PlanOptions::for_setup()).unwrap();
+    assert_eq!(resolved.fixture_leftovers, ["vise jaw"]);
+    let [left, right] = resolved.passes.as_slice() else {
+        panic!("expected two pieces, got {}", resolved.passes.len());
+    };
+    assert_eq!(left.split_after, Some(SplitReason::FixtureAvoid));
+    assert_eq!(right.split_before, Some(SplitReason::FixtureAvoid));
+    assert_eq!(left.samples.first(), Some(&samples[0]));
+    assert_eq!(right.samples.last(), Some(&samples[1]));
+    assert!(left.samples.last().unwrap().contact.is_none());
+    assert!(right.samples.first().unwrap().contact.is_none());
+    for piece in [left, right] {
+        for pair in piece.samples.windows(2) {
+            assert_checked_line(&scene, &assembly, tool_pose(&pair[0]), tool_pose(&pair[1]));
+        }
+    }
 }
 
 fn tool_pose(sample: &PoseSample) -> ToolPose {

@@ -192,15 +192,18 @@ test('the inspector shows the arc feed ranges when supplied by the plan', () => 
   assert.match(panel,/Outer edge equivalent<\/dt><dd>300–375 mm\/min/);
 });
 
-test('numeric parameters show calculated values as placeholders and keep explicit zero', () => {
-  const op = makeOp(1,'facing',{}, {passAngle:0});
+test('facing depth and allowance are editable alongside other numeric parameters', () => {
+  const op = makeOp(1,'facing',{}, {passAngle:0,leaveFloors:0.2});
   op.params.passAngle.calc = 45;
   op.params.stepdown.value = 3.14159;
-  const html = opPanel(jobState(op));
+  const state = jobState(op);
+  state.operationKinds = [{id:'facing',editableParams:['stepdown','passAngle','totalDepth','leaveFloors']}];
+  const html = opPanel(state);
   assert.match(html,/id="param-stepdown"[^>]*placeholder="3.14" value=""/);
   assert.match(html,/id="param-passAngle"[^>]*placeholder="45" value="0"/);
   assert.match(html,/aria-label="Reset Pass angle to calculated"/);
-  assert.match(html,/id="param-totalDepth"[^>]*disabled[^>]*value="2"/);
+  assert.match(html,/id="param-totalDepth"[^>]*data-bind="param:op-1:totalDepth"[^>]*placeholder="2" value=""/);
+  assert.match(html,/id="param-leaveFloors"[^>]*data-bind="param:op-1:leaveFloors"[^>]*value="0.2"/);
 });
 
 test('the contour inspector shows the feeds and stepdowns of the generated passes', () => {

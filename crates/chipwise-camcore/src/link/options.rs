@@ -48,6 +48,18 @@ pub enum StockLinking {
     Incoming,
 }
 
+/// Engagement limits for fixed-axis finishing against the incoming stock.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishStockLimits {
+    /// Maximum material height over the programmed tip.
+    pub max_depth_mm: f64,
+    /// Thin axial skin allowed across the tool width, including the first track.
+    pub skin_mm: f64,
+    /// Maximum lateral immersion above the skin, normally the finishing stepover.
+    pub max_width_mm: f64,
+}
+
 /// Records a refused entry in a prefix of an incoming-stock plan.
 #[derive(Clone, Debug, Default)]
 pub struct EntryProbe(Arc<AtomicBool>);
@@ -171,6 +183,11 @@ pub enum EntryStyle {
         /// Maximum descent angle.
         ramp_angle: f64,
     },
+    /// Descend by following the checked planar cut in alternating directions.
+    RampFollowingPass {
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
     /// Extend backward along the pass into air before cutting the approach.
     FromOutsideStock {
         /// Maximum backward extension.
@@ -191,6 +208,9 @@ pub enum EntryStyle {
 pub struct LinkOptions {
     /// Stock policy for this operation. Default is rolling replay.
     pub stock_linking: StockLinking,
+    /// Refuse cuts that exceed the configured finishing engagement limits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_stock: Option<FinishStockLimits>,
     /// Use local swept-band exclusion when supported by the current stock
     /// snapshot. Inconclusive bounds decline the candidate.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -239,6 +259,10 @@ pub struct LinkOptions {
     pub lift_profile: LiftProfile,
     /// Maximum direct fed link length in mm. Default is 2.
     pub direct_link_max_length: f64,
+    /// Require a transfer on the retract surface between pieces, bypassing
+    /// direct links, stay-down links and local lifts. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_retract_between_pieces: bool,
     /// Clearance surface selection. Default is automatic.
     pub clearance: ClearanceChoice,
     /// Minimum gap from the support envelope in mm. Default is 2.
@@ -265,6 +289,7 @@ impl Default for LinkOptions {
         let ramp_angle = 3.0_f64.to_radians();
         Self {
             stock_linking: StockLinking::Rolling,
+            finish_stock: None,
             local_stock_clearance: false,
             entry_probe: None,
             ordering: OrderingMode::AsGiven,
@@ -290,6 +315,7 @@ impl Default for LinkOptions {
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
+            full_retract_between_pieces: false,
             clearance: ClearanceChoice::Auto,
             safe_distance: 2.0,
             retract_distance: 3.0,
@@ -315,6 +341,13 @@ impl LinkOptions {
         ]
         .into_iter()
         .all(nonnegative)
+            && self.finish_stock.is_none_or(|limit| {
+                self.stock_linking == StockLinking::Incoming
+                    && nonnegative(limit.skin_mm)
+                    && positive(limit.max_depth_mm)
+                    && limit.skin_mm <= limit.max_depth_mm
+                    && positive(limit.max_width_mm)
+            })
             && positive(self.min_lift_height)
             && nonnegative(self.reposition_axis_change)
             && self.reposition_axis_change < std::f64::consts::PI
@@ -340,7 +373,8 @@ impl LinkOptions {
                     ramp_angle,
                 } => positive(*radius_fraction) && angle(*ramp_angle),
                 EntryStyle::RampAlongPass { ramp_angle }
-                | EntryStyle::RampZigzag { ramp_angle } => angle(*ramp_angle),
+                | EntryStyle::RampZigzag { ramp_angle }
+                | EntryStyle::RampFollowingPass { ramp_angle } => angle(*ramp_angle),
                 EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
                 EntryStyle::Predrilled { points } => points.iter().all(|p| p.is_finite()),
                 EntryStyle::Plunge => true,

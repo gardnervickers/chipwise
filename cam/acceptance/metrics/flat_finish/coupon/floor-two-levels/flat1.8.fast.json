@@ -1,0 +1,374 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/floor-two-levels/flat1.8",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.025829,
+    "leftover_p95_mm": 0.059424,
+    "leftover_volume_mm3": 2.064549,
+    "faces": {
+      "lower-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.01,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.045879,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            2.855914,
+            3.569892,
+            -1.89
+          ]
+        }
+      },
+      "upper-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "walls": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.025829,
+        "leftover_p95_mm": 0.076972,
+        "leftover_volume_mm3": 2.018671,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            2.855914,
+            3.569892,
+            -1.71
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "finish-floor": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.025829,
+          "leftover_p95_mm": 0.059424,
+          "leftover_volume_mm3": 2.064549,
+          "leftover_location": {
+            "op_id": "finish-floor",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.855914,
+              3.569892,
+              -1.71
+            ]
+          }
+        },
+        "faces": {
+          "lower-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.01,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.045879,
+            "leftover_location": {
+              "op_id": "finish-floor",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                2.855914,
+                3.569892,
+                -1.89
+              ]
+            }
+          },
+          "upper-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 89.801489
+      },
+      "roughing-reference": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.37,
+          "leftover_p95_mm": 0.850005,
+          "leftover_volume_mm3": 75.883661,
+          "leftover_location": {
+            "op_id": "roughing-reference",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.569622,
+              -0.392464,
+              -0.837139
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 89.683789
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 48,
+      "gouge_count": 0,
+      "max_mm": 0.025829,
+      "volume_mm3": 2.06454
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 219.144733,
+    "cycle_time_s": 181.485278,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "finish-floor": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "roughing-reference": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 987,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "analytic/lower-floor": {
+        "value": -0.08,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            2.8,
+            0.0,
+            -1.98
+          ]
+        }
+      },
+      "analytic/upper-floor": {
+        "value": -0.05,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            6.05,
+            0.0,
+            -0.9
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.395,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-floor/upper-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.395,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-floor/lower-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.01,
+      "limit": 0.395,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/upper-floor",
+      "metric": "absolute_error",
+      "value": 0.05,
+      "limit": 0.161,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/lower-floor",
+      "metric": "absolute_error",
+      "value": 0.08,
+      "limit": 0.161,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "omit-lower-floor",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "analytic/lower-floor",
+          "metric": "absolute_error",
+          "value": 0.46,
+          "limit": 0.161,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.8,
+              0.0,
+              -1.44
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/lower-floor",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "cut-below-floors",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "analytic/upper-floor",
+          "metric": "absolute_error",
+          "value": 0.41,
+          "limit": 0.161,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.05,
+              0.0,
+              -1.26
+            ]
+          }
+        },
+        {
+          "name": "analytic/lower-floor",
+          "metric": "absolute_error",
+          "value": 0.44,
+          "limit": 0.161,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.8,
+              0.0,
+              -2.34
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/upper-floor",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

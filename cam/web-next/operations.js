@@ -16,6 +16,8 @@ const num = (key, label, unit, defaultValue) => [key,label,{ type:'number', unit
 const select = (key, label, options, defaultValue = options[0][0]) => [key,label,{ options },defaultValue];
 const direction = select('cutDirection','Cut direction',directions);
 const pattern = select('pattern','Pattern',choices(['parallel','Parallel'],['zigzag','Zig-zag'],['offset','Offset']));
+const floorPattern = select('pattern','Pattern',choices(['parallel','Parallel'],['zigzag','Zig-zag'],
+  ['offset','Offset, inside out'],['offset-outside-in','Offset, outside in']));
 const linking = select('linking','Linking',choices(['oneWay','One-way'],['zigzag','Zig-zag']));
 const passAngle = num('passAngle','Pass angle','°');
 const stepover = num('stepover','Stepover','mm');
@@ -50,7 +52,7 @@ const bore = [num('depth','Depth','mm'),stepdown,stepover,
   num('boreFinishAllowance','Radial finish allowance','mm',0),walls,floors];
 
 const strategies = {
-  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),floorZ,pattern,passAngle,linking,direction],
+  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),num('leaveFloors','Top allowance','mm'),floorZ,pattern,passAngle,linking,direction],
   adaptive:pocket, pocket, slot:pocket,
   rough3d:rough, restRough:[stepdown,stepover,...restFields],
   rest:[stepover,stepdown,passAngle,select('finishStrategy','Finishing pattern',options('automatic','parallel','waterline')),
@@ -64,8 +66,7 @@ const strategies = {
     select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
     ['profileStart','Start point (auto or X, Y)',{}]],
   wallFinish:[direction,stepdown,ra],
-  flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
-    num('passes','Passes','passes',1),num('springPasses','Spring passes','passes',0)],
+  flatFinish:[ra,stepover,num('stepdown','Finishing stepdown limit','mm'),floorPattern,passAngle,linking,direction,walls,floors],
   parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:[stepover,num('offsetPasses','Offsets per side','passes'),...restFields], finish3d,
   drill, peck:drill, spot:drill, tap:threads, threadMill, bore, counterbore:bore,
   chamfer:[num('chamferWidth','Chamfer width','mm'),num('angle','Angle','°'),num('tipOffset','Tool tip offset','mm'),direction],
@@ -173,7 +174,7 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
     key === 'springPasses' && op.kind !== 'threadMill';
   const synchronized = op.kind === 'tap' && op.params?.tapMode?.value !== 'threadMill' && ['feed','plunge'].includes(key);
-  const readOnly = synchronized || !editable || attrs.disabled || ['coolant','totalDepth'].includes(key) || source === 'job' && presetField;
+  const readOnly = synchronized || !editable || attrs.disabled || key === 'coolant' || source === 'job' && presetField;
   const numeric = attrs.type === 'number' && !readOnly;
   return field(`param-${key}`,label,numeric && source !== 'override' ? '' : value,{
     ...attrs, type:synchronized ? 'text' : attrs.type, placeholder:numeric || value == null && attrs.type === 'number' ? placeholder : undefined,
@@ -316,7 +317,7 @@ export function opPanel(s) {
   const allowance = finishAllowances(s.job.settings.prefs?.finishAllowance);
   const visibleStrategy = strategy.filter(([key]) => !panelFields.has(key) && (key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value'));
   const essentialKeys = {
-    facing:['totalDepth','stepoverPct','stepover','stepdown'],
+    facing:['totalDepth','leaveFloors','stepoverPct','stepover','stepdown'],
     contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
     flatFinish:['ra','pattern','stepover'],
     wallFinish:['ra','stepdown','cutDirection'],
@@ -336,9 +337,9 @@ export function opPanel(s) {
     extra.map(([key,p]) => typeof p.value === 'boolean' && canEdit(key) ?
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
-  const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
+  const finishNote = (kind === 'facing' && ['oneWay','one-way'].includes(op.params?.linking?.value)
     ? hint('Every pass runs in the same direction, with retracts between passes.') : '') +
-    (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
+    (kind === 'wallFinish' ? `<p>Job finish allowance ${h(fmt(allowance.walls,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
     p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));

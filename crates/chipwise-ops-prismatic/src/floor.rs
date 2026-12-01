@@ -1,0 +1,663 @@
+//! Finish horizontal faces with a fixed tool axis and independent allowances.
+
+mod geometry;
+
+use std::collections::BTreeSet;
+
+use chipwise_camcore::{
+    axis::{AxisCtx, AxisFreedom, PassPoint},
+    chart::StandardChart,
+    link::{EntryStyle, FinishStockLimits, LinkOptions, StockLinking},
+    pattern::{
+        ChartPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx,
+    },
+    pipeline::{
+        CollisionResponse, FingerprintHasher, OpInput, PlanEnv, PlanError, PlanErrorKind,
+        Projection, Stage,
+    },
+    select::clip_pattern_region,
+};
+use chipwise_cutter::CutterShape;
+use chipwise_geom::{
+    Point2,
+    plane2d::{BooleanOp, OffsetOptions, Plane2dError, Region2, Seg2},
+    tolerance::ToleranceStage,
+};
+
+/// Tool travel for a clockwise spindle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloorDirection {
+    /// Put the remaining material on the right.
+    Climb,
+    /// Put the remaining material on the left.
+    Conventional,
+}
+
+/// Interior passes. Boundary passes follow the interior passes at each depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FloorPattern {
+    /// Successive insets of the tool-centre region.
+    Offset {
+        /// Run the inner insets first. The wall pass always runs last.
+        inside_out: bool,
+    },
+    /// Parallel passes clipped to the tool-centre region.
+    Parallel {
+        /// Row direction in the setup plane, measured from positive X.
+        angle_rad: f64,
+        /// Alternate travel on successive rows.
+        zigzag: bool,
+    },
+}
+
+/// Horizontal finishing options in setup coordinates and millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloorOptions {
+    /// Separation between interior passes.
+    pub stepover_mm: f64,
+    /// Radial stock to leave against walls and islands.
+    pub wall_allowance_mm: f64,
+    /// Axial stock to leave over every selected floor plane.
+    pub floor_allowance_mm: f64,
+    /// Interior fill.
+    pub pattern: FloorPattern,
+    /// Travel relative to the uncut side of the pass.
+    pub direction: FloorDirection,
+    /// Optional setup-local Z at which to detect flats.
+    pub detect_z: Option<f64>,
+}
+
+/// Plan on a plane chart normal to the setup's fixed tool axis. Use zero
+/// isotropic allowance in the pipeline and its part scene. This pattern
+/// constructs exact-Z guides with independent radial and axial allowance.
+pub struct FloorFinish {
+    options: FloorOptions,
+}
+
+impl FloorFinish {
+    /// Construct a floor pattern. Validation occurs during planning.
+    pub const fn new(options: FloorOptions) -> Self {
+        Self { options }
+    }
+
+    /// Check the incoming stock and enter through air or ramp within the cut.
+    /// `skin_mm` is the intended thickness to remove across the tool width,
+    /// independent of the floor allowance that this pass leaves on the part.
+    pub fn link_options(&self, max_depth_mm: f64, skin_mm: f64) -> LinkOptions {
+        let ramp_angle = 3.0_f64.to_radians();
+        LinkOptions {
+            stock_linking: StockLinking::Incoming,
+            finish_stock: Some(FinishStockLimits {
+                max_depth_mm,
+                skin_mm,
+                max_width_mm: self.options.stepover_mm,
+            }),
+            local_stock_clearance: true,
+            min_lift_height: 0.25,
+            entry: vec![
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampFollowingPass { ramp_angle },
+            ],
+            ..LinkOptions::default()
+        }
+    }
+
+    fn generate_in_scene(
+        &self,
+        ctx: &PatternCtx<'_>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        let options = self.options;
+        if !(options.stepover_mm.is_finite()
+            && options.stepover_mm > 0.0
+            && [options.wall_allowance_mm, options.floor_allowance_mm]
+                .into_iter()
+                .all(|allowance| allowance.is_finite() && allowance >= 0.0)
+            && options.detect_z.is_none_or(f64::is_finite))
+        {
+            return Err(invalid(
+                ctx,
+                "Enter a positive floor stepover, nonnegative allowances and a finite floor Z.",
+            ));
+        }
+        let corner = match *ctx.cutter.shape() {
+            CutterShape::Flat { .. } => 0.0,
+            CutterShape::Bull {
+                corner_radius,
+                diameter,
+            } if corner_radius < diameter / 2.0 => corner_radius,
+            _ => {
+                return Err(invalid(
+                    ctx,
+                    "Floor finishing requires a flat end mill or a bull-nose end mill with a flat bottom. Select a different cutter.",
+                ));
+            }
+        };
+        let Some(StandardChart::Plane(frame)) = ctx.chart.standard() else {
+            return Err(invalid(
+                ctx,
+                "Floor finishing requires a planar setup with a fixed tool axis.",
+            ));
+        };
+        check_axis(ctx, job)?;
+        if job.allowance != 0.0 || job.collision_response != CollisionResponse::Fail {
+            return Err(invalid(
+                ctx,
+                "Use the floor and wall allowances for this strategy and keep the programmed floor depth fixed.",
+            ));
+        }
+        if job.selection().slope.is_some() {
+            return Err(invalid(
+                ctx,
+                "Floor finishing cuts horizontal faces. Clear the slope filter and select the floors to finish.",
+            ));
+        }
+        let geom_options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.share(ToleranceStage::Tessellation) / 64.0)
+                .clamp(1.0e-7, 0.01),
+        };
+        let geometry = geometry::Floors::new(env.part, frame.inverse());
+        let levels = geometry.levels(ctx, &job.selection().target, options.detect_z)?;
+        if levels.is_empty() {
+            return Err(empty(
+                ctx,
+                "No upward-facing horizontal floors match this selection and setup Z.",
+            ));
+        }
+        let mut passes = Vec::new();
+        for level in levels {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let depth = level.z + options.floor_allowance_mm;
+            if job
+                .selection()
+                .height
+                .is_some_and(|(low, high)| !(low..=high).contains(&depth))
+            {
+                continue;
+            }
+            let mut region = geometry.region(
+                ctx,
+                level,
+                depth,
+                corner,
+                options.wall_allowance_mm,
+                geom_options,
+            )?;
+            if region.components().is_empty() {
+                return Err(empty(
+                    ctx,
+                    format!(
+                        "The floor at setup Z{depth:.3} mm has no room for the cutter at the requested allowances. Check tool diameter and access from above."
+                    ),
+                ));
+            }
+            if let Some(explicit) = job.region {
+                region = combine(
+                    ctx,
+                    &region,
+                    explicit,
+                    BooleanOp::Intersection,
+                    geom_options,
+                )?;
+            }
+            if region.components().is_empty() {
+                continue;
+            }
+            let (region, trace) = match clip_pattern_region(job, env, region, depth) {
+                Err(error) if error.kind == PlanErrorKind::RegionEmpty => continue,
+                result => result?,
+            };
+            let level_ctx = PatternCtx {
+                region: Some(&region),
+                depth,
+                ..*ctx
+            };
+            if trace.is_empty() {
+                self.fill(&level_ctx, &region, geom_options, &mut passes)?;
+            } else {
+                for contour in trace {
+                    let directed = if self.climb() {
+                        contour
+                    } else {
+                        contour.reversed()
+                    };
+                    for &segment in directed.segments() {
+                        for interval in region
+                            .segment_intervals(segment)
+                            .map_err(|error| planar(ctx, error))?
+                        {
+                            let segment = segment
+                                .subsegment(interval.start, interval.end, geom_options.tolerance_mm)
+                                .map_err(|error| planar(ctx, error))?;
+                            push(&level_ctx, &mut passes, vec![segment], !self.climb())?;
+                        }
+                    }
+                }
+            }
+        }
+        if passes.is_empty() {
+            return Err(empty(
+                ctx,
+                "No selected floor has room for this cutter and the requested allowances. Check containment or use a smaller end mill.",
+            ));
+        }
+        Ok(passes)
+    }
+
+    fn climb(&self) -> bool {
+        self.options.direction == FloorDirection::Climb
+    }
+
+    fn fill(
+        &self,
+        ctx: &PatternCtx<'_>,
+        region: &Region2,
+        options: OffsetOptions,
+        passes: &mut Vec<Pass>,
+    ) -> Result<(), PlanError> {
+        let first = passes.len();
+        let stepover = self.options.stepover_mm;
+        match self.options.pattern {
+            FloorPattern::Parallel { angle_rad, zigzag } => {
+                let rows = ParallelLines {
+                    angle: angle_rad,
+                    stepover,
+                    direction: if zigzag {
+                        LineDirection::Zigzag
+                    } else {
+                        LineDirection::OneWay
+                    },
+                    extend: 0.0,
+                };
+                match rows.generate(ctx) {
+                    Ok(rows) => {
+                        for row in rows {
+                            let Pass::Chart { info, mut path, .. } = row else {
+                                unreachable!("parallel lines are chart paths")
+                            };
+                            if self.climb() {
+                                path.segments.reverse();
+                                for segment in &mut path.segments {
+                                    *segment = segment.reversed();
+                                }
+                            }
+                            push(
+                                ctx,
+                                passes,
+                                path.segments,
+                                self.climb() != (info.direction == DirectionHint::Reverse),
+                            )?;
+                        }
+                    }
+                    Err(error) if error.kind == PlanErrorKind::RegionEmpty => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            FloorPattern::Offset { inside_out } => {
+                let max_insets = (region.bounds().extent().min_element() / (2.0 * stepover)).ceil();
+                if !max_insets.is_finite() || max_insets > 100_000.0 {
+                    return Err(invalid(
+                        ctx,
+                        "Increase the floor stepover to generate fewer offset passes.",
+                    ));
+                }
+                let mut insets = Vec::new();
+                for inset in 1..=max_insets as u32 {
+                    ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                    let inner = region
+                        .offset(-f64::from(inset) * stepover, options)
+                        .map_err(|error| planar(ctx, error))?
+                        .region;
+                    if inner.components().is_empty() {
+                        break;
+                    }
+                    insets.push(inner);
+                }
+                if inside_out {
+                    insets.reverse();
+                }
+                for inset in insets {
+                    contours(ctx, &inset, self.climb() != inside_out, passes)?;
+                }
+            }
+        }
+        if matches!(
+            self.options.pattern,
+            FloorPattern::Parallel { zigzag: true, .. }
+        ) {
+            order_zigzag_rows(ctx, region, stepover, &mut passes[first..])?;
+        }
+        contours(ctx, region, !self.climb(), passes)?;
+        let mut previous = None;
+        for pass in &mut passes[first..] {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let Pass::Chart { info, path, .. } = pass else {
+                unreachable!("floor passes are chart paths");
+            };
+            let to = path.segments[0].from();
+            if let Some((id, from)) = previous
+                && can_link(region, from, to, stepover)
+            {
+                info.finish_link_from = Some(id);
+            }
+            previous = Some((info.id, path.segments.last().unwrap().to()));
+        }
+        Ok(())
+    }
+}
+
+fn can_link(region: &Region2, from: Point2, to: Point2, stepover: f64) -> bool {
+    let connector = Seg2::Line { from, to };
+    let length = connector.length();
+    length > 1e-9
+        && length <= 2.0 * stepover
+        && region.segment_intervals(connector).is_ok_and(|intervals| {
+            matches!(intervals.as_slice(), [whole] if whole.start == 0.0 && whole.end == 1.0)
+        })
+}
+
+fn order_zigzag_rows(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    stepover: f64,
+    rows: &mut [Pass],
+) -> Result<(), PlanError> {
+    // Near islands, a row can have multiple pieces. Continue along the same
+    // side when a short connector stays in the region. Preserve each row's
+    // direction and keep wall passes after the fill.
+    const NEIGHBORHOOD: usize = 8;
+    let endpoints: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            Pass::Chart { path, .. } => {
+                (path.segments[0].from(), path.segments.last().unwrap().to())
+            }
+            _ => unreachable!("parallel lines are chart paths"),
+        })
+        .collect();
+    let mut pending: BTreeSet<_> = (0..rows.len()).collect();
+    let mut previous: Option<usize> = None;
+    let mut order = Vec::with_capacity(rows.len());
+    while let Some(&first) = pending.first() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let next = previous
+            .and_then(|i| {
+                let from = endpoints[i].1;
+                pending
+                    .range(i.saturating_sub(NEIGHBORHOOD)..=i.saturating_add(NEIGHBORHOOD))
+                    .copied()
+                    .find(|&j| can_link(region, from, endpoints[j].0, stepover))
+            })
+            .unwrap_or(first);
+        pending.remove(&next);
+        previous = Some(next);
+        order.push(next);
+    }
+    let mut source = rows.to_vec();
+    for (row, index) in rows.iter_mut().zip(order) {
+        let id = row.info().id;
+        std::mem::swap(row, &mut source[index]);
+        let Pass::Chart { info, .. } = row else {
+            unreachable!("parallel lines are chart paths");
+        };
+        info.id = id;
+    }
+    Ok(())
+}
+
+impl Pattern for FloorFinish {
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/floor-finish/1");
+        let options = self.options;
+        h.write_f64(options.stepover_mm);
+        h.write_f64(options.wall_allowance_mm);
+        h.write_f64(options.floor_allowance_mm);
+        h.write_value(&options.detect_z);
+        h.write_str(match options.direction {
+            FloorDirection::Climb => "climb",
+            FloorDirection::Conventional => "conventional",
+        });
+        match options.pattern {
+            FloorPattern::Offset { inside_out } => {
+                h.write_str("offset");
+                h.write_value(&inside_out);
+            }
+            FloorPattern::Parallel { angle_rad, zigzag } => {
+                h.write_str("parallel");
+                h.write_f64(angle_rad);
+                h.write_value(&zigzag);
+            }
+        }
+    }
+
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Err(invalid(
+            ctx,
+            "Floor finishing needs the part geometry and a setup. Run it through the CAM planning pipeline.",
+        ))
+    }
+
+    fn generate_scene_poses(
+        &self,
+        ctx: &PatternCtx<'_>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Option<Result<Vec<Pass>, PlanError>> {
+        Some(self.generate_in_scene(ctx, job, env))
+    }
+}
+
+fn check_axis(ctx: &PatternCtx<'_>, job: &OpInput<'_>) -> Result<(), PlanError> {
+    let point = ctx
+        .chart
+        .lift(Point2::ZERO, 0.0)
+        .map_err(|error| invalid(ctx, error.to_string()))?;
+    let axis = job
+        .policy
+        .try_axis(
+            &PassPoint {
+                guide: point.point,
+                guide_parameter: 0.0,
+                pass: PassInfo::cut(0, 0.0),
+                previous_axis: None,
+                tip: None,
+                chart_point: Some(Point2::ZERO),
+                chart_normal: point.normal,
+                feed_direction: ctx
+                    .chart
+                    .lift_tangent(Point2::ZERO, 0.0, chipwise_geom::Unit2::X)
+                    .map_err(|error| invalid(ctx, error.to_string()))?,
+                contact_normal: None,
+            },
+            &AxisCtx {
+                cutter: ctx.cutter,
+                tolerance: ctx.tolerance,
+                env: None,
+            },
+        )
+        .map_err(|error| invalid(ctx, error.to_string()))?;
+    if !job.policy.is_constant()
+        || axis.freedom != AxisFreedom::Exact
+        || axis.desired.angle_to(&point.normal) > 1.0e-10
+    {
+        return Err(invalid(
+            ctx,
+            "Align the fixed cutter axis with setup Z to finish horizontal floors.",
+        ));
+    }
+    Ok(())
+}
+
+fn combine(
+    ctx: &PatternCtx<'_>,
+    a: &Region2,
+    b: &Region2,
+    op: BooleanOp,
+    options: OffsetOptions,
+) -> Result<Region2, PlanError> {
+    a.boolean(b, op, options)
+        .map(|result| result.region)
+        .map_err(|error| planar(ctx, error))
+}
+
+fn contours(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    reverse: bool,
+    passes: &mut Vec<Pass>,
+) -> Result<(), PlanError> {
+    for component in region.components() {
+        for contour in std::iter::once(&component.outer).chain(&component.holes) {
+            let segments = if reverse {
+                contour
+                    .segments()
+                    .iter()
+                    .rev()
+                    .map(|segment| segment.reversed())
+                    .collect()
+            } else {
+                contour.segments().to_vec()
+            };
+            push(ctx, passes, segments, reverse)?;
+        }
+    }
+    Ok(())
+}
+
+fn push(
+    ctx: &PatternCtx<'_>,
+    passes: &mut Vec<Pass>,
+    segments: Vec<Seg2>,
+    reverse: bool,
+) -> Result<(), PlanError> {
+    let id = u32::try_from(passes.len()).map_err(|_| invalid(ctx, "Too many floor passes."))?;
+    let mut info = PassInfo::cut(id, ctx.depth);
+    if reverse {
+        info.direction = DirectionHint::Reverse;
+    }
+    passes.push(Pass::Chart {
+        info,
+        path: ChartPath::new(segments),
+        projection: Some(Projection::CheckOnlyAnalytic),
+    });
+    Ok(())
+}
+
+fn invalid(ctx: &PatternCtx<'_>, message: impl Into<String>) -> PlanError {
+    PlanError::new(
+        ctx.op,
+        Stage::Pattern,
+        None,
+        PlanErrorKind::InvalidInput,
+        message,
+    )
+}
+
+fn empty(ctx: &PatternCtx<'_>, message: impl Into<String>) -> PlanError {
+    PlanError::new(
+        ctx.op,
+        Stage::Pattern,
+        None,
+        PlanErrorKind::RegionEmpty,
+        message,
+    )
+}
+
+fn planar(ctx: &PatternCtx<'_>, error: Plane2dError) -> PlanError {
+    planar_at(ctx, "floor tool-centre region", error)
+}
+
+fn planar_at(ctx: &PatternCtx<'_>, subject: &str, error: Plane2dError) -> PlanError {
+    PlanError::new(
+        ctx.op,
+        Stage::Pattern,
+        None,
+        PlanErrorKind::ToleranceNotAchievable,
+        format!("Could not construct the {subject}. {error}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_camcore::chart::PlaneChart;
+    use chipwise_cutter::Cutter;
+    use chipwise_geom::{Point3, Rigid, glam::DQuat, tolerance::ToleranceBudget};
+    use chipwise_toolpath::OpId;
+
+    use super::*;
+
+    #[test]
+    fn floor_fill_preserves_cut_direction_and_finishes_with_wall_loop() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let region = Region2::rectangle(Point2::ZERO, Point2::new(10.0, 12.0)).unwrap();
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 8.0).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor-fill".into()),
+            chart: &chart,
+            region: Some(&region),
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: -3.0,
+            cancellation: &Default::default(),
+        };
+        let fill = |pattern, direction| {
+            let mut passes = Vec::new();
+            FloorFinish::new(FloorOptions {
+                stepover_mm: 2.0,
+                wall_allowance_mm: 0.0,
+                floor_allowance_mm: 0.0,
+                pattern,
+                direction,
+                detect_z: None,
+            })
+            .fill(&ctx, &region, OffsetOptions::default(), &mut passes)
+            .unwrap();
+            passes
+                .into_iter()
+                .map(|pass| {
+                    let Pass::Chart { path, .. } = pass else {
+                        panic!("expected chart pass")
+                    };
+                    path.segments
+                })
+                .collect::<Vec<_>>()
+        };
+        for inside_out in [false, true] {
+            let passes = fill(FloorPattern::Offset { inside_out }, FloorDirection::Climb);
+            let areas: Vec<f64> = passes
+                .iter()
+                .map(|segments| {
+                    segments
+                        .iter()
+                        .map(|segment| segment.from().perp_dot(segment.to()) / 2.0)
+                        .sum()
+                })
+                .collect();
+            assert_eq!(areas.len(), 3);
+            let [first, second, wall] = areas.try_into().unwrap();
+            assert!((wall - region.area()).abs() < 1.0e-8);
+            if inside_out {
+                assert!(0.0 < first && first < second);
+            } else {
+                assert!(first < second && second < 0.0);
+            }
+        }
+        for zigzag in [false, true] {
+            let mut passes = fill(
+                FloorPattern::Parallel {
+                    angle_rad: 0.0,
+                    zigzag,
+                },
+                FloorDirection::Conventional,
+            );
+            assert!(passes.pop().unwrap().len() > 1, "final closed wall loop");
+            for (row, pass) in passes.iter().enumerate() {
+                assert_eq!(pass[0].to().x > pass[0].from().x, !zigzag || row % 2 == 0);
+            }
+        }
+    }
+}

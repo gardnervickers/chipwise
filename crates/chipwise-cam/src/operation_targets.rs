@@ -326,13 +326,18 @@ pub(crate) fn geometry(
             candidate["target_filter"]
                 .as_str()
                 .is_some_and(|name| filter.contains(name))
-                || source_kind == "flat_finish"
-                    && candidate["top_face"] == true
+                || (source_kind == "facing"
+                    || source_kind == "flat_finish" && candidate["top_face"] == true)
                     && filter.contains("allTopFaces")
         });
         let mut exact = OperationTargets::default();
         let hole_faces = candidate["hole_faces"].as_object();
-        for face in candidate["faces"]
+        let face_key = if source_kind == "facing" {
+            "target_faces"
+        } else {
+            "faces"
+        };
+        for face in candidate[face_key]
             .as_array()
             .into_iter()
             .flatten()
@@ -604,7 +609,12 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
     let mut unique = faces.to_vec();
     unique.sort_unstable();
     unique.dedup();
-    let triangles = selected_triangles(template, &unique)?;
+    let triangles = selected_triangles(
+        &template["positions"],
+        &template["indices"],
+        &template["face_ranges"],
+        &unique,
+    )?;
     let upward = triangles
         .iter()
         .filter(|[a, b, c]| (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]));
@@ -625,13 +635,16 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
     Ok(geometry)
 }
 
-fn selected_triangles(template: &Value, faces: &[u64]) -> Result<Vec<[[f64; 3]; 3]>, String> {
-    let ranges = template["face_ranges"]
+fn selected_triangles(
+    positions: &Value,
+    indices: &Value,
+    ranges: &Value,
+    faces: &[u64],
+) -> Result<Vec<[[f64; 3]; 3]>, String> {
+    let ranges = ranges.as_array().ok_or("mesh is missing its face ranges")?;
+    let indices = indices
         .as_array()
-        .ok_or("setup is missing its face ranges")?;
-    let indices = template["indices"]
-        .as_array()
-        .ok_or("setup is missing its surface indices")?;
+        .ok_or("mesh is missing its surface indices")?;
     let mut selected = Vec::new();
     let index = |triangle: u64| {
         triangle
@@ -659,7 +672,7 @@ fn selected_triangles(template: &Value, faces: &[u64]) -> Result<Vec<[[f64; 3]; 
                 .ok_or("surface face range exceeds index limits")?,
         );
     }
-    crate::plan::indexed_triangles(&template["positions"], &selected)
+    crate::plan::indexed_triangles(positions, &selected)
 }
 
 /// Change the target of a generated operation without changing its identity.
@@ -735,6 +748,8 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
             result["faces"] = json!(targets.faces);
             result["target_faces"] = json!(targets.faces);
             result["selected_flat_faces"] = json!(true);
+        } else if candidate["kind"] == "facing" {
+            result["target_faces"] = json!(targets.faces);
         } else if candidate["faces"]
             .as_array()
             .is_some_and(|faces| faces.len() != targets.faces.len())

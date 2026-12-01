@@ -158,6 +158,7 @@ impl StandardLinker<'_> {
             local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
             entry_screen: None,
             incoming_stock: Some(stock),
+            finish_stock: None,
             count: &AtomicUsize::new(0),
             radius: assembly_radius(env.assembly),
         };
