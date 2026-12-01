@@ -73,7 +73,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                             index: None,
                             chain_geometry: &chain_geometry,
                             cache_scope: None,
-                            persist_paths: false,
+                            production: false,
                             contact_backend: Default::default(),
                         },
                         stock,
