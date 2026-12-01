@@ -40,6 +40,7 @@ struct Node {
     tip: Point3,
     witness: Contact,
     face: u32,
+    same_source_face: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -127,8 +128,36 @@ impl Pattern for Pencil<'_> {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let start = result.len();
             let mut traces = self.trace(&residue, selection, component.bounds, cutter, None)?;
-            if traces.is_empty() {
-                traces = self.trace(&residue, selection, component.bounds, probe, Some(cutter))?;
+            // Adjacent facets on a curved STEP face can create short direct
+            // runs even where the real cutter fits the intended blend. Use
+            // a verified fillet guide when one covers those same runs.
+            if traces.is_empty()
+                || traces
+                    .iter()
+                    .any(|trace| trace.iter().all(|node| node.same_source_face))
+            {
+                let projected =
+                    self.trace(&residue, selection, component.bounds, probe, Some(cutter))?;
+                let guides: Vec<_> = projected
+                    .iter()
+                    .filter_map(|trace| {
+                        let face = trace.first()?.face;
+                        trace.iter().all(|node| node.face == face).then(|| {
+                            let bounds = Aabb3::from_points(trace.iter().map(|node| node.tip));
+                            (face, bounds.expanded(radius * 0.25))
+                        })
+                    })
+                    .collect();
+                traces.retain(|trace| {
+                    !guides.iter().any(|(face, bounds)| {
+                        trace.iter().all(|node| {
+                            node.same_source_face
+                                && node.face == *face
+                                && bounds.contains_point(node.tip)
+                        })
+                    })
+                });
+                traces.extend(projected);
             }
             for trace in traces {
                 let depth = trace
@@ -520,6 +549,7 @@ impl Pencil<'_> {
                     point: chosen.point,
                     normal: chosen.normal,
                 },
+                same_source_face: first.face == second.face,
             }));
         }
         Ok(None)
@@ -570,13 +600,13 @@ impl Pencil<'_> {
             return Ok(None);
         };
         let tolerance = residue.ctx.tolerance.total();
+        let excess_probe = located.cc_point
+            + normal.get() * (self.settings.allowance_mm + self.settings.tolerance_mm);
         if self.part.mesh().face_of()[triangle as usize] != fillet.face
             || located.tip.distance(expected_tip) > tolerance
             || located.cc_point.distance(fillet.point) > (cutter.radius * 0.1).max(tolerance)
             || frame.local(located.tip).z < residue.ctx.depth
-            || !bounds
-                .expanded(cutter.radius)
-                .contains_point(frame.local(located.cc_point))
+            || residue.ctx.stock.is_some() && !bounds.contains_point(frame.local(excess_probe))
             || !residue.excess_at(located.cc_point, normal)?
         {
             return Ok(None);
@@ -589,6 +619,7 @@ impl Pencil<'_> {
                 point: located.cc_point,
                 normal,
             },
+            same_source_face: false,
         }))
     }
 }
