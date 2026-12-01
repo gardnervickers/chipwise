@@ -13,6 +13,8 @@ use serde_json::Value;
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::Operation;
 
+const CLEARANCE_MARGIN: f64 = 2.0;
+
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {
@@ -55,7 +57,11 @@ impl NextPlanner for Planner {
                 "Facing feeds and spindle speed must be positive.".into(),
             ));
         }
-        let floor = number("floor_z_mm")?;
+        let floor = op.params["floor_z_mm"]
+            .get("value")
+            .and_then(Value::as_f64)
+            .filter(|floor| floor.is_finite())
+            .map_or_else(|| number("floor_z_mm"), Ok)?;
         let pattern_direction = match parameter(op, "pattern").and_then(Value::as_str) {
             Some("zigzag") => LineDirection::Zigzag,
             Some("parallel" | "one-way") => LineDirection::OneWay,
@@ -118,10 +124,10 @@ impl NextPlanner for Planner {
                     retract: feed,
                     rapid: None,
                 },
-                clearance_margin: 2.0,
+                clearance_margin: CLEARANCE_MARGIN,
                 parameters: Default::default(),
             },
-            link_options(),
+            link_options(direction),
         )?;
         let coolant = match parameter(op, "coolant").and_then(Value::as_str) {
             Some("flood") => CoolantMode::Flood,

@@ -31,6 +31,10 @@ use super::*;
 mod bottom_roughing;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/picked_facing.rs"]
+mod picked_facing;
+#[path = "tests/picked_roughing.rs"]
+mod picked_roughing;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 

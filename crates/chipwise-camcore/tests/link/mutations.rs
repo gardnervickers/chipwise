@@ -395,8 +395,8 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
 }
 
 #[test]
-fn local_rolling_commits_an_opening_before_retrying_a_blocked_piece() {
-    let (mut coupon, mut options) = batch_window();
+fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
+    let (mut coupon, options) = batch_window();
     coupon.rows.0.truncate(14);
     let mut last = row(
         14,
@@ -408,17 +408,25 @@ fn local_rolling_commits_an_opening_before_retrying_a_blocked_piece() {
         info.prepared_entry = true;
     }
     coupon.rows.0.push(last);
-    options.local_stock_clearance = true;
     let stock = coupon.stock();
     let blocked = coupon
         .try_plan(&stock, options.clone(), Some(TestFault::SkipStockCommits))
         .unwrap_err();
     assert_eq!(blocked.kind, PlanErrorKind::NoAdmissibleEntry);
 
-    let (path, report) = coupon.plan(&stock, options, None);
-    assert_eq!(report.pieces.len(), 15);
-    assert_eq!(report.stock_commits, 2);
-    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
+    for local_stock_clearance in [false, true] {
+        let (path, report) = coupon.plan(
+            &stock,
+            LinkOptions {
+                local_stock_clearance,
+                ..options.clone()
+            },
+            None,
+        );
+        assert_eq!(report.pieces.len(), 15);
+        assert_eq!(report.stock_commits, 2);
+        assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
+    }
 }
 
 #[test]

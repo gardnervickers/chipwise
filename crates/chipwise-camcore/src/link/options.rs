@@ -239,6 +239,10 @@ pub struct LinkOptions {
     pub lift_profile: LiftProfile,
     /// Maximum direct fed link length in mm. Default is 2.
     pub direct_link_max_length: f64,
+    /// Require a transfer on the retract surface between pieces, bypassing
+    /// direct links, stay-down links and local lifts. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full_retract_between_pieces: bool,
     /// Clearance surface selection. Default is automatic.
     pub clearance: ClearanceChoice,
     /// Minimum gap from the support envelope in mm. Default is 2.
@@ -286,6 +290,7 @@ impl Default for LinkOptions {
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
+            full_retract_between_pieces: false,
             clearance: ClearanceChoice::Auto,
             safe_distance: 2.0,
             retract_distance: 3.0,

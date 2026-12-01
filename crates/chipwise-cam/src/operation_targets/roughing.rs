@@ -19,8 +19,17 @@ pub(super) fn geometry(
     }
     let template = templates
         .iter()
-        .find(|candidate| candidate["kind"] == "roughing" && candidate.get("refusal").is_none())
-        .ok_or("no qualified setup surface is available for roughing")?;
+        .find(|candidate| candidate["kind"] == "roughing");
+    if let Some(refusal) = template.and_then(|template| template["refusal"].as_str()) {
+        return Err(refusal.to_owned());
+    }
+    let mesh = &surface.part.mesh;
+    if mesh["missing"]
+        .as_array()
+        .is_some_and(|faces| !faces.is_empty())
+    {
+        return Err("Roughing requires a complete part mesh.".into());
+    }
     let rotation: [[f64; 3]; 3] = serde_json::from_value(surface.setup["rotation"].clone())
         .map_err(|error| format!("Setup rotation: {error}"))?;
     let horizontal: BTreeMap<u64, [f64; 3]> = surface.part.analysis["faces"]
@@ -78,7 +87,16 @@ pub(super) fn geometry(
         floors.extend(candidates);
     }
     let floors: Vec<_> = floors.into_iter().collect();
-    let triangles = selected_triangles(template, &floors)?;
+    let transform = crate::plan::setup_transform(surface.setup)?;
+    let triangles = selected_triangles(
+        &mesh["positions"],
+        &mesh["indices"],
+        &mesh["faces"],
+        &floors,
+    )?
+    .into_iter()
+    .map(|triangle| triangle.map(|point| transform(point).map(crate::plan::r)))
+    .collect::<Vec<_>>();
     let floor = triangles
         .iter()
         .flatten()
@@ -99,13 +117,68 @@ pub(super) fn geometry(
     if region.components().is_empty() {
         return Err("The selected roughing floors have no planar area.".into());
     }
-    let mut geometry = template.clone();
+    // Explicit picks require a reachable floor, independent of the automatic
+    // suggestions for this setup.
+    let mut geometry = template.cloned().unwrap_or_else(|| {
+        json!({
+            "kind":"roughing",
+            "top_z":surface.setup["stock"]["max"][2],
+            "floor_z":floor,
+        })
+    });
     geometry.as_object_mut().unwrap().remove("target_features");
     geometry["selected_floor_z"] = json!(floor);
     geometry["roughing_region"] = json!(region);
     geometry["target_faces"] = json!(floors);
     geometry["features"] = json!(targets.features);
     Ok(geometry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picked_floor_resolves_in_a_side_setup_without_a_roughing_template() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = crate::Setup {
+            id: "front".into(),
+            side: "front".into(),
+            ..crate::Setup::default()
+        };
+        let coordinates =
+            crate::plan::setup_coordinates(part.bbox, &crate::Stock::default(), &setup).unwrap();
+        let setup = json!({
+            "rotation":coordinates.rotation,
+            "origin_model":coordinates.origin_model,
+            "stock":coordinates.stock,
+        });
+        let face = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| {
+                serde_json::from_value::<[f64; 3]>(face["direction"].clone())
+                    .is_ok_and(|direction| direction == coordinates.rotation[2])
+            })
+            .unwrap();
+        let id = face["id"].as_u64().unwrap();
+        let targets = OperationTargets {
+            faces: vec![id],
+            ..OperationTargets::default()
+        };
+        let resolved = geometry(&targets, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
+        assert_eq!(resolved["target_faces"], json!([id]));
+        let transform = crate::plan::setup_transform(&setup).unwrap();
+        let centre: [f64; 3] = serde_json::from_value(face["centroid"].clone()).unwrap();
+        let [x, y, z] = transform(centre);
+        assert_eq!(resolved["selected_floor_z"], json!(crate::plan::r(z)));
+        let region: Region2 = serde_json::from_value(resolved["roughing_region"].clone()).unwrap();
+        assert!(region.signed_clearance(Point2::new(x, y)) > 0.);
+    }
 }
 
 fn pocket_floors(

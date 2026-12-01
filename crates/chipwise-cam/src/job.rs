@@ -193,6 +193,7 @@ impl<'a> Library<'a> {
         material: &str,
         machine: &MachineProfile,
         coolant: CoolantMode,
+        roughing_allowance: f64,
     ) -> Result<(&'a Value, &'static str), String> {
         let kind = operation.kind.as_str();
         let thread_pilot = target["thread"]["optional_thread"] != true
@@ -390,7 +391,29 @@ impl<'a> Library<'a> {
                 "facing" => self
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
-                "roughing" => self.preferred(&["end_mill"], |_| true),
+                "roughing" => {
+                    let footprint: Option<chipwise_geom::Region2> = target
+                        .get("roughing_region")
+                        .map(|region| serde_json::from_value(region.clone()))
+                        .transpose()
+                        .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
+                    footprint
+                        .and_then(|region| {
+                            self.preferred(&["end_mill"], |tool| {
+                                region
+                                    .offset(
+                                        -diameter(tool) / 2.0 - roughing_allowance - 0.05,
+                                        chipwise_geom::OffsetOptions {
+                                            tolerance_mm: 0.005,
+                                        },
+                                    )
+                                    .is_ok_and(|inset| !inset.region.components().is_empty())
+                            })
+                        })
+                        // A cutter can overhang an open edge. The pattern
+                        // checks the actual stock and part before cutting.
+                        .or_else(|| self.preferred(&["end_mill"], |_| true))
+                }
                 "rest_rough" | "rest" | "pencil" => {
                     let shapes: &[&str] = if kind == "pencil" {
                         &["ball_mill"]
@@ -684,6 +707,10 @@ impl CutContext<'_> {
             self.job_material,
             self.machine,
             coolant,
+            wanted["radial_allowance_mm"]
+                .as_f64()
+                .unwrap_or_else(|| self.preferences.finish_allowance.values().0)
+                .max(0.0),
         )?;
         let fractional_stepover = if kind == "facing"
             && wanted.get("stepover_mm").is_none()
@@ -801,6 +828,45 @@ impl CutContext<'_> {
                 settings.set("floor_z_mm", default_floor, "calc");
             }
         }
+        if kind == "facing" {
+            let face_z = floor.ok_or("Facing requires a target face level.")?;
+            let requested_floor = cut["floor_z_mm"].as_f64().unwrap_or(face_z);
+            let allowance = match wanted.get("bottom_allowance_mm") {
+                Some(value) => value
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .ok_or("Facing bottom_allowance_mm must be finite and nonnegative.")?,
+                None => 0.0,
+            };
+            settings.resolve("bottom_allowance_mm", wanted, &Value::Null, json!(0.0));
+            // Facing stops at the first limit reached from the stock top.
+            let allowable_floor = if allowance > 0.0 {
+                requested_floor.max(face_z + allowance)
+            } else {
+                requested_floor
+            };
+            let automatic_depth = json!((stock_top - allowable_floor).max(0.0));
+            let effective_floor = match wanted.get("total_depth_mm") {
+                Some(value) => {
+                    let depth = value
+                        .as_f64()
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                        .ok_or("Facing total_depth_mm must be finite and positive.")?;
+                    settings.resolve("total_depth_mm", wanted, &Value::Null, automatic_depth);
+                    allowable_floor.max(stock_top - depth)
+                }
+                None => {
+                    settings.set("total_depth_mm", automatic_depth, "calc");
+                    allowable_floor
+                }
+            };
+            if effective_floor != requested_floor {
+                let effective = json!(effective_floor);
+                cut["floor_z_mm"] = effective.clone();
+                cut["bottom_z_mm"] = effective.clone();
+                settings.set("floor_z_mm", effective, "calc");
+            }
+        }
         if crate::operation_targets::rest_kind(&operation.kind) {
             operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
         }
@@ -842,6 +908,7 @@ impl CutContext<'_> {
                     self.job_material,
                     self.machine,
                     coolant,
+                    0.0,
                 )
                 .is_ok()
             {
@@ -1054,6 +1121,7 @@ mod bore_tools {
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
+                    0.0,
                 )
                 .unwrap();
             assert_eq!(kind, "bore");

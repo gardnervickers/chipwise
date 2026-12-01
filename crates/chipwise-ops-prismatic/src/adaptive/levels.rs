@@ -28,6 +28,8 @@ pub struct RoughingLevel {
 pub struct AdaptiveSection {
     /// Committed incoming material at the level, before subtracting the part.
     pub stock: Region2,
+    /// Incoming stock enclosure projected onto this level, for selecting axial approaches.
+    pub approach_stock: Option<Region2>,
     /// Stock minus retained geometry and allowances.
     pub removable: Region2,
     /// Legal centre region with an air-side approach margin.
@@ -208,7 +210,7 @@ impl LevelFamily for PlanarLevels<'_> {
     ) -> Result<AdaptiveSection, PlanError> {
         let started = std::time::Instant::now();
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let stock = ctx.stock.ok_or_else(|| missing_stock(ctx))?;
+        let incoming = ctx.stock.ok_or_else(|| missing_stock(ctx))?;
         let frame = plane_frame(ctx, level.depth)?;
         let radius = ctx.cutter.profile().max_radius();
         if !params.radial_allowance.is_finite() || params.radial_allowance < 0.0 {
@@ -222,8 +224,15 @@ impl LevelFamily for PlanarLevels<'_> {
         }
         let geometry = |detail| geometry_error(ctx, level.depth, detail);
         let pitch = ctx.tolerance.total().min(0.1);
-        let stock = stock
-            .section(&frame, None, pitch)
+        let air_margin = radius + (radius * 0.5).max(4.0 * pitch);
+        // Centres in a picked operation stay inside the footprint plus
+        // air_margin. Include the reach of their full cutter so the window
+        // cannot create a false opening or hide material at a cut.
+        let window = ctx
+            .region
+            .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
+        let stock = incoming
+            .section(&frame, window, pitch)
             .map_err(|err| geometry(format!("Reading the planar stock section: {err}")))?
             .region
             .clone();
@@ -232,6 +241,7 @@ impl LevelFamily for PlanarLevels<'_> {
         if stock.components().is_empty() {
             return Ok(AdaptiveSection {
                 stock,
+                approach_stock: None,
                 removable: Region2::default(),
                 centre_domain: Region2::default(),
                 edges: Vec::new(),
@@ -263,30 +273,84 @@ impl LevelFamily for PlanarLevels<'_> {
                 .map_err(|err| geometry(format!("Combining roughing sections: {err}")))
         };
         let part_reserved = expand(&shadow, params.radial_allowance + reserve)?;
+        let cutter_keep_out = expand(&shadow, radius + params.radial_allowance + reserve)?;
+        if let Some(extent) = ctx.region
+            && level.depth == params.floor + params.bottom_allowance
+            && combine(extent, &cutter_keep_out, BooleanOp::Difference)?
+                .components()
+                .is_empty()
+        {
+            return Err(error(
+                ctx,
+                Stage::Pattern,
+                PlanErrorKind::RegionEmpty,
+                level.depth,
+                "The selected tool cannot reach the picked roughing floor with the programmed allowances. Select a smaller tool or adjust the allowances.",
+            ));
+        }
+        let approach_stock = if ctx.region.is_some()
+            && let Some(bounds) = incoming
+                .clearance_bounds()
+                .map_err(|err| geometry(err.to_string()))?
+        {
+            let inverse = frame.inverse().to_matrix();
+            let half = bounds.extent() * 0.5;
+            let reach = (inverse.x_axis.truncate().abs() * half.x
+                + inverse.y_axis.truncate().abs() * half.y
+                + inverse.z_axis.truncate().abs() * half.z)
+                .truncate();
+            let center = inverse.transform_point3(bounds.center()).truncate();
+            Some(
+                Region2::rectangle(center - reach, center + reach)
+                    .map_err(|err| geometry(err.to_string()))?,
+            )
+        } else {
+            None
+        };
         let (protected, wall_offset) = if let Some(extent) = ctx.region {
-            let outside = combine(&stock, extent, BooleanOp::Difference)?;
+            // The section measures cutting load at the tip plane. Above it,
+            // a flipped or rough-cut blank may still have uncut overhangs.
+            // Reserve the enclosure beyond the pick over the entire flute.
+            let enclosure = approach_stock.as_ref().unwrap_or(&stock);
+            let outside = combine(enclosure, extent, BooleanOp::Difference)?;
             (
                 combine(&part_reserved, &outside, BooleanOp::Union)?,
                 combine(
-                    &expand(&shadow, radius + params.radial_allowance + reserve)?,
+                    &cutter_keep_out,
                     &expand(&outside, radius + tol)?,
                     BooleanOp::Union,
                 )?,
             )
         } else {
-            (
-                part_reserved,
-                expand(&shadow, radius + params.radial_allowance + reserve)?,
-            )
+            (part_reserved.clone(), cutter_keep_out)
         };
-        let removable = combine(&stock, &protected, BooleanOp::Difference)?;
+        let removable = match ctx.region {
+            // The same set as stock minus protected. Subtracting the part from
+            // the clipped stock avoids a difference against boundaries that
+            // coincide with the stock's own.
+            Some(extent) => combine(
+                &combine(&stock, extent, BooleanOp::Intersection)?,
+                &part_reserved,
+                BooleanOp::Difference,
+            )?,
+            None => combine(&stock, &protected, BooleanOp::Difference)?,
+        };
         let edges = classify_open_edges(
             &removable,
             &stock,
             tol + removable.approximation().total_error_mm(),
         )
         .map_err(|err| geometry(format!("Classifying open roughing edges: {err}")))?;
-        let air_envelope = expand(&stock, radius + (radius * 0.5).max(4.0 * pitch))?;
+        let mut air_envelope = expand(&stock, air_margin)?;
+        if let Some(extent) = ctx.region {
+            // A selected region also bounds air travel, so approaches and
+            // links stay beside it instead of circling the whole stock.
+            air_envelope = combine(
+                &air_envelope,
+                &expand(extent, air_margin)?,
+                BooleanOp::Intersection,
+            )?;
+        }
         let centre_domain = combine(&air_envelope, &wall_offset, BooleanOp::Difference)?;
         if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
             let offsets_time = started.elapsed() - stock_time - shadow_time;
@@ -301,6 +365,7 @@ impl LevelFamily for PlanarLevels<'_> {
         }
         Ok(AdaptiveSection {
             stock,
+            approach_stock,
             removable,
             centre_domain,
             edges,
