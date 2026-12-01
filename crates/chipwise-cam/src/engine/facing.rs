@@ -13,6 +13,8 @@ use serde_json::Value;
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::Operation;
 
+const CLEARANCE_MARGIN: f64 = 2.0;
+
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {
@@ -118,10 +120,10 @@ impl NextPlanner for Planner {
                     retract: feed,
                     rapid: None,
                 },
-                clearance_margin: 2.0,
+                clearance_margin: CLEARANCE_MARGIN,
                 parameters: Default::default(),
             },
-            link_options(),
+            link_options(direction),
         )?;
         let coolant = match parameter(op, "coolant").and_then(Value::as_str) {
             Some("flood") => CoolantMode::Flood,
