@@ -1156,3 +1156,57 @@ fn assert_winding_failure(error: LoweringError) {
     assert!(at.index > 0);
     assert_location(at.tip, Point3::new(f64::from(at.index) / 5.0, 0.0, 0.0));
 }
+
+#[test]
+fn spline_lowering_retains_controls_and_checks_fallback_travel() {
+    let setup = Setup {
+        work_offset: Some([0.0; 3]),
+        gauge_lengths: [("ball".into(), 10.0)].into(),
+        ..Setup::default()
+    };
+    let machine = profiles::named("xyz").unwrap();
+    let options = LowerOptions::default();
+    for (handle_y, native_travel_checked) in [(4.0, true), (600.0, false)] {
+        use chipwise_toolpath::CubicSpline;
+
+        let curve = CubicSpline::new([
+            Vec3::ZERO,
+            Vec3::new(3.0, handle_y, 0.0),
+            Vec3::new(7.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+        ])
+        .unwrap();
+        let tag = MoveTag {
+            pass: Some(21),
+            ..MoveTag::default()
+        };
+        let path = path(vec![Span::Spline {
+            axis: Unit3::Z,
+            curve,
+            kind: MoveKind::Cut,
+            feed: FEED,
+            tag: tag.clone(),
+        }]);
+        let lowered = lower(&[path], &machine, &setup, &options, None).unwrap();
+        let [spline] = lowered.splines.as_slice() else {
+            panic!("missing spline intent")
+        };
+        assert_eq!(spline.curve, curve);
+        assert_eq!(spline.source.index, 0);
+        assert_eq!(spline.native_travel_checked, native_travel_checked);
+        assert!(
+            lowered.max_tessellation_deviation_mm
+                <= options.tolerance.share(ToleranceStage::Tessellation)
+        );
+        let moves = lowered.moves().collect::<Vec<_>>();
+        assert_eq!(tip(moves.first().unwrap().from), curve.start());
+        assert_eq!(tip(moves.last().unwrap().to), curve.end());
+        assert!(moves.iter().all(|movement| {
+            movement.motion == TcpMotion::Linear
+                && movement.source == spline.source
+                && movement.tag.as_ref() == Some(&tag)
+                && movement.from[3..] == movement.to[3..]
+        }));
+        assert!(moves.windows(2).all(|pair| pair[0].to == pair[1].from));
+    }
+}

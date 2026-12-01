@@ -369,6 +369,7 @@ fn origin(op: &str, canonical: &chipwise_kinematics::TcpMove, from: Pose, to: Po
         from: pose(from),
         to: pose(to),
         tag: canonical.tag.clone().unwrap_or_default(),
+        chord_bound_mm: 0.0,
     }
 }
 

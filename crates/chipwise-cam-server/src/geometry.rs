@@ -428,6 +428,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spline_preview_displays_the_curve_with_feed_and_kind() {
+        use chipwise_geom::{Point3, Unit3};
+        use chipwise_toolpath::{CubicSpline, OpId, ToolId};
+
+        let path = Toolpath {
+            op: OpId("shape".into()),
+            tool: ToolId("T1".into()),
+            spans: vec![Span::Spline {
+                axis: Unit3::Z,
+                curve: CubicSpline::new([
+                    Point3::ZERO,
+                    Point3::new(2.0, 8.0, 0.0),
+                    Point3::new(8.0, 8.0, 0.0),
+                    Point3::new(10.0, 0.0, 0.0),
+                ])
+                .unwrap(),
+                kind: MoveKind::Link,
+                feed: Feed::PerMinute(240.0),
+                tag: Default::default(),
+            }],
+            tolerance: Default::default(),
+        };
+        let mut encoded = Vec::new();
+        write_display_operation(
+            &mut encoded,
+            &path,
+            Frame {
+                origin: [0.0; 3],
+                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            },
+        )
+        .unwrap();
+        let preview: Value = serde_json::from_slice(&encoded).unwrap();
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(preview["segments"].as_str().unwrap())
+            .unwrap();
+        let coordinates: Vec<_> = raw
+            .chunks_exact(4)
+            .map(|coordinate| f32::from_le_bytes(coordinate.try_into().unwrap()))
+            .collect();
+        assert_eq!(&coordinates[..3], &[0.0, 0.0, 0.0]);
+        assert_eq!(&coordinates[coordinates.len() - 3..], &[10.0, 0.0, 0.0]);
+        assert!(coordinates.chunks_exact(3).any(|p| p == [5.0, 6.0, 0.0]));
+        assert!(
+            preview["kinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|kind| kind == "lead")
+        );
+        assert!(
+            preview["motions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["feed"] == 240.0)
+        );
+    }
+
+    #[test]
     fn chamfer_presets_explain_deferred_and_limited_edges() {
         let geometry = json!({"regions":[
             {"edge_ids":["1","2"],"selected_edge_ids":["2"]},
@@ -517,7 +577,7 @@ struct PlaybackArc {
     sweep: f64,
 }
 
-fn display_curves(path: &Toolpath) -> Vec<(Curve3, MoveKind, Feed)> {
+fn display_curves(path: &Toolpath) -> io::Result<Vec<(Curve3, MoveKind, Feed)>> {
     let mut curves = Vec::new();
     for span in &path.spans {
         match span {
@@ -537,6 +597,22 @@ fn display_curves(path: &Toolpath) -> Vec<(Curve3, MoveKind, Feed)> {
                     (curve, pair[1].kind, pair[1].feed)
                 }));
             }
+            Span::Spline {
+                curve, kind, feed, ..
+            } => {
+                // Use the same 0.05 mm geometric target as the arc preview.
+                let polyline = curve.linearize(0.05).map_err(io::Error::other)?;
+                curves.extend(polyline.points.windows(2).map(|pair| {
+                    (
+                        Curve3::Line {
+                            from: pair[0],
+                            to: pair[1],
+                        },
+                        *kind,
+                        *feed,
+                    )
+                }));
+            }
             Span::Cycle { axis, cycle, holes } => {
                 curves.extend(holes.iter().map(|hole| {
                     let curve = Curve3::Line {
@@ -549,7 +625,7 @@ fn display_curves(path: &Toolpath) -> Vec<(Curve3, MoveKind, Feed)> {
             Span::Event(_) | Span::Reposition { .. } => {}
         }
     }
-    curves
+    Ok(curves)
 }
 
 fn write_display_operation(
@@ -558,7 +634,7 @@ fn write_display_operation(
     display: Frame,
 ) -> io::Result<()> {
     let point = |position: chipwise_geom::Point3| display.work(position.to_array());
-    let curves = display_curves(path);
+    let curves = display_curves(path)?;
     let detail = (100_000 / curves.len().max(1)).max(1);
     let counts = curves
         .iter()

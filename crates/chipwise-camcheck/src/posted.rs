@@ -284,6 +284,9 @@ pub(crate) fn lower_case(
                 || !moves[0].kind.is_cutting()
         }
         Span::Simultaneous { samples, .. } => !samples[0].kind.is_cutting(),
+        Span::Spline { kind, .. } => {
+            *kind == chipwise_toolpath::MoveKind::Lead || !kind.is_cutting()
+        }
         Span::Cycle { .. } | Span::Reposition { .. } => true,
         Span::Event(_) => false,
     });

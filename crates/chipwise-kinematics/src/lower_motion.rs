@@ -2,12 +2,15 @@
 #![warn(missing_docs)]
 
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_toolpath::{Feed, MoveKind, MoveTag, Pose};
+use chipwise_toolpath::{CubicSpline, Feed, MoveKind, MoveTag, Pose};
 use chipwise_tools::RotarySide;
 
 use crate::{JointName, Joints};
 
-use super::{Context, Location, LoweringError, MoveFlags, Source, State, TcpMotion, TcpMove};
+use super::{
+    Context, Location, LoweredItem, LoweredSpline, LoweringError, MoveFlags, Source, State,
+    TcpMotion, TcpMove,
+};
 
 const MAX_TESSELLATION: usize = 1_048_576;
 const MAX_REFINEMENT: u8 = 14;
@@ -130,6 +133,87 @@ impl Context<'_> {
             from = to;
         }
         Ok(())
+    }
+
+    pub(super) fn spline(
+        &mut self,
+        start: &State,
+        end: &State,
+        curve: CubicSpline,
+        semantic: MoveKind,
+        feed: Feed,
+        tag: &MoveTag,
+        at: &Location,
+    ) -> Result<(), LoweringError> {
+        let share = self.options.tolerance.share(ToleranceStage::Tessellation);
+        let polyline = curve
+            .linearize(share)
+            .map_err(|_| LoweringError::Tessellation { at: at.clone() })?;
+        let native_travel_checked = tip(start.joints) == curve.start()
+            && start.joints[3..] == end.joints[3..]
+            && self.spline_hull_in_travel(curve, start.joints);
+        let flags = MoveFlags {
+            singular_hold: start.singular || end.singular,
+            subdivided: polyline.points.len() > 2,
+            ..MoveFlags::default()
+        };
+        let mut from = with_tip(start.joints, curve.start());
+        for point in polyline.points.into_iter().skip(1) {
+            let to = with_tip(end.joints, point);
+            let cmd = self.timed(
+                Motion {
+                    from,
+                    to,
+                    semantic,
+                    feed,
+                    curve: None,
+                    tag: Some(tag),
+                    flags,
+                },
+                at,
+            )?;
+            self.result.items.push(LoweredItem::Move(cmd));
+            from = to;
+        }
+        self.result.max_tessellation_deviation_mm = self
+            .result
+            .max_tessellation_deviation_mm
+            .max(polyline.deviation_mm);
+        self.result.splines.push(LoweredSpline {
+            op: self.op,
+            source: Source {
+                span: at.span,
+                index: at.index,
+            },
+            curve,
+            chord_tolerance_mm: share,
+            native_travel_checked,
+        });
+        Ok(())
+    }
+
+    fn spline_hull_in_travel(&self, curve: CubicSpline, fixed: Joints) -> bool {
+        let joints = self.machine.linear();
+        if self.offset.is_none()
+            && joints
+                .iter()
+                .any(|joint| joint.min.is_some() || joint.max.is_some())
+        {
+            return false;
+        }
+        let offset = Vec3::from_array(self.offset.unwrap_or_default())
+            + crate::profile::zero_spindle().get() * self.gauge;
+        let reserve = self.options.tolerance.share(ToleranceStage::Post);
+        // With frozen rotary angles the TCP-to-carriage map is affine. The
+        // image of the control hull plus coordinate rounding bounds the curve.
+        curve.control_points().into_iter().all(|point| {
+            let solved = self.kin.joints_for_tip(point.to_array(), fixed, self.gauge);
+            let carriage = tip(solved) + offset;
+            joints.iter().all(|joint| {
+                let position = carriage[joint.name.index()];
+                joint.contains(position - reserve) && joint.contains(position + reserve)
+            })
+        })
     }
 
     pub(super) fn simultaneous(
