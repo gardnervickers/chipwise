@@ -1090,7 +1090,10 @@ impl PassResolver<'_, '_, '_> {
                     .all(|sample| sample.axis == first.axis)
             });
         let fixed_poses = fixed_path && located.explicit;
-        let path_axis = located.samples.first().map_or(Unit3::Z, |sample| sample.axis);
+        let path_axis = located
+            .samples
+            .first()
+            .map_or(Unit3::Z, |sample| sample.axis);
         let planar_guide = if fixed_path && check_only && !FILTER && !AVOID {
             self.planar_clearance.for_path(env, &located.samples)
         } else {
@@ -1241,15 +1244,52 @@ impl PassResolver<'_, '_, '_> {
                 axis_request = Some(request);
                 decision = Some(actual);
             }
-            let (report, prefetched_sweep) = if let Some(PrefetchedChecks {
+            let from_parameter = pieces
+                .guide_parameters
+                .as_ref()
+                .and_then(|s| s.last().copied());
+            let incoming_curve = |previous: &PoseSample, sample: &PoseSample| {
+                if check_only {
+                    guide
+                        .zip(guide_s)
+                        .zip(from_parameter)
+                        .and_then(|((guide, to), from)| {
+                            chart_curve(guide, from, to, previous, sample)
+                        })
+                } else {
+                    None
+                }
+            };
+            // A planar proof for the complete fixed-axis chord also covers
+            // its arriving pose. Keep the original fallback for any
+            // changed axis, recovered state or undecidable chord.
+            let guide_certified = planar_guide.as_ref().is_some_and(|level| {
+                let previous = pieces.samples.last().unwrap_or(&sample);
+                if pieces.last_recovered || previous.axis != path_axis || sample.axis != path_axis {
+                    return false;
+                }
+                let curve = incoming_curve(previous, &sample).unwrap_or(Curve3::Line {
+                    from: previous.tip,
+                    to: sample.tip,
+                });
+                level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
+                    !level.has_open_boundary
+                        || self
+                            .checker
+                            .open_probes_clear(midpoint, sample.axis, travel)
+                })
+            });
+            let (report, prefetched_sweep) = if guide_certified {
+                (None, None)
+            } else if let Some(PrefetchedChecks {
                 pose: (result, work),
                 sweep,
             }) = prefetched
             {
                 stats::record(|total| total.merge(work));
-                (result?, sweep)
+                (Some(result?), sweep)
             } else {
-                (self.pose_report(&sample, Stage::Clearance)?, None)
+                (Some(self.pose_report(&sample, Stage::Clearance)?), None)
             };
             let avoid = if AVOID {
                 self.avoid_pose(&sample, Stage::Clearance)?
@@ -1259,7 +1299,10 @@ impl PassResolver<'_, '_, '_> {
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
-            if avoid.is_some() || !self.pose_clear(&report) {
+            if let Some(report) = report
+                .as_ref()
+                .filter(|report| avoid.is_some() || !self.pose_clear(report))
+            {
                 let reason = if avoid.is_some() {
                     SplitReason::Avoid
                 } else {
@@ -1289,7 +1332,7 @@ impl PassResolver<'_, '_, '_> {
                         sample,
                         contact_guide: pieces.last_contact_guide,
                     }),
-                    report: &report,
+                    report,
                 })? {
                     sample = outcome.sample;
                     decision = outcome.decision;
@@ -1312,21 +1355,7 @@ impl PassResolver<'_, '_, '_> {
             }
             if let Some(previous) = pieces.samples.last() {
                 let modified = recovered || pieces.last_recovered;
-                let curve = if check_only {
-                    guide
-                        .zip(guide_s)
-                        .zip(
-                            pieces
-                                .guide_parameters
-                                .as_ref()
-                                .and_then(|s| s.last().copied()),
-                        )
-                        .and_then(|((guide, to), from)| {
-                            chart_curve(guide, from, to, previous, &sample)
-                        })
-                } else {
-                    None
-                };
+                let curve = incoming_curve(previous, &sample);
                 if curve.is_none() && previous.tip == sample.tip && previous.axis == sample.axis {
                     continue;
                 }
@@ -1339,20 +1368,7 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let certified = !modified
-                    && previous.axis == path_axis
-                    && sample.axis == path_axis
-                    && planar_guide.as_ref().is_some_and(|level| {
-                        let curve = curve.unwrap_or(Curve3::Line {
-                            from: previous.tip,
-                            to: sample.tip,
-                        });
-                        level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
-                            !level.has_open_boundary
-                                || self.checker.open_probes_clear(midpoint, sample.axis, travel)
-                        })
-                    });
-                let blocked = if certified {
+                let blocked = if guide_certified && !modified {
                     stats::record(|work| work.planar_path_chords += 1);
                     None
                 } else if let Some((result, work)) = prefetched_sweep
