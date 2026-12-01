@@ -126,6 +126,56 @@ pub trait DistanceSource: Send + Sync {
     }
 }
 
+impl DistanceSource for &dyn DistanceSource {
+    fn bounds(&self) -> Option<Aabb3> {
+        (**self).bounds()
+    }
+
+    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+        (**self).nearest_boundary(point)
+    }
+
+    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
+        (**self).nearest_boundary_batch(points)
+    }
+
+    fn boundary_candidates(
+        &self,
+        bounds: &Aabb3,
+        visit: &mut dyn FnMut(BoundaryTriangle),
+    ) -> Result<(), ContactError> {
+        (**self).boundary_candidates(bounds, visit)
+    }
+
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        (**self).boundary_bvh()
+    }
+
+    fn fingerprint_mesh(&self) -> Option<&TriMesh> {
+        (**self).fingerprint_mesh()
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        (**self).contains(point)
+    }
+
+    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
+        (**self).contains_batch(points)
+    }
+
+    fn signed_distance_is_lipschitz(&self) -> bool {
+        (**self).signed_distance_is_lipschitz()
+    }
+
+    fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
+        (**self).outside_radius(point, distance)
+    }
+
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        (**self).open_probe(point, distance)
+    }
+}
+
 /// A triangle mesh and its owned BVH.
 pub struct MeshSource<'mesh> {
     bvh: Bvh<'mesh>,

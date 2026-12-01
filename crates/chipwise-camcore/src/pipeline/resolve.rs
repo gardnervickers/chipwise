@@ -1,16 +1,16 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use chipwise_contact::{
     AdaptiveInterval, AdaptiveOptions, AdaptivePath, ClearanceChecker, Guide, GuideAxes,
-    GuideProjection, LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions,
-    SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
+    GuideProjection, LinearMove, LocateContact, Locator, ObstacleKind, PoseCurve, PoseReport,
+    SweepOptions, SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::BoundingCylinder;
 use chipwise_geom::{
-    Aabb3, Curve3, Point3, Polyline3, Unit3,
+    Aabb3, Curve3, Point2, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::{Contact, MoveTag, PoseSample};
@@ -42,6 +42,7 @@ use super::{
 
 mod accessible;
 mod curves;
+mod fixtures;
 mod selection;
 
 const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
@@ -72,6 +73,8 @@ pub enum SplitReason {
     SweepCollision,
     /// The pose or chord entered an avoid zone.
     Avoid,
+    /// A setup fixture blocked an interval of the programmed path.
+    FixtureAvoid,
     /// The tool centre or compensated cutter footprint left chart containment.
     OutsideContainment,
     /// A located witness is absent or lies on an unselected face.
@@ -111,6 +114,13 @@ pub struct ResolvedPass {
     pub split_after: Option<SplitReason>,
 }
 
+impl ResolvedPass {
+    pub(crate) fn has_fixture_split(&self) -> bool {
+        self.split_before == Some(SplitReason::FixtureAvoid)
+            || self.split_after == Some(SplitReason::FixtureAvoid)
+    }
+}
+
 /// Sample and chord rejections while resolving generated passes. Geometry
 /// already clipped by the pattern never reaches this stage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +145,9 @@ pub struct ResolvedOperation {
     pub trimmed: SelectionTrim,
     /// Checked pieces in pattern order.
     pub passes: Vec<ResolvedPass>,
+    /// Setup fixture IDs that blocked otherwise programmed cutting motion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixture_leftovers: Vec<String>,
     /// Bounds recorded in each planning stage, in mm.
     pub tolerance: ToleranceUse,
     /// Largest policy-to-machine projection angle, including flexible retargeting.
@@ -382,6 +395,16 @@ pub(super) fn resolve_inner(
     };
     let checker = ClearanceChecker::new(env.scene, env.assembly, context.sweep)
         .map_err(|err| PlanError::contact(&job.op, Stage::Clearance, None, err))?;
+    let trim_fixtures = if options.trim_setup_fixtures
+        && matches!(job.chart.standard(), Some(StandardChart::Plane(_)))
+        && matches!(
+            job.collision_response,
+            CollisionResponse::Fail | CollisionResponse::Trim
+        ) {
+        fixtures::TrimFixtures::new(context)?
+    } else {
+        fixtures::TrimFixtures::default()
+    };
     let has_located_guides = prepared.iter().any(|work| {
         matches!(&work.geometry, PreparedGeometry::Guide(guide) if guide.projection != Projection::CheckOnly)
     });
@@ -415,6 +438,7 @@ pub(super) fn resolve_inner(
         checker,
         stock_bounds,
         avoids: avoids.as_ref(),
+        trim_fixtures: &trim_fixtures,
         has_filters,
         regions: &regions,
         normals,
@@ -548,6 +572,7 @@ pub(super) fn resolve_inner(
         checked
     };
     let mut passes = Vec::new();
+    let mut fixture_leftovers = BTreeSet::new();
     let mut trimmed = SelectionTrim::default();
     for (work, mut checked) in checked {
         trimmed.boundary += checked.trimmed.boundary;
@@ -558,6 +583,7 @@ pub(super) fn resolve_inner(
         env.cancellation.check(&job.op, Stage::Smoothing)?;
         access_refusals.append(&mut checked.access_refusals);
         tolerance.merge(&checked.tolerance);
+        fixture_leftovers.append(&mut checked.fixture_leftovers);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
@@ -584,6 +610,18 @@ pub(super) fn resolve_inner(
         );
     }
     if passes.is_empty() {
+        if !fixture_leftovers.is_empty() {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Clearance,
+                None,
+                PlanErrorKind::RegionEmpty,
+                format!(
+                    "No continuous cutting motion can be certified clear of setup fixtures: {}.",
+                    fixture_leftovers.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
         if let Some(&refusal) = access_refusals.first() {
             return Err(PlanError::new(
                 &job.op,
@@ -616,6 +654,7 @@ pub(super) fn resolve_inner(
     })?;
     Ok(ResolvedOperation {
         passes,
+        fixture_leftovers: fixture_leftovers.into_iter().collect(),
         trimmed,
         tolerance,
         max_projection_error_rad,
@@ -879,6 +918,7 @@ struct Checked {
     passes: Vec<CheckedPass>,
     tolerance: ToleranceUse,
     explicit_projection_rad: f64,
+    fixture_leftovers: BTreeSet<String>,
     access_refusals: Vec<AccessRefusal>,
 }
 
@@ -887,6 +927,7 @@ struct CheckedPass {
     policy_normals: Vec<Option<Unit3>>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ResolveCtx<'a, 'job, 'env> {
     pub job: &'a OpInput<'job>,
     pub env: &'a PlanEnv<'env>,
@@ -898,6 +939,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     checker: ClearanceChecker<'a>,
     stock_bounds: Option<Aabb3>,
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
+    trim_fixtures: &'a fixtures::TrimFixtures<'a>,
     has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
     normals: ContactNormals,
@@ -1259,6 +1301,32 @@ impl PassResolver<'_, '_, '_> {
                 explicit_mm.max(work.orientation_mm),
             )?;
         }
+        let at_planar_level = || {
+            job.chart
+                .lift(Point2::ZERO, work.info.depth)
+                .is_ok_and(|level| {
+                    located.samples.iter().all(|sample| {
+                        (sample.tip - level.point).dot(level.normal.get()).abs()
+                            <= env.tolerance.share(ToleranceStage::Contact)
+                    })
+                })
+        };
+        // Accessibility changes are indexed by the located samples, which
+        // fixture trimming would rebuild.
+        let trim_fixtures = !self.trim_fixtures.is_empty()
+            && located.access.is_none()
+            && located
+                .samples
+                .windows(2)
+                .all(|pair| pair[0].axis == pair[1].axis)
+            && (located.explicit
+                || check_only
+                || (!FILTER && !job.policy.needs_contact() && at_planar_level()));
+        let trim = if trim_fixtures {
+            self.trim_fixtures.clip(self.context, work, &mut located)?
+        } else {
+            fixtures::TrimResult::default()
+        };
         let mut pieces = Pieces {
             trimmed: SelectionTrim::default(),
             info: work.info,
@@ -1272,7 +1340,7 @@ impl PassResolver<'_, '_, '_> {
             last_recovered: false,
             last_contact_guide: None,
             last_clearance_margin: f64::NEG_INFINITY,
-            before: work.split_before,
+            before: trim.before.or(work.split_before),
             min_length: self.selection_min_length(),
         };
         let orientation_certified =
@@ -1446,6 +1514,19 @@ impl PassResolver<'_, '_, '_> {
             if let Some(report) =
                 report.filter(|report| avoid.is_some() || !self.pose_clear(report))
             {
+                // A pose between two contact gaps cannot contribute a
+                // cutting chord. Ignore setup fixture blockage there.
+                if trim_fixtures
+                    && avoid.is_none()
+                    && i.checked_sub(1).is_none_or(|j| located.splits[j].is_some())
+                    && located.splits.get(i).is_none_or(Option::is_some)
+                    && report.gouge.lower_bound >= -env.tolerance.total()
+                    && report.clearance.per_obstacle.iter().all(|body| {
+                        body.obstacle_kind == ObstacleKind::Fixture || body.lower_bound >= 0.0
+                    })
+                {
+                    continue;
+                }
                 let reason = if avoid.is_some() {
                     SplitReason::Avoid
                 } else {
@@ -1668,7 +1749,7 @@ impl PassResolver<'_, '_, '_> {
                 piece.push(original[i]);
             }
         }
-        pieces.finish(work.split_after);
+        pieces.finish(trim.after.or(work.split_after));
         if pieces.passes.is_empty()
             && let Some(at) = unresolved_policy
         {
@@ -1679,6 +1760,7 @@ impl PassResolver<'_, '_, '_> {
             passes: pieces.passes,
             tolerance: located.tolerance,
             explicit_projection_rad,
+            fixture_leftovers: trim.leftovers,
             access_refusals: access.map_or_else(Vec::new, |mut changes| {
                 changes.refusals.sort_by_key(|refusal| refusal.sample);
                 changes.refusals
@@ -2560,9 +2642,13 @@ impl Pieces {
         if samples.len() >= 2
             && (self.min_length == 0.0 || piece_length(&samples, &curves) >= self.min_length)
         {
+            let mut info = self.info;
+            if self.before == Some(SplitReason::FixtureAvoid) {
+                info.prepared_entry = false;
+            }
             self.passes.push(CheckedPass {
                 pass: ResolvedPass {
-                    info: self.info,
+                    info,
                     samples,
                     curves,
                     guide_parameters,

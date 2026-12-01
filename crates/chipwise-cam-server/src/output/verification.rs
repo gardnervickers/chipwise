@@ -1,11 +1,9 @@
 //! Locate and group lowered replay findings while retaining their IDs.
 //!
-//! Without toolpaths there is no deviation model. The strategy-specific
-//! leftover acceptance scope and fixture sweep integration are deferred.
-//! Whole-stock comparison remains available in playback.
+//! Fixture trims explain intentional leftover alongside the replay findings.
 
-use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;
+use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,17 +55,37 @@ pub(crate) fn simulation_evidence(
         if !simulations.is_current() {
             return None;
         }
-        match result {
-            Ok(simulation) => setups.push(json!({
-                "setup":setup.setup, "problems":simulation.issues,
-                "leftover":{"tolerance_mm":simulation.tolerance},
-            })),
-            Err(message) => setups.push(json!({
-                "setup":setup.setup,
-                "problems":[{"kind":"limit", "severity":"error", "t":0.,
-                    "message":format!("Simulation unavailable: {message}")}],
-            })),
-        }
+        let mut problems: Vec<_> = planned
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| outcome["setup"] == setup.setup)
+            .flat_map(|outcome| {
+                outcome.fixture_leftovers().map(|fixture| {
+                    json!({
+                        "kind":"left", "severity":"note", "source":"fixtureTrim",
+                        "message":fixture_leftover_message(fixture),
+                        "op":outcome["id"], "fixture":fixture, "contact_body":"stock", "what":"",
+                    })
+                })
+            })
+            .collect();
+        let evidence = match result {
+            Ok(simulation) => {
+                problems.extend(simulation.issues.iter().cloned());
+                json!({
+                    "setup":setup.setup, "problems":problems,
+                    "leftover":{"tolerance_mm":simulation.tolerance},
+                })
+            }
+            Err(message) => {
+                problems.push(json!({
+                    "kind":"limit", "severity":"error", "t":0.,
+                    "message":format!("Simulation unavailable: {message}"),
+                }));
+                json!({"setup":setup.setup, "problems":problems})
+            }
+        };
+        setups.push(evidence);
         progress((95 * (index + 1) / programs.len()) as u8);
     }
     simulations
@@ -273,6 +291,7 @@ pub(crate) fn format_verification(
                 "volumeMm3",
                 "code",
                 "source",
+                "fixture",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -488,8 +507,10 @@ pub(crate) fn verification_response(report: &Value) -> Value {
                 "stockReviewChanged":problem["stockReviewChanged"],
                 "text":problem["text"],
             });
-            if let Some(source) = problem.get("source") {
-                location["source"] = source.clone();
+            for field in ["source", "fixture"] {
+                if let Some(value) = problem.get(field) {
+                    location[field] = value.clone();
+                }
             }
             location
         }).collect();
@@ -498,6 +519,9 @@ pub(crate) fn verification_response(report: &Value) -> Value {
             "id":first["id"], "setup":first["setup"], "kind":first["kind"], "severity":first["severity"],
             "text":first["text"], "count":members.len(), "locations":locations, "accepted":accepted,
         });
+        if let Some(fixture) = first.get("fixture") {
+            group["fixture"] = fixture.clone();
+        }
         if first["blocksPost"] == true {
             group["blocksPost"] = json!(true);
             group["residualCells"] = first["residualCells"].clone();
