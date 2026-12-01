@@ -323,7 +323,9 @@ pub fn measure(
             match alternate.entry(key) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(simulate(case, &sweep.motion, spacing_mm, allowance)?)
+                    // This alternate replay supplies only leftover volume,
+                    // which is independent of authorized removal.
+                    entry.insert(simulate(case, &sweep.motion, spacing_mm, allowance, None)?)
                 }
             }
         };

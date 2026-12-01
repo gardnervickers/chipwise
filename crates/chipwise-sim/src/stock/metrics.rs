@@ -50,6 +50,7 @@ impl Simulation {
     /// last move; supply the operation's target faces for a local comparison.
     /// Gouge counts only voxels whose removal is attributed to that operation.
     /// Without an operation, use final stock and include all removal sources.
+    /// Authorized cutting is excluded from gouge in either scope.
     pub fn deviation_metrics(&self, scope: DeviationScope<'_>) -> Result<DeviationMetrics, String> {
         let part = self
             .part
@@ -87,15 +88,18 @@ impl Simulation {
                                 Material::Air => continue,
                                 Material::Stock => (true, false),
                                 Material::Removed { source, .. } => {
-                                    let motion = self.sweeps[source as usize].motion;
+                                    let sweep = &self.sweeps[source as usize];
+                                    let motion = sweep.motion;
                                     if last_move.is_some_and(|last| motion > last) {
                                         (true, false)
                                     } else {
                                         (
                                             false,
-                                            scope
-                                                .operation
-                                                .is_none_or(|op| self.moves[motion].op == Some(op)),
+                                            inside
+                                                && scope.operation.is_none_or(|op| {
+                                                    self.moves[motion].op == Some(op)
+                                                })
+                                                && !self.removal_is_authorized(sweep, point),
                                         )
                                     }
                                 }
@@ -129,11 +133,16 @@ impl Simulation {
                     let indices = [x, row % ny, row / ny];
                     let point = grid.point(indices);
                     let inside = class != LEFTOVER;
-                    if inside && let Some(op) = scope.operation {
+                    if inside && (scope.operation.is_some() || self.removal.is_some()) {
                         let Material::Removed { source, .. } = self.material(point, indices) else {
                             return;
                         };
-                        if self.moves[self.sweeps[source as usize].motion].op != Some(op) {
+                        let sweep = &self.sweeps[source as usize];
+                        if scope
+                            .operation
+                            .is_some_and(|op| self.moves[sweep.motion].op != Some(op))
+                            || self.removal_is_authorized(sweep, point)
+                        {
                             return;
                         }
                     }

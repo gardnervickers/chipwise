@@ -155,6 +155,10 @@ impl PoseCurve for FixedAxisCurve {
         }
     }
 
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        Some((self.curve, self.axis))
+    }
+
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
         Some((self.curve.bounds().expanded(self.roundoff), self.axis))
     }

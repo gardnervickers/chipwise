@@ -22,6 +22,7 @@ pub mod timing;
 pub mod verification;
 
 pub use catalogs::job_library as effective_tool_library;
+pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation, OperationRegion,
     Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup, SetupFixture, SideOffsets,
@@ -92,6 +93,9 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
+    let (face_ids, edges) = plan::chamfer_edge_data(&loaded, &mesh["edges"]);
+    mesh["edge_face_ids"] = json!(face_ids);
+    mesh["chamfer_edges"] = json!(edges);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -110,6 +114,14 @@ pub struct SetupProgram {
     pub toolpaths: Vec<Toolpath>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub allowances: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_removal: BTreeMap<String, chipwise_geom::removal::RemovalVolumes>,
+    /// Fixed physical index by operation, in unwrapped XYZABC notation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rotary_indexes: BTreeMap<String, chipwise_kinematics::Joints>,
+    /// Incoming material for checked boundaries, shared with the stock cache.
+    #[serde(skip)]
+    pub incoming_stock: BTreeMap<String, chipwise_stockview::DexelStock>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -516,6 +528,8 @@ fn plan_inner(
         return Err("tools.maxStickout must be finite and positive".into());
     }
     let machine = catalogs::machine_profile(&job.machine)?;
+    let kinematics = engine::environment::machine_model(machine)?;
+    let rotary = !kinematics.rotaries().is_empty();
     let coolant = settings::coolant_setting(&job, machine);
     let effective_coolant = coolant.value;
     let coolant_details = json!(coolant);
@@ -635,6 +649,13 @@ fn plan_inner(
         });
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
+        let mut authorized_removal = BTreeMap::new();
+        let mut rotary_indexes = BTreeMap::new();
+        let mut incoming_stock = BTreeMap::new();
+        let mut near = [0.0; 6];
+        let mount = rotary
+            .then(|| engine::environment::setup_mount(setup))
+            .transpose()?;
         let mut setup_operations = std::mem::take(&mut setup["operations"]);
         for target in setup_operations
             .as_array_mut()
@@ -649,14 +670,61 @@ fn plan_inner(
                 .iter()
                 .position(|op| op.id == id)
                 .ok_or("operation is missing from the job")?;
+            let operation = &job.operations[operation_index];
+            let operation_index_result =
+                if !operation.enabled || !registry.supports(&operation.kind) {
+                    Ok(None)
+                } else if let Some(mount) = &mount {
+                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+                } else if operation.orientation.is_some() {
+                    Err(engine::NextPlanError::Input {
+                        operation: id.clone(),
+                        message: "Indexed operations require a rotary profile with TCP".into(),
+                    })
+                } else {
+                    Ok(None)
+                };
+            let (index, operation_setup) = match operation_index_result {
+                Ok(Some(index)) if !target["refusal"].is_string() => {
+                    match engine::indexed::prepare(
+                        index,
+                        mount.as_ref().expect("rotary mount"),
+                        setup,
+                        operation,
+                        target,
+                        part,
+                        &job,
+                        stock,
+                        &library,
+                        &chain_geometry,
+                    ) {
+                        Ok(operation_setup) => (Some(index), operation_setup),
+                        Err(error) => {
+                            target["refusal"] = json!(error.to_string());
+                            (None, None)
+                        }
+                    }
+                }
+                Err(error) => {
+                    target["refusal"] = json!(error.to_string());
+                    (None, None)
+                }
+                _ => (None, None),
+            };
             let operation = &mut job.operations[operation_index];
+            let indexed_cut_inputs = operation_setup.as_ref().map(|setup| {
+                json!({
+                    "stock":setup["stock"], "work_offset":setup["work_offset"],
+                    "vise_lowest_side_z":setup["vise_lowest_side_z"],
+                })
+            });
             let inputs = job::CutContext {
                 tools: &tools,
                 job_material: &job.material,
                 machine: &machine_profile,
                 coolant: effective_coolant,
                 coolant_details: &coolant_details,
-                setup: &setup_inputs,
+                setup: indexed_cut_inputs.as_ref().unwrap_or(&setup_inputs),
                 stickout_cap: job.tools.max_stickout,
                 shortest_stickout,
                 preferences: &job.prefs,
@@ -706,6 +774,8 @@ fn plan_inner(
                             library: &library,
                             machine: &machine_profile,
                             setup,
+                            operation_setup: operation_setup.as_ref(),
+                            index,
                             chain_geometry: &chain_geometry,
                             cache_scope,
                             persist_paths: registry.revision == 0,
@@ -715,8 +785,21 @@ fn plan_inner(
                     planning = Some(activity);
                     match result {
                         Ok(result) => {
-                            outcome["status"] = json!("planned");
-                            allowances.insert(id.clone(), result.allowance);
+                            if !result.chamfer_notes.is_empty() {
+                                outcome["chamfer_notes"] =
+                                    engine::chamfer::notes_json(&result.chamfer_notes);
+                            }
+                            if result.path.is_some() {
+                                outcome["status"] = json!("planned");
+                                allowances.insert(id.clone(), result.allowance);
+                            } else {
+                                outcome["status"] = json!("skipped");
+                                outcome["reason"] =
+                                    outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
+                                        || json!("No eligible chamfer edges"),
+                                        |message| json!(message),
+                                    );
+                            }
                             Some(result)
                         }
                         Err(error) => {
@@ -729,7 +812,6 @@ fn plan_inner(
             };
             let operation = &mut job.operations[operation_index];
             if let Some(planned) = planned {
-                let path = planned.path;
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
                         for (key, value) in readouts {
@@ -740,13 +822,30 @@ fn plan_inner(
                         operation.readouts["operationNotes"] = json!(execution.notes);
                     }
                 }
-                operation.tool_ids.push(path.tool.0.clone());
-                if path.cutting_length() > 0. {
-                    cutting_operations.insert(id.clone());
+                if let Some(path) = planned.path {
+                    if !planned.authorized_removal.is_empty() {
+                        authorized_removal.insert(id.clone(), planned.authorized_removal);
+                    }
+                    operation.tool_ids.push(path.tool.0.clone());
+                    if let Some(index) = index {
+                        near = index.joints;
+                        rotary_indexes.insert(id.clone(), near);
+                        operation.readouts["rotaryIndex"] =
+                            engine::indexed::words(&kinematics, near);
+                        if let Some(snapshot) = job_stock.query_view() {
+                            incoming_stock.insert(id.clone(), snapshot);
+                        }
+                    }
+                    if path.cutting_length() > 0. {
+                        cutting_operations.insert(id.clone());
+                    }
+                    toolpaths.push(path);
                 }
-                toolpaths.push(path);
             }
             publish_operation(operation, &outcome);
+            if let Some(notes) = outcome.get("chamfer_notes") {
+                operation.readouts["chamferNotes"] = notes.clone();
+            }
             if !registry.supports(&operation.kind) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
             }
@@ -775,6 +874,9 @@ fn plan_inner(
             work_offset: offset,
             toolpaths,
             allowances,
+            authorized_removal,
+            rotary_indexes,
+            incoming_stock,
         });
     }
     for op in &mut job.operations {
@@ -844,10 +946,39 @@ fn plan_inner(
         {
             program.toolpaths.retain(|path| path.op.0 != id);
             program.allowances.remove(&id);
+            program.authorized_removal.remove(&id);
+            program.rotary_indexes.remove(&id);
+            program.incoming_stock.remove(&id);
         }
         cutting_operations.remove(&id);
         blocking_reasons.push(format!("{id}: {reason}"));
         blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
+    }
+    if rotary {
+        for program in &mut programs {
+            let setup = geometry["setups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|setup| setup["id"] == program.setup)
+                .ok_or("Missing rotary setup")?;
+            let mount = engine::environment::setup_mount(setup)?;
+            let bounds = chipwise_geom::Aabb3 {
+                min: chipwise_geom::Point3::from_array(stock.min),
+                max: chipwise_geom::Point3::from_array(stock.max),
+            };
+            for i in 1..program.toolpaths.len() {
+                let (prefix, suffix) = program.toolpaths.split_at_mut(i);
+                chipwise_ops_rotary::indexed::connect(
+                    &prefix[i - 1],
+                    &mut suffix[0],
+                    &kinematics,
+                    &mount,
+                    bounds,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
     }
     warnings.extend(
         programs
@@ -1103,12 +1234,21 @@ fn normalize_operations(
                     .is_some_and(|geometry| geometry.get("template").is_some());
             let mut geometry = match if selected {
                 operation_targets::geometry(&operation, &templates, &surface)
+            } else if operation.orientation.is_some() {
+                user_geometry(
+                    &operation.kind,
+                    operation
+                        .geometry
+                        .as_ref()
+                        .ok_or("missing operation geometry")?,
+                    roughing,
+                )
             } else {
                 settings::reframe_geometry(&operation, &frame, &transform)
                     .and_then(|source| user_geometry(&operation.kind, &source, roughing))
             } {
                 Ok(geometry) => {
-                    if !selected {
+                    if !selected && operation.orientation.is_none() {
                         operation
                             .geometry_frame
                             .get_or_insert_with(|| frame.clone());
@@ -1218,7 +1358,16 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
     }
     let mut geometry = json!({});
     let keys: &[&str] = match kind {
-        "facing" => &["floor_z"],
+        "facing" | "waterline_finish" => &["floor_z"],
+        "trace" => &["points", "top_z", "floor_z"],
+        "outside_profile" => &[
+            "outer",
+            "holes",
+            "boundaries",
+            "floor_z",
+            "top_z",
+            "profile_entry",
+        ],
         "holes" => &[
             "centers",
             "diameter",

@@ -207,6 +207,14 @@ pub struct Volume {
     pub bytes: Vec<u8>,
 }
 
+/// Membership in the closed removal volumes authorized for one operation.
+///
+/// The first argument is the operation index on the replay move. The second
+/// is a point in the replay's stock frame. This predicate affects gouge
+/// classification for cutting sweeps only. It is shared by all sampling
+/// workers and must return the same result for repeated queries.
+pub type RemovalAuthorization = Arc<dyn Fn(usize, Point) -> bool + Send + Sync>;
+
 pub struct Simulation {
     pub summary: Summary,
     pub collisions: Vec<Collision>,
@@ -219,6 +227,7 @@ pub struct Simulation {
     part_columns: Vec<Option<[f64; 2]>>,
     part: Option<PartMesh>,
     finish_tolerance: f64,
+    removal: Option<RemovalAuthorization>,
 }
 
 #[derive(Clone, Copy)]
@@ -687,13 +696,32 @@ pub fn simulate_with_transfer_until(
     transfer: Option<StockTransfer<'_>>,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
-    simulate_from_until(
+    simulate_with_transfer_and_removal_until(
+        machine, moves, shape, tools, part, settings, transfer, None, canceled,
+    )
+}
+
+/// Sweep timed joints, with optional setup transfer and authorized removal.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_with_transfer_and_removal_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    shape: StockShape,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+    transfer: Option<StockTransfer<'_>>,
+    removal: Option<RemovalAuthorization>,
+    canceled: &AtomicBool,
+) -> Result<Simulation, String> {
+    simulate_from_with_removal_until(
         machine,
         moves,
         StockSource::from_shape_and_transfer(shape, transfer),
         tools,
         part,
         settings,
+        removal,
         canceled,
     )
 }
@@ -728,11 +756,27 @@ pub fn simulate_from_until(
     settings: Settings,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
+    simulate_from_with_removal_until(machine, moves, stock, tools, part, settings, None, canceled)
+}
+
+/// As [simulate_from_until], with optional operation-scoped removal authorization.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_from_with_removal_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    stock: StockSource<'_>,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+    removal: Option<RemovalAuthorization>,
+    canceled: &AtomicBool,
+) -> Result<Simulation, String> {
     simulate_input(
         ReplayInput::Joints(machine, moves, tools),
         stock,
         part,
         settings,
+        removal,
         canceled,
     )
 }
@@ -759,12 +803,27 @@ pub fn simulate_poses_with_transfer(
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
 ) -> Result<Simulation, String> {
-    simulate_poses_from(
+    simulate_poses_with_transfer_and_removal(moves, shape, tools, part, settings, transfer, None)
+}
+
+/// Sweep timed part-frame poses and classify gouge using the source operation's
+/// authorized removal volumes.
+pub fn simulate_poses_with_transfer_and_removal(
+    moves: &[PoseMove],
+    shape: StockShape,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+    transfer: Option<StockTransfer<'_>>,
+    removal: Option<RemovalAuthorization>,
+) -> Result<Simulation, String> {
+    simulate_poses_from_with_removal(
         moves,
         StockSource::from_shape_and_transfer(shape, transfer),
         tools,
         part,
         settings,
+        removal,
     )
 }
 
@@ -776,11 +835,24 @@ pub fn simulate_poses_from(
     part: Option<&PartMesh>,
     settings: Settings,
 ) -> Result<Simulation, String> {
+    simulate_poses_from_with_removal(moves, stock, tools, part, settings, None)
+}
+
+/// As [simulate_poses_from], with optional operation-scoped removal authorization.
+pub fn simulate_poses_from_with_removal(
+    moves: &[PoseMove],
+    stock: StockSource<'_>,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+    removal: Option<RemovalAuthorization>,
+) -> Result<Simulation, String> {
     simulate_input(
         ReplayInput::Poses(moves, tools),
         stock,
         part,
         settings,
+        removal,
         &NEVER_CANCELED,
     )
 }
@@ -790,6 +862,7 @@ fn simulate_input(
     stock: StockSource<'_>,
     part: Option<&PartMesh>,
     settings: Settings,
+    removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
     check_canceled(canceled)?;
@@ -934,6 +1007,7 @@ fn simulate_input(
         part_columns: Vec::new(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
+        removal,
     };
     result.classify(part, settings.finish_tolerance, canceled)?;
     Ok(result)
@@ -1293,6 +1367,15 @@ enum Material {
 }
 
 impl Simulation {
+    fn removal_is_authorized(&self, sweep: &RecordedSweep, point: Point) -> bool {
+        !sweep.collision
+            && self.removal.as_ref().is_some_and(|allows| {
+                self.moves[sweep.motion]
+                    .op
+                    .is_some_and(|op| allows(op, point))
+            })
+    }
+
     fn material(&self, point: Point, indices: [usize; 3]) -> Material {
         let mut removed = [(0u32, 0usize); 3];
         let mut cut_count = 0;
@@ -1566,16 +1649,21 @@ impl Simulation {
                                 STOCK
                             },
                         ),
-                        Material::Removed { source, point } => {
+                        Material::Removed {
+                            source,
+                            point: contact,
+                        } => {
                             let sweep = &self.sweeps[source as usize];
                             let motion = &self.moves[sweep.motion];
-                            let elapsed = contact_time(sweep, motion, point);
+                            let elapsed = contact_time(sweep, motion, contact);
                             let time =
                                 (elapsed / spec.time_scale).ceil().clamp(1.0, 65534.0) as u16;
                             let op = motion.op.filter(|&op| op < 255).map_or(255, |op| op as u8);
                             let class = if sweep.collision {
                                 COLLISION
-                            } else if beyond(true, GOUGE) {
+                            } else if beyond(true, GOUGE)
+                                && !self.removal_is_authorized(sweep, point)
+                            {
                                 GOUGE
                             } else {
                                 AIR
@@ -1668,16 +1756,21 @@ impl Simulation {
         target: Option<(&PartMesh, &[f64])>,
         tolerance: f64,
     ) -> Cell {
-        let (inside, ordinary, beyond) = match self.material(point, indices) {
+        let (inside, ordinary, beyond, sweep) = match self.material(point, indices) {
             Material::Air => return Cell::default(),
-            Material::Stock => (false, STOCK, LEFTOVER),
-            Material::Removed { source, .. } if self.sweeps[source as usize].collision => {
-                (true, COLLISION, COLLISION_GOUGE)
+            Material::Stock => (false, STOCK, LEFTOVER, None),
+            Material::Removed { source, .. } => {
+                let sweep = &self.sweeps[source as usize];
+                if sweep.collision {
+                    (true, COLLISION, COLLISION_GOUGE, Some(sweep))
+                } else {
+                    (true, AIR, GOUGE, Some(sweep))
+                }
             }
-            Material::Removed { .. } => (true, AIR, GOUGE),
         };
         if let Some((part, crossings)) = target
             && part.contains_with_vertical(point, crossings) == Some(inside)
+            && sweep.is_none_or(|sweep| !self.removal_is_authorized(sweep, point))
         {
             let distance = part.distance(point);
             if distance > tolerance {

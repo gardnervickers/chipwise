@@ -6,7 +6,11 @@ publish = false
 description = "Indexed orchestration, wrapped operations, and rotary finishing"
 
 [dependencies]
-chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-tools = { path = "../chipwise-tools" }
+serde.workspace = true
 
 [dev-dependencies]
 chipwise-camcheck = { path = "../chipwise-camcheck" }

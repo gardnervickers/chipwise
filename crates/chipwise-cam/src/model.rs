@@ -399,6 +399,9 @@ pub struct Operation {
     /// Sequence after dependency-preserving tool grouping within this setup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_order: Option<u32>,
+    /// Optional fixed tool direction for this operation in a rotary setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<crate::Orientation>,
     pub overrides: Map<String, Value>,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
@@ -441,6 +444,7 @@ impl Default for Operation {
             enabled: true,
             order: None,
             planned_order: None,
+            orientation: None,
             overrides: Map::new(),
             legacy_engine: (),
             targets: None,

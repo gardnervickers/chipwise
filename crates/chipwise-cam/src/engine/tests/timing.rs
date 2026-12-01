@@ -10,6 +10,7 @@ use chipwise_camcore::{
 use chipwise_geom::Bvh;
 
 use super::*;
+use crate::engine::environment::assembly;
 use crate::{SetupFixture, effective_tool_library};
 
 #[test]
@@ -161,11 +162,7 @@ impl NextPlanner for TimedFinishing {
                 location: None,
                 message: error.to_string(),
             })?;
-            Ok(PlannedOperation {
-                path,
-                allowance: op.allowance,
-                execution: None,
-            })
+            Ok(PlannedOperation::with_path(path, op.allowance))
         })
     }
 }

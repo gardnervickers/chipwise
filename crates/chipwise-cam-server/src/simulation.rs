@@ -1,8 +1,8 @@
 //! Lowered canonical replay and revision-local playback artifacts.
 //!
-//! Replay uses the generic XYZ profile and setup work frame. Physical NC line
-//! attribution and fixture sweeps are deferred. The TCP post separately checks
-//! its output with the independent controller decoder.
+//! Replay uses the configured kinematics in the zero-angle setup work frame.
+//! Lowering certifies index sweeps against fixture geometry. The TCP post
+//! separately checks its output with the independent controller decoder.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -21,7 +21,8 @@ use chipwise_sim::{
     motion::{MotionProgram, MoveKind, Timing},
     playback,
     stock::{
-        RegionKind, Settings, Simulation, StockShape, StockTransfer, simulate_with_transfer_until,
+        RegionKind, RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
+        simulate_with_transfer_and_removal_until,
     },
     tool::{Component, Tool},
 };
@@ -218,7 +219,24 @@ impl SetupSimulation {
         let ops = operations(program, &motion, draft, planned);
         let mut issues = Vec::new();
         let transferred = transfer.is_some();
-        let stock = simulate_with_transfer_until(
+        let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
+            None
+        } else {
+            let volumes: Vec<_> = lowered
+                .lowering
+                .lowered
+                .ops
+                .iter()
+                .map(|op| program.authorized_removal.get(&op.0).cloned())
+                .collect();
+            Some(Arc::new(move |op, point| {
+                volumes
+                    .get(op)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|volumes| volumes.contains(frame.model(point).into()))
+            }))
+        };
+        let stock = simulate_with_transfer_and_removal_until(
             machine.as_ref(),
             &motion.moves,
             StockShape::Box { min, max },
@@ -229,6 +247,7 @@ impl SetupSimulation {
                 ..Settings::default()
             },
             transfer,
+            removal,
             canceled,
         )?;
         for collision in &stock.collisions {

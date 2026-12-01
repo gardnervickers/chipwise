@@ -17,7 +17,7 @@ use chipwise_geom::{
     glam::DQuat, tolerance::ToleranceBudget,
 };
 use chipwise_stockview::{
-    CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
+    AnalyticStock, CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
 };
 use chipwise_toolpath::{
     Clearance, Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath, ValidateOptions,
@@ -208,6 +208,37 @@ fn fixed_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
         Span::ConstantAxis { moves, .. } => moves.as_slice(),
         _ => panic!("A fixed-axis single-piece coupon needs only fixed-axis spans"),
     })
+}
+
+#[test]
+fn axial_withdrawal_feeds_until_clear_when_stock_gap_is_inside_motion_budget() {
+    let diameter = 0.5;
+    let milling = tool(CutterShape::Flat { diameter });
+    for (gap, expected) in [(0.0025, MoveKind::Lead), (0.02, MoveKind::Retract)] {
+        let stock = AnalyticStock::new(
+            StockBlank::Box(bounds(
+                [END.x + diameter / 2.0 + gap, -0.3, -0.2],
+                [7.0, 0.3, 0.2],
+            )),
+            BUDGET.total(),
+        )
+        .unwrap();
+        let (path, _) = linked(
+            &milling,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions::default(),
+        )
+        .unwrap();
+        let withdrawal = fixed_moves(&path)
+            .skip_while(|movement| movement.kind != MoveKind::Cut)
+            .nth(1)
+            .unwrap();
+        assert_eq!(withdrawal.curve.start(), END);
+        assert_eq!(withdrawal.kind, expected, "stock gap {gap} mm");
+        assert_eq!(fixed_moves(&path).last().unwrap().kind, MoveKind::Retract);
+    }
 }
 
 fn lead_options() -> LinkOptions {

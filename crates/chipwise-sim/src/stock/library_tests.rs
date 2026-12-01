@@ -388,6 +388,118 @@ fn planner_source_follows_noncutting_and_gouge_witnesses() {
 }
 
 #[test]
+fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
+    let part = target_with_internal_cavity();
+    let tools = tools();
+    let cut_at = |x, op, time| cut([0., 0., 1.], [x, 0., 3.5], [x, 4., 3.5], op, time);
+    let moves = [cut_at(1., 1, 0.), cut_at(5., 2, 2.)];
+    let settings = Settings {
+        spacing: Some(0.2),
+        finish_tolerance: 0.0,
+    };
+    let run = |moves: &[PoseMove], removal| {
+        simulate_poses_with_transfer_and_removal(
+            moves,
+            SHAPE,
+            &tools,
+            Some(&part),
+            settings,
+            None,
+            removal,
+        )
+        .unwrap()
+    };
+    let authorization: RemovalAuthorization = Arc::new(|op, p| op == 1 && p[1] <= 2.0);
+    let baseline = run(&moves, None);
+    let authorized = run(&moves, Some(authorization.clone()));
+    let metrics = |simulation: &Simulation, op| {
+        simulation
+            .deviation_metrics(DeviationScope {
+                operation: Some(op),
+                faces: None,
+            })
+            .unwrap()
+    };
+    let first = metrics(&authorized, 1);
+    assert!(first.gouge_volume_mm3 > 0.0);
+    assert!(first.gouge_volume_mm3 < metrics(&baseline, 1).gouge_volume_mm3);
+    let second = metrics(&authorized, 2);
+    assert_eq!(second, metrics(&baseline, 2));
+    let first_only = run(&moves[..1], Some(authorization.clone()));
+    assert_eq!(first, metrics(&first_only, 1));
+    let final_metrics = authorized
+        .deviation_metrics(DeviationScope::default())
+        .unwrap();
+    assert!(
+        (final_metrics.gouge_volume_mm3 - first.gouge_volume_mm3 - second.gouge_volume_mm3).abs()
+            < 1e-9
+    );
+    assert_eq!(
+        authorized.summary.remaining_mm3,
+        baseline.summary.remaining_mm3
+    );
+    assert!(authorized.collisions.is_empty());
+    assert!(authorized.regions.iter().any(|region| {
+        region.kind == RegionKind::Gouge && region.op == Some(1) && region.location[1] > 2.0
+    }));
+
+    // Workbench playback classifies at its own voxel pitch.
+    let before = baseline.volume(32, 4.0);
+    let after = authorized.volume(32, 4.0);
+    let [nx, ny, nz] = before.spec.dims;
+    let count = nx * ny * nz;
+    assert_eq!(before.bytes[..3 * count], after.bytes[..3 * count]);
+    let mut reclassified = 0;
+    for i in 0..count {
+        let before_class = before.bytes[3 * count + i];
+        let after_class = after.bytes[3 * count + i];
+        if before_class != after_class {
+            assert_eq!((before_class, after_class), (GOUGE, AIR));
+            assert_eq!(after.bytes[2 * count + i], 1);
+            let y = (i / nx % ny) as f64 + 0.5;
+            assert!(4.0 * y / ny as f64 <= 2.0);
+            reclassified += 1;
+        }
+    }
+    assert!(reclassified > 0);
+
+    let mut encoded = simulate_poses_from_with_removal(
+        &moves,
+        StockSource::Shape(SHAPE),
+        &tools,
+        Some(&part),
+        settings,
+        Some(authorization.clone()),
+    )
+    .unwrap();
+    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    encoded
+        .classify_runs(
+            &part,
+            &crossings,
+            settings.finish_tolerance,
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+    assert_eq!(
+        encoded
+            .deviation_metrics(DeviationScope::default())
+            .unwrap(),
+        final_metrics
+    );
+    assert_eq!(
+        serde_json::to_vec(&encoded.regions).unwrap(),
+        serde_json::to_vec(&authorized.regions).unwrap()
+    );
+
+    let mut rapid = moves[0];
+    rapid.rapid = true;
+    let illegal = run(&[rapid], Some(authorization));
+    assert!(!illegal.collisions.is_empty());
+    assert_eq!(metrics(&illegal, 1), metrics(&run(&[rapid], None), 1));
+}
+
+#[test]
 fn stale_stock_work_observes_cancellation_without_returning_partial_artifacts() {
     let machine = Xyz::new(IDENTITY).unwrap();
     let settings = Settings::default();
