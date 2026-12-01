@@ -280,13 +280,18 @@ export function drawPanelPreview(layer, part, fixtureLayer, panel, op, setup, fe
     const length = bounds.getSize(new THREE.Vector3()).length() * .16;
     const arrow = (direction,colour) => {
       const helper = new THREE.ArrowHelper(direction,origin,length,colour);
+      // Lines draw one pixel wide, so give the shaft a body.
+      const radius = length*.02;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(radius,radius,length*.8),new THREE.MeshBasicMaterial({color:colour}));
+      shaft.position.y = length*.4;
+      helper.add(shaft);
       for (const child of helper.children) {
         child.material.depthTest = false;
         child.renderOrder = 8;
       }
       layer.add(helper);
     };
-    arrow(vector(result.axis).transformDirection(model),color);
+    arrow(vector(result.axis).transformDirection(model),result.inTravel ? 0x10243a : color);
     if (!result.inTravel && result.nearestAxis) arrow(vector(result.nearestAxis).transformDirection(model),boundaryColour);
     else if (Math.abs(vector(result.axis).transformDirection(model).z) < .999) arrow(new THREE.Vector3(0,0,1),0x586c64);
     return;

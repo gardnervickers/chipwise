@@ -122,8 +122,8 @@ export function geometryControls(s, op, key, draft) {
   };
   if (key === 'depth') return section('Depth in operation coordinates',limitKeys(s,op,key).map(limitInput).join(''));
   const slope = ['slopeMin','slopeMax'].filter((k) => k in draft).map(limitInput).join('');
-  const height = ('top' in draft ? numericField('height-top','top','Top',draft.top,'mm',{extra:'placeholder="No upper limit"'}) +
-    numericField('height-bottom','bottom','Bottom',draft.bottom,'mm',{extra:'placeholder="No lower limit"'}) : '') +
+  const height = ('top' in draft ? numericField('height-top','top','Top',draft.top,'mm',{extra:'placeholder="No limit"'}) +
+    numericField('height-bottom','bottom','Bottom',draft.bottom,'mm',{extra:'placeholder="No limit"'}) : '') +
     ('floorZ' in draft ? limitInput('floorZ') : '');
   return (draft.avoid ? avoidControls(s,op,draft) : '') +
     (slope ? section('Slope from horizontal',slope + hint('Shading is a preview from the mesh. Blue marks faces within the slope range, red marks avoid zones. The planner checks each cutting contact.')) : '') +

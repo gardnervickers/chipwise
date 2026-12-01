@@ -94,16 +94,16 @@ export function axisResult(s,op,panel) {
   const row = (label,value) => `<dt>${h(label)}</dt><dd>${h(value)}</dd>`;
   const joints = Object.entries(angles || {}).map(([axis,v]) => row((inTravel ? 'Rotary ' : 'Nearest rotary ') + axis,
     inTravel ? fmt(old?.[axis],'°') + ' → ' + fmt(v,'°') : fmt(v,'°'))).join('');
+  const normal = axis && panel.draft.mode === 'face' ? row('Face normal (part)',vectorText(axis)) : '';
   const setup = s.job.setups.find((item) => item.ops?.some(({id}) => id === op.id));
-  const position = section('Machine position','<dl class="axis-readouts">'+joints +
+  const position = section('Machine position','<dl class="axis-readouts">' + normal + joints +
     row('Axis error',errorText) + row('Work offset',setup?.wcs || s.job.settings.wcs || '—') + '</dl>' +
     (inTravel && joints ? hint('The machine holds this index while the operation cuts.') : ''));
-  const normal = axis && panel.draft.mode === 'face' ? hint('Face normal (part) ' + vectorText(axis)) : '';
   const requiresRotary = codes?.includes('rotary_required');
   const refusal = !inTravel ? `<section class="sect note bad"><strong>${requiresRotary ? 'This orientation requires a rotary axis' : 'This machine cannot point there'}</strong>` +
     (nearestAxis ? hint('Nearest machine axis (part) ' + vectorText(nearestAxis) + ' · ' + errorText + ' away') : '') +
     '<div class="actions">' + (requiresRotary ? '' : button('Pick another face','pick-axis')) +
     button('Use setup Z','axis-mode',{value:'setup'}) + '</div></section>' : '';
-  return normal + refusal + position + (inTravel ? section('Checks',hint('Orientation within rotary travel.') +
+  return refusal + position + (inTravel ? section('Checks',hint('Orientation within rotary travel.') +
     hint('Linear travel and tool, holder and fixture clearance are checked during planning and verification.')) : '');
 }
