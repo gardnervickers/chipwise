@@ -11,6 +11,9 @@ fn rotary() -> RotaryAxis {
         wrapped: false,
         min: -720.0,
         max: 1_080.0,
+        continuous: false,
+        winding_limit_deg: None,
+        prefer_unwound: false,
         max_velocity: Some(180.0),
         max_acceleration: Some(600.0),
     }

@@ -11,7 +11,7 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
     ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
-    OrderingMode, StockLinking,
+    OrderingMode, StockLinking, WindingBalance,
 };
 
 use std::{
