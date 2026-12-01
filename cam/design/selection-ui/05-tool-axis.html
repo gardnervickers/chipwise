@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tool axis</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:5, vp:'vp-axis', ops:{5:{name:'Finish front face',g:'–',why:'Not planned yet',quiet:true,time:'0:00'}}, total:'5:02',
+ scene:`<div class="session"><b>Pick a face for the tool axis</b><span>Click another face to change · Esc cancels</span></div>`
+ +lab(228,564,'Tool axis','blue')+lab(461,160,'Setup Z'),
+ review:'wp30 adds angles · face pick + reach preview are new',
+ inspector: taskHead('Finish front face','Tool axis')+`<div class="pbody task">
+ <section class="sect"><div class="seg full"><button>Setup Z</button><button aria-checked="true">Face normal</button></div>
+  <div class="pick" style="margin-top:9px"><i></i><span>Front face<small>normal 0, −1, 0</small></span><button class="rm">Flip</button></div></section>
+ <section class="sect"><h3>Machine position ${need('server')}</h3><dl class="kv"><dt>Rotary A</dt><dd><s>0.0°</s> → −90.0°</dd><dt>Axis error</dt><dd>0.00°</dd><dt>Work offset</dt><dd>G54</dd></dl>
+  <p class="hintline">A is locked while this operation cuts.</p></section>
+ <section class="sect"><h3>Checks</h3>
+  <div class="check-line"><span class="g">✓</span><span>Orientation within A travel</span></div>
+  <div class="check-line"><span class="g wait">·</span><span>Linear travel</span><span>when planned</span></div>
+  <div class="check-line"><span class="g wait">·</span><span>Holder, vise and index clearance</span><span>when planned</span></div></section>
+ </div>`
+ +taskFoot('Tool axis <s>Setup Z</s> → <em>front face normal, A −90.0°</em>','Apply and plan')});
+</script></body></html>

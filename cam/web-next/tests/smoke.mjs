@@ -124,14 +124,14 @@ async function downloadSetupSheet() {
 
 async function checkPostedPathCache() {
   const isPaths = (response) => new URL(response.url()).pathname.endsWith('/toolpaths') && response.ok();
-  await page.locator('#step-sim').click();
+  await page.locator('#step-paths').click();
   const [postedPaths] = await Promise.all([
     page.waitForResponse(isPaths),
     page.reload(),
   ]);
   assert.ok((await postedPaths.json()).ops.some(({lineMap}) => lineMap.some((line) => line != null)));
   // Let the viewport apply the posted paths before making a display-only edit.
-  await page.locator('#move-number:not(:disabled)').waitFor();
+  await page.locator('#program-position:enabled').waitFor();
   const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
   const path = new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url()).href;
   const job = await (await page.request.get(path)).json();
@@ -171,11 +171,11 @@ async function checkEmptyProgram() {
   await page.waitForFunction((count) => document.querySelectorAll('#tree [role="option"]').length === count,initialCount + 1);
   await control('Undo').click();
   await page.waitForFunction((count) => document.querySelectorAll('#tree [role="option"]').length === count,initialCount);
-  await page.locator('#step-sim').click();
-  await page.locator('#inspector').getByText(message,{exact:true}).waitFor();
-  await disclosure('#verification-settings');
+  await control('Readiness details').click();
+  await page.getByRole('dialog').getByText(message,{exact:true}).waitFor();
   assert.equal(await control('Run verification').isDisabled(),true);
-  assert.equal(await page.locator('#dock').isVisible(),false);
+  await closeDialog();
+  assert.equal(await control('Play').isDisabled(),true);
   await page.locator('#step-post').click();
   await page.getByText(message,{exact:true}).waitFor();
   assert.equal(await page.locator('#download').isDisabled(),true);
@@ -197,11 +197,18 @@ async function run() {
     assert(response.ok, `Job snapshot returned HTTP ${response.status}`);
     const snapshot = await response.json();
     if (snapshot.programEmpty) return checkEmptyProgram();
+    // Bracket also suggests operations whose strategies are not implemented yet.
+    let rev = snapshot.rev;
+    for (const op of snapshot.setups.flatMap(({ops}) => ops).filter((op) => op.status === 'unavailable' && op.enabled)) {
+      const edit = await page.request.patch(new URL(`/api/jobs/${jobId}/ops/${op.id}`,page.url()).href,{data:{rev,enabled:false}});
+      assert.ok(edit.ok(),await edit.text());
+      rev = (await edit.json()).rev;
+    }
   }
   await ready();
   assert.equal(await page.locator('#readiness button:visible').count(),1);
   await checkReadinessDrawer(page);
-  assert.equal(await page.locator('#dock').isVisible(),false);
+  assert.equal(await page.locator('#dock').isVisible(),true);
   assert.equal(await control('Delete').count(),0);
   await control('Operation actions').click();
   await page.getByRole('dialog').getByRole('button',{name:'Duplicate'}).waitFor();
@@ -309,7 +316,7 @@ async function run() {
 
   if (extended) {
     await page.locator('#step-paths').click();
-    await disclosure('#view-geometry');
+    await disclosure('#view-display');
     await control('Choose geometry…').click();
     const geometry = page.getByRole('dialog',{name:'Choose geometry'});
     await geometry.getByRole('combobox',{name:'Show geometry'}).selectOption('allTopFaces');
@@ -347,6 +354,12 @@ async function run() {
     assert.equal(await page.locator('#pocketRoughing').count(),0);
     await page.locator('#step-paths').click();
 
+    await page.getByRole('option',{name:/Counterbore/}).click();
+    const arcs = page.getByLabel('Arc and helix feeds');
+    await arcs.getByText('Arc tool centre',{exact:true}).waitFor();
+    await arcs.getByText('200–250 mm/min',{exact:true}).waitFor();
+    await arcs.getByText('Outer edge equivalent',{exact:true}).waitFor();
+    await arcs.getByText('300–375 mm/min',{exact:true}).waitFor();
     await page.getByRole('option',{name:/Contour: outside/}).click();
     await disclosure('#inspector .op-more');
     assert.deepEqual(await patchBody(opPath,() => page.getByRole('checkbox',{name:'Holding tabs',exact:true}).check()),
@@ -373,7 +386,9 @@ async function run() {
     await page.getByRole('dialog',{name:'Add operation'}).getByRole('button',{name:'Parallel',exact:true}).click();
     await ready();
     assert.equal(await page.locator('#param-finishStrategy').count(),0);
-    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-floorZ',-6)),{params:{floorZ:-6}});
+    await page.locator('[data-action="open-panel"][data-value="limits"]').click();
+    await page.locator('[data-bind="panel-field:floorZ"]').fill('-6');
+    assert.deepEqual(await patchBody(opPath,() => control('Apply and plan').click()),{params:{floorZ:-6}});
 
     await setupSection('fixtures');
     await control('+ Clamp').click();
@@ -386,37 +401,33 @@ async function run() {
     await page.locator('#readiness[data-state=blocked]').waitFor();
   }
 
-  await page.locator('#step-sim').click();
-  await page.getByRole('heading',{name:'Simulation',exact:true}).waitFor();
-  await disclosure('#verification-settings');
-  // The mock always emits a predictable intermediate percentage.
-  const intermediateProgress = extended ? page.evaluate(() => new Promise((resolve) => {
-    const progress = new MutationObserver(() => {
-      if (['#readiness', '.sim-head .sub'].every((selector) =>
-        document.querySelector(selector)?.textContent.includes('45%'))) {
-        progress.disconnect();
-        clearTimeout(timeout);
-        resolve(true);
-      }
+  await page.locator('#step-paths').click();
+  await page.locator('#tree [data-action=select-setup]').first().click();
+  await control('Readiness details').click();
+  const details = page.getByRole('dialog',{name:'Readiness details'});
+  // The mock's intermediate percentage lasts less than a Playwright polling interval.
+  const progress = extended && page.evaluate(() => new Promise((resolve) => {
+    const node = document.querySelector('#readiness');
+    const observer = new MutationObserver(() => {
+      if (node.textContent.includes('45%')) { observer.disconnect(); clearTimeout(timer); resolve(true); }
     });
-    const timeout = setTimeout(() => { progress.disconnect(); resolve(false); }, 15_000);
-    progress.observe(document.querySelector('#app'), {childList:true, subtree:true});
-  })) : Promise.resolve();
+    const timer = setTimeout(() => { observer.disconnect(); resolve(false); }, 5000);
+    observer.observe(node,{childList:true,subtree:true});
+  }));
   await control('Run verification').click();
-  await page.getByText(/^Verified · revision /).waitFor();
-  if (extended) assert(await intermediateProgress, 'intermediate progress appears in readiness and simulation');
-  await page.locator('#move-number:not(:disabled)').waitFor();
+  if (extended) assert.ok(await progress,'verification progress reaches the readiness bar');
+  await details.getByText(/^Verified · revision /).waitFor();
+  await closeDialog();
   const playhead = page.getByRole('slider',{name:'Program position'});
+  await page.locator('#program-position:enabled').waitFor();
   assert.equal(await playhead.getAttribute('min'),'0');
-  await pressNumber('#move-number',3);
-  await page.waitForFunction(() => Number(document.querySelector('#program-position').value) > 0);
-  const thirdMoveEnd = Number(await playhead.inputValue());
   await control('Next move').click();
-  await page.waitForFunction(() => document.querySelector('#move-number').value === '4');
-  assert.ok(Number(await playhead.inputValue()) > thirdMoveEnd);
+  const firstMoveEnd = Number(await playhead.inputValue());
+  assert.ok(firstMoveEnd > 0);
+  await control('Next move').click();
+  assert.ok(Number(await playhead.inputValue()) > firstMoveEnd);
   await control('Previous move').click();
-  await page.waitForFunction(() => document.querySelector('#move-number').value === '3');
-  assert.equal(Number(await playhead.inputValue()),thirdMoveEnd);
+  assert.equal(Number(await playhead.inputValue()),firstMoveEnd);
   const speeds = page.getByRole('combobox',{name:'Speed'});
   const rates = await speeds.locator('option').allTextContents();
   assert.deepEqual(rates.map((rate) => rate.trim().toLowerCase()),['1×','5×','25×','100×','500×','fit to 60 s']);
@@ -426,14 +437,12 @@ async function run() {
   await checkPlaybackEnd(page);
   const inspector = page.getByRole('complementary',{name:'Inspector'});
   if (extended) {
-    await inspector.getByRole('button',{name:/Jump to first.*(holder|collision)/i}).click();
-    const repairButton = {name:'Fix: Raise clearance to Z 25',exact:true};
-    const collision = inspector.locator('li.finding-location').filter({has:page.getByRole('button',repairButton)});
-    const repair = collision.getByRole('button',repairButton);
-    const position = await page.getByRole('slider',{name:'Program position'}).inputValue();
+    await inspector.locator('[data-action=problem][data-value="1"]').click();
+    await page.locator('#tree-op-8[aria-selected=true]').waitFor();
+    const collision = inspector.locator('.finding-location.sel');
+    const repair = collision.getByRole('button',{name:'Fix: Raise clearance to Z 25',exact:true});
     await collision.getByRole('button',{name:'Show location',exact:true}).click();
-    await collision.filter({hasText:'Holder hits C1'}).and(inspector.locator('li.sel')).waitFor();
-    assert.equal(await page.getByRole('slider',{name:'Program position'}).inputValue(),position);
+    await page.getByRole('figure',{name:'Finding location on the part'}).waitFor();
     assert.equal(await collision.getByRole('button',{name:'Jump to move',exact:true}).count(),0);
     const [fix] = await Promise.all([
       page.waitForRequest((request) => request.method() === 'PATCH' && request.url().endsWith('/ops/op-8')),
@@ -444,9 +453,9 @@ async function run() {
     await repair.waitFor({state:'detached'});
   }
   if (extended) {
-    const family = inspector.locator('.finding-family').filter({hasText:/Material left/}).first();
-    await family.getByRole('button',{name:/Jump to first/}).click();
-    const selected = family.locator('li.sel');
+    await control('Readiness details').click();
+    await details.getByRole('button',{name:/Jump to first material left/}).click();
+    const selected = inspector.locator('.finding-location.sel');
     await selected.getByRole('button',{name:'Accept this note…'}).click();
     const confirm = page.getByRole('dialog');
     await confirm.getByRole('button',{name:'Accept note #2'}).waitFor();
@@ -455,19 +464,15 @@ async function run() {
     await selected.getByRole('button',{name:'Accept this note…'}).click();
     await confirm.getByRole('button',{name:'Accept note #2'}).click();
     await ready();
-    await family.getByText('Accepted',{exact:true}).waitFor();
-    await family.getByRole('button',{name:'Show location',exact:true}).first().click();
+    await inspector.getByText('Accepted',{exact:true}).waitFor();
+    await page.locator('#tree [data-action=select-setup]').first().click();
+    await inspector.locator('[data-action=problem][data-value="3"]').click();
     await selected.getByText(/XYZ 24\.13, 6, -12/).waitFor();
-  } else {
-    const jump = inspector.getByRole('button',{name:/Jump to first/}).first();
-    if (await jump.count()) {
-      await jump.click();
-      await inspector.locator('.finding-family details[open] .finding-location.sel').waitFor();
-    }
   }
+  await disclosure('#view-display');
   await control('Show verified stock').click();
   await checkVerifiedStockLegend(page);
-  await screenshot('04-simulate');
+  await screenshot('04-verified-stock');
   await ready();
   await page.locator('#step-post').click();
   assert.equal(await page.locator('#dock').isVisible(),false);
@@ -493,6 +498,13 @@ async function run() {
   }
   await disclosure('#post-preview');
   await page.getByRole('textbox',{name:'Search G-code'}).waitFor();
+  const pathLink = page.locator('#post-preview [data-action=post-path]').first();
+  const pathOp = await pathLink.getAttribute('data-value');
+  await pathLink.click();
+  await page.locator('#step-paths[aria-current=step]').waitFor();
+  assert.equal(await page.locator('#tree [aria-selected=true]').getAttribute('data-value'),pathOp);
+  await page.locator('#step-post').click();
+  await disclosure('#post-options');
   const filename = await downloadProgram();
   const sheet = page.getByRole('link',{name:'Setup sheet',exact:true});
   assert.match(await sheet.getAttribute('href'),/\/setup-sheet\.html(?:\?|$)/);
@@ -526,11 +538,13 @@ async function run() {
       release();
       await page.unroute('**/api/jobs/*/settings',settingsRoute);
     }
+    await page.locator('#download:enabled').waitFor();
+    await disclosure('#post-options');
     await page.getByRole('textbox',{name:'Tool prefix'}).waitFor();
-    await page.locator('#download:enabled').waitFor();
     assert.match(await page.locator('#download').textContent(),/\.tap/);
-    await page.getByRole('radio',{name:/LinuxCNC/}).check();
+    await page.getByRole('radio',{name:/LinuxCNC/}).click();
     await page.locator('#download:enabled').waitFor();
+    assert.match(await page.locator('#download').textContent(),/\.ngc/);
     const [saved] = await Promise.all([page.waitForEvent('download'),jobAction('Save job')]);
     assert.match(saved.suggestedFilename(),/\.chipwise\.json$/);
     const savedFile = await saved.path();
@@ -548,8 +562,8 @@ async function run() {
   assert.deepEqual(errors,[]);
   if (!native) {
     await page.close();
-    await checkSimulationSetups(browser,url);
-    await checkSimulationFixtures(browser,url);
+    await checkSimulationSetups(context,url);
+    await checkSimulationFixtures(context,url);
   }
   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);
 }
@@ -561,5 +575,5 @@ try {
   if (errors.length) console.error('Browser errors:',errors);
   throw error;
 } finally {
-  try { await context.close(); } finally { await close(); }
+  await close();
 }

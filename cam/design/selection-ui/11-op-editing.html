@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Editing with stock shown</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, sel:5, vp:'vp-sim-edit', scene: lab(492,396,'Boundary','blue'), caption:'<span>Stock before operation 5, see-through · 2–4 not cut</span>',
+ review:'see-through stock is client work',
+ dock: dockBar({ total:844, bands:DOME, time:'0:00 <small>/ 14:04</small>'}),
+ inspector: taskHead('Dome top and dish','Boundary')+`<div class="pbody task">
+ <section class="sect"><div class="seg full"><button>Whole part</button><button>Edge loop ${need('server')}</button><button aria-checked="true">Rectangle</button></div>
+  <div style="margin-top:9px">${field('X','60 – 105','mm')}${field('Y','30 – 75','mm')}</div></section>
+ <section class="sect"><h3>Cutter at the boundary</h3><div class="modes" role="radiogroup">${modeList('centre')}</div></section>
+ <section class="sect"><p class="hintline" style="margin:0">Limits cutting passes. Entries and links may start outside it.</p></section></div>`+taskFoot('<s>Whole part</s> → <em>rectangle 45 × 45 mm, centre inside</em>','Apply and plan')});
+</script></body></html>

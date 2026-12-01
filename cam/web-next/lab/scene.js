@@ -185,7 +185,7 @@ export class LabScene extends Viewport {
     this.machinePaths = new THREE.Group();
     this.machinePaths.visible = false;
     this.partFrame.add(this.machinePaths);
-    for (const name of [...Object.keys(MOVE_STYLES),'Axis','Comparison']) {
+    for (const name of [...Object.keys(MOVE_STYLES),'Axis','Comparison','Deviation']) {
       this.layers[name] = new THREE.Group();
       this.partFrame.add(this.layers[name]);
     }

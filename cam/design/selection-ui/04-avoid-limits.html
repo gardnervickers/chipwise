@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Avoid and limits</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:5, vp:'vp-avoid', view:'Custom',
+ scene: lab(570,566,'Avoid · step wall, 2.00 clear','red')+`<div class="slope-key"><span><i style="background:#2f86e0"></i>Cut</span><span><i style="background:#9aa4ad"></i>Outside slope</span><span><i style="background:#c8452f"></i>Avoid</span></div>`,
+ review:'slope + depth work today · avoid + Z top: engine only',
+ inspector: taskHead('Dome top and dish','Limits')+`<div class="pbody task">
+ <section class="sect"><h3>Avoid ${need('server')}<button class="btn link">Add…</button></h3>
+  <div class="pick"><i class="red"></i><span>Step wall<small>1 face</small></span><button class="rm">Remove</button></div>
+  ${field('Clearance','2','mm','0')}
+  <p class="hintline">Job fixtures and keep-outs: none. <a style="color:var(--accent-ink)">Edit in Job setup</a></p></section>
+ <section class="sect"><h3>Slope from horizontal</h3>${field('From','','°','0')}${field('To','45','°','90')}</section>
+ <section class="sect"><h3>Z range, setup Z</h3>${field('Top '+need('server'),'','mm','Part top')}${field('Depth limit','','mm','−8.78')}</section>
+ <section class="sect"><p class="hintline" style="margin:0">Shading is a preview from the mesh. The plan decides at each contact point.</p></section></div>`
+ +taskFoot('Avoid <s>none</s> → <em>step wall, 2 mm</em><br>Slope <s>0–90°</s> → <em>0–45°</em>','Apply and plan')});
+</script></body></html>
