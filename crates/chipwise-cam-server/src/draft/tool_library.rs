@@ -65,6 +65,8 @@ impl Draft {
                 ],
             ),
             ("tip_diameter", &["tip_diameter_mm"]),
+            ("taper_angle", &["taper_angle_deg"]),
+            ("barrel", &[]),
             ("pitch_mm", &["pitch", "thread_pitch"]),
             ("neck_diameter", &["neck_diameter_mm"]),
             ("neck_length", &["neck_length_mm"]),
@@ -123,6 +125,24 @@ impl Draft {
             ] {
                 record.remove(field);
             }
+            if base.is_some_and(|source| source["type"] == "barrel_mill") {
+                for field in [
+                    "barrel",
+                    "taper_angle",
+                    "taper_angle_deg",
+                    "tip_diameter",
+                    "tip_diameter_mm",
+                ] {
+                    if !body.get(field).is_some_and(|value| !value.is_null()) {
+                        record.remove(field);
+                        if let Some(geometry) =
+                            record.get_mut("geometry").and_then(Value::as_object_mut)
+                        {
+                            geometry.remove(field);
+                        }
+                    }
+                }
+            }
         }
         tool["id"] = json!(id);
         tool["number"] = tool_number;
@@ -151,6 +171,16 @@ fn validate_tool(tool: &mut Value) -> Result<(), String> {
         return Err("Enter a tool name between 1 and 200 characters.".into());
     }
     tool["name"] = json!(name);
+    let barrel = tool["type"] == "barrel_mill";
+    if barrel {
+        let document = json!({"tools":[&*tool]});
+        let library = chipwise_tools::import_default(&document.to_string(), None)
+            .map_err(|error| error.to_string())?
+            .library;
+        let geometry = &library.tools[0].geometry;
+        tool["diameter"] = json!(geometry.diameter);
+        tool["tip_diameter"] = json!(geometry.tip_diameter);
+    }
     let length = |field| {
         let value = number(&tool[field], field)?;
         if !(1e-6..=1e6).contains(&value) {
@@ -182,6 +212,7 @@ fn validate_tool(tool: &mut Value) -> Result<(), String> {
         return Err("Flute count must be a whole number from 1 to 1000.".into());
     }
     if tool["type"] != "ball_mill"
+        && !barrel
         && let Some(radius) = tool.get("corner_radius")
         && !(0.0..=diameter / 2.).contains(&number(radius, "corner radius")?)
     {
@@ -193,6 +224,18 @@ fn validate_tool(tool: &mut Value) -> Result<(), String> {
             diameter / 2.
         }
         "bull_mill" => length("corner_radius")?,
+        "barrel_mill" => {
+            if tool.get("neck_length").is_some() || tool.get("neck_diameter").is_some() {
+                let neck = length("neck_length")?;
+                let neck_diameter = length("neck_diameter")?;
+                if flute + neck > stickout || neck_diameter > shank {
+                    return Err(
+                        "The barrel neck must clear the shank and fit below the holder.".into(),
+                    );
+                }
+            }
+            0.
+        }
         "drill" | "spot_drill" | "chamfer_mill" => {
             let chamfer = tool["type"] == "chamfer_mill";
             let field = if chamfer { "angle" } else { "point_angle" };

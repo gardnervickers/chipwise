@@ -1,0 +1,30 @@
+{
+  "pitch_mm": 0.020,
+  "target_crest_mm": 0.040,
+  "cases": {
+    "coupon/barrel-cylinder/taper-barrel": {
+      "barrel_step_mm": 3.265986,
+      "ball4_step_mm": 0.812722,
+      "max_crest_mm": 0.050896,
+      "gouge_mm": 0.0,
+      "point_count": 91,
+      "sweep_move_count": 80
+    },
+    "coupon/barrel-plane/taper-barrel": {
+      "barrel_step_mm": 2.529822,
+      "ball4_step_mm": 0.795990,
+      "max_crest_mm": 0.040000,
+      "gouge_mm": 0.0,
+      "point_count": 91,
+      "sweep_move_count": 80
+    },
+    "coupon/barrel-sphere/taper-barrel": {
+      "barrel_step_mm": 2.190890,
+      "ball4_step_mm": 0.782781,
+      "max_crest_mm": 0.050009,
+      "gouge_mm": 0.0,
+      "point_count": 91,
+      "sweep_move_count": 80
+    }
+  }
+}

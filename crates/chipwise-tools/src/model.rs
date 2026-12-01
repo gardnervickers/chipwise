@@ -45,6 +45,8 @@ pub enum ToolKind {
     FlatEndmill,
     BallEndmill,
     BullnoseEndmill,
+    /// A circle-segment end mill with a tangent, taper, or lens profile.
+    BarrelEndmill,
     SingleFluteEndmill,
     ChamferMill,
     FaceMill,
@@ -71,6 +73,7 @@ impl ToolKind {
             Self::FlatEndmill => "flat end mill",
             Self::BallEndmill => "ball end mill",
             Self::BullnoseEndmill => "bullnose end mill",
+            Self::BarrelEndmill => "barrel end mill",
             Self::SingleFluteEndmill => "single-flute end mill",
             Self::ChamferMill => "chamfer mill",
             Self::FaceMill => "face mill",
@@ -141,6 +144,27 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Tool {
+    /// Format a controller tool label with the circle-segment dimensions when available.
+    pub fn post_comment(&self, label: &str) -> String {
+        if self.kind != ToolKind::BarrelEndmill {
+            return label.to_owned();
+        }
+        let (Some(barrel), Ok(diameters)) =
+            (self.geometry.barrel, self.geometry.barrel_diameters())
+        else {
+            return label.to_owned();
+        };
+        let form = match barrel.form {
+            BarrelKind::Tangent => "tangent",
+            BarrelKind::Taper => "conical",
+            BarrelKind::Lens => "lens",
+        };
+        format!(
+            "{label} {form} barrel D{:.4} tip D{:.4} R{:.4} mm",
+            diameters.maximum, diameters.tip, barrel.profile_radius,
+        )
+    }
+
     pub fn inline_holder(&self) -> Option<&Holder> {
         match self.holder.as_ref()? {
             HolderRef::Inline(holder) => Some(holder),
@@ -225,6 +249,35 @@ pub struct Geometry {
     pub max_pitch: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_size: Option<String>,
+    /// The circle-segment parameters for a barrel end mill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub barrel: Option<BarrelGeometry>,
+}
+
+/// The catalog shape of a circle-segment end mill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarrelKind {
+    /// Oval side cutter with its widest point at the axial crown.
+    Tangent,
+    /// Conical barrel, tangent to a virtual cone at the flute end.
+    Taper,
+    /// Spherical end face blended into a cylindrical side.
+    Lens,
+}
+
+/// Parameters shared by the circle-segment forms, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BarrelGeometry {
+    /// Placement of the circle segment relative to the tool axis.
+    pub form: BarrelKind,
+    /// Radius of the main cutting circle in the meridian plane.
+    pub profile_radius: f64,
+    /// Meridian length centered on the main arc, available for contact control.
+    pub contact_zone_length: f64,
+    /// Tip-to-crown distance, required for the tangent form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crown_height: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -56,19 +56,45 @@ pub(super) fn request(
     point: &PassPoint,
 ) -> Result<AxisRequest, PlanError> {
     stats::record(|work| work.axis_policy_queries += 1);
-    job.policy
-        .try_axis(
-            point,
-            &AxisCtx {
-                cutter: env.assembly.cutter(),
-                tolerance: &env.tolerance,
-                env: Some(AxisEnv {
-                    part_bvh: env.part_bvh,
-                    scene: env.scene,
-                    admissible: env.admissible,
-                }),
-            },
+    job.policy.try_axis(point, &axis_ctx(env)).map_err(|error| {
+        PlanError::new(
+            &job.op,
+            Stage::AxisPolicy,
+            Some(point.guide),
+            PlanErrorKind::InvalidInput,
+            error.to_string(),
         )
+    })
+}
+
+fn axis_ctx<'a>(env: &'a PlanEnv<'a>) -> AxisCtx<'a> {
+    AxisCtx {
+        cutter: env.assembly.cutter(),
+        tolerance: &env.tolerance,
+        env: Some(AxisEnv {
+            part_bvh: env.part_bvh,
+            scene: env.scene,
+            admissible: env.admissible,
+        }),
+    }
+}
+
+pub(super) fn contact_floor(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    point: &PassPoint,
+    axis: Unit3,
+    projection: GuideCast,
+) -> Result<(Point3, GuideCast), PlanError> {
+    if !job.policy.controls_contact(env.assembly.cutter())
+        || matches!(projection, GuideCast::CheckOnly)
+    {
+        return Ok((point.guide, projection));
+    }
+    stats::record(|work| work.policy_contact_seeds += 1);
+    let seed = job
+        .policy
+        .contact_seed(point, &axis_ctx(env), axis)
         .map_err(|error| {
             PlanError::new(
                 &job.op,
@@ -77,7 +103,11 @@ pub(super) fn request(
                 PlanErrorKind::InvalidInput,
                 error.to_string(),
             )
-        })
+        })?;
+    Ok((
+        seed.tip - seed.normal.get() * (env.tolerance.total() + job.allowance),
+        GuideCast::Direction(seed.normal),
+    ))
 }
 
 pub(super) fn select(
@@ -196,7 +226,14 @@ pub(super) fn cast(
         axis,
         direction,
         t_min: 0.0,
-        t_max: top.max(0.0) + job.clearance_margin + job.allowance,
+        t_max: top.max(0.0)
+            + job.clearance_margin
+            + job.allowance
+            + if job.policy.controls_contact(env.assembly.cutter()) {
+                env.assembly.reach()
+            } else {
+                0.0
+            },
     };
     stats::record(|work| work.locate_calls += 1);
     locator
@@ -215,7 +252,9 @@ pub(super) fn iterate(
     solve: Solve,
     projection: GuideCast,
 ) -> Result<PolicySolution, PlanError> {
-    let Some(locator) = locator.filter(|_| job.policy.needs_contact()) else {
+    let Some(locator) = locator.filter(|_| {
+        job.policy.needs_contact() && !job.policy.controls_contact(env.assembly.cutter())
+    }) else {
         let selection = select(job, env, point.guide, request(job, env, &point)?, None)?;
         return Ok(PolicySolution {
             axis: selection.decision.final_axis,

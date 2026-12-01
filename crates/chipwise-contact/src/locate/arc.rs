@@ -5,12 +5,16 @@ use chipwise_geom::{Vec2, Vec3};
 use super::polynomial::Root;
 use super::surface::circle_half_chord;
 
+#[cfg(test)]
+mod barrel_tests;
+
 /// Positive branch of a meridian circle on a closed axial interval.
 pub(super) struct Arc {
     pub(super) center_r: f64,
     pub(super) center_z: f64,
     pub(super) radius: f64,
     pub(super) z: [f64; 2],
+    pub(super) fast_segment: bool,
 }
 
 impl Arc {
@@ -22,6 +26,16 @@ impl Arc {
     fn rate(&self, z: f64, dz: f64) -> f64 {
         let axial = z.clamp(self.z[0], self.z[1]) - self.center_z;
         slope(-axial * dz, circle_half_chord(self.radius, axial.abs()))
+    }
+
+    // The first two derivatives of the meridian radius along an affine
+    // chart. A circle pole is singular and is handled by the sign solver.
+    fn differential(&self, z: f64, dz: f64) -> (f64, f64, f64) {
+        let a = z.clamp(self.z[0], self.z[1]) - self.center_z;
+        let h = circle_half_chord(self.radius, a.abs());
+        let rate = dz / h;
+        let second = -((self.radius * rate).powi(2)) / h;
+        (self.center_r + h, -a * rate, second)
     }
 
     /// Vertex intersection reduces to a convex sublevel set in t. The
@@ -40,7 +54,15 @@ impl Arc {
             let xy = point(t);
             slope(xy.dot(radial_direction), xy.length()) - self.rate(z(t), -d.z)
         };
-        let Some(interval) = sublevel(range, value, derivative, eps) else {
+        let fast = self.fast_segment;
+        let witness = || {
+            fast.then(|| {
+                (-radial_point.dot(radial_direction) / radial_direction.length_squared())
+                    .clamp(range[0], range[1])
+            })
+        };
+        let seed = |x: f64, _: f64| x;
+        let Some(interval) = sublevel(range, value, derivative, eps, witness, seed, fast) else {
             return [None, None];
         };
         interval.map(|end| {
@@ -109,7 +131,54 @@ impl Arc {
             let (z, w) = chart.at(x);
             unit_sign(w) * chart.dw - self.rate(z, chart.dz)
         };
-        let Some(endpoints) = sublevel(range, relation, derivative, eps) else {
+        let fast = self.fast_segment;
+        let middle = range[0].midpoint(range[1]);
+        let witness = || {
+            fast.then(|| {
+                // On each side of w = 0, the minimizing point has the radius
+                // slope equal to the plane's transverse slope. Each candidate
+                // only has to witness the sublevel set. Uncertain misses use
+                // the full derivative bracket below.
+                let [a, b] = range;
+                let angle_scale = self.radius * chart.dz.signum() / chart.dz.hypot(chart.dw);
+                let stationary = |sign: f64| {
+                    let axial = -sign * chart.dw * angle_scale;
+                    (((self.center_z - chart.z0) + axial) / chart.dz).clamp(a, b)
+                };
+                [
+                    a,
+                    b,
+                    middle,
+                    stationary(-1.0),
+                    stationary(1.0),
+                    (-chart.w0 / chart.dw).clamp(a, b),
+                ]
+                .into_iter()
+                .filter(|x| x.is_finite())
+                .map(|x| (x, relation(x)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(x, _)| x)
+                .unwrap_or(middle)
+            })
+        };
+        let seed = |outside: f64, inside: f64| {
+            // One side of |w| = r crosses at the intersection of the
+            // chart's line and the circle in (r, z). Near tangency or an
+            // ill-conditioned intersection, the returned seed is merely
+            // a trial point and the sign bracket remains authoritative.
+            let sign = unit_sign(chart.at(outside).1);
+            let (z, w) = chart.at(middle);
+            let origin = Vec2::new(sign * w - self.center_r, z - self.center_z);
+            let line = Vec2::new(sign * chart.dw, chart.dz);
+            let speed = line.length();
+            let unit = line / speed;
+            let distance = origin.perp_dot(unit).abs();
+            let half = circle_half_chord(self.radius, distance);
+            let side = (outside - inside).signum();
+            middle + (side * half - origin.dot(unit)) / speed
+        };
+        let Some(endpoints) = sublevel(range, relation, derivative, eps, witness, seed, fast)
+        else {
             return;
         };
         let [lo, hi] = endpoints.map(|end| end.root.value);
@@ -138,7 +207,25 @@ impl Arc {
                 let speed = r.mul_add(self.rate(z, chart.dz), -w * chart.dw);
                 linear + side_weight * slope(speed, reach)
             };
-            let [left, right] = derivative_bracket([lo, hi], |x| -derivative(x));
+            let objective_differential = |x: f64| {
+                let (z, w) = chart.at(x);
+                let (r, dr, ddr) = self.differential(z, chart.dz);
+                let reach = circle_half_chord(r.max(0.0), w.abs());
+                let rate = r.mul_add(dr, -w * chart.dw) / reach;
+                let second = (dr.powi(2) + r * ddr - chart.dw.powi(2) - rate.powi(2)) / reach;
+                (-linear - side_weight * rate, -side_weight * second)
+            };
+            let bracket = fast
+                .then(|| {
+                    newton_bracket(
+                        [lo, hi],
+                        lo.midpoint(hi),
+                        |x| -derivative(x),
+                        objective_differential,
+                    )
+                })
+                .flatten();
+            let [left, right] = derivative_bracket(bracket.unwrap_or([lo, hi]), |x| -derivative(x));
             let mid = left.midpoint(right);
             // Centering the objective removes an irrelevant large intercept.
             let objective = |x| linear * (x - mid) + side_weight * chord(x).3;
@@ -240,6 +327,50 @@ fn derivative_bracket(mut range: [f64; 2], derivative: impl Fn(f64) -> f64) -> [
     range
 }
 
+// Newton supplies trial points. Return a sign bracket evaluated with the
+// reference function; a singular derivative, grazing root or slow iteration
+// can always use the original monotone bisection.
+fn newton_bracket(
+    mut range: [f64; 2],
+    mut x: f64,
+    value: impl Fn(f64) -> f64,
+    sample: impl Fn(f64) -> (f64, f64),
+) -> Option<[f64; 2]> {
+    let [lo, hi] = range;
+    if value(lo) >= 0.0 {
+        return Some([lo; 2]);
+    }
+    if value(hi) <= 0.0 {
+        return Some([hi; 2]);
+    }
+    if !(lo..=hi).contains(&x) {
+        x = lo.midpoint(hi);
+    }
+    for _ in 0..12 {
+        let (y, rate) = sample(x);
+        if !y.is_finite() {
+            return None;
+        }
+        let pad = 4.0 * f64::EPSILON * x.abs().max(1.0);
+        let next = x - y / rate;
+        if (next - x).abs() <= 0.5 * pad {
+            let a = (x - pad).max(lo);
+            let b = (x + pad).min(hi);
+            if value(a) <= 0.0 && value(b) >= 0.0 {
+                return Some([a, b]);
+            }
+            return None;
+        }
+        range[usize::from(y > 0.0)] = x;
+        x = if next > range[0] && next < range[1] {
+            next
+        } else {
+            range[0].midpoint(range[1])
+        };
+    }
+    None
+}
+
 #[derive(Clone, Copy)]
 struct Endpoint {
     root: Root,
@@ -253,6 +384,9 @@ fn sublevel(
     value: impl Fn(f64) -> f64,
     derivative: impl Fn(f64) -> f64,
     eps: f64,
+    witness: impl FnOnce() -> Option<f64>,
+    seed: impl Fn(f64, f64) -> f64,
+    fast: bool,
 ) -> Option<[Endpoint; 2]> {
     let f = range.map(&value);
     if f[0] <= 0.0 && f[1] <= 0.0 {
@@ -265,11 +399,16 @@ fn sublevel(
         }));
     }
 
-    let bracket = derivative_bracket(range, derivative);
-    let best = [bracket[0], bracket[0].midpoint(bracket[1]), bracket[1]]
-        .into_iter()
-        .chain(range)
-        .min_by(|&a, &b| value(a).total_cmp(&value(b)))?;
+    let (best, minimum_width) = if let Some(x) = witness().filter(|&x| value(x) < -eps) {
+        (x, 0.0)
+    } else {
+        let bracket = derivative_bracket(range, &derivative);
+        let best = [bracket[0], bracket[0].midpoint(bracket[1]), bracket[1]]
+            .into_iter()
+            .chain(range)
+            .min_by(|&a, &b| value(a).total_cmp(&value(b)))?;
+        (best, bracket[1] - bracket[0])
+    };
     let minimum = value(best);
     if minimum > eps {
         return None;
@@ -279,7 +418,7 @@ fn sublevel(
             [Endpoint {
                 root: Root {
                     value: best,
-                    width: bracket[1] - bracket[0],
+                    width: minimum_width,
                 },
                 boundary: true,
             }; 2],
@@ -298,6 +437,22 @@ fn sublevel(
         }
         let mut inside = best;
         let mut outside = range[i];
+        if fast {
+            let sign = if outside > inside { 1.0 } else { -1.0 };
+            let interval = [inside.min(outside), inside.max(outside)];
+            let rooted = newton_bracket(
+                interval,
+                seed(outside, inside),
+                |x| sign * value(x),
+                |x| (sign * value(x), sign * derivative(x)),
+            );
+            if let Some([lo, hi]) = rooted {
+                let (a, b) = if sign > 0.0 { (lo, hi) } else { (hi, lo) };
+                if value(a) <= 0.0 && value(b) > 0.0 {
+                    (inside, outside) = (a, b);
+                }
+            }
+        }
         for _ in 0..80 {
             let mid = inside.midpoint(outside);
             if mid == inside || mid == outside {
@@ -328,6 +483,7 @@ mod tests {
         center_z: 2.9,
         radius: 184.0,
         z: [0.0, 12.0],
+        fast_segment: true,
     };
 
     #[test]

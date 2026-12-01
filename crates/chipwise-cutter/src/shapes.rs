@@ -376,8 +376,8 @@ impl BarrelForm {
                 // The small center sits a distance R-c from the flank center.
                 let blend_cosine = chord(center_distance, rise) / center_distance;
                 let blend_sine = rise / center_distance;
-                let face_radius =
-                    r_max - corner - sagitta_with_ratio(center_distance, blend_sine, blend_cosine);
+                let face_radius = r_max
+                    - (corner + sagitta_with_ratio(center_distance, blend_sine, blend_cosine));
                 if face_radius < 0.0 {
                     return Err(invalid(
                         "diameter",
@@ -484,6 +484,8 @@ impl BarrelForm {
 pub struct Cutter {
     shape: CutterShape,
     flute_length: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    barrel_contact_zone_length: Option<f64>,
     #[serde(skip)]
     profile: Profile,
 }
@@ -492,13 +494,18 @@ pub struct Cutter {
 struct CutterDefinition {
     shape: CutterShape,
     flute_length: f64,
+    barrel_contact_zone_length: Option<f64>,
 }
 
 impl TryFrom<CutterDefinition> for Cutter {
     type Error = CutterError;
 
     fn try_from(value: CutterDefinition) -> Result<Self, Self::Error> {
-        Self::new(value.shape, value.flute_length)
+        let cutter = Self::new(value.shape, value.flute_length)?;
+        match value.barrel_contact_zone_length {
+            Some(length) => cutter.with_barrel_contact_zone(length),
+            None => Ok(cutter),
+        }
     }
 }
 
@@ -509,8 +516,46 @@ impl Cutter {
         Ok(Self {
             shape,
             flute_length,
+            barrel_contact_zone_length: None,
             profile,
         })
+    }
+
+    pub(crate) fn with_barrel_contact_zone(mut self, length: f64) -> Result<Self, CutterError> {
+        let field = "geometry.barrel.contact_zone_length";
+        let Some((_, actual)) = self.barrel_contact_zone() else {
+            return Err(invalid(field, "The cutter has no barrel arc."));
+        };
+        if !length.is_finite() || length <= 0.0 || length > actual + 1e-9 * actual.max(1.0) {
+            return Err(invalid(
+                field,
+                "The contact zone must fit within the main barrel arc.",
+            ));
+        }
+        self.barrel_contact_zone_length = Some(length.min(actual));
+        Ok(self)
+    }
+
+    /// The barrel's main cutting arc and the usable meridian length centered on it.
+    ///
+    /// Catalog tools use their specified contact range. A barrel made directly
+    /// with [`Self::new`] uses the full arc. Other shapes have no barrel zone.
+    pub fn barrel_contact_zone(&self) -> Option<(&ProfileSegment, f64)> {
+        let CutterShape::Barrel { form } = &self.shape else {
+            return None;
+        };
+        let segments = self.profile.segments();
+        let (segment, radius) = match *form {
+            BarrelForm::Tangent { profile_radius, .. }
+            | BarrelForm::Taper { profile_radius, .. } => (segments.last()?, profile_radius),
+            BarrelForm::Lens { profile_radius, .. } => (segments.first()?, profile_radius),
+        };
+        let (arc_radius, length) = segment.arc_dimensions()?;
+        if (arc_radius - radius).abs() > 16.0 * f64::EPSILON * radius {
+            // A limiting form can end at its blend, leaving no main arc.
+            return None;
+        }
+        Some((segment, self.barrel_contact_zone_length.unwrap_or(length)))
     }
 
     /// The parametric shape for naming and analytic fast-path dispatch.

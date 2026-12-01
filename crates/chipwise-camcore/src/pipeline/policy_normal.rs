@@ -41,7 +41,8 @@ impl ContactNormals {
         available_mm: f64,
         crease_angle_rad: Option<f64>,
     ) -> Self {
-        if !job.policy.needs_contact_normal() {
+        if !job.policy.needs_contact_normal() || job.policy.controls_contact(env.assembly.cutter())
+        {
             return Self::default();
         }
         let mut normals = Self {

@@ -120,6 +120,13 @@ fn convert_tool(
     if kind == ToolKind::BallEndmill && geometry.corner_radius.is_none() {
         geometry.corner_radius = geometry.diameter.map(|diameter| diameter / 2.0);
     }
+    if kind == ToolKind::BarrelEndmill {
+        let diameters = geometry
+            .barrel_diameters()
+            .map_err(|error| Error::Invalid(format!("Tool {name:?}: {error}")))?;
+        geometry.diameter = Some(diameters.maximum);
+        geometry.tip_diameter = Some(diameters.tip);
+    }
     if kind == ToolKind::Tap && geometry.thread_size.is_none() {
         geometry.thread_size = metric_thread_size(&name);
     }
@@ -196,6 +203,7 @@ fn default_geometry(
         ("min_pitch", &["min_pitch_mm"]),
         ("max_pitch", &["max_pitch_mm"]),
         ("thread_size", &[]),
+        ("barrel", &[]),
     ];
     for &(key, aliases) in fields {
         if let Some(value) = geometry.into_iter().chain([flat]).find_map(|map| {
@@ -214,6 +222,7 @@ pub(crate) fn parse_tool_kind(raw: &str) -> Option<ToolKind> {
         "end_mill" | "endmill" | "flat_end_mill" => ToolKind::FlatEndmill,
         "ball_mill" | "ball_end_mill" | "ball_nose_end_mill" => ToolKind::BallEndmill,
         "bull_mill" | "bullnose_end_mill" | "bull_nose_end_mill" => ToolKind::BullnoseEndmill,
+        "barrel_mill" | "barrel_end_mill" => ToolKind::BarrelEndmill,
         "tap_right_hand" | "tap_left_hand" => ToolKind::Tap,
         "counter_bore" => ToolKind::Counterbore,
         "counter_sink" => ToolKind::Countersink,

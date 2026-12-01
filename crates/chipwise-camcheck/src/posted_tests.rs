@@ -1,5 +1,8 @@
 //! Coupon and determinism coverage for the posted replay adapter.
 
+#[path = "posted_tests/barrel.rs"]
+mod barrel;
+
 use std::collections::BTreeMap;
 
 use chipwise_geom::{Point3, Rigid, Unit3, Vec3};

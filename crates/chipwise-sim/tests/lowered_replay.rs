@@ -655,6 +655,7 @@ fn analytic_helix_and_fed_link_keep_geometry_and_semantics_in_replay() {
         tip_diameter: 0.0,
         neck_diameter: None,
         neck_length: None,
+        revolved: None,
     };
     let result = simulate(
         kinematics.as_ref(),

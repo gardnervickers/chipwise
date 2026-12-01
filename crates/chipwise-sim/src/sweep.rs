@@ -10,6 +10,8 @@ use chipwise_kinematics::{Point, Pose, add, dot, scale, sub};
 
 use crate::tool::{Layer, Radius};
 
+mod circular;
+
 const EPSILON: f64 = 1e-10;
 
 #[derive(Clone, Copy, Debug)]
@@ -99,7 +101,14 @@ impl Sweep {
     pub fn ray(&self, p: Point, direction: usize, limits: Range) -> Option<Range> {
         let mut e = [0.0; 3];
         e[direction] = 1.0;
-        let polynomial = Polynomial::new(self, p, e);
+        if let Radius::Circular(arc) = self.radius {
+            return circular::ray(self, arc, p, e, limits);
+        }
+        self.quadratic_ray(p, e, limits)
+    }
+
+    fn quadratic_ray(&self, p: Point, e: Point, limits: Range) -> Option<Range> {
+        let polynomial = Polynomial::new(self, p, e)?;
         if polynomial.hs.abs() > 1.0 - EPSILON
             && matches!(self.radius, Radius::Linear { slope, .. } if slope.abs() <= EPSILON)
         {
@@ -197,6 +206,9 @@ impl Sweep {
             Radius::Sphere { radius, center } => {
                 (sub(p, scale(self.axis, center)), d, radius + pad, 0.0)
             }
+            Radius::Circular(arc) => {
+                return circular::first_contact(arc, p, d, self.axis, cap, time, pad).is_some();
+            }
         };
         if radius.min(radius + dr * until) <= 0.0 {
             let Some(positive) = time.affine(radius, dr, Range::new(0.0, f64::INFINITY)) else {
@@ -219,7 +231,18 @@ impl Sweep {
     }
 
     pub fn first_contact(&self, point: Point) -> Option<f64> {
-        let poly = Polynomial::new(self, point, [0.0; 3]);
+        if let Radius::Circular(arc) = self.radius {
+            return circular::first_contact(
+                arc,
+                sub(point, self.start),
+                scale(self.delta, -1.0),
+                self.axis,
+                self.slab,
+                Range::new(0.0, 1.0),
+                0.0,
+            );
+        }
+        let poly = Polynomial::new(self, point, [0.0; 3])?;
         Range::new(0.0, 1.0)
             .affine(poly.h0, poly.hf, self.slab)?
             .quadratic(poly.iff, 2.0 * poly.if0, poly.i00)
@@ -244,7 +267,7 @@ struct Polynomial {
 }
 
 impl Polynomial {
-    fn new(sweep: &Sweep, p: Point, direction: Point) -> Self {
+    fn new(sweep: &Sweep, p: Point, direction: Point) -> Option<Self> {
         let n = sweep.axis;
         let p = sub(p, sweep.start);
         let d = scale(sweep.delta, -1.0);
@@ -263,8 +286,9 @@ impl Polynomial {
             Radius::Sphere { radius, center } => {
                 (sub(p, scale(n, center)), direction, d, radius, 0.0, 0.0)
             }
+            Radius::Circular(_) => return None,
         };
-        Self {
+        Some(Self {
             slab: sweep.slab,
             h0,
             hs,
@@ -275,7 +299,7 @@ impl Polynomial {
             iss: dot(e, e) - rs * rs,
             isf: dot(e, d) - rs * rf,
             iff: dot(d, d) - rf * rf,
-        }
+        })
     }
 
     fn on_ray(&self, first: f64, slope: f64, limits: Range) -> [Option<Range>; 2] {
