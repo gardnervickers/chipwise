@@ -84,7 +84,8 @@ impl Simulation {
                             Material::Air => continue,
                             Material::Stock => (true, false),
                             Material::Removed { source, .. } => {
-                                let motion = self.sweeps[source as usize].motion;
+                                let sweep = &self.sweeps[source as usize];
+                                let motion = sweep.motion;
                                 if last_move.is_some_and(|last| motion > last) {
                                     (true, false)
                                 } else {
@@ -92,7 +93,9 @@ impl Simulation {
                                         false,
                                         scope
                                             .operation
-                                            .is_none_or(|op| self.moves[motion].op == Some(op)),
+                                            .is_none_or(|op| self.moves[motion].op == Some(op))
+                                            && (!inside
+                                                || !self.removal_is_authorized(sweep, point)),
                                     )
                                 }
                             }

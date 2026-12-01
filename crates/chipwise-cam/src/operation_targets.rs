@@ -308,7 +308,10 @@ pub(crate) fn geometry(
                 }
             }
         }
-        if candidate["target_filter"] == "edgeSelection" && exact.edges.is_empty() {
+        if source_kind != "edge_chamfer"
+            && candidate["target_filter"] == "edgeSelection"
+            && exact.edges.is_empty()
+        {
             continue;
         }
         if filter_matches || no_targets {
@@ -341,6 +344,7 @@ pub(crate) fn geometry(
         }
     }
     match matches.len() {
+        0 if kind == "edge_chamfer" && no_targets => Ok(json!({"regions":[]})),
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),
@@ -566,6 +570,9 @@ pub(crate) fn retarget(
 }
 
 fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String> {
+    if candidate["kind"] == "edge_chamfer" {
+        return Ok(select_chamfer(candidate, targets));
+    }
     let mut result = candidate.clone();
     if !targets.faces.is_empty() {
         if let Some(levels) = result["flat_levels"].as_array_mut() {
@@ -629,4 +636,95 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
         result["edge_ids"] = json!(targets.edges);
     }
     Ok(result)
+}
+
+fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
+    let mut result = candidate.clone();
+    let path_selected = |path: &Value| {
+        path["edge_id"]
+            .as_str()
+            .is_some_and(|id| targets.edges.iter().any(|edge| edge == id))
+            || path["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .any(|face| targets.faces.contains(&face))
+            || path["features"]
+                .as_array()
+                .or_else(|| candidate["features"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|feature| targets.features.iter().any(|target| target == feature))
+    };
+    for key in ["chamfer_paths", "machining_paths"] {
+        if let Some(paths) = result.get_mut(key).and_then(Value::as_array_mut) {
+            paths.retain(path_selected);
+        }
+    }
+    let ids: Vec<_> = result["chamfer_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path["edge_id"].as_str())
+        .collect();
+    let ids = json!(ids);
+    result["selected_edge_ids"] = ids.clone();
+    result["edge_ids"] = ids;
+    if !targets.faces.is_empty() && targets.edges.is_empty() && targets.features.is_empty() {
+        result["target_faces"] = json!(targets.faces);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chamfer_resolves_face_edges_and_whole_part_selection() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let template = json!({
+            "kind": "edge_chamfer",
+            "target_filter": "edgeSelection",
+            "faces": [1, 2, 3],
+            "edge_ids": ["10", "11", "12"],
+            "chamfer_paths": [
+                {"edge_id":"10", "faces":[1, 2]},
+                {"edge_id":"11", "faces":[1, 3]},
+                {"edge_id":"12", "faces":[2, 3]}
+            ]
+        });
+        let mut operation = Operation {
+            kind: "edge_chamfer".into(),
+            targets: Some(OperationTargets {
+                faces: vec![1],
+                ..OperationTargets::default()
+            }),
+            ..Operation::default()
+        };
+        let selected = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
+        assert_eq!(selected["target_faces"], json!([1]));
+        assert_eq!(selected["edge_ids"], json!(["10", "11"]));
+        assert_eq!(
+            selected["chamfer_paths"],
+            json!([template["chamfer_paths"][0], template["chamfer_paths"][1]])
+        );
+
+        operation.targets = Some(OperationTargets::default());
+        assert_eq!(
+            geometry(&operation, std::slice::from_ref(&template), &surface).unwrap(),
+            template
+        );
+        assert_eq!(
+            geometry(&operation, &[], &surface).unwrap(),
+            json!({"regions":[]})
+        );
+    }
 }

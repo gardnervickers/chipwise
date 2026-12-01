@@ -228,14 +228,23 @@ impl<'a> StandardLinker<'a> {
                 ),
             )
         };
+        let local_stock = self.stock.filter(|stock| {
+            self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
+        });
         let initial = self
             .stock
+            .filter(|_| local_stock.is_none())
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
-        let stock_support: Vec<_> = match &initial {
-            Some(source) => source.bounds().into_iter().flat_map(corners).collect(),
-            None => env
+        let stock_support: Vec<_> = match (local_stock, &initial) {
+            (Some(stock), _) => stock
+                .local_clearance_bounds()
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
+            (_, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
+            (None, None) => env
                 .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
                 .collect(),
         };
@@ -334,6 +343,7 @@ impl<'a> StandardLinker<'a> {
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
                     stock: stock.as_ref(),
+                    local_stock,
                     incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
