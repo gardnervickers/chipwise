@@ -1,4 +1,7 @@
-use std::{cell::Cell, time::Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use chipwise_camcore::{
     axis::MachineAdmissible,
@@ -227,10 +230,35 @@ pub(in crate::engine) fn measure_rest(op: &crate::Operation) -> bool {
     MEASURE_REST.get() && matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil")
 }
 
+pub(super) fn plan_thread_cpu() -> Option<Duration> {
+    scheduler_cpu("/proc/thread-self/schedstat")
+}
+
+fn scheduler_cpu(path: impl AsRef<std::path::Path>) -> Option<Duration> {
+    let stat = std::fs::read_to_string(path).ok()?;
+    Some(Duration::from_nanos(
+        stat.split_whitespace().next()?.parse().ok()?,
+    ))
+}
+
+// The timing tests run serially. Include the long-lived Rayon workers when
+// estimating the CPU demand that four idle workers would have to serve.
+pub(super) fn plan_process_cpu() -> Option<Duration> {
+    Some(
+        std::fs::read_dir("/proc/self/task")
+            .ok()?
+            .filter_map(|thread| scheduler_cpu(thread.ok()?.path().join("schedstat")))
+            .sum(),
+    )
+}
+
 pub(in crate::engine) fn plan_measured(
     op: &OpInput<'_>,
     input: chain::PlanInput<'_, '_>,
 ) -> Result<PlannedOperation, NextPlanError> {
+    let start = Instant::now();
+    let cpu_start = plan_thread_cpu();
+    let process_start = plan_process_cpu();
     let failure = |stage, location, message| NextPlanError::Strategy {
         operation: op.op.0.clone(),
         stage,
@@ -265,6 +293,13 @@ pub(in crate::engine) fn plan_measured(
         progress: Some(&stages),
     };
     let result = pipeline::plan_with_stats(op, &mut env, &linker, &options);
+    let elapsed = start.elapsed();
+    let cpu = cpu_start
+        .zip(plan_thread_cpu())
+        .map(|(a, b)| b.saturating_sub(a));
+    let process_cpu = process_start
+        .zip(plan_process_cpu())
+        .map(|(a, b)| b.saturating_sub(a));
     stages.advance(None);
     let (path, stats) = result.map_err(|error| {
         failure(
@@ -275,7 +310,7 @@ pub(in crate::engine) fn plan_measured(
     })?;
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!(
-        "{} PlanTimings {:?}, load {}",
+        "{} PlanTimings {:?}, wall {elapsed:.3?}, plan thread CPU {cpu:.3?}, process CPU {process_cpu:.3?}, load {}",
         op.op.0,
         stats.timings,
         load.trim()

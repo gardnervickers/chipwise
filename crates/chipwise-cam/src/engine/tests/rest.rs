@@ -242,6 +242,7 @@ fn plan_coupon_with(
         ordering: OrderingMode::ByRegion,
         stock_margin: options.stock_margin,
         local_stock_clearance: true,
+        prefer_local_link: kind == "rest_rough",
         stock_linking: if kind == "rest_rough" {
             StockLinking::Rolling
         } else {
@@ -259,6 +260,8 @@ fn plan_coupon_with(
     };
     let linker = StandardLinker::new(links, Some(&stock));
     let start = Instant::now();
+    let cpu_start = super::stock_timing::plan_thread_cpu();
+    let process_start = super::stock_timing::plan_process_cpu();
     let (path, stats) = pipeline::plan_with_stats(
         &job.with_selection(selected).as_input(),
         &mut env,
@@ -270,9 +273,15 @@ fn plan_coupon_with(
     )
     .unwrap();
     let elapsed = start.elapsed().as_secs_f64();
+    let cpu = cpu_start
+        .zip(super::stock_timing::plan_thread_cpu())
+        .map(|(a, b)| b.saturating_sub(a));
+    let process_cpu = process_start
+        .zip(super::stock_timing::plan_process_cpu())
+        .map(|(a, b)| b.saturating_sub(a));
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!(
-        "{} ({kind}, axis {:?}, {} avoid zones) {elapsed:.3}s {:?} SHA-256 {:x}, load {}",
+        "{} ({kind}, axis {:?}, {} avoid zones) {elapsed:.3}s {:?}, plan thread CPU {cpu:.3?}, process CPU {process_cpu:.3?}, SHA-256 {:x}, load {}",
         case.id,
         axis.get(),
         selected.avoid.len(),
