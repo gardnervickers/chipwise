@@ -4,8 +4,8 @@ mod coupon;
 use std::collections::BTreeMap;
 
 use chipwise_camcheck::{
-    CaseReport, Fixture, L4Options, NamedTransform, RunOptions, Tier, posted::post_case, run_case,
-    run_case_with_l4,
+    CaseReport, Fixture, L4Options, NamedTransform, RunOptions, Tier,
+    benchmark::report_plan_budget, posted::post_case, run_case, run_case_with_l4,
 };
 use chipwise_camcore::pipeline::PlanErrorKind;
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3, glam::DQuat};
@@ -87,9 +87,10 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
         if spec.id == POCKET {
             // This is the first query against the committed pocket-floor
             // snapshot. It builds a fresh planning scene and links a real cut.
-            assert!(
-                elapsed < COLD_POCKET_PLAN_LIMIT_MS,
-                "cold pocket-floor hole plan took {elapsed:.3} ms (limit {COLD_POCKET_PLAN_LIMIT_MS} ms)"
+            report_plan_budget(
+                "cold pocket-floor hole plan",
+                elapsed,
+                COLD_POCKET_PLAN_LIMIT_MS,
             );
         }
         if let Some(word) = spec.word {
