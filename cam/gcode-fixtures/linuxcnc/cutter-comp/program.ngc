@@ -10,6 +10,10 @@ G0 Z10.
 G0 X8. Y8.
 G0 Z1.
 G1 Z-2. F180.
+#<chipwise_wear> = [[#5410 / [0.2 / [1 / #<_hal[halui.machine.units-per-mm]>]]] * 0.2]
+o<chipwise_wear_13> if [[#5400 NE 2] OR [#<_hal[halui.machine.units-per-mm]> LE 0] OR [#<chipwise_wear> LT [0 - 0.2]] OR [#<chipwise_wear> GT 0.2]]
+(ABORT, T2 D2 wear check: loaded T%d#5400 read %.9f#<chipwise_wear> mm allowed -0.2 to +0.2 mm)
+o<chipwise_wear_13> endif
 G41 D2 G1 X24. F680.
 G1 Y24.
 G40 G1 Y25.

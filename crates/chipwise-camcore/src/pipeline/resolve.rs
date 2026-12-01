@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    axis::{AxisDecision, AxisFreedom, PassPoint},
+    axis::{AccessRefusal, AccessRefusalReason, AxisDecision, AxisFreedom, PassPoint},
     chart::StandardChart,
     pattern::{LiftedChartPath, Pass, PassInfo, PatternCtx, SegmentIntent},
     select::{
@@ -40,6 +40,7 @@ use super::{
     sweeps::scene_sweeps,
 };
 
+mod accessible;
 mod curves;
 mod fixtures;
 mod selection;
@@ -61,6 +62,11 @@ pub enum SplitReason {
     AxisCorner,
     /// The contact-dependent policy could not be certified across a guide interval.
     PolicyDiscontinuity,
+    /// The accessibility graph could not continue at a guide sample.
+    Accessibility {
+        /// Reason the sample or incoming edge was refused.
+        reason: AccessRefusalReason,
+    },
     /// A sampled pose failed gouge or collision clearance.
     PoseCollision,
     /// A cutting chord failed clearance or contact-deviation certification.
@@ -115,9 +121,28 @@ impl ResolvedPass {
     }
 }
 
+/// Sample and chord rejections while resolving generated passes. Geometry
+/// already clipped by the pattern never reaches this stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionTrim {
+    /// Projected tip or cutter footprint failed the chart-region check.
+    pub boundary: usize,
+    /// A pose or chord entered a physical avoid zone.
+    pub avoid: usize,
+    /// No eligible target-face witness, including missing cutting contact.
+    pub faces: usize,
+    /// Contact or tip failed the chart-height check.
+    pub height: usize,
+    /// Contact failed the chart-slope check.
+    pub slope: usize,
+}
+
 /// Checked output of the pipeline before linking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedOperation {
+    /// Selection rejections, including those on fully discarded passes.
+    #[serde(default)]
+    pub trimmed: SelectionTrim,
     /// Checked pieces in pattern order.
     pub passes: Vec<ResolvedPass>,
     /// Setup fixture IDs that blocked otherwise programmed cutting motion.
@@ -132,6 +157,9 @@ pub struct ResolvedOperation {
     /// unused facets. Independent of the error used to certify the axis field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smoothed_normal_facet_bound_rad: Option<f64>,
+    /// Located refusals from an accessibility graph, in pass order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access_refusals: Vec<AccessRefusal>,
 }
 
 /// Resolve a pattern into pieces for a linker. Passes resolve in parallel;
@@ -182,6 +210,28 @@ pub(super) fn resolve_inner(
             Stage::Contact,
             "Supply a nonempty part mesh and its matching BVH.",
         ));
+    }
+    if let Some(options) = job.policy.accessible_options() {
+        options.validate().map_err(|reason| {
+            PlanError::new(
+                &job.op,
+                Stage::AxisPolicy,
+                Some(env.part.bounds().center()),
+                PlanErrorKind::InvalidInput,
+                reason.to_string(),
+            )
+        })?;
+        options
+            .map
+            .validate(env.part.bounds().center())
+            .map_err(|reason| {
+                PlanError::contact(
+                    &job.op,
+                    Stage::AxisPolicy,
+                    Some(env.part.bounds().center()),
+                    reason,
+                )
+            })?;
     }
     if !job.allowance.is_finite() || job.allowance < 0.0 {
         return Err(error(
@@ -443,6 +493,26 @@ pub(super) fn resolve_inner(
         |pass| context.locate(pass, locator.as_ref()),
     );
     let located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut access_refusals = Vec::new();
+    let located = if let Some(options) = job.policy.accessible_options() {
+        let located = collect_stage(
+            located,
+            &mut stats,
+            |times| &mut times.accessibility_ms,
+            |(work, mut located)| {
+                let map_ms = context.access(&work, &mut located, locator.as_ref(), *options)?;
+                Ok::<_, PlanError>(((work, located), map_ms))
+            },
+        )
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        if let Some(stats) = &mut stats {
+            stats.timings.accessibility_map_ms = located.iter().map(|(_, map_ms)| map_ms).sum();
+        }
+        located.into_iter().map(|(pass, _)| pass).collect()
+    } else {
+        located
+    };
     env.progress(0.65, Stage::Clearance);
     let checked = collect_stage(
         located,
@@ -503,8 +573,15 @@ pub(super) fn resolve_inner(
     };
     let mut passes = Vec::new();
     let mut fixture_leftovers = BTreeSet::new();
+    let mut trimmed = SelectionTrim::default();
     for (work, mut checked) in checked {
+        trimmed.boundary += checked.trimmed.boundary;
+        trimmed.avoid += checked.trimmed.avoid;
+        trimmed.faces += checked.trimmed.faces;
+        trimmed.height += checked.trimmed.height;
+        trimmed.slope += checked.trimmed.slope;
         env.cancellation.check(&job.op, Stage::Smoothing)?;
+        access_refusals.append(&mut checked.access_refusals);
         tolerance.merge(&checked.tolerance);
         fixture_leftovers.append(&mut checked.fixture_leftovers);
         max_projection_error_rad = max_projection_error_rad
@@ -545,6 +622,18 @@ pub(super) fn resolve_inner(
                 ),
             ));
         }
+        if let Some(&refusal) = access_refusals.first() {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::AxisPolicy,
+                Some(refusal.location),
+                PlanErrorKind::AccessiblePath(Box::new(refusal)),
+                format!(
+                    "No cutting piece survived the accessibility search. At guide sample {}, {}.",
+                    refusal.sample, refusal.reason
+                ),
+            ));
+        }
         return Err(empty(job));
     }
     tolerance.check(&env.tolerance).map_err(|err| {
@@ -566,9 +655,11 @@ pub(super) fn resolve_inner(
     Ok(ResolvedOperation {
         passes,
         fixture_leftovers: fixture_leftovers.into_iter().collect(),
+        trimmed,
         tolerance,
         max_projection_error_rad,
         smoothed_normal_facet_bound_rad: context.normals.smoothed_facet_bound_rad(),
+        access_refusals,
     })
 }
 
@@ -797,6 +888,7 @@ struct Located {
     splits: Vec<Option<SplitReason>>,
     tolerance: ToleranceUse,
     explicit: bool,
+    access: Option<accessible::AccessChanges>,
 }
 
 struct PrefetchedChecks {
@@ -822,10 +914,12 @@ fn chart_curve(
 }
 
 struct Checked {
+    trimmed: SelectionTrim,
     passes: Vec<CheckedPass>,
     tolerance: ToleranceUse,
     explicit_projection_rad: f64,
     fixture_leftovers: BTreeSet<String>,
+    access_refusals: Vec<AccessRefusal>,
 }
 
 struct CheckedPass {
@@ -928,6 +1022,7 @@ impl PassResolver<'_, '_, '_> {
                     guide_parameters: None,
                     tolerance: ToleranceUse::default(),
                     explicit: true,
+                    access: None,
                 }
             }
             WorkGeometry::Guide(guide) if guide.projection == Projection::CheckOnly => {
@@ -948,6 +1043,7 @@ impl PassResolver<'_, '_, '_> {
                     guide_parameters: Some(guide_parameters),
                     tolerance,
                     explicit: false,
+                    access: None,
                 }
             }
             WorkGeometry::Guide(work_guide) => {
@@ -1151,6 +1247,7 @@ impl PassResolver<'_, '_, '_> {
                     guide_parameters,
                     tolerance,
                     explicit: false,
+                    access: None,
                 }
             }
         };
@@ -1188,8 +1285,12 @@ impl PassResolver<'_, '_, '_> {
             && guide.is_some()
             && locator.is_some()
             && !job.selection().containment.is_empty();
-        let (mut explicit_projection_rad, explicit_mm) =
-            check_located_axes(job, env, &located.samples, located.explicit || check_only)?;
+        let (mut explicit_projection_rad, explicit_mm) = check_located_axes(
+            job,
+            env,
+            &located.samples,
+            located.explicit || (check_only && located.access.is_none()),
+        )?;
         if located.explicit || check_only {
             record(
                 job,
@@ -1210,7 +1311,10 @@ impl PassResolver<'_, '_, '_> {
                     })
                 })
         };
+        // Accessibility changes are indexed by the located samples, which
+        // fixture trimming would rebuild.
         let trim_fixtures = !self.trim_fixtures.is_empty()
+            && located.access.is_none()
             && located
                 .samples
                 .windows(2)
@@ -1224,6 +1328,7 @@ impl PassResolver<'_, '_, '_> {
             fixtures::TrimResult::default()
         };
         let mut pieces = Pieces {
+            trimmed: SelectionTrim::default(),
             info: work.info,
             passes: Vec::new(),
             samples: Vec::new(),
@@ -1256,12 +1361,18 @@ impl PassResolver<'_, '_, '_> {
             .unwrap_or_default()
             .into_iter();
         let mut previous_index = None;
+        let mut access = located.access.take();
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             let prefetched = prefetched.next();
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
                 pieces.split(reason);
             }
+            if let Some(reason) = access.as_ref().and_then(|changes| changes.skipped[i]) {
+                pieces.split(SplitReason::Accessibility { reason });
+                continue;
+            }
+            let graph_changed = access.as_ref().is_some_and(|changes| changes.changed[i]);
             let guide_s = located.guide_parameters.as_ref().map(|s| s[i]);
             let incoming_s = i
                 .checked_sub(1)
@@ -1302,7 +1413,13 @@ impl PassResolver<'_, '_, '_> {
             if let Some(point) = point {
                 // The saved witness was located with this very axis. Test the
                 // emitted pose against that request, including at branch boundaries.
-                let selected = select(job, env, point.guide, request(job, env, &point)?, None)?;
+                let selected = select(
+                    job,
+                    env,
+                    point.guide,
+                    request(job, env, &point)?,
+                    graph_changed.then_some(sample.axis),
+                )?;
                 let request = selected.request;
                 let mut actual = selected.decision;
                 let residual = displacement(
@@ -1462,8 +1579,30 @@ impl PassResolver<'_, '_, '_> {
                     continue;
                 }
             }
+            if let (Some(access), Some(options), Some(point), Some(previous), Some(from)) = (
+                &mut access,
+                job.policy.accessible_options(),
+                point,
+                pieces.samples.last(),
+                pieces
+                    .guide_parameters
+                    .as_ref()
+                    .and_then(|s| s.last().copied()),
+            ) && !options.can_turn(
+                previous.axis,
+                sample.axis,
+                point.guide_parameter - from,
+                previous.tip.distance(sample.tip),
+            ) {
+                pieces.split(access.refuse_edge(
+                    work.info.id,
+                    i,
+                    point,
+                    AccessRefusalReason::RateLimit,
+                ));
+            }
             if let Some(previous) = pieces.samples.last() {
-                let modified = recovered || pieces.last_recovered;
+                let modified = recovered || graph_changed || pieces.last_recovered;
                 let curve = if check_only {
                     guide
                         .zip(guide_s)
@@ -1532,12 +1671,21 @@ impl PassResolver<'_, '_, '_> {
                     }
                     pieces.split(SplitReason::Avoid);
                 } else if let Some(s) = blocked {
-                    collision(
-                        job,
-                        motion.pose(s).tip,
-                        "A cutting chord could not be certified clear.",
-                    )?;
-                    pieces.split(SplitReason::SweepCollision);
+                    if let (Some(access), Some(point)) = (&mut access, point) {
+                        pieces.split(access.refuse_edge(
+                            work.info.id,
+                            i,
+                            point,
+                            AccessRefusalReason::NoAccess,
+                        ));
+                    } else {
+                        collision(
+                            job,
+                            motion.pose(s).tip,
+                            "A cutting chord could not be certified clear.",
+                        )?;
+                        pieces.split(SplitReason::SweepCollision);
+                    }
                 } else if FILTER
                     && let Some(reason) = self.selection_chord(
                         motion,
@@ -1548,7 +1696,7 @@ impl PassResolver<'_, '_, '_> {
                     pieces.split(reason);
                 } else if let Some(bound) = incoming_contact {
                     located.tolerance.merge(&bound);
-                } else if pieces.last_recovered
+                } else if (pieces.last_recovered || graph_changed)
                     && !recovered
                     && let (Some(locator), Some(prior), Some(point)) =
                         (locator, pieces.last_contact_guide, point)
@@ -1562,12 +1710,21 @@ impl PassResolver<'_, '_, '_> {
                     if let Some(bound) = bound {
                         located.tolerance.merge(&bound);
                     } else {
-                        collision(
-                            job,
-                            motion.pose(0.5).tip,
-                            "The outgoing tilted cutting chord exceeds or could not certify the contact allowance.",
-                        )?;
-                        pieces.split(SplitReason::SweepCollision);
+                        if let Some(access) = &mut access {
+                            pieces.split(access.refuse_edge(
+                                work.info.id,
+                                i,
+                                point,
+                                AccessRefusalReason::NoAccess,
+                            ));
+                        } else {
+                            collision(
+                                job,
+                                motion.pose(0.5).tip,
+                                "The outgoing tilted cutting chord exceeds or could not certify the contact allowance.",
+                            )?;
+                            pieces.split(SplitReason::SweepCollision);
+                        }
                     }
                 }
                 pieces.retain_curve(curve, sample.tip);
@@ -1581,7 +1738,7 @@ impl PassResolver<'_, '_, '_> {
                 pieces.decisions.push(decision);
             }
             pieces.off_contact.push(lift);
-            pieces.last_recovered = recovered;
+            pieces.last_recovered = recovered || graph_changed;
             pieces.last_clearance_margin = clearance_margin;
             pieces.last_contact_guide = query
                 .filter(|_| lift.is_none())
@@ -1599,10 +1756,15 @@ impl PassResolver<'_, '_, '_> {
             return Err(orientation_budget_error(job, at));
         }
         Ok(Checked {
+            trimmed: pieces.trimmed,
             passes: pieces.passes,
             tolerance: located.tolerance,
             explicit_projection_rad,
             fixture_leftovers: trim.leftovers,
+            access_refusals: access.map_or_else(Vec::new, |mut changes| {
+                changes.refusals.sort_by_key(|refusal| refusal.sample);
+                changes.refusals
+            }),
         })
     }
 
@@ -2057,6 +2219,19 @@ impl PassResolver<'_, '_, '_> {
         let Some(parameters) = &piece.guide_parameters else {
             return options.validate(&piece.samples, job, env);
         };
+        let graph = job.policy.accessible_options().filter(|_| {
+            piece.axis_decisions.iter().any(|axis| {
+                axis.binding == crate::axis::AxisPriority::CollisionAvoidance
+                    && axis.collision_obstacle.is_none()
+            })
+        });
+        let options = if let Some(graph) = graph {
+            SmoothingOptions {
+                max_turn_per_mm: options.max_turn_per_mm.min(graph.max_turn_per_mm),
+            }
+        } else {
+            options
+        };
         let locator = locator.filter(|_| !matches!(&work.geometry, WorkGeometry::Guide(guide) if guide.projection == Projection::CheckOnly));
         let points = parameters
             .iter()
@@ -2138,6 +2313,15 @@ impl PassResolver<'_, '_, '_> {
                 if sample.contact.is_some() != baseline[i].contact.is_some() {
                     return Ok(None);
                 }
+                if graph.is_some_and(|graph| {
+                    let normal = sample
+                        .contact
+                        .as_ref()
+                        .map_or(points[i].0.chart_normal, |contact| contact.normal);
+                    normal.angle_to(&sample.axis) > graph.map.max_angle
+                }) {
+                    return Ok(None);
+                }
                 if (FILTER
                     && self
                         .selection_reason(
@@ -2194,6 +2378,16 @@ impl PassResolver<'_, '_, '_> {
                     Ok(depth <= before + pose_gouge_numeric)
                 },
                 |i, from, to| {
+                    if graph.is_some_and(|graph| {
+                        !graph.can_turn(
+                            from.axis,
+                            to.axis,
+                            parameters[i + 1] - parameters[i],
+                            from.tip.distance(to.tip),
+                        )
+                    }) {
+                        return Ok(None);
+                    }
                     let check_only = matches!(points[i].1, GuideCast::CheckOnly);
                     // Contact has a hard stage cap. Using the share also
                     // prevents any increase beyond that share on a changed chord.
@@ -2381,6 +2575,7 @@ fn witness(contact: &LocateContact) -> Option<Contact> {
 }
 
 struct Pieces {
+    trimmed: SelectionTrim,
     info: PassInfo,
     passes: Vec<CheckedPass>,
     samples: Vec<PoseSample>,
@@ -2419,6 +2614,14 @@ impl Pieces {
     }
 
     fn split(&mut self, reason: SplitReason) {
+        match reason {
+            SplitReason::OutsideContainment => self.trimmed.boundary += 1,
+            SplitReason::Avoid => self.trimmed.avoid += 1,
+            SplitReason::OffTarget => self.trimmed.faces += 1,
+            SplitReason::HeightLimit => self.trimmed.height += 1,
+            SplitReason::SlopeLimit => self.trimmed.slope += 1,
+            _ => {}
+        }
         self.finish(Some(reason));
         self.before = Some(reason);
     }

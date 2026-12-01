@@ -264,6 +264,7 @@ fn rebuild(
         splits: Vec::new(),
         tolerance: located.tolerance,
         explicit: located.explicit,
+        access: None,
     };
     let mut clipped = clipped_chords.into_iter().peekable();
     let mut pending = None;

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use chipwise_camcheck::{L4Options, posted::post_case};
 use chipwise_camcore::{
     axis::Fixed,
     pipeline::{PlanErrorKind, Stage},
@@ -85,7 +86,14 @@ fn mixed_coupon_replays_nominal_and_signed_wear_on_each_wall() {
                     let path = oracle::plan(&case, &contour, &run, &Fixed(Unit3::Z), &chart)
                         .unwrap_or_else(|error| panic!("{side:?} {direction:?} {lead:?}: {error}"));
                     oracle::assign(&mut case, path, &[]);
-                    oracle::program(&case, &run)
+                    post_case(
+                        &case,
+                        L4Options {
+                            dialect: "linuxcnc-tcp",
+                            ..L4Options::new(run.machine)
+                        },
+                    )
+                    .unwrap()
                 };
 
                 let computer = post(Compensation::Computer);

@@ -1,3 +1,5 @@
+#[path = "pipeline_collision/access.rs"]
+mod access;
 #[path = "pipeline_collision/avoid.rs"]
 mod avoid;
 #[path = "pipeline_collision/recovered_mutations.rs"]
