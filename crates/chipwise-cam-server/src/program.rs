@@ -1,7 +1,7 @@
 //! Shared mounting, tool assignments and lowering for job playback and output.
 //!
-//! The workbench uses the generic XYZ profile until job-specific kinematics
-//! and measured work offsets are available.
+//! Swarf jobs with a TCP-capable catalog machine use its kinematic model
+//! throughout planning and lowering.
 
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 

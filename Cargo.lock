@@ -260,6 +260,7 @@ dependencies = [
  "chipwise-gate",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-ops-multiaxis",
  "chipwise-ops-prismatic",
  "chipwise-ops-surface",
  "chipwise-post",
