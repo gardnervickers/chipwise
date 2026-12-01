@@ -26,6 +26,8 @@ pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
+mod holes;
+pub(crate) use holes::hole_notes;
 pub(crate) mod indexed;
 mod next_surface;
 mod next_swarf;
@@ -66,6 +68,7 @@ pub struct NextPlanInput<'a> {
     pub machine: &'a MachineProfile,
     /// The catalog machine, including its travel and rotary configuration.
     pub machine_definition: &'a chipwise_tools::Machine,
+    chain: &'a OperationChain<'a>,
     /// Backend selected by the planning caller.
     pub contact_backend: chipwise_contact::ContactBackend,
 }
@@ -141,7 +144,7 @@ impl fmt::Display for NextPlanError {
 impl std::error::Error for NextPlanError {}
 
 /// A validated operation produced by the app chain.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PlannedOperation {
     pub(crate) path: Option<Toolpath>,
     pub(crate) allowance: f64,
@@ -154,6 +157,8 @@ pub struct PlannedOperation {
     pub(crate) authorized_removal: chipwise_geom::removal::RemovalVolumes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<OperationExecution>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
 }
 
 /// Readouts and notes that depend on the generated path and incoming stock.
@@ -168,9 +173,7 @@ impl PlannedOperation {
         Self {
             path: Some(path),
             allowance,
-            chamfer_notes: Vec::new(),
-            authorized_removal: Default::default(),
-            execution: None,
+            ..Self::default()
         }
     }
 }
@@ -214,6 +217,15 @@ impl NextRegistry {
             registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
+            registry.register("spot_drill", holes::Planner);
+            registry.register("drilling", holes::Planner);
+            registry.register("reaming", holes::Planner);
+            registry.register("tapping", holes::Planner);
+            registry.register("counterbore", holes::Planner);
+            registry.register("bore", holes::Planner);
+            registry.register("spot", holes::Planner);
+            registry.register("holes", holes::Planner);
+            registry.register("tap", holes::Planner);
             registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
             registry.revision = 0;
@@ -359,7 +371,6 @@ pub(crate) fn run(
         library,
         machine,
         setup: resolved_setup,
-        chain_geometry,
         ..
     } = inputs;
     let setup = job
@@ -402,6 +413,12 @@ pub(crate) fn run(
         .transpose()?;
     let machine_definition = crate::catalogs::machine_profile(&job.machine)
         .map_err(|message| input_error(operation, message))?;
+    let stock_view = stock.query_view();
+    let operation_chain = OperationChain {
+        inputs,
+        operation,
+        stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
+    };
     let input = NextPlanInput {
         job,
         operation,
@@ -410,30 +427,60 @@ pub(crate) fn run(
         resolved_setup,
         operation_setup: inputs.operation_setup.unwrap_or(resolved_setup),
         part,
-        chain_geometry,
+        chain_geometry: inputs.chain_geometry,
         stock: &job.stock,
         stock_bounds,
         tools,
         tool: tool.as_ref(),
         machine,
         machine_definition,
+        chain: &operation_chain,
         contact_backend: inputs.contact_backend,
     };
-    let invalid = |message| input_error(operation, message);
-    let chain_environment = || {
-        chain_geometry
-            .environment(part, job, library)
-            .map_err(invalid)
-    };
-    let stock_view = stock.query_view();
     planner.plan(input, &|op, link_options| {
+        operation_chain.with_input(op, link_options, |input| {
+            if operation.kind == "edge_chamfer" {
+                chamfer::checked_path(op, input, inputs.contact_backend)
+            } else {
+                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
+                Ok(PlannedOperation::with_path(planned.path, op.allowance))
+            }
+        })
+    })
+}
+
+struct OperationChain<'a> {
+    inputs: JobInputs<'a>,
+    operation: &'a Operation,
+    stock: Option<&'a dyn StockView>,
+}
+
+impl OperationChain<'_> {
+    fn with_input<T>(
+        &self,
+        op: &OpInput<'_>,
+        link_options: LinkOptions,
+        plan: impl FnOnce(chain::PlanInput<'_, '_>) -> Result<T, NextPlanError>,
+    ) -> Result<T, NextPlanError> {
+        let operation = self.operation;
+        let invalid = |message| input_error(operation, message);
         if op.op.0 != operation.id {
             return Err(invalid(format!(
                 "Pipeline input belongs to operation {}",
                 op.op.0
             )));
         }
-        let (env, library) = chain_environment()?;
+        let JobInputs {
+            chain_geometry,
+            part,
+            job,
+            library,
+            setup: resolved_setup,
+            ..
+        } = self.inputs;
+        let (env, library) = chain_geometry
+            .environment(part, job, library)
+            .map_err(invalid)?;
         let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
         let assembly = assembly_for_machine(library, &tool, &env.machine).map_err(invalid)?;
         let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
@@ -442,25 +489,17 @@ pub(crate) fn run(
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-        let input = chain::PlanInput {
+        plan(chain::PlanInput {
             part: &env.part,
             fixtures: &fixtures,
             assembly: &assembly,
             machine: &env.machine,
             setup: &setup,
             tolerance: env.tolerance,
-            stock: stock_view
-                .as_ref()
-                .map_or(&env.stock as &dyn StockView, |stock| stock),
+            stock: self.stock.unwrap_or(&env.stock),
             link_options,
-        };
-        if operation.kind == "edge_chamfer" {
-            chamfer::checked_path(op, input, inputs.contact_backend)
-        } else {
-            let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
-            Ok(PlannedOperation::with_path(planned.path, op.allowance))
-        }
-    })
+        })
+    }
 }
 
 fn prepare_sweep(

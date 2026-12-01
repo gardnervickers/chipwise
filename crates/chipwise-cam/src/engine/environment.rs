@@ -43,10 +43,26 @@ impl ProgramGeometry {
             tolerance.total(),
         )
         .map_err(|e| e.to_string())?;
+        let catalog = crate::catalogs::machine_profile(&job.machine)?;
+        let mut machine = machine_model(catalog)?;
+        let rigid_tapping = job.rigid_tapping();
+        let canned_cycles = catalog.additional_fields.get("canned_cycles");
+        if rigid_tapping != machine.machine().rigid_tapping
+            || canned_cycles != machine.machine().additional_fields.get("canned_cycles")
+        {
+            let mut profile = machine.machine().clone();
+            profile.rigid_tapping = rigid_tapping;
+            if let Some(value) = canned_cycles {
+                profile
+                    .additional_fields
+                    .insert("canned_cycles".into(), value.clone());
+            }
+            machine = MachineModel::from_machine(&profile).map_err(|e| e.to_string())?;
+        }
         Ok(Self {
             part: mesh()?,
             stock,
-            machine: machine_model(crate::catalogs::machine_profile(&job.machine)?)?,
+            machine,
             tolerance,
         })
     }
@@ -78,11 +94,18 @@ pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
 
 /// Planning chart at the resolved operation origin and axes.
 pub(crate) fn operation_frame(setup: &Value) -> Result<(Rigid<Chart, PartFrame>, Unit3), String> {
-    let rows: [[f64; 3]; 3] = read(&setup["rotation"], "setup rotation")?;
+    let rows = read(&setup["rotation"], "setup rotation")?;
+    let origin = Point3::from_array(read(&setup["origin_model"], "setup origin")?);
+    setup_frame(origin, rows)
+}
+
+fn setup_frame(
+    origin: Point3,
+    rows: [[f64; 3]; 3],
+) -> Result<(Rigid<Chart, PartFrame>, Unit3), String> {
     let [Some(x), Some(y), Some(z)] = rows.map(|row| Unit3::new(Point3::from_array(row))) else {
         return Err("Invalid operation frame axes".into());
     };
-    let origin = Point3::from_array(read(&setup["origin_model"], "setup origin")?);
     let frame = Rigid::from_axes(origin, x, y, 1e-9).map_err(|error| error.to_string())?;
     Ok((frame, z))
 }
