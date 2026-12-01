@@ -38,3 +38,9 @@ export async function withWorkbench(run) {
   const workbench = await openWorkbench();
   try { await run(workbench); } finally { await workbench.close(); }
 }
+
+export async function viewportMenu(page,id) {
+  const menu = page.locator('#view-'+id);
+  if (!await menu.evaluate((details) => details.open)) await menu.locator('summary').click();
+  return menu;
+}

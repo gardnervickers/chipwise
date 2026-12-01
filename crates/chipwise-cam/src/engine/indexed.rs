@@ -5,7 +5,7 @@ use chipwise_kinematics::{Joints, MachineModel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
 use serde_json::{Value, json};
 
-use super::{ChainGeometry, NextPlanError, environment, input_error};
+use super::{ChainGeometry, NextPlanError, input_error};
 use crate::{Bounds, Job, Operation, Part, plan};
 
 pub(crate) fn resolve(
@@ -15,11 +15,9 @@ pub(crate) fn resolve(
     near: Joints,
 ) -> Result<Index, NextPlanError> {
     indexed::resolve(machine, mount, operation.orientation, near).map_err(|error| {
-        NextPlanError::Strategy {
+        NextPlanError::Index {
             operation: operation.id.clone(),
-            stage: "Orientation".into(),
-            location: None,
-            message: error.to_string(),
+            source: error.into(),
         }
     })
 }
@@ -73,14 +71,8 @@ pub(crate) fn prepare(
     // Checked links and cuts still see the original part-frame fixture meshes.
     setup["vise_lowest_side_z"] = Value::Null;
     let (env, _) = chain_geometry
-        .get_or_init(|| {
-            Ok((
-                environment::ProgramGeometry::new(part, job)?,
-                environment::import_library(library)?,
-            ))
-        })
-        .as_ref()
-        .map_err(|error| invalid(error.clone()))?;
+        .environment(part, job, library)
+        .map_err(invalid)?;
     let to_chart = index.frame.inverse();
     let (bottom, top) =
         env.part
@@ -158,7 +150,7 @@ pub(crate) fn words(machine: &MachineModel, joints: Joints) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::engine::environment;
 
     #[test]
     fn offline_rotary_profiles_keep_xyz_lowering_for_existing_jobs() {

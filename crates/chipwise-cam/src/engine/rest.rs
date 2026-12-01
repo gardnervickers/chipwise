@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    environment::part_mesh,
     input_error,
     next_surface::{bounds_in_chart, selection},
 };
@@ -146,8 +145,9 @@ impl NextPlanner for RestPlanner {
             .and_then(|tool| tool["diameter"].as_f64())
             .unwrap_or(1.0);
         let stepover = size("stepover_mm", diameter * 0.1)?;
-        let part = part_mesh(input.part).map_err(invalid)?;
-        let bvh = Bvh::new(&part);
+        let part = input.part_mesh().map_err(invalid)?;
+        let bvh = Bvh::new(part)
+            .with_simd_candidates(input.contact_backend == chipwise_contact::ContactBackend::Simd);
         let notes = Mutex::new(Vec::new());
         let strategy: Box<dyn Pattern + '_> = match op.kind.as_str() {
             "rest_rough" => Box::new(RestRough {

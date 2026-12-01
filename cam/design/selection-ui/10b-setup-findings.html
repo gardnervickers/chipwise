@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Findings for the setup</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, setupSel:1, vp:'vp-sim-setup', ready:'Posting blocked · 4 operations · 4 notes', ops:{5:{g:'!',why:'Gouge 0.12 mm'}}, caption:'<span>Stock before operation 1</span>',
+ review:'illustrative gouge · the other three are real',
+ dock: dockBar({time:'0:00 <small>/ 18:49</small>', markers:[[251,'blocking']]}),
+ inspector: setupInsp('4 problems','bad',problem(2,'Rough stock','No roughing strategy yet')+problem(3,'Parallel surface finish','Stock in the way at entry','warn')+problem(4,'Waterline finish — steep walls','Stock in the way at entry','warn')+problem(5,'Dome top and dish','Gouge 0.12 mm at 4:11','bad'))});
+</script></body></html>

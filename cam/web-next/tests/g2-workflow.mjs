@@ -108,13 +108,12 @@ async function checkQueuedStockEdits(page, path) {
   await page.route('**/verify',holdVerification);
   page.on('request',track);
   try {
-    await page.locator('#step-sim').click();
-    await page.locator('#verification-settings > summary').click();
+    await button(page,'Readiness details').click();
     await Promise.all([
       page.waitForRequest((request) => request.method() === 'POST' && request.url() === path + '/verify'),
       button(page,'Run verification').click(),
     ]);
-    await page.locator('#step-setup').click();
+    await drawer(page).getByRole('button',{name:'Close',exact:true}).click();
     for (const [name,value] of Object.entries(values)) {
       const input = stock.locator(`#${name}`);
       await input.fill(String(value));

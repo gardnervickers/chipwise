@@ -357,7 +357,6 @@ pub fn operation_catalog() -> Value {
                 "lead_out_type",
                 "lead_out_mm",
                 "start_point",
-                "containment",
             ],
         ),
         ("spot", "Spot drill", &["tool"]),
@@ -493,11 +492,18 @@ pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
 /// Caches STEP target recognition and committed operation results during job edits.
 #[derive(Default)]
 pub struct Planner {
+    contact_backend: chipwise_contact::ContactBackend,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
 }
 
 impl Planner {
+    /// Selects the contact backend for operations planned by this instance.
+    pub fn with_contact_backend(mut self, backend: chipwise_contact::ContactBackend) -> Self {
+        self.contact_backend = backend;
+        self
+    }
+
     /// Use a persistent cache for the production registry's canonical paths.
     pub fn with_operation_paths(store: Arc<dyn engine::OperationPathStore>) -> Self {
         Self {
@@ -655,7 +661,7 @@ fn plan_inner(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
-    let chain_geometry = std::cell::OnceCell::new();
+    let chain_geometry = engine::ChainGeometry::default();
     let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
@@ -700,6 +706,7 @@ fn plan_inner(
                 .position(|op| op.id == id)
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
+            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let operation_index_result =
                 if !operation.enabled || !registry.supports(&operation.kind) {
                     Ok(None)
@@ -729,12 +736,14 @@ fn plan_inner(
                     ) {
                         Ok(operation_setup) => (Some(index), operation_setup),
                         Err(error) => {
+                            outcome["diagnostic"] = error.diagnostic(setup);
                             target["refusal"] = json!(error.to_string());
                             (None, None)
                         }
                     }
                 }
                 Err(error) => {
+                    outcome["diagnostic"] = error.diagnostic(setup);
                     target["refusal"] = json!(error.to_string());
                     (None, None)
                 }
@@ -771,7 +780,6 @@ fn plan_inner(
             }
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
-            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
                 Err(error) => {
@@ -808,6 +816,7 @@ fn plan_inner(
                             chain_geometry: &chain_geometry,
                             cache_scope,
                             persist_paths: registry.revision == 0,
+                            contact_backend: cache.contact_backend,
                         },
                         &mut job_stock,
                     );
@@ -840,6 +849,7 @@ fn plan_inner(
                         Err(error) => {
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.to_string());
+                            outcome["diagnostic"] = error.diagnostic(setup);
                             None
                         }
                     }
@@ -967,6 +977,7 @@ fn plan_inner(
             .expect("stock producer has an outcome");
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
+        outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {

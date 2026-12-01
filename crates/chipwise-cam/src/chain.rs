@@ -8,10 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
-    link::{ContactPoseClearance, LinkOptions, lowering_clearance},
-    pipeline::{self, OpInput, PlanOptions},
+    link::{ContactPoseClearance, lowering_clearance},
+    pipeline::OpInput,
 };
-use chipwise_contact::{ClearanceScene, DistanceSource, ObstacleKind};
+use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
@@ -31,7 +31,16 @@ pub fn clearance_scene<'scene>(
     fixtures: &[FixtureMesh<'scene>],
     allowance: f64,
 ) -> Result<ClearanceScene<'scene>, chipwise_contact::ContactError> {
-    let mut scene = ClearanceScene::new();
+    clearance_scene_with_backend(part, fixtures, allowance, ContactBackend::default())
+}
+
+pub(crate) fn clearance_scene_with_backend<'scene>(
+    part: &'scene TriMesh,
+    fixtures: &[FixtureMesh<'scene>],
+    allowance: f64,
+    backend: ContactBackend,
+) -> Result<ClearanceScene<'scene>, chipwise_contact::ContactError> {
+    let mut scene = ClearanceScene::with_backend(backend);
     scene.add_part("target", part, 0.0, allowance)?;
     for fixture in fixtures {
         scene.add_mesh(
@@ -49,24 +58,30 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    let options = planning_options(&input.link_options);
-    chipwise_gate::chain::with_planning_environment(operation, input, |job, env, linker| {
-        pipeline::plan_with_options(job, env, linker, &options)
-    })
-    .map(|(path, scene)| Planned { path, scene })
-    .map_err(|failure| NextPlanError::Strategy {
-        operation: operation.op.0.clone(),
-        stage: format!("{:?}", failure.stage),
-        location: None,
-        message: failure.detail,
-    })
+    plan_and_link_with_backend(operation, input, ContactBackend::default())
 }
 
-pub(crate) fn planning_options(links: &LinkOptions) -> PlanOptions {
-    PlanOptions {
-        local_stock_bounds: links.local_stock_clearance,
-        ..PlanOptions::default()
-    }
+pub(crate) fn plan_and_link_with_backend<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+) -> Result<Planned<'scene>, NextPlanError> {
+    chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend).map_err(|failure| {
+        if let Some(source) = failure.plan_error {
+            return NextPlanError::Pipeline {
+                linear_lead_proven: false,
+                source,
+                stage: format!("{:?}", failure.stage),
+                message: failure.detail,
+            };
+        }
+        NextPlanError::Strategy {
+            operation: operation.op.0.clone(),
+            stage: format!("{:?}", failure.stage),
+            location: None,
+            message: failure.detail,
+        }
+    })
 }
 
 pub struct LowerTool<'a> {

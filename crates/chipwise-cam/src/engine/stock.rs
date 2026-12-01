@@ -153,7 +153,7 @@ impl JobStock {
             .map_err(Clone::clone)
     }
 
-    fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
+    pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
         let incoming = match &self.committed {
             Some(stock) => &stock.dexels,
             None => self.initial_snapshot(sweep.blank, sweep.budget.total())?,

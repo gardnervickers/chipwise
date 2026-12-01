@@ -6,8 +6,7 @@ export async function checkPlaybackEnd(page) {
   await scrubber.press('End');
   await page.waitForFunction(() => {
     const slider = document.querySelector('#program-position');
-    const move = document.querySelector('#move-number');
-    return slider.valueAsNumber === Number(slider.max) && move.value === move.max;
+    return slider.valueAsNumber === Number(slider.max);
   });
   await page.waitForFunction(() => {
     const [current,end] = document.querySelector('#timeline-position').textContent.split(' / ');

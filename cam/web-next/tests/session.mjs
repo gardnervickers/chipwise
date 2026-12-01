@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { withWorkbench } from './browser.mjs';
 
 const key = 'chipwise.cam.open-job.v1';
 
@@ -30,6 +32,20 @@ export async function checkReload(page) {
     page.off('request',recordCreate);
   }
 
+  // Exercise the migration with the same available steps used to render the workflow.
+  const migrated = await page.context().newPage();
+  try {
+    await migrated.addInitScript(({key,jobId}) => {
+      sessionStorage.setItem(key,JSON.stringify({jobId,step:'sim'}));
+    },{key,jobId});
+    await migrated.goto(page.url());
+    await migrated.locator('#step-paths[aria-current="step"]').waitFor();
+    assert.equal(await migrated.locator('#step-sim').count(),0);
+    assert.equal(await migrated.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).jobId,key),jobId);
+  } finally {
+    await migrated.close();
+  }
+
   // A second tab can carry a reference into a different or cleaned workspace.
   const missing = await page.context().newPage();
   try {
@@ -47,28 +63,60 @@ export async function checkReload(page) {
 }
 
 export async function checkRestoredFindingJump(page) {
-  await page.locator('#step-sim').click();
-  await page.locator('#move-number:enabled').waitFor();
-  const jump = page.getByRole('button',{name:/Jump to first material left/i});
-  await jump.click();
-  await page.waitForFunction(() => Number(document.querySelector('#program-position').value) > 0);
-  const expected = await page.locator('#program-position').inputValue();
-
-  // Restore the job's verification before the manifest has arrived, then click its finding.
-  const manifest = (url) => url.pathname.endsWith('/sim');
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const hold = async (route) => { await gate; await route.continue(); };
-  await page.route(manifest,hold);
+  const response = await page.request.post(new URL('/api/jobs',page.url()).href,{data:{sample:'bracket',simFixture:'pocket'}});
+  assert.equal(response.status(),202);
+  const {jobId} = await response.json();
+  const fixture = await page.context().newPage();
   try {
-    await page.reload({waitUntil:'commit'});
-    await page.locator('#readiness[data-state=ready]').waitFor();
-    await page.locator('#move-number:disabled').waitFor();
+    await fixture.addInitScript(({key,jobId}) => {
+      sessionStorage.setItem(key,JSON.stringify({jobId,step:'paths',op:'op-2'}));
+    },{key,jobId});
+    await fixture.goto(page.url());
+    await fixture.locator('#tree-op-2').click();
+    await fixture.locator('#play:enabled').waitFor();
+    const jump = fixture.locator('#inspector [data-action="problem"][data-value="2"]');
     await jump.click();
-    release();
-    await page.waitForFunction((value) => document.querySelector('#program-position').value === value,expected);
+    await fixture.waitForFunction(() => Number(document.querySelector('#program-position').value) > 0);
+    const expected = await fixture.locator('#program-position').inputValue();
+
+    // Restore the job's verification before the manifest has arrived, then click its finding.
+    const manifest = (url) => url.pathname.endsWith('/sim');
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const hold = async (route) => { await gate; await route.continue(); };
+    await fixture.route(manifest,hold);
+    try {
+      await fixture.reload({waitUntil:'commit'});
+      await fixture.locator('#readiness[data-state=blocked]').waitFor();
+      await fixture.locator('#play:disabled').waitFor();
+      await jump.click();
+      await fixture.locator('#inspector .finding-location.sel').waitFor();
+
+      // The Post shortcut searches this setup even with a different operation last selected.
+      await fixture.locator('#tree-op-1').click();
+      await fixture.locator('#step-post').click();
+      await fixture.keyboard.press('[');
+      await fixture.locator('#tree-op-2[aria-selected="true"]').waitFor();
+      release();
+      await fixture.waitForFunction((value) => document.querySelector('#program-position').value === value,expected);
+    } finally {
+      release();
+      await fixture.unroute(manifest,hold);
+    }
   } finally {
-    release();
-    await page.unroute(manifest,hold);
+    await fixture.close();
   }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await withWorkbench(async ({browser,url}) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.getByRole('button',{name:'Try a sample: Bracket'}).click();
+    await page.locator('#readiness[data-state=ready]').waitFor();
+    await checkReload(page);
+    await checkRestoredFindingJump(page);
+    console.log('Workbench session restore and finding jump passed');
+  });
 }

@@ -70,7 +70,7 @@ impl<'a> ContactPoseClearance<'a> {
                         location: Point3::ZERO,
                         message: format!("Cannot query reposition stock: {error}"),
                     })?;
-                stock_scene(source)
+                stock_scene(source, scene.backend())
             })
             .transpose()?;
         Self::prepare(scene, assembly, stock, options)
@@ -85,7 +85,7 @@ impl<'a> ContactPoseClearance<'a> {
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
         let stock = stock
-            .map(|source| stock_scene(BorrowedDistance(source)))
+            .map(|source| stock_scene(BorrowedDistance(source), scene.backend()))
             .transpose()?;
         Self::prepare(scene, assembly, stock, options)
     }
@@ -163,8 +163,11 @@ impl PoseClearance for ContactPoseClearance<'_> {
     }
 }
 
-fn stock_scene<'a>(stock: impl DistanceSource + 'a) -> Result<ClearanceScene<'a>, ContactError> {
-    let mut scene = ClearanceScene::new();
+fn stock_scene<'a>(
+    stock: impl DistanceSource + 'a,
+    backend: chipwise_contact::ContactBackend,
+) -> Result<ClearanceScene<'a>, ContactError> {
+    let mut scene = ClearanceScene::with_backend(backend);
     scene.add_source("reposition stock", ObstacleKind::Fixture, stock, 0.0, 0.0)?;
     Ok(scene)
 }

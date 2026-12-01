@@ -14,6 +14,7 @@ mod resolve;
 mod selection;
 mod smoothing;
 pub(crate) mod stats;
+pub(crate) mod sweeps;
 
 pub use crate::axis::AxisDecision;
 pub use env::{
