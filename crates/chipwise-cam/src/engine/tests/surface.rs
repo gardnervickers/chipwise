@@ -527,7 +527,6 @@ fn parallel_lead_lean_relocates_contact_on_five_axes() {
 }
 
 #[test]
-#[ignore = "Posted-stock replay reports retract collisions from post-rounding lateral drift and omitted terminal cutting endpoints. Owners are lowering, post, and linker."]
 fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
     let chart = chart(DQuat::IDENTITY, 1.16);
@@ -1452,7 +1451,6 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
 }
 
 #[test]
-#[ignore = "Posted-stock replay reports retract collisions from post-rounding lateral drift and omitted terminal cutting endpoints. Owners are lowering, post, and linker."]
 fn waterline_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
     let bvh = Bvh::new(&case.part);
