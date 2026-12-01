@@ -980,7 +980,7 @@ fn operation_view(
     view
 }
 
-fn missing_tool(reason: &str) -> bool {
+pub(crate) fn missing_tool(reason: &str) -> bool {
     [
         "no tool",
         "no end mill",

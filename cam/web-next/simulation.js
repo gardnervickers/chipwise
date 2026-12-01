@@ -9,6 +9,10 @@ const sweepColumn = 12;
 export const volumeBrickSize = 8;
 const littleEndianHost = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
+// Range inputs serialize user input to 15 significant digits.
+export const scrubberEnd = (duration) => Number(duration.toPrecision(15));
+export const scrubberTime = (value, max, start, end) => value >= max ? end : start + value;
+
 function segmentPoint(column, offset, { x, y, z }) {
   return new Vector3(column[offset+x], column[offset+y], column[offset+z]);
 }
@@ -330,10 +334,11 @@ export class SimulationStockCache {
 
   constructor(viewport, url, changed, {
     manifest = loadSimulationManifest, volume = loadSimulationVolume,
+    failure,
     idle = () => new Promise((resolve) => globalThis.requestIdleCallback ?
       requestIdleCallback(resolve) : setTimeout(resolve,50)),
   } = {}) {
-    Object.assign(this,{viewport,url,changed,manifest,volume,idle});
+    Object.assign(this,{viewport,url,changed,manifest,volume,idle,failure});
   }
 
   select(plan, rev, setup) {
@@ -386,6 +391,7 @@ export class SimulationStockCache {
   async load(entry, setup, resolution, controller) {
     const {signal} = controller;
     const rev = this.rev;
+    let stage = 'simulation_manifest';
     try {
       if (resolution === 384) await this.idle();
       signal.throwIfAborted();
@@ -404,12 +410,15 @@ export class SimulationStockCache {
         else entry.noVolume = true;
         return;
       }
+      stage = 'simulation_volume';
       const decoded = await this.volume(new URL(result.volume.url,url).href,result.volume,signal);
       signal.throwIfAborted();
+      stage = 'simulation_upload';
       const uploaded = await this.viewport.uploadVolume(setup,resolution,result.volume,decoded,signal,entry.timeline.ops);
       if (!uploaded && !signal.aborted) throw new Error('The GPU could not display the stock volume.');
     } catch (error) {
       if (!signal.aborted) {
+        this.failure?.(stage,error,rev);
         entry.errors.set(resolution,{resolution,message:error.status === 404 ?
           'Simulation is unavailable on this server.' : error.message});
         if (error.status === 409) this.changed(error);

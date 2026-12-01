@@ -40,6 +40,7 @@ export function playbackAt(timeline, seconds) {
   const time = Math.max(0,Math.min(timeline.total_s,seconds));
   const count = timeline.tool.length;
   if (!count) return {index:-1,time,fraction:0};
+  if (time === timeline.total_s) return {index:count-1,time,fraction:1};
   let lo = 0, hi = count-1;
   while (lo < hi) {
     const mid = Math.floor((lo+hi)/2);

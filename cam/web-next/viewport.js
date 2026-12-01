@@ -133,7 +133,15 @@ export class Viewport {
     host.append(this.renderer.domElement, this.marker);
     new ResizeObserver(() => this.render()).observe(host);
     const canvas = this.renderer.domElement;
-    canvas.addEventListener('webglcontextlost',() => this.disposeVolumeCache());
+    canvas.addEventListener('webglcontextlost',() => {
+      this.contextLost = true;
+      this.disposeVolumeCache();
+      this.onRenderError?.();
+    });
+    canvas.addEventListener('webglcontextrestored',() => {
+      this.contextLost = false;
+      this.render();
+    });
     canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       this.host.closest('main').focus();
@@ -770,15 +778,22 @@ export class Viewport {
   render() {
     if (this.frame) return;
     this.frame = requestAnimationFrame((now) => {
-      const again = this.onFrame?.(now);
-      this.draw();
-      this.frame = null;
+      let again;
+      try {
+        again = this.onFrame?.(now);
+        if (this.draw()) this.onDrawn?.();
+      } catch (error) {
+        this.onRenderError?.();
+        throw error;
+      } finally {
+        this.frame = null;
+      }
       if (again) this.render();
     });
   }
 
   draw() {
-    if (!this.renderer) return;
+    if (!this.renderer || this.contextLost) return;
     const { clientWidth:width, clientHeight:height } = this.host;
     if (!width || !height) return;
     const resized = this.width !== width || this.height !== height;
@@ -804,6 +819,7 @@ export class Viewport {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene,this.camera);
+    return true;
   }
 }
 

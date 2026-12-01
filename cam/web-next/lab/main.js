@@ -1,3 +1,6 @@
+import { api } from '../api.js';
+import { ClientEventLog, errorFields, SeekLog } from '../event-log.js';
+import { scrubberEnd, scrubberTime } from '../simulation.js';
 import { h, tag } from '../ui.js';
 import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, gateDiff, movePose, mutationProof, playbackAt, sourceAt } from './logic.js';
 import { LabScene } from './scene.js';
@@ -23,6 +26,8 @@ let selectedId, bundle, caseRequest, reportRequest;
 let playing = false, playhead = 0, lastFrame;
 let machineView = false, machineAnchor, jointOutputs = [], toolChanges = [];
 let scrubTimer;
+let eventLog;
+const seekLog = new SeekLog();
 
 const number = (value) => Number.isFinite(value) ? String(Number(value.toFixed(6))) : '—';
 const verdict = (pass) => pass == null ? tag('Unrun','off') : tag(pass ? 'Pass' : 'Fail',pass ? 'ok' : 'bad');
@@ -45,6 +50,23 @@ function setSource(source, line, segments) {
 }
 
 const scene = new LabScene(sceneHost,setSource,capture);
+scene.onDrawn = () => seekLog.drawn(machineView ? scene.machineHead : scene.displayedHead);
+scene.onRenderError = () => {
+  eventLog?.record(0,'render_error',{stage:'lab_viewport'});
+  seekLog.finish('seek_failed');
+};
+if (provider.live && !capture) {
+  void api.labEventLog().then(({enabled}) => {
+    if (!enabled) return;
+    const session = crypto.randomUUID();
+    eventLog = new ClientEventLog((events) => api.recordLabEvents(session,events));
+    if (!scene.renderer) scene.onRenderError();
+  }).catch(() => {});
+  window.addEventListener('pagehide',() => {
+    seekLog.finish('seek_superseded');
+    eventLog?.flush(true);
+  });
+}
 const stockMessage = (mode) => ({
   progressive:'Removal-time stock',
   final:'Final stock surface',
@@ -55,7 +77,7 @@ async function read(url, signal) {
   const response = await fetch(url,{signal,cache:'no-store'});
   if (!response.ok) {
     const failure = await response.json().catch(() => null);
-    throw new Error(failure?.error || 'HTTP ' + response.status);
+    throw Object.assign(new Error(failure?.error || 'HTTP ' + response.status),{status:response.status});
   }
   const payload = await response.json();
   if (![1,2].includes(payload.schema_version)) throw new Error('Unsupported Lab data version ' + payload.schema_version);
@@ -237,7 +259,7 @@ const duration = () => machineView ? bundle.machine.total_s : bundle.timeline.to
 
 function updatePlaybackControls() {
   const count = machineView ? bundle.machine.moves.length : bundle.timeline.tool.length;
-  timeInput.max = duration();
+  timeInput.max = scrubberEnd(duration());
   playButton.disabled = capture || duration() <= 0 || !count;
   timeInput.disabled = !count;
 }
@@ -276,6 +298,7 @@ function setupMachineControls() {
 
 function setView(enable) {
   if (machineView === enable || (enable && machineButton.disabled)) return;
+  seekLog.finish('seek_superseded');
   let nextTime;
   if (enable) {
     nextTime = machineAnchor?.part === playhead ? machineAnchor.machine : machineTimeAt(playhead);
@@ -297,8 +320,7 @@ function setView(enable) {
   scene.fit();
 }
 
-function seekMachine(time) {
-  const head = machineHead(bundle.machine,time);
+function seekMachine(head) {
   const move = bundle.machine.moves[head.index];
   const joints = scene.seekMachine(head,move,partTimeAt(head.time));
   const reposition = head.time <= move.times[1] && move.reposition;
@@ -324,24 +346,31 @@ function seekMachine(time) {
       label.title = near ? 'Near travel limit' : '';
     }
   }
-  return {head,source:move};
+  return move;
 }
 
-function seek(time) {
+function seek(time, origin) {
   if (!bundle || !Number.isFinite(time)) return;
-  let head, source;
-  if (machineView) {
-    ({head,source} = seekMachine(time));
-  } else {
-    head = playbackAt(bundle.timeline,time);
-    if (machineAnchor && machineAnchor.part !== head.time) machineAnchor = undefined;
-    source = sourceAt(bundle.timeline,head.index);
-    scene.seek(head);
+  const head = machineView ? machineHead(bundle.machine,time) : playbackAt(bundle.timeline,time);
+  if (origin) seekLog.begin(eventLog,0,head,machineView ? bundle.machine.moves.length : bundle.timeline.tool.length,origin);
+  let source;
+  try {
+    if (machineView) {
+      source = seekMachine(head);
+    } else {
+      if (machineAnchor && machineAnchor.part !== head.time) machineAnchor = undefined;
+      source = sourceAt(bundle.timeline,head.index);
+      scene.seek(head);
+    }
+    playhead = head.time;
+    timeInput.value = playhead;
+    node('clock').textContent = playhead.toFixed(3) + ' / ' + duration().toFixed(3) + ' s';
+    node('active-line').textContent = source ? 'Line ' + (head.index+1) + ' · ' + source.op_id + ' · ' + source.kind : 'No replay moves';
+    if (!scene.renderer || scene.contextLost) seekLog.finish('seek_failed');
+  } catch (error) {
+    if (origin) scene.onRenderError();
+    throw error;
   }
-  playhead = head.time;
-  timeInput.value = playhead;
-  node('clock').textContent = playhead.toFixed(3) + ' / ' + duration().toFixed(3) + ' s';
-  node('active-line').textContent = source ? 'Line ' + (head.index+1) + ' · ' + source.op_id + ' · ' + source.kind : 'No replay moves';
 }
 
 function setPlaying(value) {
@@ -389,11 +418,13 @@ async function openReport() {
     renderList();
     let mode = 'initial';
     let volumeError = payload.volume_error;
+    if (volumeError) eventLog?.record(0,'load_error',{stage:'lab_volume'});
     if (payload.volume) {
       try {
         mode = await scene.loadStock(provider.volume(id,name),payload.volume,signal);
       } catch (error) {
         if (signal.aborted) return;
+        eventLog?.record(0,'load_error',errorFields('lab_volume',error));
         volumeError = error.message;
       }
     }
@@ -402,6 +433,7 @@ async function openReport() {
     reportHost.dataset.state = 'ready';
   } catch (error) {
     if (signal.aborted) return;
+    eventLog?.record(0,'load_error',errorFields('lab_report',error));
     node('stock-status').textContent = stockMessage('initial');
     reportHost.dataset.state = 'error';
     reportHost.innerHTML = `<p class="note bad">Could not load report · ${h(error.message)} <button class="btn link" id="lab-retry" type="button">Retry</button></p>`;
@@ -409,6 +441,7 @@ async function openReport() {
 }
 
 async function openCase(id) {
+  seekLog.finish('seek_superseded');
   caseRequest?.abort();
   reportRequest?.abort();
   setPlaying(false);
@@ -455,6 +488,7 @@ async function openCase(id) {
     await openReport();
   } catch (error) {
     if (request.signal.aborted) return;
+    eventLog?.record(0,'load_error',errorFields('lab_case',error));
     node('case').hidden = true;
     caseStatus('Could not load case · ' + error.message,'bad');
   }
@@ -476,13 +510,14 @@ playButton.addEventListener('click',() => {
 });
 playSpeed.addEventListener('change',() => { lastFrame = undefined; });
 timeInput.addEventListener('input',() => {
+  if (!bundle) return;
   setPlaying(false);
   if (machineView) {
     clearTimeout(scrubTimer);
     scrubTimer = setTimeout(endScrub, 150);
     scene.setReplayMotion(true);
   }
-  seek(Number(timeInput.value));
+  seek(scrubberTime(Number(timeInput.value),Number(timeInput.max),0,duration()),'scrub');
 });
 node('fit').addEventListener('click',() => scene.fit());
 partButton.addEventListener('click',() => setView(false));
@@ -491,7 +526,7 @@ jumpEvent.addEventListener('change',() => {
   if (jumpEvent.value === '') return;
   setPlaying(false);
   endScrub();
-  seek(Number(jumpEvent.value));
+  seek(Number(jumpEvent.value),'jump');
   jumpEvent.value = '';
 });
 for (const control of document.querySelectorAll('[data-layer]')) {
@@ -556,6 +591,7 @@ async function initialize() {
     filter.disabled = !tags.length;
     openHash();
   } catch (error) {
+    eventLog?.record(0,'load_error',errorFields('lab_index',error));
     list.textContent = 'Case index unavailable';
     caseStatus('Could not load case index · ' + error.message,'bad');
   }
