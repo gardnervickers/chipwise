@@ -1345,10 +1345,16 @@ impl<'a> Checks<'a, '_, '_> {
             tip: near.tip.lerp(far.tip, distance / length),
             ..near
         };
+        // The breakpoint only shortens a fed move that is already certified.
+        // A suffix the stock model cannot certify, for example over the
+        // incoming-stock boundary budget, stays fed.
         let suffix_clear =
             |pose: ToolPose| match Motion::line(pose.tip, far.tip, near.axis, MoveKind::Rapid) {
                 Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
-                    self.stock_clear(motion, false, margin)
+                    match self.stock_clear(motion, false, margin) {
+                        Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(false),
+                        result => result,
+                    }
                 }
                 _ => Ok(false),
             };
