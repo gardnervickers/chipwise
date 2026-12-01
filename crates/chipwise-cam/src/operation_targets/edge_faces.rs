@@ -11,6 +11,11 @@ type Vec3 = [f64; 3];
 impl Part {
     /// Incident face IDs in the same order as the workbench's display edges.
     pub fn edge_faces(&self) -> Result<Vec<Vec<usize>>, String> {
+        // Older meshes recorded incidence only for chamfer candidates.
+        if self.mesh.get("edge_vertices").is_some() {
+            return Vec::deserialize(&self.mesh["edge_face_ids"])
+                .map_err(|error| format!("STEP edge faces: {error}"));
+        }
         let vertices = Vec::<f64>::deserialize(&self.mesh["positions"])
             .map_err(|error| format!("STEP mesh positions: {error}"))?;
         let indices = Vec::<u32>::deserialize(&self.mesh["indices"])

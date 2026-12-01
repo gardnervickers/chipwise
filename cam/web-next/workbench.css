@@ -75,7 +75,8 @@ p { margin:6px 0; }
 .list-head h1,.phead h2 { font-size:22px; font-weight:600; letter-spacing:-.04em; line-height:1.22; }
 .list-head p,.phead .sub { margin-top:5px; color:var(--muted); font-size:12px; }
 .phead { border-bottom:0; }
-.list-head { padding-bottom:17px; }
+.list-head { padding-inline:16px 8px; }
+.tree-duration { white-space:nowrap; }
 .ops { padding:0 9px 8px; }
 .op { width:100%; text-align:left; color:inherit; background:transparent; cursor:pointer;
   grid-template-columns:13px minmax(0,1fr) auto; gap:2px 8px; padding:9px 9px; align-items:baseline; border:none; }

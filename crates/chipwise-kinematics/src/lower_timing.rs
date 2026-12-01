@@ -130,8 +130,53 @@ impl TcpPath {
         offsets: [Joints; 2],
         canceled: impl Fn() -> bool,
     ) -> Option<TcpTrace> {
-        let arc = self.arc;
-        let mut bounds = self.program_bounds(arc, 0.0, 1.0);
+        self.trace_path(
+            machine,
+            gauge_length,
+            offsets,
+            self.program_bounds(self.arc, 0.0, 1.0),
+            |f| self.joints_at(f),
+            canceled,
+        )
+    }
+
+    /// Trace a supplied tip curve with these endpoints and affine rotary commands.
+    ///
+    /// `bounds` must enclose the tip curve and its derivatives over `[0, 1]`.
+    pub fn trace_with_tip_curve(
+        &self,
+        machine: &dyn Kinematics,
+        gauge_length: f64,
+        offsets: [Joints; 2],
+        bounds: PathBounds,
+        tip_at: impl Fn(f64) -> Point,
+        canceled: impl Fn() -> bool,
+    ) -> Option<TcpTrace> {
+        self.trace_path(
+            machine,
+            gauge_length,
+            offsets,
+            bounds,
+            |f| {
+                let mut commanded = self.joints_at(f);
+                if f > 0.0 && f < 1.0 {
+                    commanded[..3].copy_from_slice(&tip_at(f));
+                }
+                commanded
+            },
+            canceled,
+        )
+    }
+
+    fn trace_path(
+        &self,
+        machine: &dyn Kinematics,
+        gauge_length: f64,
+        offsets: [Joints; 2],
+        mut bounds: PathBounds,
+        joints_at: impl Fn(f64) -> Joints,
+        canceled: impl Fn() -> bool,
+    ) -> Option<TcpTrace> {
         let frame = machine.work_from_part();
         bounds.radius += norm([frame[3], frame[7], frame[11]]);
         for axis in machine
@@ -150,7 +195,7 @@ impl TcpPath {
             .iter()
             .map(|axis| self.axis_span(axis))
             .sum::<f64>()
-            + arc.map_or(0.0, |arc| arc.sweep.abs());
+            + self.arc.map_or(0.0, |arc| arc.sweep.abs());
         let spans = (angle / ANGLE_TOLERANCE)
             .max((bounds.curvature / (8.0 * POSITION_RESOLUTION)).sqrt())
             .ceil();
@@ -161,7 +206,7 @@ impl TcpPath {
         let step = (spans as f64).recip();
         let [offset_from, offset_to] = offsets;
         let at = |f| {
-            let commanded = self.joints_at(f);
+            let commanded = joints_at(f);
             let inverse = machine.joints_for_tip(xyz(commanded), commanded, gauge_length);
             let position: Joints = std::array::from_fn(|i| {
                 if i < 3 {

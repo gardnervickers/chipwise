@@ -443,6 +443,13 @@ pub(crate) fn snapshot(
                     notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
+            if verification.is_none() {
+                notes.extend(
+                    rows(&plan.readiness["notes"])
+                        .filter(|note| note["target"]["fixture"].is_string())
+                        .cloned(),
+                );
+            }
         }
         if let Some(verification) = verification {
             for problem in
@@ -466,6 +473,10 @@ pub(crate) fn snapshot(
                 }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
+                }
+                if let Some(fixture) = problem.get("fixture") {
+                    target.insert("fixture".into(), fixture.clone());
+                    target.insert("setup".into(), problem["setup"].clone());
                 }
                 if let Some(fix) = problem
                     .get("fix")
@@ -546,6 +557,19 @@ pub(crate) fn snapshot(
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
+    let leftover_count = verification.map_or_else(
+        || {
+            planned
+                .filter(|_| !working)
+                .and_then(|plan| plan.readiness.get("leftoverCount").cloned())
+                .unwrap_or(Value::Null)
+        },
+        |report| {
+            json!(chipwise_cam::verification::leftover_count(rows(
+                &report["problems"]
+            )))
+        },
+    );
     json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
@@ -554,7 +578,7 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
-            "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
+            "leftoverCount":leftover_count}})
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -564,11 +588,15 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         let region = (kind == "left")
             .then(|| note["target"]["problem"].as_u64())
             .flatten();
-        groups.entry((kind, region)).or_default().push(note);
+        let fixture = note["target"]["fixture"].as_str().map(str::to_owned);
+        groups
+            .entry((kind, region, fixture))
+            .or_default()
+            .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _), entries)| {
+        .map(|((kind, _, fixture), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -578,6 +606,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
                 (_, 1, _) => first_text.to_owned(),
+                ("left", _, true) if fixture.is_some() => first_text.to_owned(),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
             let targets = entries
@@ -740,8 +769,32 @@ fn operation_view(
     {
         ra["overriddenBy"] = json!(ra_control);
     }
+    // Native-only saved restrictions may have no entry in the operation's
+    // editable catalog. Keep their original values visible and resettable.
+    let selection_issues = outcome["diagnostic"]["settings"]
+        .as_object()
+        .map(|settings| {
+            settings
+                .iter()
+                .filter_map(|(key, msg)| Some((key.as_str(), msg.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_else(|| crate::draft::selection_issues(op, edit, None));
+    for (native, reason) in &selection_issues {
+        let key = client_param(native);
+        let Some(value) = crate::draft::saved_selection(op, edit, native) else {
+            continue;
+        };
+        let param = params
+            .entry(key.to_owned())
+            .or_insert_with(|| parameter(value.clone(), "override", unit(key)));
+        param["value"] = value.clone();
+        param["source"] = json!("override");
+        param["valid"] = json!(false);
+        param["message"] = json!(reason);
+    }
     let invalid = params.values().any(|value| value["valid"] == false);
-    if op.enabled && !working {
+    if op.enabled && !working && selection_issues.is_empty() {
         for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
             let message = param["message"]
                 .as_str()
@@ -768,6 +821,8 @@ fn operation_view(
         "planning"
     } else if outcome["status"] == "unavailable" {
         "unavailable"
+    } else if outcome["diagnostic"]["code"] == "invalid_selection" {
+        "refused"
     } else if invalid {
         "blocked"
     } else {
@@ -785,7 +840,10 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
-    if op.enabled && matches!(status, "noTool" | "refused" | "uncertain" | "blocked") && !invalid {
+    if op.enabled
+        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (!invalid || !selection_issues.is_empty())
+    {
         let mut blocker = issue(
             match status {
                 "noTool" => "tool",
@@ -834,6 +892,9 @@ fn operation_view(
         }
         values
     };
+    if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
+        readouts["selectionFrame"] = frame.clone();
+    }
     if kind == "tap"
         && params
             .get("tapMode")
@@ -923,7 +984,7 @@ fn operation_view(
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
-    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish")
+    if chipwise_cam::finish_selection::supports_kind(&op.kind)
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
@@ -948,7 +1009,7 @@ fn operation_view(
     view
 }
 
-fn missing_tool(reason: &str) -> bool {
+pub(crate) fn missing_tool(reason: &str) -> bool {
     [
         "no tool",
         "no end mill",
@@ -1048,7 +1109,7 @@ fn calculated_params(
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
-    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish") && geometry.is_object() {
+    if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
         for (key, native, fallback) in [
             ("slopeMin", "slope_from_deg", 0.),
             ("slopeMax", "slope_to_deg", 90.),
@@ -1635,6 +1696,40 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    #[test]
+    fn invalid_feeds_preserve_the_resolved_index_frame_for_selection() {
+        let mut draft = Draft::new("part.step", "");
+        let frame = json!({"originModel":[1,2,3],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let op = Operation {
+            id: "finish".into(),
+            kind: "scallop_finish".into(),
+            readouts: json!({"selectionFrame":frame}),
+            ..Default::default()
+        };
+        draft
+            .ops
+            .entry(op.id.clone())
+            .or_default()
+            .params
+            .insert("rpm".into(), json!(-1));
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({}),
+            &json!({"status":"refused"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        assert_eq!(view["params"]["rpm"]["valid"], false);
+        assert_eq!(view["readouts"]["selectionFrame"], frame);
+        assert_eq!(view["planFaces"], json!([]));
     }
 
     #[test]

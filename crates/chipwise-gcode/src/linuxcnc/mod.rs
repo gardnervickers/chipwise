@@ -8,6 +8,7 @@ mod wear;
 
 pub use crate::geometry::MIN_ARC_RADIUS_MM;
 pub use cycle::PECK_BACKOFF_MM;
+pub use wear::wear_guard_blocks;
 
 use crate::contract::*;
 use crate::geometry::{ArcPath, plane_axes};
@@ -135,6 +136,7 @@ struct Interpreter<'a> {
     spindle_direction: SpindleDirection,
     coolant: Coolant,
     motion: u16,
+    spline_end_offset: [f64; 2],
     cycle: Option<cycle::Cycle>,
     cycle_dwell_seconds: f64,
     plane: Plane,
@@ -146,6 +148,7 @@ struct Interpreter<'a> {
     modal_angular_feed: f64,
     retract_to_initial: bool,
     wear: Option<wear::Active>,
+    wear_guard: wear::GuardState,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,6 +187,7 @@ impl<'a> Interpreter<'a> {
                 flood: false,
             },
             motion: 800,
+            spline_end_offset: [0.0; 2],
             cycle: None,
             cycle_dwell_seconds: 0.0,
             plane: Plane::Xy,
@@ -195,6 +199,7 @@ impl<'a> Interpreter<'a> {
             modal_angular_feed: 0.0,
             retract_to_initial: false,
             wear: None,
+            wear_guard: wear::GuardState::Unloaded,
         }
     }
 
@@ -216,7 +221,17 @@ impl<'a> Interpreter<'a> {
         let mut return_to = None;
         let mut sub_blocks = 0;
         while let Some(&raw) = lines.get(i) {
+            let guarded = raw.starts_with(wear::GUARD_PREFIX);
+            if guarded {
+                if subroutine.is_some() || return_to.is_some() {
+                    return Err((i + 1, wear::invalid("Wear guard inside a subroutine")));
+                }
+                i += self.check_wear_guard(&lines[i..], i + 1)?;
+            }
             let line = i + 1;
+            let raw = lines
+                .get(i)
+                .ok_or_else(|| (line, wear::invalid("Missing wear entry")))?;
             if return_to.is_some() {
                 sub_blocks += 1;
                 if sub_blocks > MAX_EXPANDED_SUB_BLOCKS {
@@ -234,6 +249,14 @@ impl<'a> Interpreter<'a> {
                 self.machine.tcp_m,
             )
             .map_err(|err| (line, err))?;
+            if guarded
+                && !matches!(&parsed, Line::Block(b) if matches!(b.g(CUTTER_COMPENSATION), Some(410 | 420)))
+            {
+                return Err((
+                    line,
+                    wear::invalid("Wear guard must immediately precede G41/G42"),
+                ));
+            }
             i += 1;
             match parsed {
                 Line::Skip => {}
@@ -437,9 +460,9 @@ impl<'a> Interpreter<'a> {
                     required(block.word(b'D'), "G41/G42 requires a D tool number")?,
                     "Wear register D",
                 )?;
-                if register == 0 {
+                if self.wear_guard != wear::GuardState::Checked || self.tool != Some(register) {
                     return Err(wear::invalid(
-                        "Use an explicit positive D tool number for wear",
+                        "G41/G42 requires a checked wear register D matching the loaded tool",
                     ));
                 }
                 self.tool_record(register)?;
@@ -673,6 +696,7 @@ impl<'a> Interpreter<'a> {
 
     fn validate_words(&self, block: &Block, motion: Option<u16>) -> Result<(), Problem> {
         let arc = motion.is_some_and(is_arc);
+        let spline = motion == Some(50);
         let tool_vector = self.is_tool_vector(block, motion);
         let cycle = motion.is_some_and(is_cycle);
         let peck = matches!(motion, Some(730 | 830));
@@ -733,7 +757,7 @@ impl<'a> Interpreter<'a> {
         }
         let digital_output = block.m(DIGITAL_OUTPUT).is_some();
         if digital_output {
-            if dwell || arc || cycle_dwell || blend {
+            if dwell || arc || spline || cycle_dwell || blend {
                 return Err(Problem::invalid(
                     "M64/M65 cannot share a P word with another command",
                 ));
@@ -751,6 +775,13 @@ impl<'a> Interpreter<'a> {
                 "G4 and an arc cannot share P in one block",
             ));
         }
+        if spline
+            && (dwell || blend || next_tcp || block.word(b'Z').is_some() || block.has_rotaries())
+        {
+            return Err(Problem::invalid(
+                "G5 readback requires an XY spline with TCP off and dedicated P/Q words",
+            ));
+        }
         for (word, accepted) in [
             (
                 b'D',
@@ -762,12 +793,15 @@ impl<'a> Interpreter<'a> {
                     code == 430 || self.tcp_mode(code) == Some(Interpolation::Tcp)
                 }),
             ),
-            (b'I', arc || tool_vector),
-            (b'J', arc || tool_vector),
+            (b'I', arc || spline || tool_vector),
+            (b'J', arc || spline || tool_vector),
             (b'K', arc || tool_vector || motion == Some(331)),
             (b'L', cycle),
-            (b'P', dwell || arc || cycle_dwell || blend || digital_output),
-            (b'Q', peck || blend),
+            (
+                b'P',
+                dwell || arc || spline || cycle_dwell || blend || digital_output,
+            ),
+            (b'Q', peck || spline || blend),
             (b'R', cycle || arc),
         ] {
             if block.word(word).is_some() && !accepted {
@@ -798,6 +832,7 @@ impl<'a> Interpreter<'a> {
                 self.spindle_event(line, "M6");
             }
             self.tool = (tool != 0).then_some(tool);
+            self.wear_guard = wear::GuardState::NeedsCheck;
             if let Some(&position) = self.machine.tool_change_xyz_by_line.get(&line) {
                 self.xyz = position;
             }
@@ -1129,6 +1164,7 @@ impl<'a> Interpreter<'a> {
                 }
             }
             20 | 30 => self.arc(block, motion == 20, line)?,
+            50 => self.spline(block, line)?,
             331 => self.rigid_tap(block, line)?,
             800 => {}
             _ => self.run_cycle(block, motion, line)?,
@@ -1212,6 +1248,7 @@ impl<'a> Interpreter<'a> {
             semantic: None,
             compensation: None,
             arc: None,
+            spline: None,
             feed_mm_min: None,
             feed_deg_min: None,
             inverse_time: None,
@@ -1386,6 +1423,50 @@ impl<'a> Interpreter<'a> {
         self.append(segment, path.length())
     }
 
+    fn spline(&mut self, block: &Block, line: usize) -> Result<(), Problem> {
+        if self.plane != Plane::Xy || self.feed_mode != FeedMode::PerMin || self.wear.is_some() {
+            return Err(Problem::invalid(
+                "G5 readback requires G17, G94 and cutter compensation off",
+            ));
+        }
+        let scale = self.scale();
+        let incoming = match (block.word(b'I'), block.word(b'J')) {
+            (Some(i), Some(j)) => [finite(i * scale)?, finite(j * scale)?],
+            (None, None) if self.motion == 50 => self.spline_end_offset.map(|x| -x),
+            _ => {
+                return Err(Problem::invalid(
+                    "Specify I and J together on the first G5 block",
+                ));
+            }
+        };
+        let outgoing = [
+            finite(required(block.word(b'P'), "G5 requires P")? * scale)?,
+            finite(required(block.word(b'Q'), "G5 requires Q")? * scale)?,
+        ];
+        let end_machine = self.target(block.axes(), false)?;
+        let start = self.work(self.xyz)?;
+        let end = self.work(end_machine)?;
+        let spline = Cubic {
+            controls_work: [
+                start,
+                finite_point([start[0] + incoming[0], start[1] + incoming[1], start[2]])?,
+                finite_point([end[0] + outgoing[0], end[1] + outgoing[1], end[2]])?,
+                end,
+            ],
+        };
+        let length = spline.length();
+        if !length.is_finite() || length <= 0.0 {
+            return Err(Problem::invalid("G5 must trace a finite, nonzero curve"));
+        }
+        let mut segment = self.segment(SegmentKind::Feed, line);
+        segment.end_machine = end_machine;
+        segment.spline = Some(spline);
+        self.feed(block, length, 0.0)?.record(&mut segment);
+        self.append(segment, length)?;
+        self.spline_end_offset = outgoing;
+        Ok(())
+    }
+
     fn append(&mut self, mut segment: Segment, length: f64) -> Result<(), Problem> {
         finite(length)?;
         let start_rotary = segment.start_machine_rotary();
@@ -1453,23 +1534,27 @@ impl<'a> Interpreter<'a> {
             })
         });
         for segment in &self.report.segments {
-            let length = segment
-                .arc
-                .as_ref()
-                .and_then(|arc| {
-                    ArcPath::new(
-                        segment.start_work,
-                        segment.end_work,
-                        arc.center_work,
-                        arc.plane,
-                        matches!(segment.kind, SegmentKind::ArcCw),
-                        arc.turns,
+            let length = if let Some(spline) = segment.spline {
+                spline.length()
+            } else {
+                segment
+                    .arc
+                    .as_ref()
+                    .and_then(|arc| {
+                        ArcPath::new(
+                            segment.start_work,
+                            segment.end_work,
+                            arc.center_work,
+                            arc.plane,
+                            matches!(segment.kind, SegmentKind::ArcCw),
+                            arc.turns,
+                        )
+                    })
+                    .map_or_else(
+                        || distance(segment.start_machine, segment.end_machine),
+                        |path| path.length(),
                     )
-                })
-                .map_or_else(
-                    || distance(segment.start_machine, segment.end_machine),
-                    |path| path.length(),
-                );
+            };
             let seconds = estimated_seconds + self.duration(segment, length);
             let tool_totals = by_tool.entry(segment.tool).or_insert(ToolTotals {
                 tool: segment.tool,

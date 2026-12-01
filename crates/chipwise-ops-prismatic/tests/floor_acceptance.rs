@@ -125,9 +125,8 @@ fn floor_fixtures_replay_canonical_and_linuxcnc() {
             ..RunOptions::default()
         };
         let l4 = L4Options {
-            machine: "xyz",
             dialect: "linuxcnc-tcp",
-            setup: None,
+            ..L4Options::new("xyz")
         };
         accepted(&run_case_with_l4(&case, &options, l4).unwrap());
     }

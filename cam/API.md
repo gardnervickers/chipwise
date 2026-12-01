@@ -31,7 +31,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `POST /api/jobs` | Multipart with a STEP `file` and optional `saved` field containing a draft as JSON. JSON bodies accept `{"sample":"bracket"}` or `{"saved":draft}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed}` |
+| `POST /api/jobs` | Multipart with a STEP `file` and optional `saved` field containing a draft as JSON. JSON bodies accept `{"sample":"bracket"}` or `{"saved":draft}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed,eventLogEnabled}` |
 | `GET /api/jobs/{id}` | | Current job snapshot |
 | `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
@@ -39,6 +39,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
 | `GET /api/next/kinds` | | Array of registered operation kind IDs, including `swarf_finish` |
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
+| `POST /api/jobs/{id}/setups/suggest-indexes` | `{tool,setup?,faces?,maxIndexes?,minGainFraction?,allowedNormalAngleRad?}` with optional `If-Match` | Read-only ranked fixed-index coverage suggestions. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
@@ -96,6 +97,61 @@ returns one canonical toolpath in a version 1
 `chipwise-toolpath` document. Gates are included when available.
 Otherwise `gates` is null and `gatesReason` explains why.
 
+### Diagnostic event log
+
+`chipwise-cam serve --event-log-dir DIR` takes precedence over
+`CHIPWISE_CAM_EVENT_LOG_DIR`. The default root is the workspace, or a
+temporary directory for the server lifetime when no workspace is supplied.
+Use an explicit directory to retain such logs across server restarts. The
+value `off` disables logging. Each session appends to `<root>/<session_id>/events.jsonl`.
+Workbench sessions use the job UUID, live Lab pages use `lab-<uuid>`, and API
+errors outside a known job go to `_server`.
+
+Each JSON line includes `version: 1`, server UTC epoch milliseconds in
+`ts_ms`, `session_id`, `job_id`, `revision`, `source` (`server` or `client`),
+and `event`. The job ID and revision are null for Lab and unassigned API
+errors. Event-specific fields are flat. Operation indexes are one-based
+display numbers. Seek move indexes are zero-based, and target time is in
+seconds on the active replay clock.
+
+| Events | Diagnostic fields |
+| --- | --- |
+| `plan_requested`, `plan_revision`, `plan_queued`, `plan_started`, `plan_completed`, `plan_failed`, `plan_superseded`, `plan_canceled` | Trigger, plan revision, reuse, failure stage and code, or replacement revision, as applicable. Cancellation records discarded plan work. Verification also records start, completion, failure and cancellation when a newer revision replaces an active check. |
+| `op_generated`, `op_refused` | `op_index`, `stage`, and a refusal `reason` code |
+| `job_state`, `job_state_published` | Poll and edit snapshots with planning, readiness and verification state, or the state published to SSE |
+| `api_error`, `post_requested`, `post_completed`, `export_downloaded` | Route template and HTTP status, post eligibility and file count, or artifact kind |
+| `plan_state`, `stuck_pending`, `refusal_shown` | Client state, pending duration in `elapsed_ms`, queue and planning flags, snapshot revision, or the displayed operation index |
+| `seek_requested`, `seek_completed`, `seek_timeout`, `seek_failed`, `seek_superseded` | `seek_id`, `target_time`, `move_index`, `move_total`, `elapsed_ms`, `origin` |
+| `load_error`, `render_error` | Allowlisted stage and optional HTTP status |
+
+The browser uses the `eventLogEnabled` job snapshot or
+`GET /api/event-log` configuration for Lab. It posts up to 32 events in a
+16 KiB JSON batch to `POST /api/jobs/{id}/events` or
+`POST /api/lab/events/{session}`. A valid batch returns **204**. The
+server checks event types, fields and revision bounds before appending.
+Logs hold up to 4 MiB per session, with browser writes stopping at 1 MiB
+to leave room for server events. The server accepts up to 64 live Lab
+session IDs per process. Entries use numeric measurements and allowlisted
+labels. Job names, file names, arbitrary error text and geometry are excluded.
+
+### Fixed-index suggestions
+
+`tool` is an ID from the effective job catalog. Omit `setup` for the first
+resolved setup and `faces` for the whole part. Face IDs use the same integers
+as the part mesh. `allowedNormalAngleRad` is in radians and `minGainFraction`
+is a fraction of the selected area. The calculation uses the selected machine
+profile, setup mount, fixture envelopes, and catalog tool assembly. It estimates
+surface coverage at fixed orientations on the finished part geometry.
+
+The response includes `rev`, `setup`, `tool`, `suggestions`, `sampledAreaMm2`,
+`coveredAreaMm2`, `coveredFraction`, `uncoveredAreaMm2`, `uncovered`, `work`,
+and `timings`. Each suggestion includes an authored `orientation` and a
+resolved `index` with a part-frame unit `axis`, XYZABC `joints` in mm and
+degrees, and the column-major `partFromIndex` frame. Its area, fraction, and
+faces describe the additional coverage at that rank. Uncovered faces carry
+weighted areas and reasons. The route leaves the job revision, operations,
+and undo history intact.
+
 ## Editing routes
 
 All paths in this table are relative to `/api/jobs/{id}`, except the history routes.
@@ -108,6 +164,7 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `POST /ops` | `{kind,setup,after?,targets?,params?,orientation?}` | `op,job` |
 | `PATCH /ops/bulk-feeds` | `{scope,field,value}` for one revisioned bulk edit. | `bulkEdit:{applied,skipped},job` |
 | `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?,orientation?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+| `POST /ops/{opId}/axis-preview` | `{face,flip?}` or `{orientation}`, with optional `If-Match` or `rev`. | `rev,orientation,axis,nearestAxis,previousAngles,angles,errorDeg,inTravel,codes` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
 | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
@@ -126,17 +183,58 @@ Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
 
 Operations report `targetsAuthored` when their target selection contains saved
-picks or filters. Parallel and waterline operations with resolved geometry include `planFaces`.
+picks or filters. Parallel, waterline and scallop finishes with resolved geometry include `planFaces`.
 An empty array means whole-part contact selection. Otherwise its face IDs restrict
 cutting contact. Automatic `targets.faces` may list recognized faces even when
 `planFaces` is empty. Patch `{"targets":null}` to restore automatic targeting.
 
-Parallel and waterline finishes accept a setup-XY `containment` rectangle
-with `minX`, `maxX`, `minY`, and `maxY`. Creating or setting a contour
-boundary, or duplicating a contour with a boundary, returns **422**. Contours
-follow the selected walls. A saved job with a contour boundary can be reopened
-or restored. The planner refuses that contour until its boundary is cleared
-with `{"reset":["containment"]}`.
+Face records in `GET /features?setup=<id>` include `adjacent:[{face,angleDeg}]`.
+The angle is the largest difference between outward surface normals sampled at
+nine edge parameters on each shared manifold edge, in degrees. A tangent pick takes the connected component reached
+through neighbors at or below the chosen angle. Missing measurements stop the
+chain. Edge records include their tessellated `points` in the requested setup.
+
+### Finishing boundaries and limits
+
+Parallel, waterline and scallop accept one `params.boundary` object. For example:
+
+```json
+{"params":{"boundary":{"source":{"kind":"edgeLoop","edges":["edge-8","edge-12"]},"mode":"inside","offset":1.5}}}
+```
+
+Pick the edges of one closed loop in any order. The server resolves the saved
+STEP IDs to the part-frame display polyline and projects it into the cutting plane,
+including after indexing. Other sources are `{"kind":"silhouette"}` (the
+projected target triangles, or the whole part mesh on automatic targeting) and
+`{"kind":"rectangle","minX":0,"maxX":40,"minY":5,"maxY":30}` (operation XY).
+A positive offset expands the source loop in millimetres, including in outside
+mode, where this enlarges the excluded area. Zero is the default.
+
+| Mode | Guarantee on cutting passes, within planner tolerance |
+| --- | --- |
+| `inside` (Cutter inside) | The nominal cutter footprint stays inside the offset loop. Physical cutting contact is confined to that footprint. |
+| `center` (Centre inside) | The projected tool centre stays inside. The cutter can overhang the loop, so contact can occur beyond it. |
+| `on` (Follow line) | The finishing pass traces the offset line with the projected centre. Contact can occur on either side. |
+| `outside` (Cutter outside) | The nominal cutter footprint stays outside the offset loop. Physical cutting contact stays on that side. |
+
+The footprint covers the cutter at its resolved pose. Holder and shank clearance
+are separate checks. With stock allowance, the engine's contact witness is a
+point on the design surface and can differ from the physical contact on the
+remaining stock. Entries, withdrawals and links may start or travel outside a
+cutting boundary.
+
+Saved `containment:{minX,maxX,minY,maxY}` rectangles retain their centre-inside,
+zero-offset meaning. Use `{"reset":["boundary","containment"]}` to clear either spelling. Clearing it
+restores whole-part containment and preserves face targets. Creating an
+operation with, setting or duplicating an invalid selection returns **422**. Other
+edits to an operation that already holds one are accepted.
+Opening a saved job preserves those values. The affected operation has no path
+and reports an `invalid_selection` refusal with a reset action in the inspector.
+
+- `height:{"bottom":-8,"top":-1}` selects an inclusive interval along operation Z. Either end can be omitted. The resolver tests contact height on contact-resolved motion and tip height on tip-only motion. `floorZ` remains the strategy's depth setting.
+- `slopeMin` and `slopeMax` are in degrees from horizontal in the operation frame. The planner uses the contact normal. Workbench shading estimates slope from mesh triangles.
+- `avoid:[{"name":"Step wall","faces":["face-17"],"clearance":2}]` keeps cutting surfaces clear of the named part faces. Clearance is in millimetres and defaults to zero, which still excludes touching. The native `geometry` form accepts `{"faces":[17]}`, `{"volume":<closed part-frame TriMesh>}` for whole-assembly clearance, or `{"boundary":{"contour":<closed operation-XY Contour2>,"tool":"outside"}}` for a chart-space exclusion on cutting passes. All zones and applicable job fixtures apply together.
+- Generated finishing operations report `readouts.trimmed` with counts for `boundary`, `avoid`, `faces`, `height` and `slope`. These count resolver rejections of sampled poses or connecting chords. The `boundary` count includes chart-region exclusions from avoid zones. The `avoid` count is for 3D avoid checks, which can also refuse the entire operation. A zero is possible when pass generation already clipped the input. Counts depend on sampling and do not measure removed area or toolpath length.
 
 Set `orientation` on a fixed-axis operation in a rotary setup with
 `{"kind":"rotary","a":90}`, `{"kind":"rotary","a":35,"c":25}`, or
@@ -148,9 +246,15 @@ position within travel limits using the preceding operation's index.
 Send `"orientation":null` to restore the setup's default orientation.
 The operation snapshot includes the authored `orientation` and the planned
 physical positions in `readouts.rotaryIndex`, keyed by uppercase joint
-letter. Rotary machine picker records list their letters in `rotaryAxes`.
-The Workbench's Rotary index controls author joint angles. The setup sheet
-lists the planned positions for each operation.
+letter. When the index resolves, `readouts.selectionFrame` has the same
+`originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes`.
+The Tool axis panel previews a planar STEP face's outward normal, its flipped
+normal, or authored joint angles. The read-only preview returns the exact
+`orientation` for PATCH. The requested `axis` and `nearestAxis` are in model
+coordinates. On an unreachable request, `angles` gives the nearest rotary
+position and `errorDeg` gives its angular deviation. The check covers rotary
+orientation only. Linear travel and clearance require planning and verification.
+The setup sheet lists the planned positions for each operation.
 In the saved job's `engine.operations`, directly authored indexed geometry
 uses coordinates relative to the setup origin in the indexed chart. A
 `trace` operation takes `geometry.points` as XY pairs, `geometry.floor_z`,
@@ -239,3 +343,5 @@ fixture and initial stock meshes remain independently available. The
 standalone G-code checker and simulator can still read existing controller
 files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
+
+A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.

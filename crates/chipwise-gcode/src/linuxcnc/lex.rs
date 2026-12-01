@@ -174,7 +174,7 @@ impl Block {
 fn g_group(code: u16) -> Option<usize> {
     Some(match code {
         40 | 280 | 300 | 530 | 921 => NONMODAL,
-        0 | 10 | 20 | 30 | 331 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => MOTION,
+        0 | 10 | 20 | 30 | 50 | 331 | 730 | 800 | 810 | 820 | 830 | 840 | 850 | 890 => MOTION,
         170 | 180 | 190 => PLANE,
         900 | 910 => DISTANCE,
         901 | 911 => CENTER_DISTANCE,
@@ -416,6 +416,16 @@ pub(super) fn parse_with_rotary(
         None => raw,
     };
     let (code, comments) = split_comments(raw)?;
+    if comments.last.is_some_and(|comment| {
+        comment
+            .split_once(',')
+            .is_some_and(|(directive, _)| directive.trim_ascii().eq_ignore_ascii_case("ABORT"))
+    }) {
+        return Err(Problem::new(
+            "unsupported_code",
+            "ABORT outside a posted wear guard",
+        ));
+    }
     let mut body = code.trim_matches(COMMENT);
     if let Some(ndigits) = body.strip_prefix('N') {
         fn after_digits(input: &str) -> Result<&str, Problem> {

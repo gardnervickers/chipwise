@@ -48,6 +48,9 @@ pub struct Options {
     pub tcp_off_m: Option<u16>,
     /// Request a controller-configured G28 Z tool-change retract.
     pub g28: bool,
+    /// Allow native spline output where the dialect and setup support it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub native_splines: bool,
     /// Optional extension settings interpreted by an external dialect.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub controller: BTreeMap<String, Value>,
@@ -155,8 +158,12 @@ pub trait Dialect: Send + Sync {
     }
     /// Capabilities and fixed blocks.
     fn descriptor(&self) -> Descriptor;
-    /// Accepts G41/G42 with a tool-number D register for diameter wear.
+    /// Accepts LinuxCNC's guarded G41/G42 with a tool-number D register.
     fn supports_wear_compensation(&self) -> bool {
+        false
+    }
+    /// Accepts LinuxCNC-style G5 cubic spline interpolation on fixed XYZ in G17.
+    fn supports_xy_cubic_splines(&self) -> bool {
         false
     }
     /// Select and validate the controller's TCP switches.
@@ -182,6 +189,7 @@ fn schema(vector: bool, remap: bool) -> Value {
         }
     });
     if remap {
+        schema["properties"]["native_splines"] = json!({"type": "boolean", "default": false});
         for (key, code) in [("tcp_on_m", 428), ("tcp_off_m", 429)] {
             schema["properties"][key] =
                 json!({"type": "integer", "minimum": 100, "maximum": 999, "default": code});
@@ -202,9 +210,6 @@ impl Dialect for Iso {
     }
     fn descriptor(&self) -> Descriptor {
         ISO
-    }
-    fn supports_wear_compensation(&self) -> bool {
-        true
     }
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
         if !options.controller.is_empty() {
@@ -252,6 +257,9 @@ impl Dialect for LinuxCnc {
         }
     }
     fn supports_wear_compensation(&self) -> bool {
+        true
+    }
+    fn supports_xy_cubic_splines(&self) -> bool {
         true
     }
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {

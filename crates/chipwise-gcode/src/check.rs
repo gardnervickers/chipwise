@@ -262,6 +262,7 @@ impl CheckState {
             );
         }
         if segment.arc.is_none()
+            && segment.spline.is_none()
             && segment.start_machine == machine
             && segment.start_machine_rotary() == segment.end_machine_rotary()
         {
@@ -358,6 +359,7 @@ fn is_plunge(segment: &Segment) -> bool {
     let end = segment.end_machine;
     segment.interpolation.is_joint()
         && segment.arc.is_none()
+        && segment.spline.is_none()
         && segment.start_machine_rotary() == segment.end_machine_rotary()
         && (end[0] - start[0]).abs() <= POSITION_EPSILON
         && (end[1] - start[1]).abs() <= POSITION_EPSILON
@@ -431,7 +433,20 @@ fn check_travel(segment: &Segment, limits: &Limits, findings: &mut Vec<Finding>)
     }
     let start = segment.start_machine;
     let end = segment.end_machine;
-    let bounds = if let Some(arc) = &segment.arc {
+    let bounds = if let Some(spline) = &segment.spline {
+        let to_machine =
+            |p: Xyz| std::array::from_fn(|i| p[i] + (start[i] - segment.start_work[i]));
+        let extrema = |maximum| {
+            std::array::from_fn(|axis| {
+                let (min, max) = spline.range(axis);
+                to_machine(spline.point(if maximum { max.1 } else { min.1 }))
+            })
+        };
+        Bounds {
+            min: extrema(false),
+            max: extrema(true),
+        }
+    } else if let Some(arc) = &segment.arc {
         let Some(path) = ArcPath::new(
             start,
             end,
@@ -513,6 +528,7 @@ mod tests {
             semantic: None,
             compensation: None,
             arc: None,
+            spline: None,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,
             inverse_time: None,

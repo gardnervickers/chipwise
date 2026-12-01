@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { drawPanelPreview } from './selection-preview.js';
 import { cutterProfile, jointsAt, poseAt, sweepAt, volumeBrickSize } from './simulation.js';
 
 const axes = {
@@ -97,7 +98,7 @@ export class Viewport {
     this.partFrame.matrixAutoUpdate = false;
     this.scene.add(this.partFrame);
     this.layers = {};
-    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Volume','Selection','Hover']) {
+    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Volume','Selection','Hover','Preview']) {
       this.layers[name] = new THREE.Group();
       (fixedLayers.has(name) ? this.scene : this.partFrame).add(this.layers[name]);
     }
@@ -132,7 +133,15 @@ export class Viewport {
     host.append(this.renderer.domElement, this.marker);
     new ResizeObserver(() => this.render()).observe(host);
     const canvas = this.renderer.domElement;
-    canvas.addEventListener('webglcontextlost',() => this.disposeVolumeCache());
+    canvas.addEventListener('webglcontextlost',() => {
+      this.contextLost = true;
+      this.disposeVolumeCache();
+      this.onRenderError?.();
+    });
+    canvas.addEventListener('webglcontextrestored',() => {
+      this.contextLost = false;
+      this.render();
+    });
     canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       this.host.closest('main').focus();
@@ -186,6 +195,7 @@ export class Viewport {
     this.bounds = undefined;
     this.pathMaterials = [];
     this.hoverKey = undefined;
+    this.previewKey = undefined;
     this.setPicking(null);
     this.fitted = false;
     this.trail = undefined;
@@ -206,6 +216,7 @@ export class Viewport {
   setMesh(layer, scene, color, opacity = 1) {
     const group = this.layers[layer];
     clear(group);
+    if (layer === 'Part' || layer === 'Fixtures') this.previewKey = undefined;
     if (layer === 'Part') this.showHover();
     let hasPartEdges = false;
     if (layer === 'Part') scene.traverse((object) => {
@@ -343,9 +354,9 @@ export class Viewport {
   }
 
   setPicking(mode, resolveHover) {
+    this.resolveHover = resolveHover;
     if (mode === this.pickMode) return;
     this.pickMode = mode;
-    this.resolveHover = resolveHover;
     this.host.classList.toggle('geometry-picking',Boolean(mode));
     this.showHover();
   }
@@ -404,7 +415,8 @@ export class Viewport {
   }
 
   clearDisplayGeometry(frameChanged, fixtureInputs) {
-    for (const name of ['Stock','Origin','Selection','Hover']) clear(this.layers[name]);
+    for (const name of ['Stock','Origin','Selection','Hover','Preview']) clear(this.layers[name]);
+    this.previewKey = undefined;
     if (frameChanged || this.fixtureInputs !== fixtureInputs) clear(this.layers.Fixtures);
     this.fixtureInputs = fixtureInputs;
     this.partPending = true;
@@ -418,6 +430,17 @@ export class Viewport {
     this.mappedFinding = undefined;
     this.showFinding();
     this.toolpaths([]);
+  }
+
+  panelPreview(panel, op, setup, features) {
+    const key = this.renderer && op && !this.partPending && ['boundary','limits','axis'].includes(panel?.key)
+      ? JSON.stringify([op.id,panel.rev,panel.key,panel.draft,panel.pickPoint,panel.axisPreview?.result]) : '';
+    if (key === this.previewKey && (!key || features === this.previewFeatures)) return;
+    this.previewKey = key;
+    this.previewFeatures = key ? features : null;
+    clear(this.layers.Preview);
+    if (key) drawPanelPreview(this.layers.Preview,this.layers.Part,this.layers.Fixtures,panel,op,setup,features || []);
+    this.render();
   }
 
   toolpaths(paths) {
@@ -726,9 +749,9 @@ export class Viewport {
       const end = i === index ? fraction : 1;
       const sweep = sweepAt(timeline,i);
       const offset = i*timeline.joints.length;
-      let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI));
+      let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI),timeline.splineSteps?.[i] ?? 0);
       // In TCP the trail is already in the part frame. Rotary motion only
-      // changes the tool axis there, so the tip needs arc tessellation alone.
+      // changes the tool axis there, so only curved tip paths need tessellation.
       if (timeline.interp[i] !== 1) {
         for (const { index:axis } of timeline.rotary) {
           const change = timeline.to[offset+axis] - timeline.from[offset+axis];
@@ -755,15 +778,22 @@ export class Viewport {
   render() {
     if (this.frame) return;
     this.frame = requestAnimationFrame((now) => {
-      const again = this.onFrame?.(now);
-      this.draw();
-      this.frame = null;
+      let again;
+      try {
+        again = this.onFrame?.(now);
+        if (this.draw()) this.onDrawn?.();
+      } catch (error) {
+        this.onRenderError?.();
+        throw error;
+      } finally {
+        this.frame = null;
+      }
       if (again) this.render();
     });
   }
 
   draw() {
-    if (!this.renderer) return;
+    if (!this.renderer || this.contextLost) return;
     const { clientWidth:width, clientHeight:height } = this.host;
     if (!width || !height) return;
     const resized = this.width !== width || this.height !== height;
@@ -789,6 +819,7 @@ export class Viewport {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene,this.camera);
+    return true;
   }
 }
 

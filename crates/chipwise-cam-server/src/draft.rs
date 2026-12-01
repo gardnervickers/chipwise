@@ -92,23 +92,6 @@ impl Draft {
         self.deleted.contains(id)
     }
 
-    fn validate_contour_boundary(&self, op: &Operation) -> Result<(), String> {
-        let authored = self
-            .ops
-            .get(&op.id)
-            .and_then(|edit| edit.params.get("containment"));
-        let native = op.overrides.get("containment");
-        if op.kind == "outside_profile"
-            && [authored, native]
-                .into_iter()
-                .flatten()
-                .any(|v| !v.is_null())
-        {
-            return Err(CONTOUR_CONTAINMENT.into());
-        }
-        Ok(())
-    }
-
     pub fn ordered_operations(&self, setup: &str) -> Vec<&Operation> {
         let mut operations = self
             .engine
@@ -235,6 +218,7 @@ impl Draft {
             if let Some(edit) = self.ops.get(&op.id) {
                 apply_op_edit(op, edit, settings)?;
             }
+            chipwise_cam::finish_selection::normalize_slopes(&mut op.overrides);
         }
         // A name or a saved, unsupported display parameter does not change the CAM inputs.
         // Keep authored operations, disabled suggestions, and actual native edits.
@@ -401,7 +385,7 @@ impl Draft {
                     edit,
                     after,
                 )?;
-                self.edit_op(&id, body)?;
+                self.edit_op(Some(part), &id, body)?;
                 if kind == "adaptive" {
                     self.ops
                         .get_mut(&id)
@@ -422,7 +406,7 @@ impl Draft {
             "bulk_feeds" => self.bulk_feeds(body)?,
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
-                self.edit_op(id, body)?;
+                self.edit_op(Some(part), id, body)?;
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
@@ -445,7 +429,7 @@ impl Draft {
                 let id = op_id.ok_or("missing operation ID")?;
                 let index = self.operation_index(id)?;
                 let mut op = self.engine.operations[index].clone();
-                self.validate_contour_boundary(&op)?;
+                validate_op_selections(&op, self.ops.get(id), Some(part))?;
                 let mut edit = self.ops.get(id).cloned().unwrap_or_default();
                 edit.duplicate_of = Some(id.into());
                 if let Some(name) = &mut edit.name {
@@ -580,7 +564,12 @@ impl Draft {
         Ok(())
     }
 
-    fn edit_op(&mut self, id: &str, body: &Value) -> Result<(), String> {
+    fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
+        for key in ["boundary", "avoid", "height", "containment"] {
+            if body.get(key).is_some() {
+                return Err(format!("Operation {key} belongs in params."));
+            }
+        }
         let orientation = body
             .get("orientation")
             .map(|value| serde_json::from_value(value.clone()))
@@ -589,6 +578,9 @@ impl Draft {
         let index = self.operation_index(id)?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
+        // A saved invalid selection keeps the operation refused, but must not
+        // stop the user from renaming, disabling or otherwise editing it.
+        let saved = selection_issues(op, Some(edit), part);
         if let Some(reset) = body.get("reset") {
             if reset == "all" {
                 edit.params.clear();
@@ -602,19 +594,37 @@ impl Draft {
             }
         }
         if let Some(params) = body.get("params") {
-            for (key, value) in object(params, "params")? {
-                let key = client_param(key);
+            let params = object(params, "params")?;
+            if params.contains_key("boundary") && params.contains_key("containment") {
+                return Err(
+                    "Supply only one boundary. Use reset to clear a previous setting.".into(),
+                );
+            }
+            for (stored, value) in params {
+                let key = client_param(stored);
+                if key != stored
+                    && is_finish_setting(key)
+                    && params.get(key).is_some_and(|other| {
+                        other.get("value").unwrap_or(other) != value.get("value").unwrap_or(value)
+                    })
+                {
+                    return Err(format!("Conflicting values for {key}."));
+                }
                 if key.len() > 80 {
                     return Err("parameter key is too long".into());
                 }
                 let setting = value.get("value").unwrap_or(value);
                 if value["source"] == "calc" && value.get("value").is_none()
-                    || op.kind == "outside_profile" && key == "containment" && setting.is_null()
+                    || is_finish_setting(key) && setting.is_null()
                 {
                     reset_op_param(op, edit, key);
                 } else {
-                    if op.kind == "outside_profile" && key == "containment" {
-                        return Err(CONTOUR_CONTAINMENT.into());
+                    // Both spellings address the same boundary. Replacing either
+                    // must also remove the native copy saved by the last plan.
+                    match key {
+                        "boundary" => reset_op_param(op, edit, "containment"),
+                        "containment" => reset_op_param(op, edit, "boundary"),
+                        _ => {}
                     }
                     edit.params.insert(key.into(), setting.clone());
                 }
@@ -652,7 +662,17 @@ impl Draft {
         if let Some(orientation) = orientation {
             op.orientation = orientation;
         }
-        Ok(())
+        let touched = |native: &str| {
+            body["params"].as_object().is_some_and(|params| {
+                params
+                    .keys()
+                    .any(|key| client_param(key) == client_param(native))
+            })
+        };
+        selection_issues(op, Some(edit), part)
+            .into_iter()
+            .find(|(key, _)| touched(key) || saved.iter().all(|(old, _)| old != key))
+            .map_or(Ok(()), |(_, reason)| Err(reason))
     }
 
     fn suggest(&mut self, body: &Value) -> Result<Value, String> {
@@ -1178,8 +1198,57 @@ fn native_kind(kind: &str) -> &str {
     }
 }
 
-const CONTOUR_CONTAINMENT: &str =
-    "Contour follows the selected walls and does not support a containment boundary.";
+fn is_finish_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "boundary" | "containment" | "avoid" | "height" | "slopeMin" | "slopeMax"
+    )
+}
+
+// An authored override replaces the underlying native value. Preserve both
+// spellings *within* that layer so conflicting saved slopes can be refused.
+fn selection_layer<'a>(
+    op: &'a Operation,
+    edit: Option<&'a OpEdit>,
+    key: &str,
+) -> &'a Map<String, Value> {
+    let native = chipwise_cam::finish_selection::native_key(key);
+    edit.map(|edit| &edit.params)
+        .filter(|params| params.contains_key(native) || params.contains_key(client_param(native)))
+        .unwrap_or(&op.overrides)
+}
+
+pub(crate) fn saved_selection<'a>(
+    op: &'a Operation,
+    edit: Option<&'a OpEdit>,
+    native: &str,
+) -> Option<&'a Value> {
+    let layer = selection_layer(op, edit, native);
+    layer
+        .get(client_param(native))
+        .or_else(|| layer.get(native))
+}
+
+pub(crate) fn selection_issues(
+    op: &Operation,
+    edit: Option<&OpEdit>,
+    part: Option<&Part>,
+) -> Vec<(&'static str, String)> {
+    chipwise_cam::finish_selection::issues(&op.kind, part, |key| {
+        selection_layer(op, edit, key).get(key)
+    })
+}
+
+fn validate_op_selections(
+    op: &Operation,
+    edit: Option<&OpEdit>,
+    part: Option<&Part>,
+) -> Result<(), String> {
+    selection_issues(op, edit, part)
+        .into_iter()
+        .next()
+        .map_or(Ok(()), |(_, reason)| Err(reason))
+}
 
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     edit.params.retain(|stored, _| client_param(stored) != key);
@@ -1193,7 +1262,9 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     ) {
         op.overrides.remove("tabs");
     }
-    if let Some(native) = native_param(&op.kind, key) {
+    if is_finish_setting(key) {
+        op.overrides.retain(|native, _| client_param(native) != key);
+    } else if let Some(native) = native_param(&op.kind, key) {
         op.overrides.remove(native);
     }
 }
@@ -1202,7 +1273,18 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
     if edit.kind.as_deref() == Some("bore") {
         op.overrides.insert("hole_method".into(), json!("bore"));
     }
+    op.overrides.retain(|key, _| {
+        let native = chipwise_cam::finish_selection::native_key(key);
+        !is_finish_setting(client_param(native))
+            || !(edit.params.contains_key(native) || edit.params.contains_key(client_param(native)))
+    });
     for (key, value) in &edit.params {
+        // Selection limits are inputs to the planner even when malformed or
+        // unsupported. Dropping one here could generate an unrestricted cut.
+        if is_finish_setting(client_param(key)) {
+            op.overrides.insert(key.clone(), value.clone());
+            continue;
+        }
         let Some(property) = native_param(&op.kind, key) else {
             continue;
         };
@@ -1275,7 +1357,10 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
 }
 
 fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>) -> bool {
-    if value.is_null() || key == "dwell" && value.as_f64() == Some(0.) {
+    if is_finish_setting(client_param(key))
+        || value.is_null()
+        || key == "dwell" && value.as_f64() == Some(0.)
+    {
         return false;
     }
     if matches!(
@@ -1372,6 +1457,9 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("leadOutSize", "lead_out_mm"),
     ("profileStart", "start_point"),
     ("containment", "containment"),
+    ("boundary", "boundary"),
+    ("avoid", "avoid"),
+    ("height", "height"),
 ];
 
 pub fn client_param(key: &str) -> &str {
@@ -1382,10 +1470,6 @@ pub fn client_param(key: &str) -> &str {
 }
 
 pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
-    // Forward older saved contour boundaries so the planner refuses them until reset.
-    if kind == "outside_profile" && key == "containment" {
-        return Some("containment");
-    }
     let parameter = PARAMETERS
         .iter()
         .find_map(|(client, native)| (*client == key || *native == key).then_some(*native))?;

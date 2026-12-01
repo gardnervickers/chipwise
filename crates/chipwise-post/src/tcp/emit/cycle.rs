@@ -106,6 +106,7 @@ impl<'a> Writer<'a> {
             rate,
             arc_plane: None,
             cycle_code: code,
+            spline: None,
         });
         self.remember(
             motion,

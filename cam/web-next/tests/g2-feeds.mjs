@@ -20,7 +20,9 @@ export async function checkFeeds(page) {
     assert.equal(await input.isVisible(),true);
     assert.equal(await input.isEnabled(),true);
   }
-  assert.ok(Number(await inspector.locator('#param-stickout').inputValue()) > 0);
+  const stickout = inspector.locator('#param-stickout');
+  assert.equal(await stickout.inputValue(),'');
+  assert.ok(Number(await stickout.getAttribute('placeholder')) > 0);
   const facing = job.setups.flatMap(({ops}) => ops).find((op) => op.kind === 'facing' && op.status === 'generated');
   assert.ok(facing,'bracket needs a generated facing operation with cutting data');
   await page.locator(`[id="tree-${facing.id}"]`).click();

@@ -52,6 +52,8 @@ pub struct PlanInput<'a, 'scene> {
 pub struct Planned<'scene> {
     /// Canonical toolpath in the part frame.
     pub path: Toolpath,
+    /// Setup fixture IDs where planned cutting motion was trimmed.
+    pub fixture_leftovers: Vec<String>,
     /// Part and fixtures with the operation's allowance applied to the part.
     pub scene: ClearanceScene<'scene>,
 }
@@ -73,7 +75,7 @@ pub fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, Failure> {
-    plan_and_link_with_options(operation, input, backend, &PlanOptions::default())
+    plan_and_link_with_options(operation, input, backend, &PlanOptions::for_setup())
 }
 
 /// Plan and link using the caller's contact backend and pipeline options.
@@ -83,11 +85,15 @@ pub fn plan_and_link_with_options<'scene>(
     backend: ContactBackend,
     options: &PlanOptions,
 ) -> Result<Planned<'scene>, Failure> {
-    let (path, scene, _) =
+    let ((path, fixture_leftovers), scene, _) =
         with_environment(operation, input, backend, false, |job, env, linker| {
-            pipeline::plan_with_options(job, env, linker, options)
+            pipeline::plan_with_fixture_leftovers(job, env, linker, options)
         })?;
-    Ok(Planned { path, scene })
+    Ok(Planned {
+        path,
+        fixture_leftovers,
+        scene,
+    })
 }
 
 /// Use the standard planning environment and linker with an operation-specific
@@ -97,8 +103,17 @@ pub fn with_planning_environment<'scene, T>(
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
-    with_environment(operation, input, ContactBackend::default(), false, plan)
-        .map(|(value, scene, _)| (value, scene))
+    with_planning_environment_with_backend(operation, input, ContactBackend::default(), plan)
+}
+
+/// Use an operation-specific entry point with the selected contact backend.
+pub fn with_planning_environment_with_backend<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_environment(operation, input, backend, false, plan).map(|(value, scene, _)| (value, scene))
 }
 
 /// Supply the pattern's operation-local authorization to the standard scene.

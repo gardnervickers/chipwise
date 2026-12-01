@@ -108,6 +108,8 @@ pub enum EntrySelection {
         /// Zero-based position in the entry list.
         index: usize,
     },
+    /// A checked ramp within the surviving part of a fixture-clipped pass.
+    FixtureRamp,
 }
 
 /// Accepted choices in execution order, attributed to the original piece.
@@ -295,6 +297,8 @@ impl<'a> StandardLinker<'a> {
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
+        let fixture_relink = passes.iter().any(ResolvedPass::has_fixture_split);
+        let fixture_support = fixture_relink.then(|| env.fixture_bounds().flat_map(corners));
         let support: Vec<_> = env
             .part
             .vertices()
@@ -302,6 +306,7 @@ impl<'a> StandardLinker<'a> {
             .copied()
             .chain(stock_support.iter().copied())
             .chain(avoid_meshes.iter().flat_map(AvoidMeshes::support))
+            .chain(fixture_support.into_iter().flatten())
             .collect();
         let surface = clearance_surface(passes, job, env, &support, &self.options)?;
         let bands = env.assembly.bounding_cylinders();
@@ -368,6 +373,7 @@ impl<'a> StandardLinker<'a> {
                     job,
                     env,
                     options: &self.options,
+                    fixture_relink,
                     bands: &bands,
                     stock_support: &stock_support,
                     support_cache: &support_cache,

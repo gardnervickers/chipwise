@@ -3,7 +3,7 @@ use std::{
     fmt,
 };
 
-use crate::contract::{Plane, Xyz};
+use crate::contract::{Cubic, Plane, Xyz};
 
 // Arc angle follows the right-handed order when viewed along the positive normal.
 pub(crate) fn plane_axes(plane: Plane) -> [usize; 3] {
@@ -292,6 +292,116 @@ impl ArcPath {
             }
         }
         bounds
+    }
+}
+
+fn difference(a: Xyz, b: Xyz) -> Xyz {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn norm(p: Xyz) -> f64 {
+    p[0].hypot(p[1]).hypot(p[2])
+}
+
+fn lerp(a: Xyz, b: Xyz, t: f64) -> Xyz {
+    std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t)
+}
+
+impl Cubic {
+    fn split(self, t: f64) -> (Self, Self) {
+        let [a, b, c, d] = self.controls_work;
+        let ab = lerp(a, b, t);
+        let bc = lerp(b, c, t);
+        let cd = lerp(c, d, t);
+        let abc = lerp(ab, bc, t);
+        let bcd = lerp(bc, cd, t);
+        let p = lerp(abc, bcd, t);
+        (
+            Self {
+                controls_work: [a, ab, abc, p],
+            },
+            Self {
+                controls_work: [p, bcd, cd, d],
+            },
+        )
+    }
+
+    /// Evaluate the commanded cubic at a parameter in [0, 1].
+    pub fn point(&self, t: f64) -> Xyz {
+        self.split(t).1.controls_work[0]
+    }
+
+    /// Uniform bound in millimetres on the difference between the curve and
+    /// its endpoint chord at equal parameters. On any subinterval of width
+    /// h, multiply by h squared.
+    pub fn chord_error_bound(&self) -> f64 {
+        let [a, b, c, d] = self.controls_work;
+        let ab = difference(b, a);
+        let bc = difference(c, b);
+        let cd = difference(d, c);
+        0.75 * norm(difference(bc, ab)).max(norm(difference(cd, bc)))
+    }
+
+    /// Upper bound on the distance between two cubics at equal parameters.
+    /// The difference curve has the control differences as its convex hull.
+    pub fn deviation_bound(&self, other: &Self) -> f64 {
+        self.controls_work
+            .into_iter()
+            .zip(other.controls_work)
+            .map(|(a, b)| norm(difference(a, b)))
+            .fold(0.0, f64::max)
+    }
+
+    /// Arc length in millimetres, from adaptive upper and lower length bounds.
+    pub fn length(&self) -> f64 {
+        fn bound(curve: Cubic, depth: u8) -> f64 {
+            let [a, b, c, d] = curve.controls_work;
+            let low = norm(difference(d, a));
+            let high = norm(difference(b, a)) + norm(difference(c, b)) + norm(difference(d, c));
+            if !high.is_finite() || depth == 16 || high - low <= 1e-8 * high {
+                return low.midpoint(high);
+            }
+            let (left, right) = curve.split(0.5);
+            bound(left, depth + 1) + bound(right, depth + 1)
+        }
+        bound(*self, 0)
+    }
+
+    /// Minimum and maximum coordinates on the given XYZ axis, with their parameters.
+    pub fn range(&self, axis: usize) -> ((f64, f64), (f64, f64)) {
+        let [p0, p1, p2, p3] = self.controls_work.map(|p| p[axis]);
+        let mut min = (p0, 0.0);
+        let mut max = (p0, 0.0);
+        let d = [p1 - p0, p2 - p1, p3 - p2];
+        let scale = d.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let roots = if scale > 0.0 {
+            let [u, v, w] = d.map(|x| x / scale);
+            let a = u - 2.0 * v + w;
+            let b = 2.0 * (v - u);
+            if a == 0.0 {
+                [-u / b, f64::NAN]
+            } else {
+                let disc = b.mul_add(b, -4.0 * a * u);
+                let q = -0.5 * (b + disc.sqrt().copysign(b));
+                [q / a, u / q]
+            }
+        } else {
+            [f64::NAN; 2]
+        };
+        for (x, t) in roots
+            .into_iter()
+            .filter(|&t| t > 0.0 && t < 1.0)
+            .map(|t| (self.point(t)[axis], t))
+            .chain([(p3, 1.0)])
+        {
+            if x < min.0 {
+                min = (x, t);
+            }
+            if x > max.0 {
+                max = (x, t);
+            }
+        }
+        (min, max)
     }
 }
 

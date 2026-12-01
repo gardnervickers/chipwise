@@ -376,6 +376,19 @@ impl PassResolver<'_, '_, '_> {
 }
 
 fn in_range(value: f64, (min, max): (f64, f64)) -> bool {
-    let roundoff = 32.0 * f64::EPSILON * value.abs().max(min.abs()).max(max.abs()).max(1.0);
-    value.is_finite() && value >= min - roundoff && value <= max + roundoff
+    let roundoff = |bound: f64| 32.0 * f64::EPSILON * value.abs().max(bound.abs()).max(1.0);
+    value.is_finite() && value >= min - roundoff(min) && value <= max + roundoff(max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_range;
+
+    #[test]
+    fn a_missing_height_endpoint_does_not_dilute_the_other_limit() {
+        assert!(!in_range(-3.0, (-2.0, f64::MAX)));
+        assert!(!in_range(3.0, (-f64::MAX, 2.0)));
+        assert!(in_range(-2.0, (-2.0, f64::MAX)));
+        assert!(in_range(2.0, (-f64::MAX, 2.0)));
+    }
 }

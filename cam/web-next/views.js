@@ -1,7 +1,8 @@
+import { geometryPickMode } from './geometry-panels.js';
 import { isTargetPanel } from './target-panel.js';
 import { api } from './api.js';
 import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase, treeTime } from './ui.js';
-import { playbackRange } from './simulation.js';
+import { playbackRange, scrubberEnd } from './simulation.js';
 import { pathColor } from './viewport.js';
 
 // Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
@@ -122,7 +123,7 @@ export function tree(s) {
   const updating = s.planning || s.pending;
   const timed = !updating && s.job.planRevision !== null;
   const findings = !updating && s.verified && s.verification?.rev === s.job.rev ? simulationProblems(s) : [];
-  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · ${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total}${changes ? ` + ${time(changes)} tool changes` : ''}`}</p>
+  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · <span class="tree-duration">${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total}${changes ? ` + ${time(changes)} tool changes` : ''}</span>`}</p>
     ${unavailable ? `<p role="status">${h(unavailable)}</p>` : ''}</header>
     <div class="pbody op-list" role="listbox" aria-label="Setups and operations">${s.job.setups.map((setup,i) => `<section role="group" aria-label="${h(setup.name)}">
     <ul class="ops" role="presentation"><li role="presentation"><button type="button" role="option" id="tree-setup-${h(setup.id)}" data-action="select-setup" data-value="${h(setup.id)}"
@@ -288,6 +289,7 @@ export function viewportControls(s) {
   const popover = (id,label,content) => `<details id="view-${id}" class="popover"><summary>${h(label)}</summary><div class="menu-list">${content}</div></details>`;
   const geometry = segmented('Geometry selection mode',choices('Faces','Edges','Features'),s.selectionMode,'selection-mode') +
     button('Choose geometry…','choose-targets');
+  const panelMode = isTargetPanel(s.panel?.key) ? s.panel.mode : geometryPickMode(s.panel);
   const display = (s.panel ? '' : geometry) + (paths && !unavailable ? stockDisplay(s) : '');
   const reference = paths && !unavailable ? [['machine','Machine view'],['part','Part view']].map(([value,label]) =>
     button(label,'sim-view',{name:label,value,pressed:s.simulation.view === value})).join('') : '';
@@ -298,8 +300,8 @@ export function viewportControls(s) {
     ${paths ? popover('display',picking ? `Display · ${s.selectionMode}` : 'Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
     ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${popover('camera',`View · ${s.camera}`,cameras+reference)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
-    ${s.panel ? (isTargetPanel(s.panel.key) ? `<div class="ctxbar"><div class="t" role="status">
-      <b>Pick ${h(s.panel.mode.toLowerCase())}</b> · Click to add or remove · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
+    ${s.panel ? (panelMode ? `<div class="ctxbar"><div class="t" role="status">
+      ${s.panel.key === 'axis' ? '<b>Pick a face for the tool axis</b> · Click another face to change' : `<b>Pick ${h(panelMode.toLowerCase())}</b> · Click to add or remove`} · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
       <div class="t" role="status"><b>${picking ? `Pick ${s.selectionMode.toLowerCase()} · ` : ''}${count} selected</b>
       ${h(count ? names.join(' · ') + (count > names.length ? ' …' : '') : picking ? 'Click geometry to toggle it.' : 'Vertex')}
       ${count || (!s.geometryPick && picking) ? link(picking && !s.geometryPick ? 'Exit picking' : 'Clear','clear-selection') : ''}</div>
@@ -349,8 +351,7 @@ function timeline(s) {
   const range = playbackRange(s);
   const count = range.playable ? s.timeline.count : 0;
   const total = range.t1-range.t0;
-  // Range inputs serialize user input to 15 significant digits.
-  const rangeEnd = Number(total.toPrecision(15));
+  const rangeEnd = scrubberEnd(total);
   const ratio = (t) => total ? Math.max(0,Math.min(100,100*(t-range.t0)/total)) : 0;
   const ops = count ? s.timeline.ops.filter(({id}) => !range.op || id === range.op) : [];
   const problems = count ? selectionProblems(s).filter((p) => Number.isFinite(p.t) && p.t >= range.t0 && p.t <= range.t1) : [];

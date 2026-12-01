@@ -108,6 +108,10 @@ pub struct DecodedMove {
     pub start_fraction: f64,
     /// End fraction in that move, for tessellated output.
     pub end_fraction: f64,
+    /// Native cubic covering the entire canonical source. The move index
+    /// points to the first lowered chord for provenance.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spline: bool,
 }
 
 /// Evidence from mandatory program readback.
@@ -125,6 +129,9 @@ pub struct Checks {
     pub arcs: usize,
     /// Analytic arcs and helices emitted as chords.
     pub linearized_arcs: usize,
+    /// Cubic B-splines emitted as native G5 blocks.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub splines: usize,
     /// Cycle items emitted as canned cycles.
     pub cycles: usize,
     /// Cycle items emitted as expanded moves.
@@ -133,6 +140,10 @@ pub struct Checks {
     pub rounding_mm: f64,
     /// Chord budget in mm, reserved from the post stage share.
     pub linearization_mm: f64,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// A joint velocity violation requested by a TCP feed word.

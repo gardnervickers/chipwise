@@ -6,6 +6,8 @@ use chipwise_contact::ContactError;
 use chipwise_geom::Point3;
 use chipwise_toolpath::OpId;
 
+use crate::axis::AccessRefusal;
+
 /// The stage that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -49,6 +51,8 @@ pub enum PlanErrorKind {
         /// Angular distance to the nearest reachable axis, in radians.
         error_rad: f64,
     },
+    /// Accessibility search left no traversable cutting piece.
+    AccessiblePath(Box<AccessRefusal>),
     /// A pose or sweep did not meet or could not certify clearance.
     CollisionUnresolved,
     /// No allowed entry could be certified for the start of this cut.

@@ -8,7 +8,9 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
 };
-use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid, plane2d::Region2};
+use chipwise_geom::{
+    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Polyline3, Rigid, plane2d::Region2,
+};
 use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
     scallop::{Scallop, Source},
@@ -16,6 +18,8 @@ use chipwise_ops_surface::{
 };
 use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
+
+use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -85,6 +89,15 @@ impl NextPlanner for FinishingPlanner {
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
+        let spline_stay_down =
+            operation
+                .overrides
+                .get("spline_stay_down")
+                .map_or(Ok(false), |value| {
+                    value.as_bool().ok_or_else(|| {
+                        error("Spline stay-down linking must be true or false.".into())
+                    })
+                })?;
         let mut selection = selection(&input)?;
 
         let (frame, axis) =
@@ -120,7 +133,8 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        let run = |pattern: &dyn Pattern, options: LinkOptions| {
+        let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
+            options.spline_stay_down = spline_stay_down;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
@@ -234,16 +248,16 @@ impl NextPlanner for FinishingPlanner {
                 finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
             })?;
             if let Some(diagnostics) = pattern.diagnostics() {
-                planned.execution = Some(OperationExecution {
-                    readouts: json!({
-                        "scallop": {
-                            "requestedCuspMm": cusp,
-                            "guideCoverage": diagnostics.coverage,
-                            "workingTriangles": diagnostics.triangles,
-                        }
-                    }),
-                    notes: diagnostics.notes(),
+                let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+                    readouts: json!({}),
+                    notes: Vec::new(),
                 });
+                execution.readouts["scallop"] = json!({
+                    "requestedCuspMm": cusp,
+                    "guideCoverage": diagnostics.coverage,
+                    "workingTriangles": diagnostics.triangles,
+                });
+                execution.notes.extend(diagnostics.notes());
             }
             planned
         } else if kind == FinishKind::Parallel {
@@ -466,32 +480,64 @@ pub(super) fn selection_for_target(
 ) -> Result<Selection, NextPlanError> {
     let error = |message| input_error(input.operation, message);
     let overrides = &input.operation.overrides;
-    let containment = overrides
-        .get("containment")
-        .filter(|value| !value.is_null())
-        .map(containment_boundary)
+    let value = |key: &str| overrides.get(key).filter(|v| !v.is_null());
+    let containment = match (value("boundary"), value("containment")) {
+        (Some(_), Some(_)) => {
+            return Err(error("Only one finishing boundary is supported.".into()));
+        }
+        (Some(boundary), None) => Some(authored_boundary(boundary, input.part).map_err(error)?),
+        (None, Some(rectangle)) => Some(containment_boundary(rectangle).map_err(error)?),
+        (None, None) => None,
+    };
+    let avoid = value("avoid")
+        .map(|v| serde_json::from_value::<Vec<AvoidSpec>>(v.clone()))
         .transpose()
-        .map_err(error)?
+        .map_err(|err| error(format!("Finishing avoid zones: {err}")))?
+        .unwrap_or_default()
         .into_iter()
-        .collect();
-    let avoid = overrides
-        .get("avoid")
-        .filter(|value| !value.is_null())
-        .map(|value| serde_json::from_value(value.clone()))
+        .map(|zone| zone.resolve(input.part))
+        .collect::<Result<_, _>>()
+        .map_err(error)?;
+    let height = value("height")
+        .map(|height| height_range(&input.operation.kind, height))
         .transpose()
-        .map_err(|err| error(format!("Finishing avoid zones: {err}")))?;
-    let height = overrides
-        .get("height")
-        .filter(|value| !value.is_null())
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()
-        .map_err(|err| error(format!("Finishing height range: {err}")))?;
+        .map_err(error)?;
     Ok(Selection {
         target,
-        containment,
-        avoid: avoid.unwrap_or_default(),
+        containment: containment.into_iter().collect(),
+        avoid,
         slope: slope_range(input)?,
         height,
+    })
+}
+
+fn authored_boundary(value: &Value, part: &crate::Part) -> Result<Boundary, String> {
+    let spec: BoundarySpec = serde_json::from_value(value.clone())
+        .map_err(|err| format!("Invalid finishing boundary: {err}"))?;
+    spec.validate()?;
+    let geometry = match spec.source {
+        BoundarySource::Silhouette {} => BoundaryGeometry::TargetSilhouette,
+        BoundarySource::Rectangle {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        } => rectangle(min_x, max_x, min_y, max_y)?,
+        BoundarySource::EdgeLoop { edges } => {
+            // Mesh picks already use part XYZ. The engine projects this loop
+            // through the operation chart, including its rotary index.
+            let points = part
+                .edge_loop(&edges)?
+                .into_iter()
+                .map(Point3::from_array)
+                .collect();
+            BoundaryGeometry::Part(Polyline3::new(points).map_err(|err| err.to_string())?)
+        }
+    };
+    Ok(Boundary {
+        geometry,
+        tool: spec.mode,
+        offset: spec.offset,
     })
 }
 
@@ -504,13 +550,19 @@ fn containment_boundary(value: &Value) -> Result<Boundary, String> {
     if x0 >= x1 || y0 >= y1 {
         return Err("Containment needs ordered X and Y bounds".into());
     }
-    let region = Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
-        .map_err(|err| format!("Finishing containment: {err}"))?;
     Ok(Boundary {
-        geometry: BoundaryGeometry::Chart(region.components()[0].outer.clone()),
+        geometry: rectangle(x0, x1, y0, y1)?,
         tool: ToolContainment::Center,
         offset: 0.0,
     })
+}
+
+fn rectangle(x0: f64, x1: f64, y0: f64, y1: f64) -> Result<BoundaryGeometry, String> {
+    let region = Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
+        .map_err(|err| format!("Finishing containment: {err}"))?;
+    Ok(BoundaryGeometry::Chart(
+        region.components()[0].outer.clone(),
+    ))
 }
 
 fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<(f64, f64)>, NextPlanError> {
@@ -573,6 +625,77 @@ mod tests {
 
     thread_local! {
         pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn boundary_sources_keep_their_geometry_mode_and_signed_offset() {
+        use chipwise_camcore::select::{BoundaryGeometry, ToolContainment};
+        use serde_json::json;
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        // The back of the cube is an edge-on line in setup XY. Flattening
+        // the picks before the engine sees the indexed chart loses the loop.
+        let back_edges: Vec<_> = part.mesh["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, edge)| {
+                edge.as_array()
+                    .unwrap()
+                    .iter()
+                    .skip(1)
+                    .step_by(3)
+                    .all(|y| (y.as_f64().unwrap() - part.bbox.max[1]).abs() < 1e-6)
+            })
+            .map(|(i, _)| format!("edge-{i}"))
+            .collect();
+        assert_eq!(back_edges.len(), 4);
+        for (word, mode) in [
+            ("inside", ToolContainment::Inside),
+            ("center", ToolContainment::Center),
+            ("on", ToolContainment::On),
+            ("outside", ToolContainment::Outside),
+        ] {
+            for offset in [-0.4, 0.5] {
+                for source in [
+                    json!({"kind":"rectangle","minX":2,"maxX":5,"minY":3,"maxY":9}),
+                    json!({"kind":"edgeLoop","edges":back_edges}),
+                    json!({"kind":"silhouette"}),
+                ] {
+                    let boundary = super::authored_boundary(
+                        &json!({"source":source,"mode":word,"offset":offset}),
+                        &part,
+                    )
+                    .unwrap();
+                    assert_eq!(boundary.tool, mode);
+                    assert_eq!(boundary.offset, offset);
+                    match boundary.geometry {
+                        BoundaryGeometry::Part(path) => {
+                            assert_eq!(source["kind"], "edgeLoop");
+                            assert!(
+                                path.points()
+                                    .iter()
+                                    .all(|p| (p.y - part.bbox.max[1]).abs() < 1e-6)
+                            );
+                            assert!(path.points().iter().any(|p| p.z == part.bbox.min[2]));
+                            assert!(path.points().iter().any(|p| p.z == part.bbox.max[2]));
+                        }
+                        BoundaryGeometry::Chart(contour) => {
+                            assert_eq!(source["kind"], "rectangle");
+                            assert_eq!(contour.bounds().min.to_array(), [2., 3.]);
+                            assert_eq!(contour.bounds().max.to_array(), [5., 9.]);
+                        }
+                        BoundaryGeometry::TargetSilhouette => {
+                            assert_eq!(source["kind"], "silhouette")
+                        }
+                        _ => panic!("unexpected boundary source"),
+                    }
+                }
+            }
+        }
     }
 
     #[test]

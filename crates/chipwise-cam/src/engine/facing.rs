@@ -90,14 +90,10 @@ impl NextPlanner for Planner {
             finish_depth: None,
         };
         let part = input.part_mesh().map_err(invalid)?;
-        let fixtures =
-            environment::fixture_meshes(input.resolved_setup, &[&op.id]).map_err(invalid)?;
-        let fixtures: Vec<_> = fixtures.iter().map(|fixture| &fixture.mesh).collect();
         let pattern = Facing {
             params,
             feed_mm_min: feed,
             part,
-            fixtures: &fixtures,
             blank: None,
         };
         let mut planned = chain(

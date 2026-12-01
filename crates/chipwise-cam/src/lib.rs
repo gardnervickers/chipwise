@@ -1,10 +1,12 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
+pub mod auto_index;
 mod catalogs;
 pub mod chain;
 pub mod cutting;
 pub mod engine;
 mod feature_coverage;
+pub mod finish_selection;
 pub mod fixtures;
 pub mod job;
 mod job_policy;
@@ -93,9 +95,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
-    let (face_ids, edges) = plan::chamfer_edge_data(&loaded, &mesh["edges"]);
-    mesh["edge_face_ids"] = json!(face_ids);
-    mesh["chamfer_edges"] = json!(edges);
+    plan::chamfer_edge_data(&loaded, &mut mesh);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -138,6 +138,18 @@ pub struct OperationOutcome {
     /// Runtime metadata is excluded from the canonical plan bytes.
     #[serde(skip)]
     pub planning: Option<OperationPlanning>,
+}
+
+impl OperationOutcome {
+    /// Fixtures that trimmed this operation's published cutting path.
+    pub fn fixture_leftovers(&self) -> impl Iterator<Item = &str> {
+        self.value["fixture_leftovers"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+            .filter_map(Value::as_str)
+    }
 }
 
 impl std::ops::Deref for OperationOutcome {
@@ -270,6 +282,9 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "cut_direction",
                 "containment",
+                "boundary",
+                "avoid",
+                "height",
                 "slope_from_deg",
                 "slope_to_deg",
             ],
@@ -285,6 +300,9 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "cut_direction",
                 "containment",
+                "boundary",
+                "avoid",
+                "height",
                 "slope_from_deg",
                 "slope_to_deg",
             ],
@@ -316,6 +334,12 @@ pub fn operation_catalog() -> Value {
                 "surface_finish_ra",
                 "floor_z_mm",
                 "cut_direction",
+                "containment",
+                "boundary",
+                "avoid",
+                "height",
+                "slope_from_deg",
+                "slope_to_deg",
             ],
         ),
         (
@@ -586,6 +610,9 @@ fn plan_inner(
     registry: &engine::NextRegistry,
     final_stock: bool,
 ) -> Result<Planned, String> {
+    for op in &mut job.operations {
+        finish_selection::normalize_slopes(&mut op.overrides);
+    }
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
@@ -741,19 +768,31 @@ fn plan_inner(
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
-            let operation_index_result =
-                if !operation.enabled || !registry.supports(&operation.kind) {
-                    Ok(None)
-                } else if let Some(mount) = &mount {
-                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
-                } else if operation.orientation.is_some() {
-                    Err(engine::NextPlanError::Input {
-                        operation: id.clone(),
-                        message: "Indexed operations require a rotary profile with TCP".into(),
-                    })
-                } else {
-                    Ok(None)
-                };
+            let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
+                operation.overrides.get(key)
+            });
+            if let Some((_, reason)) = selection_issues.first() {
+                target["refusal"] = json!(reason);
+                outcome["diagnostic"] = json!({
+                    "code":"invalid_selection", "stage":"Selection", "detail":reason,
+                    "settings":selection_issues.iter().cloned().collect::<BTreeMap<_,_>>()
+                });
+            }
+            let operation_index_result = if !operation.enabled
+                || !registry.supports(&operation.kind)
+                || !selection_issues.is_empty()
+            {
+                Ok(None)
+            } else if let Some(mount) = &mount {
+                engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+            } else if operation.orientation.is_some() {
+                Err(engine::NextPlanError::Input {
+                    operation: id.clone(),
+                    message: "Indexed operations require a rotary profile with TCP".into(),
+                })
+            } else {
+                Ok(None)
+            };
             let (index, operation_setup) = match operation_index_result {
                 Ok(Some(index)) if !target["refusal"].is_string() => {
                     match engine::indexed::prepare(
@@ -816,6 +855,11 @@ fn plan_inner(
             let operation = &job.operations[operation_index];
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
+                _ if operation.enabled && !selection_issues.is_empty() => {
+                    outcome["status"] = json!("refused");
+                    outcome["reason"] = target["refusal"].clone();
+                    None
+                }
                 Err(error) => {
                     if operation.enabled {
                         outcome["status"] = json!("unavailable");
@@ -866,6 +910,9 @@ fn plan_inner(
                             }
                             if result.path.is_some() {
                                 outcome["status"] = json!("planned");
+                                if !result.fixture_leftovers.is_empty() {
+                                    outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
+                                }
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
@@ -890,6 +937,13 @@ fn plan_inner(
                 }
             };
             let operation = &mut job.operations[operation_index];
+            if operation.orientation.is_some() && index.is_some() {
+                let frame = operation_setup.as_ref().unwrap_or(setup);
+                operation.readouts["selectionFrame"] = json!({
+                    "rotation": frame["rotation"],
+                    "originModel": frame["origin_model"],
+                });
+            }
             if let Some(planned) = planned {
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
@@ -1009,6 +1063,9 @@ fn plan_inner(
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
+        if let Some(fields) = outcome.value.as_object_mut() {
+            fields.shift_remove("fixture_leftovers");
+        }
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
@@ -1095,18 +1152,33 @@ fn plan_inner(
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
     };
+    let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    notes.extend(operation_outcomes.iter().flat_map(|outcome| {
+        outcome.fixture_leftovers().map(|fixture| {
+            json!({
+                "kind":"left", "severity":"note",
+                "text":verification::fixture_leftover_message(fixture),
+                "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
+            })
+        })
+    }));
+    let mut readiness = json!({
+        "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
+        "message": empty.then_some(NO_TOOLPATHS),
+        "blockers": blockers,
+        "notes": notes,
+    });
+    let leftovers = verification::leftover_count(&notes);
+    if leftovers > 0 {
+        readiness["leftoverCount"] = json!(leftovers);
+    }
     Ok(Planned {
         job,
         plan: geometry,
         setup_geometry,
         programs,
         operation_outcomes,
-        readiness: json!({
-            "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
-            "message": empty.then_some(NO_TOOLPATHS),
-            "blockers": blockers,
-            "notes": warnings,
-        }),
+        readiness,
         warnings,
         export,
         effective_post_options,
@@ -1517,7 +1589,7 @@ fn apply_workbench_targets(
     }
     let legacy_features = targets["features"].as_array().filter(|ids| !ids.is_empty());
     let legacy_selection = legacy_features
-        .filter(|_| operation_targets::surface_kind(&operation.kind))
+        .filter(|_| finish_selection::supports_kind(&operation.kind))
         .map(|features| json!({"features":features}));
     if let Some(selection) = targets.get("selection").or(legacy_selection.as_ref()) {
         let resolved = serde_json::from_value(selection.clone())

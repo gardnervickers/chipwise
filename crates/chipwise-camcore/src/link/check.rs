@@ -13,7 +13,7 @@ use chipwise_contact::{
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
 use chipwise_stockview::{StockView, swept_stock_clear};
-use chipwise_toolpath::{MoveKind, PoseSample};
+use chipwise_toolpath::{CubicSpline, MoveKind, PoseSample};
 use rayon::prelude::*;
 
 use crate::pipeline::{
@@ -62,6 +62,59 @@ impl Motion {
     }
     fn path(self) -> FixedAxisCurve {
         FixedAxisCurve::new(self.curve, self.axis)
+    }
+}
+
+struct SplinePoseCurve {
+    curve: CubicSpline,
+    axis: Unit3,
+    max_speed: f64,
+    roundoff: f64,
+}
+
+impl SplinePoseCurve {
+    fn new(curve: CubicSpline, axis: Unit3) -> Self {
+        let control = curve.control_points();
+        // The derivative is itself a Bézier curve. Its control polygon
+        // bounds speed everywhere, and every material point translates by
+        // the same amount at a fixed orientation.
+        let max_speed = 3.0
+            * control
+                .windows(2)
+                .map(|p| p[0].distance(p[1]))
+                .fold(0.0, f64::max);
+        let coordinates = control
+            .into_iter()
+            .map(|p| p.abs().max_element())
+            .fold(0.0, f64::max);
+        let roundoff = 64.0 * f64::EPSILON * (coordinates + max_speed);
+        Self {
+            curve,
+            axis,
+            max_speed,
+            roundoff,
+        }
+    }
+
+    fn bounds(&self) -> Aabb3 {
+        self.curve.bounds().expanded(self.roundoff)
+    }
+}
+
+impl PoseCurve for SplinePoseCurve {
+    fn pose(&self, s: f64) -> ToolPose {
+        ToolPose {
+            tip: self.curve.point(s),
+            axis: self.axis,
+        }
+    }
+
+    fn displacement_bound(&self, s0: f64, s1: f64) -> f64 {
+        self.max_speed * (s1 - s0).abs() + self.roundoff
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        Some((self.bounds(), self.axis))
     }
 }
 
@@ -140,6 +193,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
     pub(super) options: &'a LinkOptions,
+    pub(super) fixture_relink: bool,
     pub(super) bands: &'a [BoundingCylinder],
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
@@ -649,6 +703,54 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(motion.curve.validate(CURVE_EPS).is_ok()
             && self.stock_clear(motion, cutting, margin)?
             && self.scene_clear(&motion.path())?)
+    }
+
+    /// Reserve downstream deviation around the analytic pose curve so exact
+    /// spline and chordal execution share the same clearance certificate.
+    pub(super) fn spline_clear(&self, curve: CubicSpline, axis: Unit3) -> Result<bool, PlanError> {
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        let path = SplinePoseCurve::new(curve, axis);
+        let at = path.pose(0.0).tip;
+        let tolerance = self.env.tolerance;
+        let lever = self.env.assembly.reach();
+        let scale = (self.radius / if lever > 0.0 { lever } else { 1.0 }).max(1.0);
+        let reserve = tolerance.share(ToleranceStage::Tessellation)
+            + scale
+                * (tolerance.share(ToleranceStage::Orientation)
+                    + tolerance.share(ToleranceStage::Post));
+        let stock_margin = self.options.stock_margin + reserve;
+        if !self.bands_disjoint(path.bounds(), axis, stock_margin, false)
+            && (self.virtual_stock || !self.stock_sweep(&path, false, stock_margin)?)
+        {
+            return Ok(false);
+        }
+        let options = SweepOptions {
+            required_margin: reserve,
+            ..self.sweep()
+        };
+        let map = |err| self.contact(at, err);
+        if let Some(avoid) = &self.avoid
+            && let Some(hit) = avoid
+                .scenes
+                .sweep_hit(self.env.assembly, &path, options)
+                .map_err(map)?
+        {
+            avoid.record(hit);
+            return Ok(false);
+        }
+        self.count.fetch_add(1, Ordering::Relaxed);
+        let checker = ClearanceChecker::new(
+            self.env.scene,
+            self.env.assembly,
+            SweepOptions {
+                // Gouge certificates allow a penetration of up to the
+                // contact tolerance. Debit it for this air transition.
+                required_margin: reserve + options.tolerance,
+                ..options
+            },
+        )
+        .map_err(map)?;
+        Ok(checker.sweep_bounds_clear(&path, 0.0) || checker.move_clear(&path))
     }
 
     pub(super) fn path(

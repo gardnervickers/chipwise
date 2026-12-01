@@ -45,6 +45,65 @@ fn near(actual: f64, expected: f64) {
 }
 
 #[test]
+fn g5_cubic_preserves_commanded_geometry_and_continuation() {
+    let report = program(
+        "G17 G90 G90.1 G94\nM3 S1000\nG0 X2 Y3 Z5\nG5 X8 Y3 I0 J4 P0 Q4 F60\nG5 X14 Y3 P-2 Q0\nM2",
+    );
+    let [_, first, second] = report.segments.as_slice() else {
+        panic!("Expected a rapid and two cubic feeds");
+    };
+    let spline = first.spline.unwrap();
+    assert_eq!(
+        spline.controls_work,
+        [
+            [2.0, 3.0, 5.0],
+            [2.0, 7.0, 5.0],
+            [8.0, 7.0, 5.0],
+            [8.0, 3.0, 5.0]
+        ]
+    );
+    assert_eq!(spline.point(0.5), [5.0, 6.0, 5.0]);
+    assert_eq!(spline.range(1).1, (6.0, 0.5));
+    assert!(spline.length() > 6.0);
+    assert_eq!(second.spline.unwrap().controls_work[1], [8.0, -1.0, 5.0]);
+    assert!(report.totals.estimated_seconds > 12.0);
+
+    let findings = crate::check::check(
+        &report,
+        &Limits {
+            travel_max: Some([20.0, 5.5, 10.0]),
+            ..Limits::default()
+        },
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.line == Some(4) && finding.xyz == Some([5.0, 6.0, 5.0]))
+    );
+}
+
+#[test]
+fn g5_rejects_unsupported_modal_context_or_missing_words() {
+    for block in [
+        "G18 G5 X8 I0 J4 P0 Q4",
+        "G5 X8 I0 J4 P0 Q4 Z0",
+        "G5 X8 I0 J4 Q4",
+        "G5 X8 I0 P0 Q4",
+        "G5 X8 P0 Q4",
+        "G95 G5 X8 I0 J4 P0 Q4",
+        "G64 G5 X8 I0 J4 P0 Q4",
+        "G5.2 X8",
+    ] {
+        let report = interpret(
+            &format!("G17 G90 G94 F60\n{block}"),
+            &MachineConfig::default(),
+        );
+        assert!(report.segments.is_empty(), "{block}");
+        assert_eq!(report.diagnostics[0].severity, Severity::Error, "{block}");
+    }
+}
+
+#[test]
 fn units_and_feed_follow_linuxcnc_block_order() {
     let report = program("N10 G20 G0 X1 Z.25 F10\n N20 g1 y - . 5\nN30 F 1 0 X 2\n G21 G1 Y0\nM30");
     assert_eq!(report.segments[0].end_machine, [25.4, 0.0, 6.35]);
@@ -706,10 +765,19 @@ fn exact_move_comment_tags_are_one_shot_and_preserve_active_messages() {
     assert_eq!(program.events[0].message.as_deref(), Some("approaching"));
 }
 
+fn checked_wear_source(source: &str) -> String {
+    let (before, entry) = source.split_once("G41 D7").unwrap();
+    let line = before.lines().count() + 2;
+    let guard = wear_guard_blocks(7, line, false, 0.2).join("\n");
+    format!("T7 M6\n{before}{guard}\nG41 D7{entry}")
+}
+
 #[test]
 fn wear_preserves_nominal_replay_at_zero_and_offsets_lines_arcs_and_leads() {
-    let source = "G21 G17 G90 G40\nG0 Y-1\nG41 D7 G1 Y0 F100\nG1 X2\n\
-                  G3 X3 Y1 I0 J1\nG2 X4 Y2 I1 J0\nG1 X6\nG40 G1 X7\nM2";
+    let source = checked_wear_source(
+        "G21 G17 G90 G40\nG0 Y-1\nG41 D7 G1 Y0 F100\nG1 X2\n\
+                  G3 X3 Y1 I0 J1\nG2 X4 Y2 I1 J0\nG1 X6\nG40 G1 X7\nM2",
+    );
     let nominal = MachineConfig {
         tools: [(
             7,
@@ -721,7 +789,7 @@ fn wear_preserves_nominal_replay_at_zero_and_offsets_lines_arcs_and_leads() {
         .into(),
         ..Default::default()
     };
-    let mut zero = interpret(source, &nominal);
+    let mut zero = interpret(&source, &nominal);
     assert!(zero.diagnostics.is_empty(), "{:?}", zero.diagnostics);
     assert_eq!(
         zero.segments[1].compensation.take(),
@@ -731,7 +799,11 @@ fn wear_preserves_nominal_replay_at_zero_and_offsets_lines_arcs_and_leads() {
         zero.segments[6].compensation.take(),
         Some(CutterCompensation::Off)
     );
-    let computer = source.replace("G41 D7 ", "").replace("G40 G1", "G1");
+    let guard = wear_guard_blocks(7, 4, false, 0.2);
+    let computer = source
+        .replace(&guard.join("\n"), &"\n".repeat(guard.len() - 1))
+        .replace("G41 D7 ", "")
+        .replace("G40 G1", "G1");
     assert_eq!(zero, interpret(&computer, &nominal));
 
     let machine = MachineConfig {
@@ -740,7 +812,7 @@ fn wear_preserves_nominal_replay_at_zero_and_offsets_lines_arcs_and_leads() {
         initial_machine_xyz: [8.0, -4.0, 2.0],
         ..nominal
     };
-    let adjusted = interpret(source, &machine);
+    let adjusted = interpret(&source, &machine);
     assert!(
         adjusted.diagnostics.is_empty(),
         "{:?}",
@@ -778,7 +850,7 @@ fn wear_preserves_nominal_replay_at_zero_and_offsets_lines_arcs_and_leads() {
     near(right.segments[1].end_work, [0.05, -0.05, 0.0]);
     near(right.segments[2].end_work, [2.0, -0.05, 0.0]);
     let signed = interpret(
-        source,
+        &source,
         &MachineConfig {
             wear_diameters_mm: [(7, -0.10)].into(),
             ..machine
@@ -813,6 +885,8 @@ fn wear_rejects_unsafe_modal_lifetimes_and_lead_geometry() {
         (format!("{entry}\nG3 X.02 Y.02 J.02\nG40 G1 X1\nM2"), 3),
     ];
     for (source, line) in invalid {
+        let source = checked_wear_source(&source);
+        let line = line + 1 + wear_guard_blocks(7, 1, false, 0.2).len();
         let report = interpret(&source, &machine);
         assert_eq!(
             report.diagnostics.len(),
@@ -838,10 +912,148 @@ fn wear_rejects_unsafe_modal_lifetimes_and_lead_geometry() {
         ..machine
     };
     let report = interpret_with_tcp_frames(
-        "G43.4 H7\nG0 X-1\nG41 D7 G1 X0 F100\nG40 G1 X1\nM2",
+        &checked_wear_source("G43.4 H7\nG0 X-1\nG41 D7 G1 X0 F100\nG40 G1 X1\nM2"),
         &tcp,
         |xyz, _, _, _| Ok(xyz),
     );
-    assert_eq!(report.diagnostics[0].line, Some(3));
+    assert_eq!(
+        report.diagnostics[0].line,
+        Some(4 + wear_guard_blocks(7, 4, false, 0.2).len())
+    );
     assert_eq!(report.diagnostics[0].code, "invalid_cutter_compensation");
+}
+
+// Evaluate the arithmetic and Boolean operators actually printed by the post.
+// Every subexpression is bracketed. Only the final ORs share a bracket pair.
+fn eval_wear_expression(expression: &str, parameters: &[(&str, f64)]) -> f64 {
+    let mut expression = expression.to_string();
+    for (name, value) in parameters {
+        expression = expression.replace(name, &value.to_string());
+    }
+    while let Some(open) = expression.rfind('[') {
+        let close = open + expression[open..].find(']').unwrap();
+        let mut words = expression[open + 1..close].split_ascii_whitespace();
+        let mut value: f64 = words.next().unwrap().parse().unwrap();
+        while let Some(op) = words.next() {
+            let rhs: f64 = words.next().unwrap().parse().unwrap();
+            value = match op {
+                "-" => value - rhs,
+                "*" => value * rhs,
+                "/" => value / rhs,
+                "NE" => f64::from(value != rhs),
+                "LT" => f64::from(value < rhs),
+                "LE" => f64::from(value <= rhs),
+                "GT" => f64::from(value > rhs),
+                "OR" => f64::from(value != 0.0 || rhs != 0.0),
+                _ => panic!("Unexpected operator {op}"),
+            };
+        }
+        expression.replace_range(open..=close, &value.to_string());
+    }
+    expression.parse().unwrap()
+}
+
+#[test]
+fn wear_guard_tests_the_loaded_diameter_in_active_units() {
+    for inches in [false, true] {
+        let [assignment, condition, abort, _] = wear_guard_blocks(7, 4, inches, 0.2);
+        let expression = assignment.strip_prefix("#<chipwise_wear> = ").unwrap();
+        let condition = condition.strip_prefix("o<chipwise_wear_4> if ").unwrap();
+        assert!(abort.starts_with("(ABORT, T7 D7"));
+        assert!(abort.contains("#<chipwise_wear>"));
+        for mm_per_machine_unit in [1.0_f64, 25.4] {
+            let scale = (
+                "#<_hal[halui.machine.units-per-mm]>",
+                1.0 / mm_per_machine_unit,
+            );
+            let limit = 0.2 / mm_per_machine_unit;
+            for (diameter, tool, must_stop) in [
+                (0.0, 7.0, false),
+                (0.5 * limit, 7.0, false),
+                (-limit, 7.0, false),
+                (limit, 7.0, false),
+                ((-limit).next_down(), 7.0, true),
+                (limit.next_up(), 7.0, true),
+                (8.0 / mm_per_machine_unit, 7.0, true),
+                (0.0, 8.0, true),
+            ] {
+                let wear = eval_wear_expression(expression, &[("#5410", diameter), scale]);
+                let stop = eval_wear_expression(
+                    condition,
+                    &[("#5400", tool), ("#<chipwise_wear>", wear), scale],
+                );
+                assert_eq!(
+                    stop != 0.0,
+                    must_stop,
+                    "G20={inches}, mm per machine unit={mm_per_machine_unit}, T{tool}, diameter={diameter}"
+                );
+                if diameter.abs() == limit {
+                    let active_limit = if inches { 0.2 / 25.4 } else { 0.2 };
+                    assert_eq!(wear.abs(), active_limit);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn readback_requires_the_exact_guard_at_the_first_wear_entry_after_m6() {
+    for (inches, units) in [(false, "G21"), (true, "G20")] {
+        let guard = wear_guard_blocks(7, 4, inches, 0.2).join("\n");
+        let source =
+            format!("{units}\nT7 M6\nG0 X-2\n{guard}\nG41 D7 G1 X0 F100\nG1 X1\nG40 G1 X2\nM2");
+        for diameter in [
+            -0.2_f64,
+            0.0,
+            0.2,
+            (-0.2_f64).next_down(),
+            0.2_f64.next_up(),
+            8.0,
+        ] {
+            let machine = MachineConfig {
+                wear_diameters_mm: [(7, diameter)].into(),
+                ..Default::default()
+            };
+            let report = interpret(&source, &machine);
+            if diameter.abs() <= 0.2 {
+                assert!(
+                    report.program_ended && report.diagnostics.is_empty(),
+                    "{report:?}"
+                );
+            } else {
+                assert_eq!(report.diagnostics[0].line, Some(6));
+                assert_eq!(report.segments.len(), 1);
+                assert!(report.segments[0].compensation.is_none());
+            }
+        }
+        for altered in [
+            source.replace(&guard, ""),
+            source.replace(" GT ", " GE "),
+            source.replace("#5410", "#5411"),
+            source.replace("(ABORT,", "(MSG,"),
+            source.replace("allowed", "outside"),
+            source.replace("D7 G1", "D8 G1"),
+            source.replace("T7 M6", "(T7 M6)"),
+            source.replace("\nG41", "\nG0 Z2\nG41"),
+            source.replace("G41 D7 G1", "G1"),
+        ] {
+            let report = interpret(
+                &altered,
+                &MachineConfig {
+                    initial_tool: Some(7),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                !report.program_ended && !report.diagnostics.is_empty(),
+                "{altered}"
+            );
+            assert!(
+                report
+                    .segments
+                    .iter()
+                    .all(|segment| segment.compensation.is_none())
+            );
+        }
+    }
 }
