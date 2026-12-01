@@ -3,7 +3,6 @@
 {%- endmacro %}
 {% set run_widths = [5, 13, 13, 24, 31, -3, -7] %}
 {% set tool_widths = [3, 4, 28, -6, -6, -9, 18, 20] %}
-{% set op_widths = [-3, 35, 5, -6, -6, -11, -8, 11, -7] %}
 {{ (sheet.stem|default("—", true) ~ " (" ~ sheet.file ~ ", part " ~ sheet.part_size ~ ")")|paragraph("SETUP SHEET  ") }}
 {{ ("Programs " ~ sheet.programs ~ " | job rev " ~ sheet.rev ~ " | model sha256 " ~ sheet.sha ~ " | generated " ~ sheet.generated_at)|paragraph }}
 {% if sheet.status.class == "ok" %}
@@ -76,6 +75,14 @@ HOLDING AND ORIGIN
 {% endfor %}
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+{% set widths = namespace(z=8) %}
+{% for op in setup.ops %}
+{% set width = [20, cell(op.z)|cell_width]|min %}
+{% if width > widths.z %}
+{% set widths.z = width %}
+{% endif %}
+{% endfor %}
+{% set op_widths = [-3, 43 - widths.z, 5, -6, -6, -11, 0 - widths.z, 11, -7] %}
 {{ ["#", "Operation", "Tool", "S rpm", "F", "ap / ae", "Z bottom", "Lines", "Time"]|columns(op_widths) }}
 {% for op in setup.ops %}
 {% set name = op.name ~ (" | " ~ op.hint if op.hint else "") %}

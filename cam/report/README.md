@@ -131,10 +131,11 @@ These conventions cover details its sketch leaves open.
   operation. Supply a signed Z coordinate in the operation's work coordinates.
   Positive `params.depth` is a cut length in native drilling and boring ops.
   Use `zBottom` or `zMin` for a positive coordinate in params.
-  When a value is absent, posted sections can supply the lowest absolute
-  motion Z and the highest absolute G0 Z for clearance. The scan uses literal
-  coordinates, respects G90/G91, and skips G43, G28 and machine-coordinate
-  moves. For setup clearance and retract the sheet shows the highest enabled
+  Current posted sections supply the lowest absolute motion Z, including canned
+  cycles, at the precision in the program. They can also supply the highest
+  absolute G0 Z when clearance is absent. The scan uses literal coordinates,
+  respects G90/G91, and skips G43, G28 and machine-coordinate moves. For setup
+  clearance and retract the sheet shows the highest enabled
   values. Readouts can also carry `powerPct`, `feedReductionPct`, `notes`,
   and `rotaryIndex` as a map of physical joint letters to angles in degrees.
   Indexed positions appear on the operation row and in its `rotary_index`

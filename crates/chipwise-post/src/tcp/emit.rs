@@ -19,8 +19,8 @@ use chipwise_kinematics::{
     add, norm, sub,
 };
 use chipwise_toolpath::{
-    CompensationChange, CompensationSide, CoolantMode, CubicSpline, Feed, MAX_WEAR_RADIUS_MM,
-    MachineEvent, MoveKind, SpindleDirection,
+    CompensationChange, CompensationSide, CubicSpline, Feed, MAX_WEAR_RADIUS_MM, MachineEvent,
+    MoveKind, SpindleDirection,
 };
 
 use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
@@ -103,6 +103,7 @@ pub(super) struct Plan<'a> {
 
 struct Writer<'a> {
     request: &'a Request<'a>,
+    dialect: &'a dyn Dialect,
     plan: Plan<'a>,
     desc: Descriptor,
     options: &'a Options,
@@ -153,7 +154,7 @@ fn item_moves(item: &LoweredItem) -> &[TcpMove] {
 
 pub(super) fn emit<'a>(
     request: &'a Request<'a>,
-    dialect: &dyn Dialect,
+    dialect: &'a dyn Dialect,
     options: &'a Options,
 ) -> Result<Plan<'a>, Error> {
     let moves: Vec<_> = request
@@ -303,6 +304,7 @@ pub(super) fn emit<'a>(
     };
     let mut writer = Writer {
         request,
+        dialect,
         desc,
         options,
         switch,
@@ -905,12 +907,18 @@ impl<'a> Writer<'a> {
                 *spindle = None;
             }
             MachineEvent::Coolant(mode) => {
-                let code = match mode {
-                    CoolantMode::Off => "M9",
-                    CoolantMode::Flood => "M8",
-                    CoolantMode::Mist => "M7",
-                    _ => return Err(self.bad("The dialect does not declare this coolant output")),
-                };
+                let code = self
+                    .dialect
+                    .coolant_code(*mode, self.options)
+                    .ok_or_else(|| {
+                        error(
+                            self.request,
+                            self.at.map(|at| (at.item, at.motion)),
+                            None,
+                            ErrorKind::UnsupportedCoolant,
+                            format!("The dialect does not declare this coolant output ({mode:?})"),
+                        )
+                    })?;
                 let line = self.block(code)?;
                 self.expect_coolant(line, code);
             }

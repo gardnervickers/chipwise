@@ -347,6 +347,18 @@ pub(crate) fn format_verification(
             "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},
         }));
     }
+    for finding in values(&planned.readiness["blockers"])
+        .iter()
+        .filter(|finding| finding["kind"] == "unsupported_coolant")
+    {
+        let target = &finding["target"];
+        let op = target["op"].as_str().expect("coolant finding operation");
+        let text = finding["text"].as_str().expect("coolant finding text");
+        problems.push(json!({
+            "id":problems.len() + 1, "kind":finding["kind"], "severity":finding["severity"], "source":"postCapability",
+            "setup":target["setup"], "op":op, "text":labels.for_operation(op, text), "accepted":false,
+        }));
+    }
     json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
