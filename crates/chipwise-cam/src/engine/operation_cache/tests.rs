@@ -37,8 +37,8 @@ impl NextPlanner for CountingPlanner {
         } else {
             input.tool.unwrap()["id"].as_str().unwrap()
         };
-        Ok(PlannedOperation {
-            path: Some(Toolpath {
+        Ok(PlannedOperation::with_path(
+            Toolpath {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool.into()),
                 spans: vec![Span::ConstantAxis {
@@ -64,13 +64,9 @@ impl NextPlanner for CountingPlanner {
                     }],
                 }],
                 tolerance: Default::default(),
-            }),
-            allowance: 0.0,
-            chamfer_notes: Vec::new(),
-            fixture_leftovers: Vec::new(),
-            authorized_removal: Default::default(),
-            execution: None,
-        })
+            },
+            0.0,
+        ))
     }
 }
 

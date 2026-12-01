@@ -1,7 +1,66 @@
 use chipwise_contact::{
-    ClearanceScene, ContactBackend, ContactError, DistanceSource, ObstacleKind,
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
+    ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Point3};
+use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh};
+use chipwise_stockview::{StockDistance, StockView};
+use std::sync::{Arc, OnceLock};
+
+/// Stock at a fixed-axis operation boundary, with an optional lazy mesh
+/// fallback for hole making.
+pub(super) struct LocalStock<'a> {
+    pub(super) view: &'a dyn StockView,
+    backend: ContactBackend,
+    fallback: Option<OnceLock<Result<StockScenes<'a>, String>>>,
+}
+
+impl<'a> LocalStock<'a> {
+    pub(super) fn new(
+        view: &'a dyn StockView,
+        allow_boundary_fallback: bool,
+        backend: ContactBackend,
+    ) -> Self {
+        Self {
+            view,
+            backend,
+            fallback: allow_boundary_fallback.then(OnceLock::new),
+        }
+    }
+
+    pub(super) fn allows_boundary_fallback(&self) -> bool {
+        self.fallback.is_some()
+    }
+
+    pub(super) fn excludes(&self, bounds: Aabb3) -> bool {
+        self.view.excludes_box(bounds)
+    }
+
+    pub(super) fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
+        self.view.excludes_axial_cylinder(start, end, radius)
+    }
+
+    pub(super) fn fallback(&self) -> Result<Option<&StockScenes<'a>>, &str> {
+        self.fallback
+            .as_ref()
+            .map(|fallback| {
+                fallback
+                    .get_or_init(|| {
+                        let source = self
+                            .view
+                            .distance_source()
+                            .map_err(|error| error.to_string())?;
+                        StockScenes::from_source(
+                            StockSource::Shared(Arc::new(source)),
+                            self.backend,
+                        )
+                        .map_err(|error| error.to_string())
+                    })
+                    .as_ref()
+                    .map_err(String::as_str)
+            })
+            .transpose()
+    }
+}
 
 pub(super) fn corners(bounds: Aabb3) -> [Point3; 8] {
     let [min, max] = [bounds.min, bounds.max];
@@ -14,8 +73,73 @@ pub(super) fn corners(bounds: Aabb3) -> [Point3; 8] {
     })
 }
 
+#[derive(Clone)]
+pub(super) enum StockSource<'a> {
+    Borrowed(&'a dyn DistanceSource),
+    Shared(Arc<StockDistance<'a>>),
+}
+
+impl StockSource<'_> {
+    fn source(&self) -> &dyn DistanceSource {
+        match self {
+            Self::Borrowed(source) => *source,
+            Self::Shared(source) => source.as_ref(),
+        }
+    }
+}
+
+impl DistanceSource for StockSource<'_> {
+    fn bounds(&self) -> Option<Aabb3> {
+        self.source().bounds()
+    }
+
+    fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
+        self.source().nearest_boundary(point)
+    }
+
+    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
+        self.source().nearest_boundary_batch(points)
+    }
+
+    fn boundary_candidates(
+        &self,
+        bounds: &Aabb3,
+        visit: &mut dyn FnMut(BoundaryTriangle),
+    ) -> Result<(), ContactError> {
+        self.source().boundary_candidates(bounds, visit)
+    }
+
+    fn boundary_bvh(&self) -> Option<&Bvh<'_>> {
+        self.source().boundary_bvh()
+    }
+
+    fn fingerprint_mesh(&self) -> Option<&TriMesh> {
+        self.source().fingerprint_mesh()
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        self.source().contains(point)
+    }
+
+    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
+        self.source().contains_batch(points)
+    }
+
+    fn signed_distance_is_lipschitz(&self) -> bool {
+        self.source().signed_distance_is_lipschitz()
+    }
+
+    fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
+        self.source().outside_radius(point, distance)
+    }
+
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        self.source().open_probe(point, distance)
+    }
+}
+
 pub(super) struct StockScenes<'a> {
-    pub(super) source: &'a dyn DistanceSource,
+    pub(super) source: StockSource<'a>,
     pub(super) solid: ClearanceScene<'a>,
     pub(super) cuttable: ClearanceScene<'a>,
 }
@@ -25,10 +149,26 @@ impl<'a> StockScenes<'a> {
         source: &'a dyn DistanceSource,
         backend: ContactBackend,
     ) -> Result<Self, ContactError> {
+        Self::from_source(StockSource::Borrowed(source), backend)
+    }
+
+    fn from_source(source: StockSource<'a>, backend: ContactBackend) -> Result<Self, ContactError> {
         let mut solid = ClearanceScene::with_backend(backend);
         let mut cuttable = ClearanceScene::with_backend(backend);
-        solid.add_source("remaining stock", ObstacleKind::Fixture, source, 0.0, 0.0)?;
-        cuttable.add_source("remaining stock", ObstacleKind::Stock, source, 0.0, 0.0)?;
+        solid.add_source(
+            "remaining stock",
+            ObstacleKind::Fixture,
+            source.clone(),
+            0.0,
+            0.0,
+        )?;
+        cuttable.add_source(
+            "remaining stock",
+            ObstacleKind::Stock,
+            source.clone(),
+            0.0,
+            0.0,
+        )?;
         Ok(Self {
             source,
             solid,

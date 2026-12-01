@@ -26,6 +26,12 @@ mod tests;
 /// Convert ordered checked pass pieces to canonical motion. A linker owns
 /// entry, exit, order and clearance of every connector it supplies.
 pub trait Linker: Send + Sync {
+    /// Whether this linker needs only a conservative native stock enclosure
+    /// before it performs its own clearance checks.
+    fn uses_local_stock(&self) -> bool {
+        false
+    }
+
     /// Link passes in the operation's scene and stock state.
     fn link(
         &self,

@@ -371,14 +371,49 @@ pub fn operation_catalog() -> Value {
                 "start_point",
             ],
         ),
-        ("spot", "Spot drill", &["tool"]),
-        ("tap", "Tap", &["tool", "tap_mode"]),
+        (
+            "spot",
+            "Spot drill",
+            &["tool", "spot_diameter_mm", "dwell_s", "depth_z_mm"],
+        ),
+        (
+            "tap",
+            "Tap",
+            &[
+                "tool",
+                "tap_mode",
+                "tap_drill_mm",
+                "pitch_mm",
+                "tap_lead_mm",
+            ],
+        ),
+        (
+            "drilling",
+            "Drill",
+            &[
+                "tool",
+                "cycle",
+                "peck_mm",
+                "chip_break_mm",
+                "dwell_s",
+                "depth_z_mm",
+                "pilot_diameter_mm",
+            ],
+        ),
+        (
+            "reaming",
+            "Ream",
+            &["tool", "cycle", "dwell_s", "floor_z_mm"],
+        ),
         (
             "holes",
             "Drill or bore holes",
             &[
                 "tool",
+                "cycle",
                 "peck_mm",
+                "chip_break_mm",
+                "dwell_s",
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
@@ -387,7 +422,14 @@ pub fn operation_catalog() -> Value {
         (
             "counterbore",
             "Counterbore",
-            &["tool", "plunge_mm_min", "stepdown_mm", "stepover_mm"],
+            &[
+                "tool",
+                "plunge_mm_min",
+                "stepdown_mm",
+                "stepover_mm",
+                "dwell_s",
+                "floor_z_mm",
+            ],
         ),
         (
             "slot",
@@ -823,6 +865,9 @@ fn plan_inner(
                     planning = Some(activity);
                     match result {
                         Ok(result) => {
+                            if !result.hole_notes.is_empty() {
+                                outcome["hole_notes"] = engine::hole_notes(&result.hole_notes);
+                            }
                             if !result.chamfer_notes.is_empty() {
                                 outcome["chamfer_notes"] =
                                     engine::chamfer::notes_json(&result.chamfer_notes);
@@ -835,11 +880,14 @@ fn plan_inner(
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
-                                outcome["reason"] =
+                                outcome["reason"] = if operation.kind == "edge_chamfer" {
                                     outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
                                         || json!("No eligible chamfer edges"),
                                         |message| json!(message),
-                                    );
+                                    )
+                                } else {
+                                    json!("No selected holes require machining in this setup.")
+                                };
                             }
                             Some(result)
                         }
@@ -890,6 +938,9 @@ fn plan_inner(
             }
             if !registry.supports(&operation.kind) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
+            }
+            if let Some(notes) = outcome.get("hole_notes") {
+                operation.readouts["holeNotes"] = notes.clone();
             }
             target["params"] = operation.params.clone();
             target["readouts"] = operation.readouts.clone();

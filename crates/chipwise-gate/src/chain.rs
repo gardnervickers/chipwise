@@ -415,6 +415,12 @@ impl PoseClearance for AssemblyClearance<'_> {
             .fold(f64::INFINITY, f64::min)
     }
 
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.0
+            .iter()
+            .all(|tool| tool.translation_is_clear(from, to, axis))
+    }
+
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         self.0
             .iter()

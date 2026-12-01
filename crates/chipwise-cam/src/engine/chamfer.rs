@@ -68,14 +68,7 @@ impl NextPlanner for Planner {
             edges.extend(resolved_edges(region, &selection).map_err(invalid)?);
         }
         if edges.is_empty() {
-            return Ok(PlannedOperation {
-                path: None,
-                allowance: 0.0,
-                execution: None,
-                chamfer_notes: Vec::new(),
-                fixture_leftovers: Vec::new(),
-                authorized_removal: Default::default(),
-            });
+            return Ok(PlannedOperation::default());
         }
         let tool = input
             .tool
@@ -330,12 +323,9 @@ fn plan(
             if error.kind == PlanErrorKind::RegionEmpty && error.stage != Stage::Clearance =>
         {
             return Ok(PlannedOperation {
-                path: None,
                 allowance: job.allowance,
-                execution: None,
                 chamfer_notes: notes,
-                fixture_leftovers: Vec::new(),
-                authorized_removal: Default::default(),
+                ..Default::default()
             });
         }
         Err(error) => return Err(error),
@@ -368,10 +358,9 @@ fn plan(
                 return Ok(PlannedOperation {
                     path: Some(path),
                     allowance: job.allowance,
-                    execution: None,
                     chamfer_notes: notes,
                     fixture_leftovers: resolved.fixture_leftovers,
-                    authorized_removal: Default::default(),
+                    ..Default::default()
                 });
             }
             Err(error)
@@ -408,12 +397,9 @@ fn plan(
         }
     }
     Ok(PlannedOperation {
-        path: None,
         allowance: job.allowance,
-        execution: None,
         chamfer_notes: notes,
-        fixture_leftovers: Vec::new(),
-        authorized_removal: Default::default(),
+        ..Default::default()
     })
 }
 

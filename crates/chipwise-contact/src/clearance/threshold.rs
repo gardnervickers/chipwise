@@ -1,4 +1,4 @@
-use chipwise_geom::Aabb3;
+use chipwise_geom::{Aabb3, Point3, Unit3};
 
 use super::{
     narrow::{self, Precision},
@@ -6,7 +6,10 @@ use super::{
     scene::{ClearanceScene, DistanceSource, Obstacle},
     solid::{MAX_COORDINATE, PlacedTool, Prepared, Solid},
     support::{ContactError, ToolPose},
+    sweep::SweepOptions,
 };
+
+const MAX_EXTERIOR_PROBES: usize = 256;
 
 #[cfg(test)]
 thread_local! {
@@ -95,6 +98,91 @@ pub(super) fn pose_lower(
             },
         )
         .unwrap_or(f64::NEG_INFINITY)
+}
+
+pub(super) fn translation_clear(
+    scene: &ClearanceScene<'_>,
+    solids: &Prepared,
+    from: Point3,
+    to: Point3,
+    axis: Unit3,
+    options: SweepOptions,
+) -> bool {
+    let from = ToolPose { tip: from, axis };
+    let to = ToolPose { tip: to, axis };
+    if validate_pose(from, options.tolerance).is_err()
+        || validate_pose(to, options.tolerance).is_err()
+    {
+        return false;
+    }
+    let from = PlacedTool::new(from);
+    let to = PlacedTool::new(to);
+    checks(scene, solids, options.tolerance).all(|(obstacle, solid, debit, penetration)| {
+        let Some(body) = obstacle.source.bounds() else {
+            return true;
+        };
+        // Each tool point follows a straight chord. The union of the end
+        // boxes encloses the swept solid.
+        let tool = from.bounds(solid).union(&to.bounds(solid));
+        let scale = body
+            .min
+            .abs()
+            .max(body.max.abs())
+            .max(tool.min.abs())
+            .max(tool.max.abs())
+            .max_element();
+        if body.is_empty() || tool.is_empty() || scale > MAX_COORDINATE / 4.0 {
+            return false;
+        }
+        let gap = (tool.min - body.max).max(body.min - tool.max).max_element();
+        let roundoff = 4.0 * solid.roundoff(scale);
+        let lower = gap - roundoff - options.tolerance;
+        lower > 0.0
+            && lower - debit + penetration > options.required_margin
+            && (obstacle.source.signed_distance_is_lipschitz()
+                || probe_translation_clear(
+                    from.part(solid.probe),
+                    to.part(solid.probe),
+                    roundoff,
+                    |point| {
+                        let (inside, radius) = obstacle.source.open_probe(point, lower);
+                        (!inside).then_some(radius)
+                    },
+                ))
+    })
+}
+
+/// Cover the probe's chord with certified exterior balls.
+pub(super) fn probe_translation_clear(
+    from: Point3,
+    to: Point3,
+    roundoff: f64,
+    exterior_radius: impl Fn(Point3) -> Option<f64>,
+) -> bool {
+    let travel = from.distance(to);
+    let scale = from.abs().max(to.abs()).max_element();
+    let pad = roundoff + 64.0 * f64::EPSILON * (1.0 + scale + travel);
+    let mut pending = vec![(0.0_f64, 1.0_f64)];
+    for _ in 0..MAX_EXTERIOR_PROBES {
+        let Some((a, b)) = pending.pop() else {
+            return true;
+        };
+        let mid = a.midpoint(b);
+        let Some(radius) = exterior_radius(from.lerp(to, mid)) else {
+            return false;
+        };
+        if !radius.is_finite() || radius <= 0.0 {
+            return false;
+        }
+        let reach = (mid - a).max(b - mid) * travel;
+        if radius <= reach + pad {
+            if mid == a || mid == b {
+                return false;
+            }
+            pending.extend([(mid, b), (a, mid)]);
+        }
+    }
+    pending.is_empty()
 }
 
 fn checks<'a>(

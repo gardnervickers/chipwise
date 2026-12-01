@@ -4,7 +4,7 @@ mod assignment;
 mod nominal;
 pub mod rotary;
 
-pub use assignment::{AssignmentMode, AssignmentPolicy, assign_feeds};
+pub use assignment::{AssignmentMode, AssignmentPolicy, assign_feeds, cycle_feed};
 pub use nominal::{
     CutReadouts, EngagementBounds, EngagementInput, FacingLimitBasis, FacingLimits, OperationClass,
     OperationFeeds, OperationInput, RadialEngagement, calculate_operation,
