@@ -735,7 +735,8 @@ support, uses a radius given as a fraction of tool diameter, and divides
 the descent among enough turns to stay within the ramp angle. Straight and
 zigzag ramps use the available continuous local run. An outside entry tests
 extensions along the incoming tangent for air at the start and checks the
-fed entry along the extension. Split starts disable outside extrapolation.
+fed entry along the extension. Outside extrapolation stays available at
+axis-corner and policy-discontinuity splits. Other splits disable it.
 A supplied predrilled point requires swept access through the opening at the
 requested axis before the fed approach to the piece. An axial entry into
 stock is enabled for the modeled drill shape. The cutter model lacks a

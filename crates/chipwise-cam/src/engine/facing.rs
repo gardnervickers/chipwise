@@ -6,8 +6,6 @@ use chipwise_camcore::{
     pattern::LineDirection,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
-use chipwise_geom::{Chart, Part, Rigid, Unit3, Vec3};
-use chipwise_kinematics::Setup;
 use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_options};
 use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::Value;
@@ -25,8 +23,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message: String| super::input_error(op, message);
-        let mount = environment::setup_mount(input.resolved_setup).map_err(invalid)?;
-        let (frame, axis) = facing_frame(&mount).map_err(invalid)?;
+        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
         let chart = PlaneChart::new(frame);
         let tool = input.tool.ok_or_else(|| {
             invalid(
@@ -148,17 +145,6 @@ fn parameter<'a>(operation: &'a Operation, key: &str) -> Option<&'a Value> {
         .get(key)
         .or_else(|| operation.params[key].get("value"))
         .or_else(|| operation.calculated.as_ref()?.get(key))
-}
-
-fn facing_frame(mount: &Setup) -> Result<(Rigid<Chart, Part>, Unit3), String> {
-    let [xx, xy, xz, tx, yx, yy, yz, ty, zx, zy, zz, tz, ..] = mount.work_from_part;
-    let x = Vec3::new(xx, xy, xz);
-    let y = Vec3::new(yx, yy, yz);
-    let z = Vec3::new(zx, zy, zz);
-    let unit = |axis| Unit3::new(axis).ok_or("Invalid facing setup axis".to_owned());
-    let origin = -(x * tx + y * ty + z * tz);
-    let frame = Rigid::from_axes(origin, unit(x)?, unit(y)?, 1e-8).map_err(|e| e.to_string())?;
-    Ok((frame, unit(z)?))
 }
 
 #[cfg(test)]
