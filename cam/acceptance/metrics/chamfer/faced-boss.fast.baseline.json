@@ -1,0 +1,232 @@
+{
+  "case_id": "chamfer/faced-boss",
+  "gates": [
+    {
+      "limit": 0.0,
+      "location": null,
+      "metric": "validation_error_count",
+      "name": "validation",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.18,
+      "location": null,
+      "metric": "gouge_max_mm",
+      "name": "gouge",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.0,
+      "location": null,
+      "metric": "collision_count",
+      "name": "collisions",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.0,
+      "location": null,
+      "metric": "rapid_through_stock_count",
+      "name": "rapid_through_stock",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.18,
+      "location": null,
+      "metric": "leftover_max_mm",
+      "name": "leftover/chamfer/bevel",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.1,
+      "location": null,
+      "metric": "absolute_error",
+      "name": "chamfer-width",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.01,
+      "location": null,
+      "metric": "tip_deviation_mm",
+      "name": "l5/tip",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.01,
+      "location": null,
+      "metric": "axis_lever_deviation_mm",
+      "name": "l5/axis",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.005,
+      "location": null,
+      "metric": "axis_deviation_rad",
+      "name": "l5/axis_angle",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 2.226231,
+      "location": null,
+      "metric": "removed_volume_mm3",
+      "name": "l5/removed_volume_mm3",
+      "pass": true,
+      "value": 0.000109
+    },
+    {
+      "limit": 2.226231,
+      "location": null,
+      "metric": "leftover_volume_mm3",
+      "name": "l5/leftover_volume_mm3",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.09,
+      "location": null,
+      "metric": "leftover_max_mm",
+      "name": "l5/leftover_max_mm",
+      "pass": true,
+      "value": 0.0
+    }
+  ],
+  "level": "l4",
+  "metrics": {
+    "air_cut_fraction": null,
+    "axial_engagement_max_mm": null,
+    "collisions": [],
+    "cusp_height_mm": {},
+    "cycle_time_s": 26.347523,
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "expectations": {
+      "chamfer-width": {
+        "location": {
+          "item": null,
+          "op_id": "chamfer",
+          "point_mm": [
+            1.6,
+            -0.91,
+            -0.16
+          ],
+          "span": null
+        },
+        "value": 0.0
+      }
+    },
+    "faces": {
+      "bevel": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_location": null,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.001524,
+        "leftover_volume_mm3": 0.0
+      }
+    },
+    "gouge_location": null,
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "joint_limit_margin": 481.66,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.003571,
+    "leftover_volume_mm3": 0.0,
+    "per_operation": {
+      "chamfer": {
+        "allowance_mm": 0.0,
+        "collision_count": 0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_location": null,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.003571,
+          "leftover_volume_mm3": 0.0
+        },
+        "faces": {
+          "bevel": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_location": null,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.001524,
+            "leftover_volume_mm3": 0.0
+          }
+        },
+        "motion_window_s": 10.62119
+      },
+      "prepare-top": {
+        "allowance_mm": 0.0,
+        "collision_count": 0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_location": {
+            "item": null,
+            "op_id": "prepare-top",
+            "point_mm": [
+              -1.104233,
+              1.295964,
+              0.00357
+            ],
+            "span": null
+          },
+          "leftover_max_mm": 0.231827,
+          "leftover_p95_mm": 0.17938,
+          "leftover_volume_mm3": 0.604937
+        },
+        "faces": {},
+        "motion_window_s": 15.726333
+      }
+    },
+    "point_count": null,
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "removed_volume_mm3": 2.216458,
+    "rotary_rate_max": 0.0,
+    "sim_spacing_mm": 0.04,
+    "sweep_move_count": 277,
+    "tolerance_used": {
+      "chamfer": {
+        "used": {
+          "contact": 0.0,
+          "fitting": 0.0,
+          "orientation": 0.0,
+          "post": 0.0,
+          "tessellation": 0.024674
+        }
+      },
+      "prepare-top": {
+        "used": {
+          "contact": 0.0,
+          "fitting": 0.0,
+          "orientation": 0.0,
+          "post": 0.0,
+          "tessellation": 0.0
+        }
+      }
+    },
+    "validation": []
+  },
+  "mutations": [],
+  "passed": true,
+  "posted_cut_arcs": 4,
+  "schema_version": 1,
+  "spacing_mm": 0.04,
+  "tier": "fast",
+  "transforms": [],
+  "validation": []
+}
