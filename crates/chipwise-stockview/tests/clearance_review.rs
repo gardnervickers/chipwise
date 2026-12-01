@@ -5,12 +5,31 @@ use chipwise_contact::{
 };
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
-    DexelStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockView, swept_stock_clear,
+    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockView,
+    swept_stock_clear,
 };
 use std::f64::consts::TAU;
 use support::*;
 
 struct Draw(u64);
+
+#[test]
+fn tilted_cylinder_entry_height_uses_the_shape_and_native_grid_allowance() {
+    let axis = Unit3::new(p(1.0, -2.0, 3.0)).unwrap();
+    let end = axis.get() * 0.5;
+    let blank = StockBlank::Cylinder {
+        start: -axis.get(),
+        end,
+        radius: 5.0,
+    };
+    let original = AnalyticStock::new(blank, 0.05).unwrap();
+    let mesh_free = original.entry_support_height(axis).unwrap();
+    assert!((mesh_free - 0.5).abs() <= 1e-12);
+    let stock = DexelStock::new(blank, settings(0.08)).unwrap();
+    let sampled = stock.entry_support_height(axis).unwrap();
+    let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
+    assert!((sampled - mesh_free - pitch / 2.0_f64.sqrt()).abs() <= 1e-12);
+}
 
 impl Draw {
     fn between(&mut self, low: f64, high: f64) -> f64 {

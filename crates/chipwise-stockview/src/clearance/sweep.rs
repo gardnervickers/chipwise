@@ -8,7 +8,7 @@ use std::{
 
 use chipwise_contact::{PoseCurve, ToolPose};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
-use chipwise_geom::{Aabb3, Point3, Vec3};
+use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
 
 use crate::StockView;
 
@@ -59,9 +59,16 @@ impl<'a> LocalStockClearance<'a> {
         self.bounds
     }
 
+    /// Initial-blank height for proposing an entry before checking its sweep.
+    pub fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
+        self.stock.entry_support_height(axis)
+    }
+
     /// Test occupancy at a single point in this snapshot.
     pub fn point_is_air(&self, point: Point3) -> bool {
-        self.stock.occupied(point).is_ok_and(|sample| !sample.inside)
+        self.stock
+            .occupied(point)
+            .is_ok_and(|sample| !sample.inside)
     }
 
     /// Prove a padded box is empty using the source stock's own certificate.

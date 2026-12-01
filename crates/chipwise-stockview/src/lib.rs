@@ -191,6 +191,13 @@ pub trait StockView: Send + Sync {
         None
     }
 
+    /// Project the initial blank onto this part-frame axis to propose entry
+    /// heights. The linker independently checks the resulting motion against
+    /// the current stock. An unsupported estimate falls back to the enclosure.
+    fn entry_support_height(&self, _axis: Unit3) -> Option<f64> {
+        None
+    }
+
     /// Prove that the interior of a box contains no remaining stock.
     /// False leaves the query inconclusive. Callers pad closed swept bounds.
     fn excludes_clearance_box(&self, _bounds: Aabb3) -> bool {
@@ -431,6 +438,16 @@ impl<M: Model + Send> StockView for M {
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
         Some(self.bounds())
+    }
+
+    fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
+        if let Some(analytic) = self.analytic() {
+            return Some(analytic.blank().support_height(axis));
+        }
+        // A ray can represent points up to half of a transverse cell diagonal
+        // away from its centre. Account for that displacement in the estimate.
+        self.dexel_blank()
+            .map(|blank| blank.support_height(axis) + self.pitch() / 2.0_f64.sqrt())
     }
 
     fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {

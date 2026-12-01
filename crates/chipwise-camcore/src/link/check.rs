@@ -357,6 +357,19 @@ impl<'a> Checks<'a, '_, '_> {
         self.support_cache.height(self.stock_support, pose)
     }
 
+    pub(super) fn entry_stock_top(&self, pose: ToolPose) -> f64 {
+        let box_height = self.stock_top(pose);
+        self.local_stock
+            .and_then(|stock| stock.entry_support_height(pose.axis))
+            .or_else(|| {
+                self.incoming_stock
+                    .and_then(|stock| stock.entry_support_height(pose.axis))
+            })
+            .map_or(box_height, |support| {
+                box_height.min(support - pose.tip.dot(pose.axis.get()))
+            })
+    }
+
     fn bands_disjoint(
         &self,
         tip_bounds: Aabb3,
