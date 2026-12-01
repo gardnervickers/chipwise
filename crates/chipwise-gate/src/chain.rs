@@ -77,7 +77,12 @@ pub fn plan_and_link_with_backend<'scene>(
 ) -> Result<Planned<'scene>, Failure> {
     let ((path, fixture_leftovers), scene, _) =
         with_environment(operation, input, backend, false, |job, env, linker| {
-            pipeline::plan_with_fixture_leftovers(job, env, linker)
+            pipeline::plan_with_fixture_leftovers(
+                job,
+                env,
+                linker,
+                &pipeline::PlanOptions::for_setup(),
+            )
         })?;
     Ok(Planned {
         path,

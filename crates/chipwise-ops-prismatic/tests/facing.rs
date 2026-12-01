@@ -16,7 +16,8 @@ use chipwise_camcore::{
     link::StandardLinker,
     pattern::{LineDirection, Pass, Pattern, PatternCtx},
     pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, plan,
+        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+        Stage, plan_with_options,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
@@ -125,10 +126,11 @@ fn build(
         clearance_margin: 2.0,
         parameters: Default::default(),
     };
-    plan(
+    plan_with_options(
         &op,
         &mut env,
         &StandardLinker::new(link_options(), Some(stock)),
+        &PlanOptions::for_setup(),
     )
 }
 

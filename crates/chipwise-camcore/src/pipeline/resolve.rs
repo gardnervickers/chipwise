@@ -344,7 +344,12 @@ fn resolve_inner(
     };
     let checker = ClearanceChecker::new(env.scene, env.assembly, context.sweep)
         .map_err(|err| PlanError::contact(&job.op, Stage::Clearance, None, err))?;
-    let trim_fixtures = if matches!(job.chart.standard(), Some(StandardChart::Plane(_))) {
+    let trim_fixtures = if options.trim_setup_fixtures
+        && matches!(job.chart.standard(), Some(StandardChart::Plane(_)))
+        && matches!(
+            job.collision_response,
+            CollisionResponse::Fail | CollisionResponse::Trim
+        ) {
         fixtures::TrimFixtures::new(context)?
     } else {
         fixtures::TrimFixtures::default()

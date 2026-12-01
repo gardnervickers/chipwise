@@ -313,7 +313,7 @@ fn plan(
         let _timer = crate::timing::stage("chamfer resolve");
         let options = pipeline::PlanOptions {
             local_stock_bounds: true,
-            ..Default::default()
+            ..pipeline::PlanOptions::for_setup()
         };
         if crate::timing::enabled() {
             pipeline::resolve_with_stats(job, env, &options).map(|(resolved, stats)| {
