@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod bore_stock;
+mod efficiency;
 mod oracles;
 
 const REPLAY_SPACING: f64 = 0.25;
@@ -453,6 +454,14 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         oracles::sample_coverage(&case, operation, &planned.job, &replay.sweep.simulation);
     let allowance = parameter(operation, "radial_allowance_mm")
         .unwrap_or(planned.job.prefs.finish_allowance.values().0);
+    let efficiency = efficiency::Efficiency::measure(
+        &replay.sweep,
+        &chipwise_geom::Bvh::new(&case.part),
+        stock,
+        tool.diameter / 2.0,
+        allowance,
+        &engagement.load_by_move,
+    );
     let bores = bore_stock::measure(&part, &case, &replay.sweep, &tool);
     for bore in &bores {
         for gate in bore.gates(allowance) {
@@ -499,6 +508,14 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "mold" => (18.0, 4.0),
         _ => unreachable!("unknown WP-22 sample"),
     };
+    // Each fixture has a different stock shape and entry cost. Keep bounds
+    // on both cutting efficiency and removal over the whole posted cycle.
+    let (light_cut_limit, cutting_mrr_floor, cycle_mrr_floor) = match sample {
+        "bracket" => (0.35, 3_550.0, 2_000.0),
+        "manifold" => (0.43, 2_625.0, 1_800.0),
+        "mold" => (0.28, 3_525.0, 2_000.0),
+        _ => unreachable!("unknown WP-22 sample"),
+    };
     let quality = [
         Gate::at_most(
             "lifts",
@@ -518,6 +535,27 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         engagement.cutting_quality.air_distance_gate(0.20),
         engagement.cutting_quality.direction_gate(),
         engagement.cutting_quality.link_gate(),
+        Gate::at_most(
+            "light-cutting-time",
+            "below_50_cut_time_fraction",
+            efficiency.below_50_cut_time_fraction,
+            light_cut_limit,
+            None,
+        ),
+        Gate::at_least(
+            "cutting-mrr",
+            "cutting_mrr_mm3_min",
+            efficiency.cutting_mrr_mm3_min,
+            cutting_mrr_floor,
+            None,
+        ),
+        Gate::at_least(
+            "cycle-mrr",
+            "cycle_mrr_mm3_min",
+            efficiency.cycle_mrr_mm3_min,
+            cycle_mrr_floor,
+            None,
+        ),
         Gate::at_most(
             "engagement-p95-error",
             "engagement_p95_absolute_error_deg",
@@ -561,6 +599,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "cutter_radius_mm":tool.diameter / 2.0,
         "geometry":geometry,
         "engagement":engagement,
+        "efficiency":efficiency,
         "engagement_deg_target":target,
         "engagement_deg_limit":limit,
         "wall":wall,
