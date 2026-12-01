@@ -259,6 +259,25 @@ impl<'mesh> Bvh<'mesh> {
         })
     }
 
+    /// Closest point on the specified mesh triangle, including its edges.
+    ///
+    /// Returns no hit for a missing or degenerate triangle or a non-finite query.
+    pub fn closest_point_on_triangle(&self, p: Point3, triangle: u32) -> Option<ClosestHit> {
+        if !p.is_finite() {
+            return None;
+        }
+        let normal = self.mesh.triangle_normal(triangle)?;
+        let (point, feature) = closest_on_triangle(p, self.mesh.triangle(triangle)?, normal)?;
+        Some(ClosestHit {
+            triangle,
+            face: *self.mesh.face_of().get(triangle as usize)?,
+            point,
+            distance: norm(p - point),
+            normal,
+            feature,
+        })
+    }
+
     fn closest_node(&self, index: usize, lower_sq: f64, query: &mut Nearest) {
         if lower_sq > query.prune_sq {
             return;
