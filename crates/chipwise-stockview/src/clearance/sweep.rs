@@ -1,12 +1,121 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use chipwise_contact::{PoseCurve, ToolPose};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
-use chipwise_geom::{Aabb3, Vec3};
+use chipwise_geom::{Aabb3, Point3, Vec3};
 
 use crate::StockView;
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
 const MOTION_CELL: f64 = 0.05;
+const MAX_CACHED_BOXES: usize = 16_384;
+
+/// Bounded cache of exact clearance queries for one immutable stock snapshot.
+/// The scope affects caching only. Every query outside it still checks stock.
+pub struct LocalStockClearance<'a> {
+    stock: &'a dyn StockView,
+    bounds: Aabb3,
+    scope: Aabb3,
+    boxes: Mutex<BoxCache>,
+    outside_scope: AtomicUsize,
+}
+
+#[derive(Default)]
+struct BoxCache {
+    exclusions: HashMap<([u64; 3], [u64; 3]), bool>,
+    hits: usize,
+    misses: usize,
+}
+
+/// Work performed by the local clearance source since construction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalClearanceStats {
+    pub cache_hits: usize,
+    pub cache_misses: usize,
+    pub outside_scope: usize,
+}
+
+impl<'a> LocalStockClearance<'a> {
+    /// Prepare local queries when the stock supplies a mesh-free enclosure.
+    pub fn new(stock: &'a dyn StockView, scope: Aabb3) -> Option<Self> {
+        Some(Self {
+            stock,
+            bounds: stock.local_clearance_bounds()?,
+            scope,
+            boxes: Mutex::default(),
+            outside_scope: AtomicUsize::new(0),
+        })
+    }
+
+    /// The full stock enclosure used by approach and rapid checks.
+    pub fn bounds(&self) -> Aabb3 {
+        self.bounds
+    }
+
+    /// Test occupancy at a single point in this snapshot.
+    pub fn point_is_air(&self, point: Point3) -> bool {
+        self.stock.occupied(point).is_ok_and(|sample| !sample.inside)
+    }
+
+    /// Prove a padded box is empty using the source stock's own certificate.
+    pub fn excludes_box(&self, bounds: Aabb3) -> bool {
+        if !self.scope.contains_point(bounds.min) || !self.scope.contains_point(bounds.max) {
+            self.outside_scope.fetch_add(1, Ordering::Relaxed);
+            return self.stock.excludes_clearance_box(bounds);
+        }
+        let key = (
+            bounds.min.to_array().map(f64::to_bits),
+            bounds.max.to_array().map(f64::to_bits),
+        );
+        let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(clear) = boxes.exclusions.get(&key).copied() {
+            boxes.hits += 1;
+            return clear;
+        }
+        boxes.misses += 1;
+        let clear = self.stock.excludes_clearance_box(bounds);
+        if boxes.exclusions.len() < MAX_CACHED_BOXES {
+            boxes.exclusions.insert(key, clear);
+        }
+        clear
+    }
+
+    /// Certify a swept assembly using the same checks as [swept_stock_clear].
+    pub fn swept_clear(
+        &self,
+        path: &dyn PoseCurve,
+        assembly: &Assembly,
+        cutting: bool,
+        margin: f64,
+    ) -> bool {
+        swept_clear(
+            self.stock,
+            self.bounds,
+            path,
+            assembly,
+            cutting,
+            margin,
+            |bounds| self.excludes_box(bounds),
+        )
+    }
+
+    /// Return cache hit, miss and uncached query counts for profiling.
+    pub fn stats(&self) -> LocalClearanceStats {
+        let boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
+        LocalClearanceStats {
+            cache_hits: boxes.hits,
+            cache_misses: boxes.misses,
+            outside_scope: self.outside_scope.load(Ordering::Relaxed),
+        }
+    }
+}
 
 /// Certify a swept assembly against a local stock snapshot, without meshing it.
 ///
@@ -23,6 +132,20 @@ pub fn swept_stock_clear(
     let Some(bounds) = stock.local_clearance_bounds() else {
         return false;
     };
+    swept_clear(stock, bounds, path, assembly, cutting, margin, |bounds| {
+        stock.excludes_clearance_box(bounds)
+    })
+}
+
+fn swept_clear(
+    stock: &dyn StockView,
+    bounds: Aabb3,
+    path: &dyn PoseCurve,
+    assembly: &Assembly,
+    cutting: bool,
+    margin: f64,
+    excludes: impl Fn(Aabb3) -> bool,
+) -> bool {
     if !margin.is_finite()
         || margin < 0.0
         || !bounds.min.is_finite()
@@ -45,6 +168,7 @@ pub fn swept_stock_clear(
     Sweep {
         stock,
         bounds,
+        excludes,
         path,
         tip_bounds: path.fixed_axis_bounds().map(|(bounds, _)| bounds),
         assembly,
@@ -56,9 +180,10 @@ pub fn swept_stock_clear(
     .interval(0.0, 1.0)
 }
 
-struct Sweep<'a> {
+struct Sweep<'a, F> {
     stock: &'a dyn StockView,
     bounds: Aabb3,
+    excludes: F,
     path: &'a dyn PoseCurve,
     tip_bounds: Option<Aabb3>,
     assembly: &'a Assembly,
@@ -68,7 +193,7 @@ struct Sweep<'a> {
     remaining: usize,
 }
 
-impl Sweep<'_> {
+impl<F: Fn(Aabb3) -> bool> Sweep<'_, F> {
     fn interval(&mut self, start: f64, end: f64) -> bool {
         let mid = start.midpoint(end);
         let first = self.path.displacement_bound(start, mid);
@@ -144,7 +269,7 @@ impl Sweep<'_> {
         self.remaining -= 1;
 
         let pad = 64.0 * f64::EPSILON * (1.0 + cell.min.abs().max(cell.max.abs()).max_element());
-        if probe.disjoint(cell) || self.stock.excludes_clearance_box(cell.expanded(pad)) {
+        if probe.disjoint(cell) || (self.excludes)(cell.expanded(pad)) {
             return Cell::Clear;
         }
         let center = cell.center();

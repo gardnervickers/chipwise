@@ -25,7 +25,8 @@ use std::{
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
 use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceUse};
 use chipwise_stockview::{
-    AnalyticStock, CommitOptions, StockBlank, StockError, StockView, ToolTable,
+    AnalyticStock, CommitOptions, LocalClearanceStats, LocalStockClearance, StockBlank, StockError,
+    StockView, ToolTable,
 };
 use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
 use rayon::prelude::*;
@@ -228,21 +229,31 @@ impl<'a> StandardLinker<'a> {
                 ),
             )
         };
-        let local_stock = self.stock.filter(|stock| {
-            self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
+        let radius = assembly_radius(env.assembly);
+        let local_scope = self.options.local_stock_clearance.then(|| {
+            let tips = Aabb3::from_points(
+                passes
+                    .iter()
+                    .flat_map(|pass| pass.samples.iter().map(|sample| sample.tip)),
+            );
+            passes
+                .iter()
+                .flat_map(|pass| &pass.curves)
+                .fold(tips, |bounds, curve| bounds.union(&curve.bounds()))
+                .expanded(radius + self.options.stock_margin)
         });
+        let local_incoming = self
+            .stock
+            .zip(local_scope)
+            .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
         let initial = self
             .stock
-            .filter(|_| local_stock.is_none())
+            .filter(|_| local_incoming.is_none())
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
-        let stock_support: Vec<_> = match (local_stock, &initial) {
-            (Some(stock), _) => stock
-                .local_clearance_bounds()
-                .into_iter()
-                .flat_map(corners)
-                .collect(),
+        let stock_support: Vec<_> = match (&local_incoming, &initial) {
+            (Some(stock), _) => corners(stock.bounds()).into_iter().collect(),
             (_, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
             (None, None) => env
                 .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
@@ -276,7 +287,6 @@ impl<'a> StandardLinker<'a> {
             .collect();
         let surface = clearance_surface(passes, job, env, &support, &self.options)?;
         let bands = env.assembly.bounding_cylinders();
-        let radius = assembly_radius(env.assembly);
         let count = AtomicUsize::new(0);
         let support_cache = SupportCache::default();
         let line_certificates = LineCertificates::default();
@@ -292,6 +302,9 @@ impl<'a> StandardLinker<'a> {
         let mut state = links::State::default();
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
+        let mut local_profile = (local_scope.is_some()
+            && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some())
+        .then(LocalClearanceStats::default);
         // Under fixed workholding and removal-only machining, remaining
         // material is a subset of the incoming snapshot. Certifying the
         // same motions against incoming stock therefore cannot hide a stock
@@ -315,15 +328,30 @@ impl<'a> StandardLinker<'a> {
         for chunk in schedule.chunks(batch_size) {
             let from = state.spans.len();
             {
-                let updated = snapshot
-                    .as_deref()
+                // The clearance source follows the latest accepted snapshot.
+                // Until a batch commits, its uncut predecessor is conservative.
+                let successor = snapshot.as_deref();
+                let local_successor = successor
+                    .zip(local_scope)
+                    .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
+                let local_stock = if successor.is_some() {
+                    local_successor.as_ref()
+                } else {
+                    local_incoming.as_ref()
+                };
+                let updated = successor
+                    .filter(|_| local_stock.is_none())
                     .map(StockView::distance_source)
                     .transpose()
                     .map_err(error)?;
-                let source = updated
-                    .as_ref()
-                    .or(initial.as_ref())
-                    .or(virtual_source.as_ref());
+                let source = if local_stock.is_none() {
+                    updated
+                        .as_ref()
+                        .or(initial.as_ref())
+                        .or(virtual_source.as_ref())
+                } else {
+                    None
+                };
                 let stock = source
                     .map(|source| StockScenes::new(source))
                     .transpose()
@@ -395,6 +423,12 @@ impl<'a> StandardLinker<'a> {
                 if chunk.last() == schedule.last() {
                     state.finish(&checks, surface)?;
                 }
+                if let (Some(total), Some(stock)) = (&mut local_profile, local_stock) {
+                    let batch = stock.stats();
+                    total.cache_hits += batch.cache_hits;
+                    total.cache_misses += batch.cache_misses;
+                    total.outside_scope += batch.outside_scope;
+                }
             }
             if simulate {
                 env.cancellation.check(&job.op, Stage::Linking)?;
@@ -437,6 +471,10 @@ impl<'a> StandardLinker<'a> {
                     }
                 }
             }
+        }
+
+        if let Some(work) = local_profile {
+            eprintln!("chipwise-camcore: {} local stock boxes {work:?}", job.op.0);
         }
 
         let path = Toolpath {

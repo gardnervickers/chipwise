@@ -368,8 +368,17 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     for x in [-0.30, 0.0, 0.45] {
         assert!(stock.occupied(Point3::new(x, 0.0, 0.55)).unwrap().inside);
     }
-    let (path, report) = coupon.plan(&stock, options.clone(), None);
-    audit_batch(&coupon, &stock, &path, &report).unwrap();
+    for local_stock_clearance in [false, true] {
+        let (path, report) = coupon.plan(
+            &stock,
+            LinkOptions {
+                local_stock_clearance,
+                ..options.clone()
+            },
+            None,
+        );
+        audit_batch(&coupon, &stock, &path, &report).unwrap();
+    }
 
     let (mutant, report) = coupon.plan(&stock, options, Some(TestFault::SkipStockCommits));
     assert_eq!(report.stock_commits, 0);

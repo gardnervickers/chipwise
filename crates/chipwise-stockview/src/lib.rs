@@ -18,7 +18,7 @@ mod section;
 mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
-pub use clearance::{StockDistance, swept_stock_clear};
+pub use clearance::{LocalClearanceStats, LocalStockClearance, StockDistance, swept_stock_clear};
 pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,

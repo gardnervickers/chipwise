@@ -14,7 +14,7 @@ use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{
     Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
 };
-use chipwise_stockview::{Grid2, StockView, swept_stock_clear};
+use chipwise_stockview::{Grid2, LocalStockClearance, StockView};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -152,7 +152,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
-    pub(super) local_stock: Option<&'a dyn StockView>,
+    pub(super) local_stock: Option<&'a LocalStockClearance<'a>>,
     pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
@@ -471,13 +471,7 @@ impl<'a> Checks<'a, '_, '_> {
         };
         if let Some(stock) = self.local_stock {
             self.count.fetch_add(1, Ordering::Relaxed);
-            return Ok(swept_stock_clear(
-                stock,
-                path,
-                self.env.assembly,
-                cutting,
-                margin,
-            ));
+            return Ok(stock.swept_clear(path, self.env.assembly, cutting, margin));
         }
         let Some(stock) = self.stock else {
             return Ok(false);
@@ -638,7 +632,7 @@ impl<'a> Checks<'a, '_, '_> {
                 .is_some_and(|stock| !stock.source.contains(from.tip))
                 || self
                     .local_stock
-                    .is_some_and(|stock| stock.occupied(from.tip).is_ok_and(|point| !point.inside));
+                    .is_some_and(|stock| stock.point_is_air(from.tip));
             if tip_in_air && self.stock_clear(motion, false, execution_margin)? {
                 return Ok(Some(vec![motion]));
             }
@@ -872,7 +866,7 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(true);
         }
         if let Some(stock) = self.local_stock {
-            return Ok(stock.excludes_clearance_box(
+            return Ok(stock.excludes_box(
                 Aabb3::from_points([pose.tip])
                     .expanded(self.radius + self.options.stock_margin + CURVE_EPS),
             ));
