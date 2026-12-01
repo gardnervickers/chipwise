@@ -338,9 +338,6 @@ pub(super) fn build() -> Result<Case, Error> {
         Some((12.0, 10.0)),
     )];
     case.tolerance_mm = 0.10;
-    // The 0.08 mm Full default would require 73 million voxels, above
-    // the simulator's 64-million-voxel grid budget.
-    case.full_replay_spacing_mm = Some(0.10);
     case.operations
         .push(reference_operation(Some(WindingBalance { axis: Unit3::Z })));
     case.benchmark = Some(Limits {

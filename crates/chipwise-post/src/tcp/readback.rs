@@ -22,6 +22,12 @@ use super::{
 const NUMERIC: f64 = 1e-8;
 const ROTARY_SECONDS: f64 = 1e-5;
 
+pub(super) struct Evidence {
+    pub checks: Checks,
+    pub mapping: Vec<DecodedMove>,
+    pub spindle_speeds_rpm: Vec<Vec<f64>>,
+}
+
 pub(super) fn decode(plan: &Plan<'_>, text: &str) -> InterpretedProgram {
     let config = &plan.posted.machine_config;
     let gauge = |tool: Option<u32>| {
@@ -66,9 +72,23 @@ pub(super) fn verify(
     request: &Request<'_>,
     plan: &Plan<'_>,
     text: &str,
-) -> Result<(Checks, Vec<DecodedMove>), Error> {
+) -> Result<Evidence, Error> {
     let decoded = decode(plan, text);
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
+    // The modeled tool change already arrives at the clearance target.
+    // Zero-length blocks are omitted from decoded motion, so check both
+    // explicit entry commands in the source as well.
+    let mut lines = source_lines(text);
+    let mut previous = 0;
+    for (&line, block) in &plan.xyz_entry_blocks {
+        if lines.nth(line - previous - 1).map(str::trim) != Some(block.as_str()) {
+            return Err(fail(
+                Some(line),
+                format!("Expected XYZ clearance entry block {block}"),
+            ));
+        }
+        previous = line;
+    }
     let syntax_error = decoded
         .diagnostics
         .iter()
@@ -120,6 +140,7 @@ pub(super) fn verify(
     }
     let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
     let mut mapping = Vec::with_capacity(plan.pieces.len());
+    let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
     for piece in &plan.pieces {
         let Some(segment) = motions.next() else {
             return Err(fail(
@@ -138,6 +159,16 @@ pub(super) fn verify(
             ));
         }
         check_piece(request, plan, piece, segment, &mut checks)?;
+        if segment.is_feed()
+            && segment.spindle_direction != SpindleDirection::Off
+            && segment.spindle_rpm > 0.0
+        {
+            let operation = plan.moves[piece.move_index].1.op;
+            let speeds = &mut spindle_speeds_rpm[operation];
+            if !speeds.contains(&segment.spindle_rpm) {
+                speeds.push(segment.spindle_rpm);
+            }
+        }
         mapping.push(DecodedMove {
             line: piece.line,
             move_index: piece.move_index,
@@ -161,7 +192,11 @@ pub(super) fn verify(
             "Missing program end".into(),
         ));
     }
-    Ok((checks, mapping))
+    Ok(Evidence {
+        checks,
+        mapping,
+        spindle_speeds_rpm,
+    })
 }
 
 fn compare_events(

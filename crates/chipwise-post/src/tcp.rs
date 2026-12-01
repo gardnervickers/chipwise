@@ -167,6 +167,8 @@ pub struct Posted {
     pub tool_changes: Vec<ToolChange>,
     /// One entry per decoded non-dwell segment.
     pub decoded_moves: Vec<DecodedMove>,
+    /// Distinct spindle speeds during decoded feed motion, indexed by operation.
+    pub spindle_speeds_rpm: Vec<Vec<f64>>,
     /// Independent decoder inputs used by this post.
     pub machine_config: MachineConfig,
     /// Gauge lengths by controller tool number, for simulator replay.
@@ -247,9 +249,10 @@ pub fn post(
 ) -> Result<Posted, Error> {
     let mut plan = emit::emit(request, dialect, options)?;
     feed_limit::apply(request, &mut plan, options.feed_limit)?;
-    let (checks, mapping) = readback::verify(request, &plan, &plan.posted.text)?;
-    plan.posted.checks = checks;
-    plan.posted.decoded_moves = mapping;
+    let readback = readback::verify(request, &plan, &plan.posted.text)?;
+    plan.posted.checks = readback.checks;
+    plan.posted.decoded_moves = readback.mapping;
+    plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
     Ok(plan.posted)
 }
 
@@ -265,7 +268,7 @@ pub fn verify_text(
 ) -> Result<Checks, Error> {
     let mut plan = emit::emit(request, dialect, options)?;
     feed_limit::apply(request, &mut plan, options.feed_limit)?;
-    readback::verify(request, &plan, text).map(|(checks, _)| checks)
+    readback::verify(request, &plan, text).map(|readback| readback.checks)
 }
 
 fn xyz(j: Joints) -> Point {

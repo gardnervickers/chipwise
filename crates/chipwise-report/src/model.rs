@@ -837,7 +837,35 @@ fn op_row(
             }
         }
     }
-    let tool = op_section(input, setup, i, op)
+    let section = op_section(input, setup, i, op);
+    let rpm =
+        if let Some(speeds) = section.and_then(|section| section.spindle_speeds_rpm.as_deref()) {
+            let mut rendered = Vec::new();
+            for speed in speeds.iter().copied().map(integer) {
+                if !rendered.contains(&speed) {
+                    rendered.push(speed);
+                }
+            }
+            let text = match rendered.as_slice() {
+                [] => MISSING.into(),
+                [speed] => speed.clone(),
+                _ => {
+                    notes.push(Tagged::new(
+                        "Detail",
+                        format!("Programmed spindle speeds {} rpm", rendered.join(", ")),
+                    ));
+                    "Varies".into()
+                }
+            };
+            Cell {
+                text,
+                overridden: false,
+                invalid: false,
+            }
+        } else {
+            cell(p.get(P::Rpm), None, integer)
+        };
+    let tool = section
         .and_then(|section| section.tool_numbers.as_deref())
         .filter(|numbers| !numbers.is_empty())
         .map(|numbers| {
@@ -881,7 +909,7 @@ fn op_row(
         name: shown(op_name(op)).into(),
         hint: strategy(op),
         tool,
-        rpm: cell(p.get(P::Rpm), None, integer),
+        rpm,
         feed: cell(p.get(P::Feed), None, integer),
         ap: cell(p.get(P::Ap), None, length),
         ae: cell(p.get(P::Ae), None, length),

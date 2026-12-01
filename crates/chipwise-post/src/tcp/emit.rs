@@ -91,6 +91,7 @@ pub(super) struct Plan<'a> {
     pub events: Vec<ModalEvent>,
     pub item_context: Vec<Option<&'a TcpMove>>,
     pub work_offset_line: usize,
+    pub xyz_entry_blocks: BTreeMap<usize, String>,
 }
 
 struct Writer<'a> {
@@ -312,6 +313,7 @@ pub(super) fn emit<'a>(
             events: Vec::new(),
             item_context: Vec::new(),
             work_offset_line: 0,
+            xyz_entry_blocks: BTreeMap::new(),
             rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
             feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
             feed_format: num(desc.feed_decimals),
@@ -329,6 +331,7 @@ pub(super) fn emit<'a>(
                 move_lines: Vec::new(),
                 tool_changes: Vec::new(),
                 decoded_moves: Vec::new(),
+                spindle_speeds_rpm: Vec::new(),
                 machine_config: config,
                 gauge_lengths,
                 wear_registers: Vec::new(),
@@ -739,8 +742,18 @@ impl<'a> Writer<'a> {
             self.tool_change(motion.tool)?;
         }
         if let Some(line) = self.pending_m6.take() {
-            let tip = grid(self.linear, self.plan.frame.work_point(xyz(motion.from)))
-                .map_err(|e| self.bad(e))?;
+            let start = self.plan.frame.work_point(xyz(motion.from));
+            let tip = grid(self.linear, start).map_err(|e| self.bad(e))?;
+            if let Some(clearance) = self
+                .request
+                .lowering_options
+                .and_then(|options| options.xyz_entry_clearance_z)
+            {
+                if self.plan.multi || start[2] + 1e-9 < clearance {
+                    return Err(self.bad("Lowered XYZ entry does not start at clearance"));
+                }
+                self.xyz_entry_blocks(tip)?;
+            }
             let tool_number = self.plan.tool_table[motion.tool].number;
             let gauge = self.plan.posted.gauge_lengths[&tool_number];
             let entry =
@@ -748,16 +761,30 @@ impl<'a> Writer<'a> {
                     .plan
                     .kin
                     .joints_for_tip(tip, joints(tip, abc(motion.from)), gauge));
-            let mut carriage = add(entry, self.request.setup.work_offset.unwrap_or_default());
+            let mut offset = self.request.setup.work_offset.unwrap_or_default();
             // G43 applies Z before M-code switches (and stays in effect on XYZ).
             if !matches!(self.switch, Some(Switch::LengthG { .. })) {
-                carriage[2] += gauge;
+                offset[2] += gauge;
             }
             self.plan
                 .posted
                 .machine_config
                 .tool_change_xyz_by_line
-                .insert(line, carriage);
+                .insert(line, add(entry, offset));
+        }
+        Ok(())
+    }
+
+    fn xyz_entry_blocks(&mut self, [x, y, z]: Point) -> Result<(), Error> {
+        // M6 may leave the controller at any XY. Establish work Z before
+        // programming either lateral coordinate. Readback models the M6
+        // arrival at the entry target, so these blocks have no known length.
+        let word = |axis, target| self.linear.word(axis, target).map_err(|e| self.bad(e));
+        let lift = format!("G0 {}", word('Z', z)?);
+        let traverse = format!("G0 {} {}", word('X', x)?, word('Y', y)?);
+        for block in [lift, traverse] {
+            let line = self.block(&block)?;
+            self.plan.xyz_entry_blocks.insert(line, block);
         }
         Ok(())
     }

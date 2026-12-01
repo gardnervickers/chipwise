@@ -14,7 +14,7 @@ use chipwise_ops_surface::{
     scallop::{Scallop, Source},
     waterline::Waterline,
 };
-use chipwise_toolpath::{OpId, ToolId};
+use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
 use super::{
@@ -81,6 +81,7 @@ impl NextPlanner for FinishingPlanner {
         };
         let feed = positive("feed_mm_min")?;
         let plunge = positive("plunge_mm_min")?;
+        let rpm = positive("spindle_rpm")?;
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
@@ -167,7 +168,7 @@ impl NextPlanner for FinishingPlanner {
             result.map_err(|error| finishing_error(error, input.stock_bounds, kind, frame))
         };
 
-        if kind == FinishKind::Scallop {
+        let mut planned = if kind == FinishKind::Scallop {
             let mesh = part_mesh(input.part).map_err(error)?;
             let cusp = match wanted("max_cusp_height_mm")? {
                 Some(cusp) if cusp.is_finite() && cusp > 0.0 => cusp,
@@ -242,7 +243,7 @@ impl NextPlanner for FinishingPlanner {
                     notes: diagnostics.notes(),
                 });
             }
-            Ok(planned)
+            planned
         } else if kind == FinishKind::Parallel {
             let direction = if matches!(
                 operation.overrides.get("linking").and_then(Value::as_str),
@@ -276,7 +277,7 @@ impl NextPlanner for FinishingPlanner {
                 stepover: positive("stepover_mm")?,
                 direction,
             };
-            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
+            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)?
         } else {
             let mesh = part_mesh(input.part).map_err(error)?;
             let part = Bvh::new(&mesh);
@@ -300,8 +301,18 @@ impl NextPlanner for FinishingPlanner {
                     stock_linking: StockLinking::Incoming,
                     ..LinkOptions::default()
                 },
-            )
+            )?
+        };
+        if let Some(path) = &mut planned.path {
+            path.spans.insert(
+                0,
+                Span::Event(MachineEvent::Spindle {
+                    rpm,
+                    direction: SpindleDirection::Cw,
+                }),
+            );
         }
+        Ok(planned)
     }
 }
 
@@ -311,6 +322,10 @@ struct EntryPrefix<'a> {
 }
 
 impl Pattern for EntryPrefix<'_> {
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.prefix(ctx, || self.pattern.generate(ctx))
     }
