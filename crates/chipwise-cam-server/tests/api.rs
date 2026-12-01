@@ -507,11 +507,21 @@ async fn bracket() -> (Job, Value) {
 
 #[tokio::test]
 async fn operations_the_user_disables_are_not_reported_as_switched_off() {
-    let job = Job::cube().await;
-    let initial = job.plan(1).await;
+    // Floor finishing now plans on the cube, so take the first default job
+    // whose planner still switches off one of its suggestions.
+    let mut found = None;
+    for sample in ["bracket", "manifold", "mold"] {
+        let job = Job::sample(sample).await;
+        let initial = job.plan(1).await;
+        if ops(&initial).any(|op| op["switchedOff"].is_string()) {
+            found = Some((job, initial));
+            break;
+        }
+    }
+    let (job, initial) = found.expect("a default job with a suggestion the planner switched off");
     let off = ops(&initial)
         .find(|op| op["switchedOff"].is_string())
-        .expect("a suggestion the planner switched off");
+        .unwrap();
     let id = off["id"].as_str().unwrap();
     let edit = job
         .edit(
@@ -2216,7 +2226,14 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         }
         assert!(!fields.iter().any(|field| field == "boundary"));
     }
-    for id in ["flatFinish", "wallFinish", "slot"] {
+    let flat = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "flatFinish")
+        .unwrap();
+    assert_ne!(flat["available"], false, "flatFinish has a strategy");
+    for id in ["wallFinish", "slot"] {
         let entry = kinds
             .as_array()
             .unwrap()
