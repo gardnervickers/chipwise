@@ -188,18 +188,22 @@ impl SetupSimulation {
                 };
                 work(&mut movement.from);
                 work(&mut movement.to);
-                if let MoveKind::Arc {
-                    center,
-                    normal,
-                    sweep,
-                } = movement.kind
-                {
-                    movement.kind = MoveKind::Arc {
+                movement.kind = match movement.kind {
+                    MoveKind::Arc {
+                        center,
+                        normal,
+                        sweep,
+                    } => MoveKind::Arc {
                         center: frame.work(center),
                         normal: frame.direction(normal),
                         sweep,
-                    };
-                }
+                    },
+                    MoveKind::Spline(mut curve) => {
+                        curve.controls_work = curve.controls_work.map(|point| frame.work(point));
+                        MoveKind::Spline(curve)
+                    }
+                    kind => kind,
+                };
                 movement
             })
             .collect();

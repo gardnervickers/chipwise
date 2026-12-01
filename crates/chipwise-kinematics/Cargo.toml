@@ -5,6 +5,7 @@ edition = "2021"
 description = "Machine joint and tool pose transforms for Chipwise CAM"
 
 [dependencies]
+chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
