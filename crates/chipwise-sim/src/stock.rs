@@ -867,7 +867,7 @@ fn simulate_input(
     for axis in 0..3 {
         let (u, v) = axes(axis);
         let limits = Range::new(min[axis], max[axis]);
-        let mut grid_rays = sweep_grid(
+        let grid_rays = sweep_grid(
             grid,
             axis,
             limits,
@@ -915,8 +915,6 @@ fn simulate_input(
                 }
             }
         }
-        // Free empty rays' opportunistic allocation before retaining the grids.
-        grid_rays.shrink_to_fit();
         rays[axis] = grid_rays;
     }
     let collisions: Vec<_> = collisions.into_values().collect();
@@ -1105,10 +1103,8 @@ fn sweep_grid(
     }
     let empty = Ray::default();
     let compact = interval_budget.is_some() && grid.count() > DENSE_CLASS_LIMIT;
-    tiles.par_iter_mut().try_for_each(|tile| {
+    let sweep_tile = |[a0, b0]: [usize; 2], [a1, b1]: [usize; 2], sources: &[u32]| {
         check_canceled(canceled)?;
-        let [a0, b0] = tile.begin;
-        let [a1, b1] = tile.end;
         let width = a1 - a0;
         // Keep the shared box ray local to the tile so workers do not
         // contend on one reference count when seeding the blank.
@@ -1118,15 +1114,18 @@ fn sweep_grid(
             for a in a0..a1 {
                 let ray = match initial {
                     InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
-                    InitialStock::Cylinder(cylinder) => {
-                        cylinder
-                            .ray(ray_point(grid, axis, a, b), axis, limits)
-                            .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range)))
-                    }
+                    InitialStock::Cylinder(cylinder) => cylinder
+                        .ray(ray_point(grid, axis, a, b), axis, limits)
+                        .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range))),
                     InitialStock::Mesh(mesh) => {
                         let point = ray_point(grid, axis, a, b);
-                        mesh_stock_ray(mesh, axis, [point[u], point[v]], [grid.pitch[u], grid.pitch[v]])
-                            .unwrap_or_else(|| empty.clone())
+                        mesh_stock_ray(
+                            mesh,
+                            axis,
+                            [point[u], point[v]],
+                            [grid.pitch[u], grid.pitch[v]],
+                        )
+                        .unwrap_or_else(|| empty.clone())
                     }
                     InitialStock::Transferred(transfer) => {
                         transfer.ray(axis, ray_point(grid, axis, a, b))
@@ -1141,17 +1140,16 @@ fn sweep_grid(
         } else {
             rays.iter().map(|ray| ray.intervals.bytes()).sum()
         };
-        charge_archive(interval_budget, seeded_bytes)?;
-        if tile.sweeps.is_empty() {
-            tile.rays = rays;
-            return Ok(());
+        if sources.is_empty() {
+            charge_archive(interval_budget, seeded_bytes)?;
+            return Ok(Some(rays));
         }
         // Most sweeps only reach a subset of the binned rays. Keep the
         // original archived intervals until a ray actually loses material.
         let mut changed = Vec::with_capacity(rays.len());
         changed.resize_with(rays.len(), || None::<RaySweep>);
         let mut tile_intervals = 0;
-        for (i, &source) in tile.sweeps.iter().enumerate() {
+        for (i, &source) in sources.iter().enumerate() {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
@@ -1190,9 +1188,7 @@ fn sweep_grid(
                         updated.remove(removed, source + source_offset);
                         tile_intervals += updated.removed.len() + updated.live.len() - before;
                         if interval_budget.is_some() && tile_intervals > MAX_TILE_INTERVALS {
-                            return Err(format!(
-                                "Stock needs more than {MAX_TILE_INTERVALS} working intervals in a {TILE}×{TILE} dexel tile"
-                            ));
+                            return Ok(None);
                         }
                     }
                 }
@@ -1207,8 +1203,39 @@ fn sweep_grid(
                 *original = ray;
             }
         }
-        charge_archive(interval_budget, bytes)?;
-        tile.rays = rays;
+        charge_archive(interval_budget, seeded_bytes + bytes)?;
+        Ok::<_, String>(Some(rays))
+    };
+    tiles.par_iter_mut().try_for_each(|tile| {
+        let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
+        if let Some(rays) = sweep_tile(tile.begin, tile.end, &tile.sweeps)? {
+            tile.rays = rays;
+            return Ok(());
+        }
+        // A dense cut history can overflow the working tile even when its
+        // final archive fits. Split only those tiles, preserving the sweep
+        // bins and visiting the same rays in row order.
+        let mut pending = Vec::new();
+        let split = |low: usize, high: usize, pending: &mut Vec<_>| {
+            if high - low <= 1 {
+                return Err(format!(
+                    "Stock needs more than {MAX_TILE_INTERVALS} working intervals in a {}-ray strip",
+                    a1 - a0
+                ));
+            }
+            let mid = low.midpoint(high);
+            pending.push((mid, high));
+            pending.push((low, mid));
+            Ok(())
+        };
+        split(b0, b1, &mut pending)?;
+        while let Some((low, high)) = pending.pop() {
+            if let Some(rays) = sweep_tile([a0, low], [a1, high], &tile.sweeps)? {
+                tile.rays.extend(rays);
+            } else {
+                split(low, high, &mut pending)?;
+            }
+        }
         Ok::<(), String>(())
     })?;
     let mut rays = vec![Ray::default(); grid.dims[u] * grid.dims[v]];
