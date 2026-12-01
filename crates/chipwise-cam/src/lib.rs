@@ -6,6 +6,7 @@ pub mod chain;
 pub mod cutting;
 pub mod engine;
 mod feature_coverage;
+pub mod finish_selection;
 pub mod fixtures;
 pub mod job;
 mod job_policy;
@@ -94,9 +95,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
-    let (face_ids, edges) = plan::chamfer_edge_data(&loaded, &mesh["edges"]);
-    mesh["edge_face_ids"] = json!(face_ids);
-    mesh["chamfer_edges"] = json!(edges);
+    plan::chamfer_edge_data(&loaded, &mut mesh);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -271,6 +270,9 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "cut_direction",
                 "containment",
+                "boundary",
+                "avoid",
+                "height",
                 "slope_from_deg",
                 "slope_to_deg",
             ],
@@ -286,6 +288,9 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "cut_direction",
                 "containment",
+                "boundary",
+                "avoid",
+                "height",
                 "slope_from_deg",
                 "slope_to_deg",
             ],
@@ -317,6 +322,12 @@ pub fn operation_catalog() -> Value {
                 "surface_finish_ra",
                 "floor_z_mm",
                 "cut_direction",
+                "containment",
+                "boundary",
+                "avoid",
+                "height",
+                "slope_from_deg",
+                "slope_to_deg",
             ],
         ),
         (
@@ -583,6 +594,9 @@ fn plan_inner(
     registry: &engine::NextRegistry,
     final_stock: bool,
 ) -> Result<Planned, String> {
+    for op in &mut job.operations {
+        finish_selection::normalize_slopes(&mut op.overrides);
+    }
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
@@ -738,19 +752,31 @@ fn plan_inner(
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
-            let operation_index_result =
-                if !operation.enabled || !registry.supports(&operation.kind) {
-                    Ok(None)
-                } else if let Some(mount) = &mount {
-                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
-                } else if operation.orientation.is_some() {
-                    Err(engine::NextPlanError::Input {
-                        operation: id.clone(),
-                        message: "Indexed operations require a rotary profile with TCP".into(),
-                    })
-                } else {
-                    Ok(None)
-                };
+            let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
+                operation.overrides.get(key)
+            });
+            if let Some((_, reason)) = selection_issues.first() {
+                target["refusal"] = json!(reason);
+                outcome["diagnostic"] = json!({
+                    "code":"invalid_selection", "stage":"Selection", "detail":reason,
+                    "settings":selection_issues.iter().cloned().collect::<BTreeMap<_,_>>()
+                });
+            }
+            let operation_index_result = if !operation.enabled
+                || !registry.supports(&operation.kind)
+                || !selection_issues.is_empty()
+            {
+                Ok(None)
+            } else if let Some(mount) = &mount {
+                engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+            } else if operation.orientation.is_some() {
+                Err(engine::NextPlanError::Input {
+                    operation: id.clone(),
+                    message: "Indexed operations require a rotary profile with TCP".into(),
+                })
+            } else {
+                Ok(None)
+            };
             let (index, operation_setup) = match operation_index_result {
                 Ok(Some(index)) if !target["refusal"].is_string() => {
                     match engine::indexed::prepare(
@@ -813,6 +839,11 @@ fn plan_inner(
             let operation = &job.operations[operation_index];
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
+                _ if operation.enabled && !selection_issues.is_empty() => {
+                    outcome["status"] = json!("refused");
+                    outcome["reason"] = target["refusal"].clone();
+                    None
+                }
                 Err(error) => {
                     if operation.enabled {
                         outcome["status"] = json!("unavailable");
@@ -887,6 +918,13 @@ fn plan_inner(
                 }
             };
             let operation = &mut job.operations[operation_index];
+            if operation.orientation.is_some() && index.is_some() {
+                let frame = operation_setup.as_ref().unwrap_or(setup);
+                operation.readouts["selectionFrame"] = json!({
+                    "rotation": frame["rotation"],
+                    "originModel": frame["origin_model"],
+                });
+            }
             if let Some(planned) = planned {
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
@@ -1514,7 +1552,7 @@ fn apply_workbench_targets(
     }
     let legacy_features = targets["features"].as_array().filter(|ids| !ids.is_empty());
     let legacy_selection = legacy_features
-        .filter(|_| operation_targets::surface_kind(&operation.kind))
+        .filter(|_| finish_selection::supports_kind(&operation.kind))
         .map(|features| json!({"features":features}));
     if let Some(selection) = targets.get("selection").or(legacy_selection.as_ref()) {
         let resolved = serde_json::from_value(selection.clone())

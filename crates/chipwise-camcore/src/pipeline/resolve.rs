@@ -111,9 +111,28 @@ pub struct ResolvedPass {
     pub split_after: Option<SplitReason>,
 }
 
+/// Sample and chord rejections while resolving generated passes. Geometry
+/// already clipped by the pattern never reaches this stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionTrim {
+    /// Projected tip or cutter footprint failed the chart-region check.
+    pub boundary: usize,
+    /// A pose or chord entered a physical avoid zone.
+    pub avoid: usize,
+    /// No eligible target-face witness, including missing cutting contact.
+    pub faces: usize,
+    /// Contact or tip failed the chart-height check.
+    pub height: usize,
+    /// Contact failed the chart-slope check.
+    pub slope: usize,
+}
+
 /// Checked output of the pipeline before linking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedOperation {
+    /// Selection rejections, including those on fully discarded passes.
+    #[serde(default)]
+    pub trimmed: SelectionTrim,
     /// Checked pieces in pattern order.
     pub passes: Vec<ResolvedPass>,
     /// Bounds recorded in each planning stage, in mm.
@@ -529,7 +548,13 @@ pub(super) fn resolve_inner(
         checked
     };
     let mut passes = Vec::new();
+    let mut trimmed = SelectionTrim::default();
     for (work, mut checked) in checked {
+        trimmed.boundary += checked.trimmed.boundary;
+        trimmed.avoid += checked.trimmed.avoid;
+        trimmed.faces += checked.trimmed.faces;
+        trimmed.height += checked.trimmed.height;
+        trimmed.slope += checked.trimmed.slope;
         env.cancellation.check(&job.op, Stage::Smoothing)?;
         access_refusals.append(&mut checked.access_refusals);
         tolerance.merge(&checked.tolerance);
@@ -591,6 +616,7 @@ pub(super) fn resolve_inner(
     })?;
     Ok(ResolvedOperation {
         passes,
+        trimmed,
         tolerance,
         max_projection_error_rad,
         smoothed_normal_facet_bound_rad: context.normals.smoothed_facet_bound_rad(),
@@ -849,6 +875,7 @@ fn chart_curve(
 }
 
 struct Checked {
+    trimmed: SelectionTrim,
     passes: Vec<CheckedPass>,
     tolerance: ToleranceUse,
     explicit_projection_rad: f64,
@@ -1233,6 +1260,7 @@ impl PassResolver<'_, '_, '_> {
             )?;
         }
         let mut pieces = Pieces {
+            trimmed: SelectionTrim::default(),
             info: work.info,
             passes: Vec::new(),
             samples: Vec::new(),
@@ -1647,6 +1675,7 @@ impl PassResolver<'_, '_, '_> {
             return Err(orientation_budget_error(job, at));
         }
         Ok(Checked {
+            trimmed: pieces.trimmed,
             passes: pieces.passes,
             tolerance: located.tolerance,
             explicit_projection_rad,
@@ -2464,6 +2493,7 @@ fn witness(contact: &LocateContact) -> Option<Contact> {
 }
 
 struct Pieces {
+    trimmed: SelectionTrim,
     info: PassInfo,
     passes: Vec<CheckedPass>,
     samples: Vec<PoseSample>,
@@ -2502,6 +2532,14 @@ impl Pieces {
     }
 
     fn split(&mut self, reason: SplitReason) {
+        match reason {
+            SplitReason::OutsideContainment => self.trimmed.boundary += 1,
+            SplitReason::Avoid => self.trimmed.avoid += 1,
+            SplitReason::OffTarget => self.trimmed.faces += 1,
+            SplitReason::HeightLimit => self.trimmed.height += 1,
+            SplitReason::SlopeLimit => self.trimmed.slope += 1,
+            _ => {}
+        }
         self.finish(Some(reason));
         self.before = Some(reason);
     }

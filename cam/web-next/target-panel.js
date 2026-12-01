@@ -12,9 +12,9 @@ export function targetSummary(key, selection) {
 }
 
 export function targetRow(s, op, kind) {
-  const surface = ['parallel','waterline'].includes(kind);
+  const surface = ['parallel','waterline','scallop'].includes(kind);
   const key = surface ? 'faces' : kind === 'contour' ? 'walls' : 'targets';
-  const label = surface || ['scallop','finish3d'].includes(kind) ? 'Faces' : kind === 'contour' ? 'Walls' : 'Geometry';
+  const label = surface || kind === 'finish3d' ? 'Faces' : kind === 'contour' ? 'Walls' : 'Geometry';
   const targets = op.targets || {};
   let value;
   if (surface) {
@@ -79,7 +79,10 @@ export function targetControls(s, op, panel) {
     !categories.some((category) => panel.initial?.[category]?.length);
   const noPicks = unresolvedFilter ? hint('The saved filter has no resolved picks. Use Clear checked under From a list to restore automatic targeting.') : hint('No picks.');
   return `<section class="sect">${segmented('Pick geometry',choices('Faces','Edges','Features'),mode,'selection-mode')}${explanation}</section>` +
-    section('Picked',picked ? `<ul class="picked-targets">${picked}</ul>` : noPicks) +
+    section('Picked',(picked ? `<ul class="picked-targets">${picked}</ul>` : noPicks) +
+      (key === 'faces' && mode === 'Faces' ?
+        check('panel-tangent','Pick tangent faces together',panel.tangent,'panel-tangent') +
+        (panel.tangent ? field('panel-angle','Maximum tangent angle',panel.angle,{type:'number',unit:'°',min:0,max:180,bind:'panel-angle'}) : '') : '')) +
     `<section class="sect"><details id="panel-checklist-${h(op.id)}"><summary>From a list</summary>
       ${featuresPanel(s,draft,filter || '',query || '')}</details></section>`;
 }

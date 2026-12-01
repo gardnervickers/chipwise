@@ -83,6 +83,18 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     let path = NextRegistry::production()
         .plan_operation(&planned, &id)
         .unwrap();
+    let finish = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    assert!(
+        finish.readouts["trimmed"]["faces"]
+            .as_u64()
+            .is_some_and(|count| count > 0),
+        "The resolver must report locate misses on the unsupported end of this raster"
+    );
     let origin = Point3::from_array(coordinates.origin_model);
     assert_eq!(path.tool.0, "bull6r1");
     // The 6 mm cutter can touch the part edge even with its center just
@@ -100,6 +112,90 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
                 if motion.kind == MoveKind::Plunge {
                     assert!(motion.curve.end().y - origin.y >= min_supported_y);
                 }
+            }
+        }
+    }
+    assert!(cuts > 0);
+}
+
+#[test]
+fn side_edge_loop_plans_in_the_indexed_operation_chart() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = analyse_step(SAMPLE).unwrap();
+    let edges = part.mesh["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| {
+            edge.as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .step_by(3)
+                .all(|v| (v.as_f64().unwrap() - part.bbox.max[1]).abs() < 1e-6)
+        })
+        .map(|(i, _)| format!("edge-{i}"))
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 4);
+    let job: Job = serde_json::from_value(json!({
+        "machine":"xyza-table","workholding":"none",
+        "stock":{"kind":"offset","sides":0,"top":0},
+        "setups":[{"id":"top","side":"top","fixture":"none"}],
+    }))
+    .unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    for op in &mut job.operations {
+        op.enabled = false;
+    }
+    let id = "30ce5038-a323-4250-9d7f-453152de8981";
+    job.operations.push(
+        serde_json::from_value(json!({
+            "id":id,"kind":"waterline_finish","setup":"top",
+            "orientation":{"kind":"rotary","a":90},
+            "geometry":{"floor_z":25.0},
+            "overrides":{"tool":"bull6r1","boundary":{
+                "source":{"kind":"edgeLoop","edges":edges},"mode":"on","offset":-3.0
+            }}
+        }))
+        .unwrap(),
+    );
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    assert_eq!(op.status.as_deref(), Some("planned"), "{:?}", op.reason);
+    assert_eq!(
+        op.readouts["selectionFrame"]["originModel"],
+        json!([0., 0., 25.4])
+    );
+    let path = NextRegistry::production()
+        .plan_operation(&planned, id)
+        .unwrap();
+    let mut cuts = 0;
+    for span in &path.spans {
+        if let Span::ConstantAxis { axis, moves } = span {
+            for motion in moves.iter().filter(|m| m.kind == MoveKind::Cut) {
+                let p = motion.curve.end();
+                assert!(axis.get().distance(Point3::Y) < 1e-8);
+                assert!((p.y - 25.4).abs() < 0.1, "{p:?}");
+                assert!(
+                    (p.x - 3.)
+                        .abs()
+                        .min((p.x - 22.4).abs())
+                        .min((p.z - 3.).abs())
+                        .min((p.z - 22.4).abs())
+                        < 0.1,
+                    "{p:?}"
+                );
+                cuts += 1;
             }
         }
     }
@@ -215,6 +311,88 @@ fn production_registry_plans_swarf_for_a_selected_step_wall() {
         .unwrap();
     assert!(!passes.is_empty());
     assert!(passes.iter().all(|pass| pass["face"] == wall));
+}
+
+#[test]
+fn swarf_finish_plans_with_its_limits_and_refuses_a_boundary() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "plane" && face["direction"] == json!([-1., 0., 0.]))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let limits = json!({
+        "containment":{"minX":-500.,"maxX":500.,"minY":-500.,"maxY":500.},
+        "avoid":[],
+        "height":{"bottom":-500.,"top":500.},
+        "slope_from_deg":0.,
+        "slope_to_deg":90.,
+    });
+    let boundary = json!({
+        "boundary":{"source":{"kind":"silhouette"},"mode":"center"},
+    });
+    for (settings, refused) in [(&limits, false), (&boundary, true)] {
+        let mut overrides = json!({"tool":"em10","max_segment_mm":2.0});
+        for (key, value) in settings.as_object().unwrap() {
+            overrides[key] = value.clone();
+        }
+        let mut planner = Planner::default();
+        let mut job = planner
+            .plan_preview_with_registry(
+                &part,
+                Job {
+                    machine: "generic-tcp-trunnion".into(),
+                    workholding: Some(crate::Workholding::None),
+                    setups: vec![Setup::default()],
+                    stock: Stock::Offsets {
+                        min: [0.0; 3],
+                        max: [0.0; 3],
+                    },
+                    ..Job::default()
+                },
+                &NextRegistry::default(),
+            )
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled = false;
+        }
+        let id = job
+            .add_operation(
+                "swarf",
+                "top",
+                OperationTargets {
+                    faces: vec![wall],
+                    ..Default::default()
+                },
+                None,
+                serde_json::from_value(overrides).unwrap(),
+            )
+            .unwrap();
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id.as_str())
+            .unwrap();
+        if refused {
+            assert_eq!(outcome["status"], "refused", "{outcome:?}");
+            assert_eq!(outcome["diagnostic"]["code"], "invalid_selection");
+            assert!(outcome["diagnostic"]["settings"]["boundary"].is_string());
+        } else {
+            assert_ne!(
+                outcome["diagnostic"]["code"], "invalid_selection",
+                "{outcome:?}"
+            );
+            let path = NextRegistry::production()
+                .plan_operation(&planned, &id)
+                .unwrap();
+            assert!(path.cutting_length() > 20.0);
+        }
+    }
 }
 
 #[test]
