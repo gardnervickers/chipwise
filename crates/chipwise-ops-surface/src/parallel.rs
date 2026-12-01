@@ -36,6 +36,10 @@ pub struct ParallelFinish {
 }
 
 impl Pattern for ParallelFinish {
+    fn requires_containment_overlap(&self) -> bool {
+        true
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         let invalid = |message| {
             PlanError::new(

@@ -295,6 +295,7 @@ mod tests {
     async fn lab_routes_list_detail_and_oracle_cache() {
         let app = crate::router(None).unwrap();
         assert_eq!(get(&app, "/lab/").await.status(), StatusCode::OK);
+        assert_eq!(get(&app, "/lab/machine.js").await.status(), StatusCode::OK);
         assert_eq!(
             request(&app, CASES_PATH, "example.org").await.status(),
             StatusCode::FORBIDDEN
@@ -317,6 +318,12 @@ mod tests {
         let detail = json(response).await;
         assert_eq!(detail["schema_version"], lab::VERSION);
         assert_eq!(detail["case_id"], CASE);
+        assert_eq!(detail["machine"]["profile"], "xyza-table");
+        assert!(
+            detail["machine"]["moves"]
+                .as_array()
+                .is_some_and(|moves| !moves.is_empty())
+        );
         assert_eq!(
             detail,
             json(get(&app, &format!("{CASES_PATH}/{CASE}")).await).await

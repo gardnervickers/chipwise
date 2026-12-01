@@ -18,6 +18,42 @@ const MAX_SWEEP_QUERIES: usize = 131_072;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
 impl Context<'_> {
+    pub(super) fn xyz_entry(
+        &mut self,
+        start: &State,
+        clearance_z: f64,
+        at: &Location,
+    ) -> Result<(), LoweringError> {
+        let [x, y, z, offset] = self.setup.work_from_part[8..12].try_into().unwrap();
+        let normal = Vec3::new(x, y, z);
+        let lift = clearance_z - (normal.dot(start.pose.tip) + offset);
+        if lift <= 0.0 {
+            return Ok(());
+        }
+        let from = with_tip(start.joints, start.pose.tip + normal * lift);
+        let to = start.joints;
+        let provider = self.clearance.expect("validated XYZ clearance provider");
+        if let Err(tip) = self.reposition_clear(&[(from, to, MoveKind::Rapid)], provider, from)? {
+            return Err(LoweringError::RepositionBlocked {
+                at: Location { tip, ..at.clone() },
+            });
+        }
+        let motion = self.timed(
+            Motion {
+                from,
+                to,
+                semantic: MoveKind::Rapid,
+                feed: Feed::Rapid,
+                curve: None,
+                tag: None,
+                flags: MoveFlags::default(),
+            },
+            at,
+        )?;
+        self.result.items.push(LoweredItem::Move(motion));
+        Ok(())
+    }
+
     pub(super) fn generated_clearance(&self, from: Pose, to: Pose) -> Clearance {
         let pivot = from.tip.midpoint(to.tip);
         let distance = self.options.rewind_distance_mm;

@@ -1,9 +1,12 @@
 //! Multi-tool sequencing and readback failures for authored modal events.
 
 use chipwise_gcode::contract::{EventKind, Severity};
-use chipwise_kinematics::{LoweredTool, Setup, TcpMotion};
+use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_kinematics::{LoweredTool, LoweringError, PoseClearance, Setup, TcpMotion, lower};
 use chipwise_sim::motion::{decode_with_tools, interpret_with_kinematics};
-use chipwise_toolpath::{CoolantMode, MachineEvent, SpindleDirection};
+use chipwise_toolpath::{
+    CoolantMode, Feed, MachineEvent, Move, MoveKind, Span, SpindleDirection, Toolpath,
+};
 
 use super::{
     ErrorKind, Job, LoweredItem, OpId, Options, ToolAssignment, ToolId, WorkOffset, movement,
@@ -85,6 +88,124 @@ fn options() -> Options {
         g28: true,
         ..Options::default()
     }
+}
+
+struct EntryClearance(f64);
+
+impl PoseClearance for EntryClearance {
+    fn pose_margin(&self, tip: Point3, _: Unit3) -> f64 {
+        tip.z - self.0
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], _: &[f64]) -> Result<(), usize> {
+        poses
+            .iter()
+            .position(|(tip, _)| tip.z < self.0)
+            .map_or(Ok(()), Err)
+    }
+}
+
+#[test]
+fn xyz_posts_a_z_only_rapid_then_xy_at_clearance_after_every_m6() {
+    let path = |op, tool: &str, x, y, explicit_m6| {
+        let mut spans = Vec::new();
+        if explicit_m6 {
+            spans.push(Span::Event(MachineEvent::ToolChange {
+                tool: ToolId(tool.into()),
+                number: 8,
+                length_register: 13,
+            }));
+        }
+        spans.extend([
+            Span::Event(MachineEvent::Spindle {
+                rpm: 1200.0,
+                direction: SpindleDirection::Cw,
+            }),
+            Span::Event(MachineEvent::Coolant(CoolantMode::Flood)),
+            Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::new(x, y, 3.0), Point3::new(x, y, -1.0)).unwrap(),
+                    kind: MoveKind::Plunge,
+                    feed: Feed::PerMinute(120.0),
+                    tag: Default::default(),
+                }],
+            },
+        ]);
+        Toolpath {
+            op: OpId(op),
+            tool: ToolId(tool.into()),
+            spans,
+            tolerance: Default::default(),
+        }
+    };
+    let paths = [
+        path("face".into(), "tool", 1.0, 2.0, false),
+        path("contour".into(), "tool-b", 5.0, 6.0, false),
+        path("reload".into(), "tool-b", 9.0, 10.0, true),
+    ];
+    let mut job = Job::new("xyz", Vec::new());
+    job.tools.extend(program().tools);
+    job.setup.work_offset = Some([0.1, 0.2, 0.3]);
+    job.setup.gauge_lengths.insert("tool-b".into(), 27.0);
+    job.options.xyz_entry_clearance_z = Some(8.0);
+    let lower_with = |min_z| {
+        lower(
+            &paths,
+            &job.machine,
+            &job.setup,
+            &job.options,
+            Some(&EntryClearance(min_z)),
+        )
+    };
+    assert!(matches!(
+        lower_with(4.0),
+        Err(LoweringError::RepositionBlocked { .. })
+    ));
+    job.lowered = lower_with(2.0).unwrap();
+    let options = Options::default();
+    let post = job.post("linuxcnc-tcp", &options);
+    assert_eq!(post.tool_changes.len(), paths.len());
+    let blocks: Vec<_> = post.text.lines().collect();
+    let mut machine = post.machine_config.clone();
+    for arrival in machine.tool_change_xyz_by_line.values_mut() {
+        arrival[0] += 11.0;
+        arrival[1] += 13.0;
+        arrival[2] -= 4.0;
+    }
+    let decoded = chipwise_gcode::linuxcnc::interpret(&post.text, &machine);
+    assert!(decoded.diagnostics.is_empty(), "{:?}", decoded.diagnostics);
+    for (change, (xy, descend)) in post.tool_changes.iter().zip([
+        ("G0 X1 Y2", "G0 X1 Y2 Z3"),
+        ("G0 X5 Y6", "G0 X5 Y6 Z3"),
+        ("G0 X9 Y10", "G0 X9 Y10 Z3"),
+    ]) {
+        let start = change.length_line;
+        assert_eq!(
+            &blocks[start..start + 5],
+            &["S1200 M3", "M8", "G0 Z8", xy, descend]
+        );
+        let mut moves = decoded
+            .segments
+            .iter()
+            .filter(|segment| segment.line > start);
+        let lift = moves.next().unwrap();
+        let traverse = moves.next().unwrap();
+        let descend = moves.next().unwrap();
+        assert!(lift.is_rapid() && traverse.is_rapid() && descend.is_rapid());
+        assert_eq!(lift.start_work[..2], lift.end_work[..2]);
+        assert!(lift.start_work[2] < lift.end_work[2]);
+        assert!((traverse.start_work[2] - 8.0).abs() < 1e-9);
+        assert_eq!(traverse.start_work[2], traverse.end_work[2]);
+        assert_ne!(traverse.start_work[..2], traverse.end_work[..2]);
+        assert_eq!(descend.start_work[..2], descend.end_work[..2]);
+        assert!((descend.end_work[2] - 3.0).abs() < 1e-9);
+    }
+    let first_lift = post.tool_changes[0].length_line + 3;
+    let missing = mutate(&post.text, first_lift, |_| "(omitted lift)".into());
+    let error = job.verify("linuxcnc-tcp", &options, &missing);
+    assert_eq!(error.kind, ErrorKind::Readback);
+    assert_eq!(error.line, Some(first_lift));
 }
 
 #[test]

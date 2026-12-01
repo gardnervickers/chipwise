@@ -185,6 +185,7 @@ impl NextRegistry {
             registry.register("facing", facing::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
+            registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             registry.register("spot_drill", holes::Planner);
             registry.register("drilling", holes::Planner);

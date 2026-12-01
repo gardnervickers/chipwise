@@ -594,3 +594,36 @@ fn save_job(dir: &Path, name: &str, part: &Part, job: &Job) {
     )
     .unwrap();
 }
+
+#[test]
+fn default_bracket_job_chamfers_after_the_outside_profile() {
+    // The manifold default job has no chamfer operation.
+    for (name, step) in [("bracket", BRACKET)] {
+        let part = analyse_step(step).unwrap();
+        let job = AppPlanner::default()
+            .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
+            .unwrap()
+            .job;
+        let position = |kind| job.operations.iter().position(|op| op.kind == kind);
+        let chamfer = position("edge_chamfer").expect("default chamfer");
+        if let Some(profile) = position("outside_profile") {
+            assert!(profile < chamfer, "{name}: chamfer before outside profile");
+        }
+        let id = job.operations[chamfer].id.clone();
+        let planned = AppPlanner::default()
+            .plan_with_final_stock(&part, job)
+            .unwrap();
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id)
+            .unwrap();
+        assert_eq!(outcome["status"], "planned", "{name}: {}", **outcome);
+        let path = planned.programs[0]
+            .toolpaths
+            .iter()
+            .find(|path| path.op.0 == id)
+            .expect("chamfer path");
+        assert!(path.cutting_length() > 0.0, "{name}");
+    }
+}

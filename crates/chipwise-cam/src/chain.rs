@@ -11,9 +11,9 @@ use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
     pipeline::OpInput,
 };
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::{ClearanceScene, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
@@ -130,7 +130,7 @@ fn lower_program(
             by_op.insert(path.op.0.clone(), clearance);
         }
     }
-    let options = LowerOptions {
+    let mut options = LowerOptions {
         tolerance: input.tolerance,
         tool_axis_levers: levers,
         clearance_radius_mm: radius,
@@ -139,6 +139,9 @@ fn lower_program(
             .unwrap_or_default(),
         ..LowerOptions::default()
     };
+    if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
+        options.xyz_entry_clearance_z = Some(xyz_setup_top(&input)? + options.rewind_distance_mm);
+    }
     let all = AssemblyClearance {
         tools: &clearances,
         by_op,
@@ -162,6 +165,28 @@ fn lower_program(
         setup: input.setup.clone(),
         options,
     })
+}
+
+fn xyz_setup_top(input: &LowerInput<'_>) -> Result<f64, String> {
+    let [x, y, z, offset] = input.setup.work_from_part[8..12].try_into().unwrap();
+    let normal = Vec3::new(x, y, z);
+    let support = |bounds: Aabb3| {
+        normal.dot(Vec3::new(
+            if x < 0.0 { bounds.min.x } else { bounds.max.x },
+            if y < 0.0 { bounds.min.y } else { bounds.max.y },
+            if z < 0.0 { bounds.min.z } else { bounds.max.z },
+        ))
+    };
+    let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
+    let mut top = support(stock.bounds().ok_or("Missing stock clearance bounds")?);
+    for obstacle in input.scene.obstacles() {
+        let bounds = obstacle
+            .source
+            .bounds()
+            .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
+        top = top.max(support(bounds) + obstacle.required_clearance + obstacle.allowance.max(0.0));
+    }
+    Ok(top + offset)
 }
 
 pub struct PostInput<'a> {
