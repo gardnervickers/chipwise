@@ -156,16 +156,16 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
     let mut draft = call(&recognized, "GET", &file, Value::Null, StatusCode::OK).await;
     draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
     draft["settings"]["workholding"] = json!("plate");
+    draft["settings"]["prefs"]["autoFlip"] = json!(false);
+    let primary = draft["engine"]["setups"][0]["id"].clone();
     let mut contour = None;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        match op["kind"].as_str() {
-            Some("outside_profile") => {
-                contour = op["id"].as_str().map(str::to_owned);
-                op["enabled"] = json!(true);
-                op["overrides"]["floor_z_mm"] = json!(-25.5);
-                op["overrides"]["compensation"] = json!("wear");
-            }
-            _ => op["enabled"] = json!(false),
+        let selected = op["setup"] == primary && op["kind"] == "outside_profile";
+        op["enabled"] = json!(selected);
+        if selected {
+            contour = op["id"].as_str().map(str::to_owned);
+            op["overrides"]["floor_z_mm"] = json!(-25.5);
+            op["overrides"]["compensation"] = json!("wear");
         }
     }
     let contour = contour.unwrap();

@@ -876,7 +876,57 @@ async fn manifold_verifies_with_top_roughing_enabled() {
 
 #[tokio::test]
 async fn default_bracket_flip_posts_and_replays_both_setups() {
-    let job = Job::sample("bracket").await;
+    assert_default_flip(Job::sample("bracket").await, "Bracket").await;
+}
+
+#[tokio::test]
+async fn default_mold_flip_refuses_an_unstable_seat() {
+    let job = Job::sample("mold").await;
+    let plan = job.plan(1).await;
+    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["setups"][0]["wcs"], "G54");
+    let refusal = plan["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|blocker| blocker["kind"] == "flip_workholding_refused")
+        .expect("Mold should identify the automatic flip workholding failure");
+    let diagnostic = &refusal["diagnostic"];
+    assert_eq!(diagnostic["code"], "flip_no_stable_seat");
+    assert_eq!(diagnostic["setup"], "bottom");
+    assert_eq!(diagnostic["grip_available_mm"], 6.0);
+    assert_eq!(diagnostic["fixture"], "Flip parallels");
+    assert_eq!(diagnostic["face_ids"], json!([9, 11, 12, 24, 25]));
+    assert!(
+        diagnostic["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("soft-jaw nest")
+    );
+    assert_eq!(refusal["safetyCritical"], true);
+    assert_eq!(refusal["postDisposition"], "resolve");
+    let report = job.verify(1).await;
+    assert_simulation_available(&report);
+    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(post["export"]["eligible"], false, "{post}");
+    assert_eq!(post["export"]["canPostAnyway"], false, "{post}");
+    assert!(
+        post["export"]["mustResolveReasons"]
+            .as_array()
+            .unwrap()
+            .contains(&refusal["text"]),
+        "{post}"
+    );
+}
+
+#[tokio::test]
+async fn default_challenge_flip_posts_and_replays_both_setups() {
+    let name = "challenge-16653068502039449290.step";
+    let step = include_bytes!("../../../cam/fixtures/challenge-16653068502039449290.step");
+    assert_default_flip(Job::upload_step(name, step).await, "Challenge").await;
+}
+
+async fn assert_default_flip(job: Job, name: &str) {
     let plan = job.plan(1).await;
     let setups = plan["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
@@ -904,6 +954,7 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
     assert_eq!(coverage["toleranceMm"], 0.1);
     assert_eq!(coverage["flipLeftoverMaxMm"], 0.0, "{report}");
     let mut residual_volume = 0.0_f64;
+    let mut residual_names = Vec::new();
     for problem in report["problems"]
         .as_array()
         .unwrap()
@@ -914,6 +965,11 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
         assert!(problem["xyz"].is_array(), "{problem}");
         assert!(problem["depth"].as_f64().unwrap() > 0.1, "{problem}");
         residual_volume += problem["volumeMm3"].as_f64().unwrap();
+        residual_names.push(
+            problem["nearestFeature"]["name"]
+                .as_str()
+                .expect("named primary residual"),
+        );
     }
     let reported_residual = coverage["predecessorResidualMm3"].as_f64().unwrap();
     assert!(
@@ -930,7 +986,9 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
         assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
         summaries.push(manifest["summary"].clone());
     }
-    eprintln!("Bracket server replay summaries {summaries:#?}\nFinal stock {coverage:#?}");
+    eprintln!(
+        "{name} server replay summaries {summaries:#?}\nFinal stock {coverage:#?}\nPrimary residuals {residual_names:?}"
+    );
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(post["export"]["eligible"], true, "{post}");
     let files = post["files"].as_array().unwrap();
@@ -2063,12 +2121,15 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     let suggested = job.plan(rev(&suggested)).await;
     assert_eq!(op_by_id(&suggested, op)["name"], "Proof pass");
 
+    let manual = job
+        .settings(json!({"prefs":{"autoFlip":false}}), rev(&suggested))
+        .await;
     let add_setup = job
         .edit(
             "POST",
             "/setups",
             json!({"side":"bottom","fixture":"vise"}),
-            rev(&suggested),
+            rev(&manual),
         )
         .await;
     assert_eq!(add_setup["setup"]["side"], "bottom");

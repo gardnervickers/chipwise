@@ -667,8 +667,10 @@ fn saved_engine_fields_are_ignored_in_an_empty_program() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::default();
+    let mut job = Job::default();
+    job.prefs.auto_flip = false;
     let baseline = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(&part, job, &registry)
         .unwrap();
     let mut old = serde_json::to_value(&baseline.job).unwrap();
     old["engine"] = json!("next");

@@ -81,8 +81,10 @@ struct Coupon {
 impl Coupon {
     fn new() -> Self {
         let part = analyse_step(SAMPLE).unwrap();
+        let mut single_setup = Job::default();
+        single_setup.prefs.auto_flip = false;
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(&part, single_setup, &NextRegistry::default())
             .unwrap()
             .job;
         let first = job
