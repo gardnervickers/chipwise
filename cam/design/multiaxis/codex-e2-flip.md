@@ -45,3 +45,13 @@ The detection slice reports opposite-only faces at face granularity. Partially v
 The default plan posts G54 with 16 operations and G55 with two. The flip locates on machined faces 10 and 12 across an 80 mm jaw opening, face 0 at the stop, and face 11 on the parallels. The 6 mm jaw height yields 4.998 mm of continuous modeled contact. G55 faces off 1 mm and cuts the outside profile to Z18.5, overlapping the primary cut by 0.5 mm. The planner samples the settled primary dexels for contact at these locators and clearance within the fixture boxes.
 
 Both lowered replays report zero collisions and gouges, and the G55 replay confirms predecessor stock transfer. Final replay finds no excess beyond the 0.10 mm tolerance in the flip cleanup. It also reports six areas of setup-1 residual stock, totaling 7,620.04 mm³ with a maximum deviation of 5.759 mm. The open recess, right recess, slot and three blind-hole bottoms still need primary-side work to achieve whole-part tolerance.
+
+## Seeded challenge server replay
+
+The round seed `20261201` selected part seed `16653068502039449290`. The checked-in STEP matches the trial file byte for byte. The default job posts G54 with eight operations and G55 with facing and the lower outside profile. G54 profiles to Z−11 and leaves a 7 mm web including 1 mm of bottom stock. G55 locates on machined faces 3 and 1 across a 66 mm jaw opening with 6 mm of contact, face 0 at the end stop, and face 2 on both parallels. G55 faces the 1 mm allowance and profiles to Z9.5, overlapping the primary profile by 0.5 mm.
+
+The incoming dexel boundary can exceed the full mesh budget. Facing can use a conservative stock enclosure to establish its row extents and levels. The sections and, when the boundary is unavailable, local swept-clearance checks use the carried stock. Both lowered replays report zero fixture collisions and gouges. The G55 replay confirms stock transfer and reports zero excess beyond 0.10 mm in the flip cleanup. Three primary residual regions near two blends and a hole total 4,448.16 mm³ with a maximum deviation of 3.875 mm.
+
+## Mold workholding refusal
+
+The default G54 profile stops at Z−30 with a 7 mm web and 1 mm nominal jaw clearance. The available wall patches allow 6 mm of continuous nominal grip. The two top levels are 10 mm apart, and the planner cannot find a common machined plane that seats the part and stock centers between both parallels. Readiness reports `flip_no_stable_seat` with the available contact, affected cleanup faces, and the failed fixture component. The automatic job stays blocked from export. A soft-jaw nest with supports at both seating heights or a primary cut that establishes a common seating plane would provide a new candidate for stock and clearance verification.

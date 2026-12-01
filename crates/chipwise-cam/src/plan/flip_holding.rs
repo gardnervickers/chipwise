@@ -363,12 +363,17 @@ pub(super) fn resolve(
     } else {
         (
             "flip_no_stable_seat",
-            "The primary cut leaves no common machined plane for two clear seating parallels."
-                .into(),
+            format!(
+                "The finished walls provide {available:.2} mm of jaw contact, but there is no common machined seating plane for two parallels spanning the part and blank centers."
+            ),
         )
     };
     let mut refusal = FlipHoldingRefusal::new(candidate, code, detail);
     refusal.grip_available_mm = Some(r(available));
+    if code == "flip_no_stable_seat" {
+        refusal.fixture = Some("Flip parallels");
+        refusal.suggestion = "Use a soft-jaw nest with supports matched to the machined seating heights, or prepare a common seating plane in the primary setup.";
+    }
     Err(refusal)
 }
 
