@@ -1117,6 +1117,10 @@ impl PassResolver<'_, '_, '_> {
         };
         let check_only = guide.is_some_and(|guide| guide.projection == Projection::CheckOnly);
         let locator = locator.filter(|_| !check_only);
+        let requires_contact = FILTER
+            && guide.is_some()
+            && locator.is_some()
+            && !job.selection().containment.is_empty();
         let (mut explicit_projection_rad, explicit_mm) =
             check_located_axes(job, env, &located.samples, located.explicit || check_only)?;
         if located.explicit || check_only {
@@ -1180,6 +1184,12 @@ impl PassResolver<'_, '_, '_> {
                 sample.feed = intent
                     .feed
                     .unwrap_or_else(|| job.feeds.for_kind(sample.kind));
+            }
+            // A locate miss leaves the tip at the search floor. Split before
+            // clearance recovery so no cutting chord reaches that floor.
+            if requires_contact && sample.tag.source.is_empty() {
+                pieces.split(SplitReason::OffTarget);
+                continue;
             }
             let tip_only = FILTER && (check_only || (located.explicit && sample.contact.is_none()));
             if FILTER

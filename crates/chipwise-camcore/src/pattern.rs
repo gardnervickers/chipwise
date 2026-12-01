@@ -149,6 +149,13 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
+    /// Require a filled containment selection to overlap the incoming stock,
+    /// or the part when no stock is supplied. Surface patterns use this to
+    /// reject disjoint selections before generating passes.
+    fn requires_containment_overlap(&self) -> bool {
+        false
+    }
+
     /// Generate passes that can supply contact witnesses when selection needs
     /// them. The resolver applies the selection to the resulting motion.
     /// `region` is the caller's explicit region before selection derivation.
