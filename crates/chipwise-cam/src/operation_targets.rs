@@ -34,7 +34,7 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
         "waterline_finish" | "waterline" => "waterline_finish",
         "swarf_finish" | "swarf" => "swarf_finish",
         "scallop_finish" | "scallop" => "scallop_finish",
-        "wall_finish" => "wall_finish",
+        "wall_finish" | "wallFinish" => "wall_finish",
         "rest" | "rest_pocket" => "rest",
         "restRough" | "rest_rough" | "rest-rough" => "rest_rough",
         "pencil" => "pencil",
@@ -332,12 +332,12 @@ pub(crate) fn geometry(
         });
         let mut exact = OperationTargets::default();
         let hole_faces = candidate["hole_faces"].as_object();
-        let face_key = if source_kind == "facing" {
-            "target_faces"
+        let face_ids = if matches!(source_kind, "facing" | "wall_finish") {
+            candidate.get("target_faces").unwrap_or(&candidate["faces"])
         } else {
-            "faces"
+            &candidate["faces"]
         };
-        for face in candidate[face_key]
+        for face in face_ids
             .as_array()
             .into_iter()
             .flatten()
@@ -750,7 +750,10 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
             result["selected_flat_faces"] = json!(true);
         } else if candidate["kind"] == "facing" {
             result["target_faces"] = json!(targets.faces);
-        } else if candidate["faces"]
+        } else if candidate
+            .get("faces")
+            .or_else(|| (candidate["kind"] == "wall_finish").then(|| &candidate["target_faces"]))
+            .unwrap_or(&Value::Null)
             .as_array()
             .is_some_and(|faces| faces.len() != targets.faces.len())
         {
