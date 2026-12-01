@@ -139,32 +139,42 @@ impl Pattern for Facing<'_> {
         let local = frame.inverse();
         let (sin, cos) = params.angle.sin_cos();
         let tangent = Vec2::new(cos, sin);
-        let stock_distance = stock
-            .distance_source()
-            .map_err(|e| geometry_error(e.to_string()))?;
-        let Some(bounds) = stock_distance.bounds() else {
-            return Err(error(
-                PlanErrorKind::RegionEmpty,
-                "There is no incoming material to face.".into(),
-            ));
-        };
         let mut top = f64::NEG_INFINITY;
         let mut bottom = f64::INFINITY;
         let mut along = [f64::INFINITY, f64::NEG_INFINITY];
-        stock_distance
-            .boundary_candidates(&bounds, &mut |triangle| {
-                for point in triangle.vertices {
-                    let point = local.apply_point(PointIn::new(point)).into_inner();
-                    top = top.max(point.z);
-                    bottom = bottom.min(point.z);
-                    let station = tangent.dot(point.truncate());
-                    along = [along[0].min(station), along[1].max(station)];
+        let mut include = |point| {
+            let point = local.apply_point(PointIn::new(point)).into_inner();
+            top = top.max(point.z);
+            bottom = bottom.min(point.z);
+            let station = tangent.dot(point.truncate());
+            along = [along[0].min(station), along[1].max(station)];
+        };
+        if let Ok(distance) = stock.distance_source() {
+            if let Some(bounds) = distance.bounds() {
+                distance
+                    .boundary_candidates(&bounds, &mut |triangle| {
+                        triangle.vertices.into_iter().for_each(&mut include);
+                    })
+                    .map_err(|e| geometry_error(e.to_string()))?;
+            }
+        } else if let Some(bounds) = stock
+            .conservative_bounds()
+            .map_err(|e| geometry_error(e.to_string()))?
+        {
+            // The enclosure can extend the rows or introduce empty levels.
+            // Actual sections and swept clearance still use the carried stock.
+            for x in [bounds.min.x, bounds.max.x] {
+                for y in [bounds.min.y, bounds.max.y] {
+                    for z in [bounds.min.z, bounds.max.z] {
+                        include(Point3::new(x, y, z));
+                    }
                 }
-            })
-            .map_err(|e| geometry_error(e.to_string()))?;
+            }
+        }
         if !top.is_finite() || !bottom.is_finite() {
-            return Err(geometry_error(
-                "Cannot determine the incoming stock extent.".into(),
+            return Err(error(
+                PlanErrorKind::RegionEmpty,
+                "There is no incoming material to face.".into(),
             ));
         }
         if params.floor < bottom - tolerance {
