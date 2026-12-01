@@ -96,7 +96,74 @@ pub(super) fn air_transfers(
         moves.push(original(start));
         start += 1;
     }
-    Ok(Some(Span::ConstantAxis { axis, moves }))
+    let aligned = machine.map_or([false; 3], |machine| {
+        let transform = machine.setup.work_from_part;
+        std::array::from_fn(|axis| {
+            [transform[axis], transform[axis + 4], transform[axis + 8]]
+                .into_iter()
+                .filter(|&coefficient| coefficient != 0.0)
+                .count()
+                == 1
+        })
+    });
+    Ok(Some(Span::ConstantAxis {
+        axis,
+        moves: compact_straight_moves(moves, aligned),
+    }))
+}
+
+/// Coalesce axis-aligned feed moves after clearance checks. Coordinates
+/// transverse to the line stay identical after posting, so a later link can
+/// still reuse the cutter sweep through an omitted station.
+fn compact_straight_moves(moves: Vec<Move>, aligned: [bool; 3]) -> Vec<Move> {
+    let mut compact: Vec<Move> = Vec::with_capacity(moves.len());
+    let mut moves = moves.into_iter().peekable();
+    let straight = |motion: &Move| match motion.curve {
+        Curve3::Line { from, to }
+            if motion.kind == MoveKind::Cut && from.z == to.z
+                || motion.kind == MoveKind::Link && motion.feed != Feed::Rapid =>
+        {
+            Some((from, to))
+        }
+        _ => None,
+    };
+    // At a non-obtuse join, increasing either adjacent chord length cannot
+    // decrease the three-point radius. Keep the original cuts at other joins.
+    let can_extend = |neighbor: &Move, direction: Vec3| {
+        neighbor.kind != MoveKind::Cut
+            || straight(neighbor).is_some_and(|(a, b)| (b - a).dot(direction) >= 0.0)
+    };
+    while let Some(next) = moves.next() {
+        if let (Some(previous), Some((middle, to))) = (compact.last(), straight(&next))
+            && let Some((from, last)) = straight(previous)
+            && last == middle
+            && previous.kind == next.kind
+            && previous.feed == next.feed
+            && previous.tag == next.tag
+        {
+            let first = middle - from;
+            let second = to - middle;
+            let axis = first.abs().max_position();
+            let basis = Vec3::AXES[axis];
+            if aligned[axis]
+                && first == basis * first[axis]
+                && second == basis * second[axis]
+                && first[axis] * second[axis] > 0.0
+                && (next.kind == MoveKind::Link
+                    || compact
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_none_or(|m| can_extend(m, first))
+                        && moves.peek().is_none_or(|m| can_extend(m, second)))
+            {
+                compact.last_mut().unwrap().curve = Curve3::Line { from, to };
+                continue;
+            }
+        }
+        compact.push(next);
+    }
+    compact
 }
 
 fn transfer(
@@ -204,4 +271,62 @@ fn seconds(machine: Option<MachineAdmissible<'_>>, delta: Vec3, feed: f64) -> f6
         rates.constrain(joint, work[joint.name.index()].abs(), 0.0);
     }
     rates.profile(requested).duration()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalescing_cuts_preserves_a_link_back_to_an_intermediate_station() {
+        let motion = |from, to, kind| Move {
+            curve: Curve3::Line { from, to },
+            kind,
+            feed: Feed::PerMinute(5000.0),
+            tag: Default::default(),
+        };
+        let [a, b, c, d] = [Vec3::ZERO, Vec3::X, 2.0 * Vec3::X, Vec3::Y];
+        let link = motion(c, b, MoveKind::Link);
+        let cut = motion(b, d, MoveKind::Cut);
+        let compact = compact_straight_moves(
+            vec![
+                motion(a, b, MoveKind::Cut),
+                motion(b, c, MoveKind::Cut),
+                link.clone(),
+                cut.clone(),
+            ],
+            [true; 3],
+        );
+        assert_eq!(compact, [motion(a, c, MoveKind::Cut), link, cut]);
+    }
+
+    #[test]
+    fn coalescing_cuts_keeps_an_oblique_intermediate_station() {
+        let cut = |from, to| Move {
+            curve: Curve3::Line { from, to },
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(5000.0),
+            tag: Default::default(),
+        };
+        let direction = Vec3::new(1.0, 0.123456, 0.0);
+        let moves = vec![cut(Vec3::ZERO, direction), cut(direction, 2.0 * direction)];
+        assert_eq!(compact_straight_moves(moves.clone(), [true; 3]), moves);
+    }
+
+    #[test]
+    fn coalescing_fed_links_keeps_a_retracing_turn() {
+        let link = |from, to| Move {
+            curve: Curve3::Line { from, to },
+            kind: MoveKind::Link,
+            feed: Feed::PerMinute(5000.0),
+            tag: Default::default(),
+        };
+        let [a, b, c] = [Vec3::ZERO, Vec3::X, 2.0 * Vec3::X];
+        let moves = vec![link(a, b), link(b, c), link(c, b)];
+        assert_eq!(
+            compact_straight_moves(moves.clone(), [true; 3]),
+            [link(a, c), link(c, b)]
+        );
+        assert_eq!(compact_straight_moves(moves.clone(), [false; 3]), moves);
+    }
 }

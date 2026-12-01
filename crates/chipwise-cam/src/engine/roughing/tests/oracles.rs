@@ -19,12 +19,12 @@ use serde::Serialize;
 
 use crate::{Bounds, Job, Operation, Part};
 
-use super::parameter;
+use super::{efficiency::EngagementBins, parameter};
 
 mod coverage;
 pub(super) use coverage::sample_coverage;
 
-const LEVEL_EPSILON: f64 = 5e-5;
+pub(super) const LEVEL_EPSILON: f64 = 5e-5;
 const ORBIT_SWEEP_DEG: f64 = 300.0;
 const STOCK_EDGE_BAND_MM: f64 = 8.0;
 
@@ -326,7 +326,7 @@ pub(super) fn geometry(
     }
 }
 
-fn turn_geometry(a: Point2, b: Point2, c: Point2) -> (f64, f64, Option<Point2>) {
+pub(super) fn turn_geometry(a: Point2, b: Point2, c: Point2) -> (f64, f64, Option<Point2>) {
     let u = b - a;
     let v = c - b;
     let cross = u.perp_dot(v);
@@ -477,6 +477,8 @@ pub(super) struct Engagement {
     pub lift_time_s: f64,
     pub air_cut_fraction: f64,
     pub cutting_quality: CuttingQuality,
+    #[serde(skip)]
+    pub load_by_move: Vec<EngagementBins>,
     pub enclosed_ramps: usize,
     pub entry_violations: usize,
 }
@@ -534,6 +536,7 @@ pub(super) fn engagement(
         lift_time_s: 0.0,
         air_cut_fraction: 0.0,
         cutting_quality: CuttingQuality::default(),
+        load_by_move: vec![EngagementBins::default(); motion.moves.len()],
         enclosed_ramps: 0,
         entry_violations: 0,
     };
@@ -541,7 +544,13 @@ pub(super) fn engagement(
     let mut cut_length = 0.0;
     let mut previous = None;
     let mut classified_ramp = false;
-    for ((origin, timed), &line) in motion.origins.iter().zip(&motion.moves).zip(lines) {
+    for (index, ((origin, timed), &line)) in motion
+        .origins
+        .iter()
+        .zip(&motion.moves)
+        .zip(lines)
+        .enumerate()
+    {
         let duration = timed.t1 - timed.t0;
         if origin.kind == MoveKind::Retract {
             evidence.lifts += usize::from(previous != Some(MoveKind::Retract));
@@ -592,8 +601,9 @@ pub(super) fn engagement(
         }
         let flat_cut = matches!(origin.kind, MoveKind::Cut | MoveKind::Lead)
             && (to.z - from.z).abs() < LEVEL_EPSILON;
+        let ramp = origin.kind == MoveKind::Ramp;
         let length = direction.length();
-        if (!flat_cut && origin.kind != MoveKind::Link) || length < 1e-7 {
+        if (!flat_cut && !ramp && origin.kind != MoveKind::Link) || length < 1e-7 {
             continue;
         }
         let heading = (direction / length).extend(0.0);
@@ -614,13 +624,19 @@ pub(super) fn engagement(
                 in_blank(p, stock) && !evidence.history.removed_before(p.to_array(), time)
             });
             if probe > 0 {
-                move_engagement.observe(
-                    contact,
-                    expected,
-                    tip,
-                    length / probes as f64,
-                    duration / probes as f64,
-                );
+                let distance_mm = length / probes as f64;
+                let time_s = duration / probes as f64;
+                if !ramp {
+                    move_engagement.observe(contact, expected, tip, distance_mm, time_s);
+                }
+                if flat_cut || ramp {
+                    evidence.load_by_move[index].observe(
+                        contact.total(),
+                        target,
+                        distance_mm,
+                        time_s,
+                    );
+                }
             }
             if !flat_cut {
                 continue;
@@ -636,7 +652,9 @@ pub(super) fn engagement(
                 cut_length += length / probes as f64;
             }
         }
-        evidence.cutting_quality.record(origin, move_engagement);
+        if !ramp {
+            evidence.cutting_quality.record(origin, move_engagement);
+        }
     }
     evidence.air_cut_fraction = evidence.cutting_quality.air_cut_fraction().unwrap_or(0.0);
     if cut_length > 0.0 {

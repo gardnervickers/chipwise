@@ -1,6 +1,6 @@
 //! Spatial and operation scopes for volumetric machining error.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_kinematics::Point;
 use rayon::prelude::*;
@@ -123,6 +123,35 @@ struct Query<'a> {
 }
 
 impl Simulation {
+    /// First-removal volume attributed to each replay line. Multiple sweep
+    /// subdivisions of a move share its line. Integrate the archived cutting
+    /// interval lengths across each dexel grid and average the three volume
+    /// estimates. Stock intersections from collisions are excluded.
+    pub fn removed_volume_by_line(&self) -> BTreeMap<usize, f64> {
+        let mut by_move = vec![0.0; self.moves.len()];
+        for (axis, rays) in self.rays.iter().enumerate() {
+            let (u, v) = super::axes(axis);
+            let area = self.grid.pitch[u] * self.grid.pitch[v] / 3.0;
+            for ray in rays {
+                for interval in ray
+                    .intervals
+                    .iter()
+                    .filter(|entry| entry.source != super::UNCUT)
+                {
+                    let sweep = &self.sweeps[interval.source as usize];
+                    if !sweep.collision {
+                        by_move[sweep.motion] += (interval.range.high - interval.range.low) * area;
+                    }
+                }
+            }
+        }
+        let mut by_line = BTreeMap::new();
+        for (movement, volume) in self.moves.iter().zip(by_move) {
+            *by_line.entry(movement.line).or_insert(0.0) += volume;
+        }
+        by_line
+    }
+
     /// Compare the stock with the target mesh on the native voxel-centre
     /// grid. With an operation, leftover uses the state immediately after its
     /// last move; supply the operation's target faces for a local comparison.
