@@ -189,8 +189,10 @@ impl Check<'_> {
                     }
                 }
             }
-            if self.travel == Vec3::ZERO
-                && self.solid.distance(local, false).0 < -roundoff
+            // Test one actual pose on the chord for a blocked center. A
+            // positive result only lets the subdivision fail sooner.
+            let relative = local - self.travel * t;
+            if self.solid.distance(relative, false).0 < -roundoff
                 && !self.removal.iter().any(|cell| cell.contains(point))
                 && distance_to_part > 0.0
                 && self.source.contains(point)

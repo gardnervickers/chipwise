@@ -244,5 +244,23 @@ pub(super) fn trim_ends(path: &Contour2, reach: f64) -> Vec<Seg2> {
             from = to;
             piece
         })
+        .flat_map(local_spans)
         .collect()
+}
+
+fn local_spans(curve: Seg2) -> impl Iterator<Item = Seg2> {
+    // Retain the interior of a long line when a portion near its open
+    // ends cannot be certified. The pieces remain analytic lines.
+    let count = if matches!(curve, Seg2::Line { .. }) {
+        (curve.length() / 12.0).ceil() as usize
+    } else {
+        1
+    };
+    (0..count).map(move |i| {
+        portion(
+            curve,
+            i as f64 / count as f64,
+            (i + 1) as f64 / count as f64,
+        )
+    })
 }
