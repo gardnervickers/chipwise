@@ -1,28 +1,42 @@
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::{
+    f64::consts::{FRAC_PI_2, TAU},
+    time::Instant,
+};
 
 use chipwise_camcheck::{
     Case, cases,
     coupon::blade::{AIRFOIL_FACES, BLADE_CASE_ID, BladeParams},
 };
 use chipwise_camcore::{
-    axis::{AxisCtx, AxisPolicy, AxisRequest, LeadLean, PassPoint},
+    axis::{AxisCtx, AxisPolicy, AxisRequest, LeadLean, MachineAdmissible, PassPoint},
     chart::{Chart, ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
     link::{EntryStyle, LeadStyle, LinkOptions},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, OpInput, PlanError},
+    pipeline::{CollisionResponse, OpInput, PlanEnv, PlanError, resolve},
 };
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_gate::{GateRun, Slice, Stage};
-use chipwise_geom::{GeomError, Point2, Point3, Polyline2, Polyline3, Unit3, Vec2};
+use chipwise_geom::{
+    Aabb3, Bvh, GeomError, Point2, Point3, Polyline2, Polyline3, Unit3, Vec2,
+    tolerance::ToleranceBudget,
+};
+use chipwise_kinematics::{Setup, profiles};
+use chipwise_sim::stock::StockShape;
+use chipwise_stockview::{AnalyticStock, StockBlank};
 
 use super::operation;
 
 const SPACING_MM: f64 = 0.22;
 const MACHINES: [&str; 2] = ["xyzac-table-table", "xyzbc-head-table"];
+const WRAP_POLICY: LeadLean = LeadLean {
+    lead: 2.0_f64.to_radians(),
+    lean: -5.0_f64.to_radians(),
+};
 
 struct Wrap(BladeParams);
 
-impl Pattern for Wrap {
-    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+impl Wrap {
+    fn guide(&self) -> Polyline3 {
         let points = (0..=192)
             .map(|i| {
                 let turn = f64::from(i) / 192.0;
@@ -33,9 +47,15 @@ impl Pattern for Wrap {
                 self.0.surface(station, angle) - 0.06 * self.0.normal(station, angle).get()
             })
             .collect();
+        Polyline3::new(points).unwrap()
+    }
+}
+
+impl Pattern for Wrap {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         Ok(vec![Pass::Guide {
             info: PassInfo::cut(0, 0.0),
-            path: Polyline3::new(points).unwrap(),
+            path: self.guide(),
             projection: None,
         }])
     }
@@ -173,25 +193,126 @@ fn blade_slice<'a>(
 }
 
 #[test]
-fn blade_wrap_exposes_mesh_normal_iteration_gap() {
+fn blade_lead_lean_wrap_reports_blocked_stock_entry() {
     let blade = BladeParams::default();
     let chart = BladeChart(blade);
     let pattern = Wrap(blade);
-    let policy = LeadLean {
-        lead: 2.0_f64.to_radians(),
-        lean: -5.0_f64.to_radians(),
-    };
     let case = blade_case();
-    let op = finishing_op(&case, &chart, &pattern, &policy);
+    let op = finishing_op(&case, &chart, &pattern, &WRAP_POLICY);
     let targets = AIRFOIL_FACES.map(String::from);
     for machine in MACHINES {
+        // WP-26 must turn this into a full gate pass once linker rapids and
+        // retracts into stock are fixed.
         let error =
             GateRun::verify(&blade_slice(&case, &op, &targets, machine, "iso-tcp")).unwrap_err();
         eprintln!("{machine}: {error}");
-        assert!(error.starts_with("Plan:"), "{machine}: {error}");
+        let prefix = format!("Link: {} (Linking) at [", op.op.0);
+        let (coordinate_text, reason) = error
+            .strip_prefix(&prefix)
+            .and_then(|detail| detail.split_once("] mm — "))
+            .unwrap_or_else(|| panic!("{machine}: expected a located Link error, got {error}"));
+        assert_eq!(
+            reason,
+            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+            "{machine}: {error}"
+        );
+        let coordinates: Vec<f64> = coordinate_text
+            .split(", ")
+            .map(|value| value.parse().unwrap())
+            .collect();
+        let location = Point3::from_array(coordinates.try_into().unwrap());
+        // The smoothed wrap reaches earlier guide sections before this
+        // remaining stock opening blocks entry.
+        let expected = Point3::new(-4.79260397, 0.17847543, 69.43666501);
         assert!(
-            error.contains("did not converge within four locate iterations"),
-            "{error}"
+            location.distance(expected) <= case.tolerance_mm,
+            "{machine}: expected stock entry near {expected}, got {error}"
+        );
+    }
+}
+
+#[test]
+fn blade_lead_lean_wrap_resolves_at_the_tip() {
+    let blade = BladeParams::default();
+    let chart = BladeChart(blade);
+    let pattern = Wrap(blade);
+    let case = blade_case();
+    let op = finishing_op(&case, &chart, &pattern, &WRAP_POLICY);
+    let guide_length = pattern.guide().length();
+    // The single wrap exercises contact near the tip. The authored full
+    // blade program in camcheck supplies complete coverage of the blank.
+    let tolerance = ToleranceBudget::finishing()
+        .scaled_to(case.tolerance_mm)
+        .unwrap();
+    let StockShape::Box { min, max } = case.stock else {
+        panic!("Expected a rectangular blade blank");
+    };
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: min.into(),
+            max: max.into(),
+        }),
+        tolerance.total(),
+    )
+    .unwrap();
+    let assembly = case.tools[0].assembly().unwrap();
+    let part_bvh = Bvh::new(&case.part);
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_part("target", &case.part, 0.0, op.allowance)
+        .unwrap();
+    for fixture in &case.fixtures {
+        scene
+            .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
+            .unwrap();
+    }
+    for machine in MACHINES {
+        let env = PlanEnv {
+            part: &case.part,
+            part_bvh: &part_bvh,
+            scene: &scene,
+            pose_obstacles: None,
+            assembly: &assembly,
+            admissible: &MachineAdmissible {
+                model: &profiles::named(machine).unwrap(),
+                setup: &Setup::default(),
+            },
+            tolerance,
+            stock: Some(&stock),
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let start = Instant::now();
+        let resolved = resolve(&op, &env);
+        eprintln!(
+            "{}/{machine} resolve time {:.6} s",
+            case.id,
+            start.elapsed().as_secs_f64()
+        );
+        let resolved = resolved.unwrap_or_else(|error| panic!("{machine}: {error}"));
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for sample in resolved.passes.iter().flat_map(|pass| &pass.samples) {
+            if let Some(contact) = &sample.contact {
+                low = low.min(contact.point.z);
+                high = high.max(contact.point.z);
+            }
+        }
+        let covered_mm: f64 = resolved
+            .passes
+            .iter()
+            .filter_map(|pass| {
+                let params = pass.guide_parameters.as_ref()?;
+                Some(params.last()? - params.first()?)
+            })
+            .sum();
+        eprintln!(
+            "{machine}: {} pieces, {covered_mm:.6} of {guide_length:.6} mm of guide, contact Z in [{low:.6}, {high:.6}] mm",
+            resolved.passes.len()
+        );
+        assert!(
+            low < blade.span_mm - 1.75 && high > blade.span_mm - 0.75,
+            "{machine}: resolved contact Z range [{low:.6}, {high:.6}] mm"
         );
     }
 }

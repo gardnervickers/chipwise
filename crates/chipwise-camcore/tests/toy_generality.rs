@@ -1,5 +1,9 @@
 //! Generality slices using the same operation entry point for unrelated charts and machines.
 
+#[path = "toy/contact_policy.rs"]
+mod contact_policy;
+#[path = "toy/freeform_normals.rs"]
+mod freeform_normals;
 #[path = "toy/gates.rs"]
 mod gates;
 
@@ -16,7 +20,7 @@ use chipwise_camcore::{
     pattern::{LineDirection, ParallelLines},
     pipeline::{
         self, CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv,
-        PlanError, ResolvedPass,
+        PlanError, PlanOptions, PlanWork, ResolvedPass,
     },
 };
 use chipwise_contact::ClearanceScene;
@@ -28,7 +32,7 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{Setup, profiles};
-use chipwise_toolpath::{OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{OpId, PoseSample, Span, ToolId, Toolpath};
 use rayon::ThreadPoolBuilder;
 
 const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
@@ -38,6 +42,7 @@ const LEAD: f64 = 0.19;
 const STEP: f64 = 0.012;
 const LOBE_ARC: f64 = 0.18;
 const LOBE_ARC_FACES: u32 = 580;
+const BALL_RADIUS: f64 = 0.10;
 
 fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> TriMesh {
     let id = FaceId(0);
@@ -124,10 +129,16 @@ fn lobe() -> TriMesh {
 
 fn assembly() -> Assembly {
     Assembly::new(
-        Cutter::new(CutterShape::Ball { diameter: 0.20 }, 0.22).unwrap(),
+        Cutter::new(
+            CutterShape::Ball {
+                diameter: 2.0 * BALL_RADIUS,
+            },
+            0.22,
+        )
+        .unwrap(),
         AssemblyGeometry {
             stickout: 0.24,
-            shank_diameter: 0.20,
+            shank_diameter: 2.0 * BALL_RADIUS,
             neck: None,
             gauge_length: None,
             spindle_nose: None,
@@ -230,8 +241,8 @@ impl Slice<'_> {
     }
 
     fn check(&self) -> Vec<ResolvedPass> {
-        let (one, path_one) = self.with_job(1, |job, env| {
-            let (passes, path) = plan(job, env);
+        let (one, path_one, work_one) = self.with_job(1, |job, env| {
+            let (passes, path, work) = plan(job, env);
             assert_eq!(passes.len(), 2, "both rows must resolve without splits");
             for pass in &passes {
                 assert!(pass.split_before.is_none() && pass.split_after.is_none());
@@ -242,9 +253,9 @@ impl Slice<'_> {
                 }
             }
             standard_gates(&path, env);
-            (passes, path)
+            (passes, path, work)
         });
-        let (many, path_many) = self.with_job(4, plan);
+        let (many, path_many, work_many) = self.with_job(4, plan);
         assert_eq!(
             serde_json::to_vec(&one).unwrap(),
             serde_json::to_vec(&many).unwrap()
@@ -253,14 +264,24 @@ impl Slice<'_> {
             serde_json::to_vec(&path_one).unwrap(),
             serde_json::to_vec(&path_many).unwrap()
         );
+        assert_eq!(work_one, work_many);
         one
     }
 }
 
-fn plan(job: &OpInput<'_>, env: &mut PlanEnv<'_>) -> (Vec<ResolvedPass>, Toolpath) {
+fn plan(job: &OpInput<'_>, env: &mut PlanEnv<'_>) -> (Vec<ResolvedPass>, Toolpath, PlanWork) {
     let linker = CapturePasses::default();
-    let path = pipeline::plan(job, env, &linker).unwrap();
-    (linker.0.into_inner().unwrap(), path)
+    let (path, stats) =
+        pipeline::plan_with_stats(job, env, &linker, &PlanOptions::default()).unwrap();
+    (linker.0.into_inner().unwrap(), path, stats.work)
+}
+
+fn ball_center(sample: &PoseSample) -> Point3 {
+    sample.tip + BALL_RADIUS * sample.axis.get()
+}
+
+fn ball_normal(sample: &PoseSample) -> Unit3 {
+    Unit3::new(ball_center(sample) - sample.contact.unwrap().point).unwrap()
 }
 
 fn standard_gates(path: &Toolpath, env: &PlanEnv<'_>) {
@@ -384,12 +405,12 @@ fn lead_lean_sphere_runs_on_table_and_head_chains() {
             assert!(first.axis.angle_to(&last.axis) > 0.10);
             for sample in pass.samples {
                 let contact = sample.contact.unwrap();
-                let n = contact.normal.get();
+                let n = ball_normal(&sample).get();
                 let feed = (Vec3::X - n * n.x).normalize();
                 let expected = Unit3::new(n * LEAD.cos() + feed * LEAD.sin()).unwrap();
                 assert!(
                     sample.axis.angle_to(&expected) <= angle_tol,
-                    "lead direction at {} differs {:.6} rad from the mesh-normal oracle",
+                    "lead direction at {} differs {:.6} rad from the ball-normal oracle",
                     sample.tip,
                     sample.axis.angle_to(&expected),
                 );
@@ -399,7 +420,9 @@ fn lead_lean_sphere_runs_on_table_and_head_chains() {
                 let mesh_normal_tol = 1.5 * STEP / SPHERE_RADIUS;
                 assert!(contact.normal.angle_to(&analytic) <= mesh_normal_tol);
                 assert!(
-                    (sample.axis.angle_to(&analytic) - LEAD).abs() <= angle_tol + mesh_normal_tol
+                    (sample.axis.angle_to(&analytic) - LEAD).abs() <= angle_tol,
+                    "lead at {} is outside the orientation allocation against the true sphere",
+                    sample.tip
                 );
             }
         }
@@ -431,7 +454,7 @@ fn projected_normal_tracks_tapered_lobe_ring_slices() {
         );
         for sample in pass.samples {
             let contact = sample.contact.unwrap();
-            let n = contact.normal.get();
+            let n = ball_normal(&sample).get();
             assert!(
                 n.x.abs() > 0.1,
                 "lobe fixture must exercise axial projection"

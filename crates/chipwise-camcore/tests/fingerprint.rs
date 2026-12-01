@@ -519,10 +519,19 @@ fn projection_fit_smoothing_and_link_options_change_the_key() {
             smoothing: Some(SmoothingOptions {
                 max_turn_per_mm: 0.3,
             }),
+            ..PlanOptions::default()
         };
         assert_ne!(
             base,
             op_fingerprint_with_options(&job, &env, None, &smoothed).unwrap()
+        );
+        let cutter_normals = PlanOptions {
+            contact_normal_crease_rad: None,
+            ..PlanOptions::default()
+        };
+        assert_ne!(
+            base,
+            op_fingerprint_with_options(&job, &env, None, &cutter_normals).unwrap()
         );
         let options = PlanOptions::default();
         let default_linker = StandardLinker::new(LinkOptions::default(), None);

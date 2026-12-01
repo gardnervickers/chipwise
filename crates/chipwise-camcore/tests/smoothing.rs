@@ -181,6 +181,7 @@ impl<'a> Fixture<'a> {
 fn options(max_turn_per_mm: f64) -> PlanOptions {
     PlanOptions {
         smoothing: Some(SmoothingOptions { max_turn_per_mm }),
+        ..PlanOptions::default()
     }
 }
 

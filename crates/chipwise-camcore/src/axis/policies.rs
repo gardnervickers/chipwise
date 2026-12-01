@@ -18,6 +18,9 @@ use super::{AxisCtx, AxisFreedom, AxisPolicy, AxisPolicyError, AxisRequest, Pass
 /// points the spindle forward along feed. Positive lean points it toward
 /// `f × n`. A feed parallel to `n` has no signed tangent frame and requests
 /// `n` with zero lead and lean.
+///
+/// With a ball nose on a verified outward spherical source face, use the
+/// sphere's radial normal through the located ball center.
 #[derive(Debug, Clone, Copy)]
 pub struct LeadLean {
     /// Right-handed rotation about `n × f`, in radians.
@@ -57,6 +60,10 @@ impl AxisPolicy for LeadLean {
     }
 
     fn needs_contact_normal(&self) -> bool {
+        true
+    }
+
+    fn prefers_source_normal(&self) -> bool {
         true
     }
 }

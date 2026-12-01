@@ -93,12 +93,16 @@ impl Triangle {
 
     // A cheap bound before constructing edges for broad-phase false positives.
     pub(super) fn bounds_reach(points: [Point3; 3], radius: f64) -> bool {
-        let [a, b, c] = points.map(radial);
-        let p = Vec2::ZERO.clamp(a.min(b).min(c), a.max(b).max(c));
         let padded = radius + roundoff(radius);
         // Both sides can overflow only at extreme scales. Retain the
         // candidate in that case.
-        p.length_squared() <= padded * padded
+        Self::radial_bounds_distance_squared(points) <= padded * padded
+    }
+
+    pub(super) fn radial_bounds_distance_squared(points: [Point3; 3]) -> f64 {
+        let [a, b, c] = points.map(radial);
+        let p = Vec2::ZERO.clamp(a.min(b).min(c), a.max(b).max(c));
+        p.length_squared()
     }
 
     pub(super) fn maximize(

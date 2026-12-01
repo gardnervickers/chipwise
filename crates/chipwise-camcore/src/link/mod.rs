@@ -371,13 +371,12 @@ impl<'a> StandardLinker<'a> {
                     stats::record(|total| total.merge(work));
                     state
                         .piece(&checks, surface, pass?.as_ref(), *item)
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             if let Some(probe) = probe
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry
                             {
                                 probe.refuse();
                             }
-                            error
                         })?;
                 }
                 if probe.is_some() {
