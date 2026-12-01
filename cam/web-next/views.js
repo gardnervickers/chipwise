@@ -413,7 +413,11 @@ export function dock(s) {
   return s.job && s.step === 'paths' ? timeline(s) : '';
 }
 
-const optionLabels = { g28:'Tool change safe retract (G28 Z)' };
+const optionLabels = {
+  g28:'Tool change safe retract (G28 Z)',
+  path_mode:'Path control',
+  blend_tolerance_mm:'Maximum blend tolerance (mm)',
+};
 
 function postDisclosure(id, label, summary, content) {
   return `<details id="${id}" class="export-disclosure"><summary><strong>${h(label)}</strong><span>${h(summary)}</span></summary>
@@ -423,14 +427,17 @@ function postDisclosure(id, label, summary, content) {
 function postOptions(s, entry) {
   const options = s.postOptions.options;
   const schema = entry?.optionsSchema?.properties || {};
+  const path = s.job.settings.postPathOptions;
+  const saved = {path_mode:path?.pathMode, blend_tolerance_mm:path?.blendTolerance};
+  const pathModes = {blend:'Bounded blending', exact:'Exact path (G61)', off:'Off (post default)'};
   const coolant = coolantModes.find(([id]) => id === s.job.settings.coolant)?.[1] || s.job.settings.coolant;
   const schemaFields = Object.entries(schema);
   const option = ([key,def]) => {
     const id = `post-opt-${key}`, label = def.title || optionLabels[key] || titleCase(key), bind = `post-option:${key}`;
-    const value = options[key] ?? def.default;
+    const value = options[key] ?? saved[key] ?? def.default;
     return def.type === 'boolean' ? check(id,label,value,bind) : field(id,label,value,{
       type:['number','integer'].includes(def.type) ? 'number' : 'text',
-      options:def.enum?.map((x) => [x,x]),bind,
+      options:def.enum?.map((x) => [x,key === 'path_mode' ? pathModes[x] : x]),bind,
     });
   };
   return `<fieldset id="post-processor"><legend>Postprocessor</legend>${s.posts.map((post) =>

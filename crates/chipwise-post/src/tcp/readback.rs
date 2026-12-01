@@ -139,6 +139,13 @@ pub(super) fn verify(
         return Err(fail(Some(segment.line), "Unexpected dwell".into()));
     }
     let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    let mut path_events = decoded
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::PathControl)
+        .peekable();
+    let mut blend_mm = 0.0;
+    let mut incoming_blend_mm = 0.0_f64;
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
     for piece in &plan.pieces {
@@ -158,7 +165,12 @@ pub(super) fn verify(
                 ),
             ));
         }
-        check_piece(request, plan, piece, segment, &mut checks)?;
+        while let Some(event) = path_events.next_if(|event| event.line <= segment.line) {
+            blend_mm = event.path_tolerance_mm.unwrap_or_default();
+        }
+        let bound = incoming_blend_mm.max(blend_mm);
+        incoming_blend_mm = blend_mm;
+        check_piece(request, plan, piece, segment, &mut checks, bound)?;
         if segment.is_feed()
             && segment.spindle_direction != SpindleDirection::Off
             && segment.spindle_rpm > 0.0
@@ -175,6 +187,7 @@ pub(super) fn verify(
             start_fraction: piece.fraction[0],
             end_fraction: piece.fraction[1],
             spline: piece.spline.is_some(),
+            blend_mm: bound,
         });
     }
     if let Some(segment) = motions.next() {
@@ -213,8 +226,8 @@ fn compare_events(
                 EventKind::CoolantChange => !matches!(e.code.as_deref(), Some("M2" | "M30")),
                 EventKind::ProgramStop
                 | EventKind::ToolLengthOffsetChange
-                | EventKind::TcpModeChange => true,
-                EventKind::PathControl => plan.posted.checks.splines > 0,
+                | EventKind::TcpModeChange
+                | EventKind::PathControl => true,
                 _ => false,
             }
     });
@@ -238,6 +251,9 @@ fn compare_events(
                         .direction
                         .is_none_or(|d| e.spindle_direction == Some(d))
                     && expected.coolant.is_none_or(|c| e.coolant == Some(c))
+                    && (expected.kind != EventKind::PathControl
+                        || (e.path_tolerance_mm == expected.path_mm
+                            && e.naive_cam_tolerance_mm == expected.path_mm.map(|_| 0.0)))
                     && (expected.kind != EventKind::ToolLengthOffsetChange
                         || e.tool_length_offset.map(|value| value.h) == expected.register) => {}
             _ => {
@@ -332,6 +348,7 @@ fn check_piece(
     piece: &Piece,
     segment: &Segment,
     checks: &mut Checks,
+    blend_mm: f64,
 ) -> Result<(), Error> {
     let entry @ (_, motion) = plan.moves[piece.move_index];
     let fail = |message: String| {
@@ -343,6 +360,18 @@ fn check_piece(
             message,
         )
     };
+    if blend_mm > 0.0
+        && (plan.multi
+            || piece.spline.is_some()
+            || piece.cycle_code.is_some()
+            || !super::blend_candidate(motion)
+            || blend_mm > checks.linearization_mm)
+    {
+        return Err(fail(
+            "Motion cannot spend the reserved blend allowance".into(),
+        ));
+    }
+    checks.max_blend_deviation_mm = checks.max_blend_deviation_mm.max(blend_mm);
     let tool = plan.tool_table[motion.tool];
     let wear = motion.tag.as_ref().and_then(|tag| tag.wear).map(|wear| {
         let register = tool.number;
@@ -509,7 +538,7 @@ fn check_piece(
         maximum += curve.radius() * delta.powi(2) / 8.0;
     }
     checks.max_tip_error_mm = checks.max_tip_error_mm.max(maximum);
-    check_travel(request, plan, entry, segment, arc)
+    check_travel(request, plan, entry, segment, arc, blend_mm)
 }
 
 fn actual_arc(segment: &Segment, arc: &Arc) -> (Curve, f64) {
@@ -533,6 +562,7 @@ fn check_travel(
     entry: (usize, &TcpMove),
     segment: &Segment,
     arc: Option<(Curve, f64)>,
+    blend_mm: f64,
 ) -> Result<(), Error> {
     let fail = |at, message| {
         let mut failure = error(
@@ -626,11 +656,11 @@ fn check_travel(
         let (tip, p) = position(f);
         for limit in limits {
             let x = p[limit.name.index()];
-            if !limit.contains(x) {
+            if !limit.contains(x - blend_mm) || !limit.contains(x + blend_mm) {
                 return Err(fail(
                     tip,
                     format!(
-                        "{} at {x:.6} mm exceeds physical linear travel",
+                        "{} at {x:.6} mm with {blend_mm:.6} mm blend allowance exceeds physical linear travel",
                         limit.name.as_str()
                     ),
                 ));
@@ -649,7 +679,8 @@ fn check_travel(
             } else {
                 curvature * square / 8.0
             };
-            limit.contains(a[i].min(b[i]) - pad) && limit.contains(a[i].max(b[i]) + pad)
+            limit.contains(a[i].min(b[i]) - pad - blend_mm)
+                && limit.contains(a[i].max(b[i]) + pad + blend_mm)
         }) {
             continue;
         }

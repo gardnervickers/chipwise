@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 
 use chipwise_gcode::contract::Severity;
 use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
-use chipwise_kinematics::{
-    IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, jerk_time, norm, sub,
-};
+use chipwise_kinematics::{IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, norm, sub};
 use chipwise_sim::{
     lowered::joint_moves,
     motion::{JointMove, MoveKind as SimMove, OperationLines, decode_with_tools},
@@ -27,6 +25,11 @@ use crate::{
 
 pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram, Error> {
     let post = &posted.program;
+    if post.checks.max_blend_deviation_mm > 0.0 && !posted.machine.bodies().is_empty() {
+        return Err(Error::Oracle(
+            "Cannot certify a blend envelope against moving machine bodies".into(),
+        ));
+    }
     let work = posted
         .machine
         .kinematics(&Setup {
@@ -88,22 +91,9 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             post.decoded_moves.len()
         )));
     }
-    let native_splines: std::collections::BTreeSet<_> = post
-        .decoded_moves
-        .iter()
-        .filter(|entry| entry.spline)
-        .map(|entry| entry.move_index)
-        .collect();
-    // Built-in TCP posts initialize exact path (G61). Geometric replay and
-    // the decoded achievable clock are still available without a jerk estimate.
-    let cycle_time_jerk_s = jerk_time::estimate(&posted.lowered, &posted.machine, 0.0, |index| {
-        native_splines.contains(&index)
-    })
-    .ok()
-    .flatten();
     let mut motion = Motion {
         cycle_time_s: decoded.total,
-        cycle_time_jerk_s,
+        cycle_time_jerk_s: post.cycle_time_jerk_s,
         max_winding_deg: decoded
             .winding_turns_by_axis
             .iter()
@@ -158,10 +148,10 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 map.line
             ))
         };
-        if actual.line != map.line {
+        if actual.line != map.line || actual.blend_mm != map.blend_mm {
             return Err(fail(format!(
-                "Simulator reported line {} for this motion",
-                actual.line
+                "Simulator reported line {} and blend {} mm for this motion",
+                actual.line, actual.blend_mm
             )));
         }
         let spline = match (map.spline, actual.kind) {
@@ -213,7 +203,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             if let Some((spline, _)) = spline {
                 expected.tip = spline.curve.point(expected_f).to_array();
             }
-            let tip_error = norm(sub(p.tip, expected.tip));
+            let tip_error = norm(sub(p.tip, expected.tip)) + actual.blend_mm;
             let axis_error = norm(cross(p.axis, expected.axis)).atan2(dot(p.axis, expected.axis));
             let lever = posted.levers[&posted.lowered.tools[canonical.tool].id.0];
             let witness = || Location::from_origin(&make_origin(p, p), p.tip.into());
@@ -230,8 +220,13 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             for joint in work.joints() {
                 let margin = limit_margin(posted, actual, *joint, physical[joint.name.index()]);
                 if let Some(margin) = margin {
-                    motion.joint_limit_margin =
-                        Some(motion.joint_limit_margin.map_or(margin, |m| m.min(margin)));
+                    motion.joint_limit_margin = Some(
+                        motion
+                            .joint_limit_margin
+                            .map_or(margin - actual.blend_mm, |m| {
+                                m.min(margin - actual.blend_mm)
+                            }),
+                    );
                 }
             }
         }
@@ -300,6 +295,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 t1,
             });
             let mut origin = make_origin(from, to);
+            origin.chord_bound_mm = actual.blend_mm;
             if let Some((_, curve)) = spline {
                 origin.chord_bound_mm = curve.chord_error_bound() * (f1 - f0).powi(2);
             }

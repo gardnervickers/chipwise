@@ -8,10 +8,91 @@ use chipwise_kinematics::{
     lower::timing::{Rates, TcpPath},
     profiles,
 };
-use chipwise_post::tcp::{FeedLimit, Options};
+use chipwise_post::{
+    PathMode,
+    tcp::{FeedLimit, Options},
+};
 use chipwise_sim::motion::{decode_with_tools, interpret_with_kinematics};
 
 use super::{Job, line};
+
+#[test]
+fn budgeted_blends_are_modal_and_shorten_segmented_timing() {
+    let mut from = [10.0, 10.0, 5.0, 0.0, 0.0, 0.0];
+    let mut items = Vec::new();
+    for i in 1..=80 {
+        let mut to = from;
+        to[0] += 0.2;
+        to[1] += if i % 2 == 0 { -0.025 } else { 0.025 };
+        let mut item = line(from, to);
+        let chipwise_kinematics::LoweredItem::Move(motion) = &mut item else {
+            unreachable!();
+        };
+        motion.start_s = (i - 1) as f64 * 0.125;
+        motion.duration_s = 0.125;
+        motion.op = usize::from(i > 40);
+        items.push(item);
+        from = to;
+    }
+    let mut job = Job::new("xyz", items);
+    job.lowered.total_time_s = 10.0;
+    job.lowered.ops.push(chipwise_toolpath::OpId("fine".into()));
+    job.options.tolerance = chipwise_geom::tolerance::ToleranceBudget::roughing();
+    let options = Options {
+        path_mode: Some(PathMode::Blend),
+        operation_blend_caps_mm: [("fine".into(), 0.0005)].into(),
+        ..Options::default()
+    };
+    let exact = job.post("linuxcnc-tcp", &Options::default());
+    let blend = job.post("linuxcnc-tcp", &options);
+    assert_eq!(blend.text.matches("G64 ").count(), 2);
+    assert!(blend.text.contains("G64 P0.0025 Q0\n"));
+    assert!(blend.text.contains("G64 P0.0005 Q0\n"));
+    assert_eq!(blend.path_control[0].tolerance_mm, Some(0.0025));
+    assert_eq!(blend.path_control[1].tolerance_mm, Some(0.0005));
+    assert!(blend.cycle_time_jerk_s.unwrap() < exact.cycle_time_jerk_s.unwrap());
+    eprintln!(
+        "Segmented path jerk estimate: exact {:.3} s, blend {:.3} s",
+        exact.cycle_time_jerk_s.unwrap(),
+        blend.cycle_time_jerk_s.unwrap()
+    );
+
+    let kin = job.machine.kinematics(&job.setup).unwrap();
+    let replay = decode_with_tools(
+        &blend.text,
+        &blend.machine_config,
+        kin.as_ref(),
+        &[],
+        None,
+        &blend.gauge_lengths,
+    );
+    assert!(replay.findings.is_empty(), "{:?}", replay.findings);
+    assert_eq!(replay.moves.len(), blend.decoded_moves.len());
+    assert!(
+        replay
+            .moves
+            .iter()
+            .zip(&blend.decoded_moves)
+            .all(|(motion, readback)| motion.blend_mm == readback.blend_mm)
+    );
+
+    for malformed in ["G64 P0.025 Q0", "G64 P0.0025", "G64 P0.0025 Q0.001", "G61"] {
+        let changed = blend.text.replacen("G64 P0.0025 Q0", malformed, 1);
+        assert_eq!(
+            job.verify("linuxcnc-tcp", &options, &changed).kind,
+            super::ErrorKind::Readback
+        );
+    }
+    let protected = job.post(
+        "linuxcnc-tcp",
+        &Options {
+            exact_operations: ["fine".into()].into(),
+            ..options
+        },
+    );
+    assert_eq!(protected.path_control[1].mode, "G61");
+    assert_eq!(protected.text.matches("G64 ").count(), 1);
+}
 
 #[test]
 fn tcp_clamp_uses_the_largest_safe_feed_on_the_decimal_grid() {

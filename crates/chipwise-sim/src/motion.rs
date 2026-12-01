@@ -93,6 +93,8 @@ pub struct JointMove {
     pub op: Option<usize>,
     pub source: Option<MoveSource>,
     pub semantic: Option<MoveSemantic>,
+    /// Cartesian displacement from nominal motion allowed by path blending.
+    pub blend_mm: f64,
     pub line: usize,
     pub t0: f64,
     pub t1: f64,
@@ -373,6 +375,10 @@ pub fn from_interpreted_with_tools_until(
     lines.sort_by_key(|range| range.first);
     let tool_change_seconds = tool_change_seconds.filter(|value| value.is_finite() && *value > 0.0);
     let mut events = program.events.iter().peekable();
+    let mut blend_mm = 0.0;
+    let mut incoming_blend_mm = 0.0_f64;
+    let mut naive_mm = 0.0;
+    let mut incoming_naive_mm = 0.0_f64;
     let mut found_motion = false;
     let mut exceeded_feed_by_op = BTreeSet::new();
     let mut tripped_limits = BTreeSet::new();
@@ -391,12 +397,24 @@ pub fn from_interpreted_with_tools_until(
         while let Some(event) = events.next_if(|event| event.before_segment <= index) {
             if event.kind == EventKind::ToolChange {
                 output.total += tool_change_seconds.unwrap_or(0.0);
+                incoming_blend_mm = 0.0;
+                incoming_naive_mm = 0.0;
+            }
+            if event.kind == EventKind::PathControl {
+                blend_mm = event.blend_deviation_mm();
+                naive_mm = event.naive_cam_tolerance_mm.unwrap_or_default();
             }
         }
         if segment.is_dwell() {
             output.total += segment.dwell_seconds.unwrap_or(0.0);
+            incoming_blend_mm = 0.0;
+            incoming_naive_mm = 0.0;
             continue;
         }
+        let bound = incoming_blend_mm.max(blend_mm);
+        let naive_bound = incoming_naive_mm.max(naive_mm);
+        incoming_blend_mm = blend_mm;
+        incoming_naive_mm = naive_mm;
         let kind = if let Some(arc) = &segment.arc {
             MoveKind::Arc {
                 center: arc.center_work,
@@ -443,11 +461,29 @@ pub fn from_interpreted_with_tools_until(
             op: operation.map(|operation| operation.op),
             source: None,
             semantic: segment.semantic,
+            blend_mm: bound,
             line,
             t0: output.total,
             t1: output.total,
             profile: Profile::Linear { duration: 0.0 },
         };
+        if bound > 0.0
+            && (!bound.is_finite()
+                || motion.interp == Interpolation::Tcp
+                || motion.has_rotary_motion()
+                || matches!(motion.kind, MoveKind::Spline(_))
+                || (naive_bound > 0.0 && matches!(motion.kind, MoveKind::Arc { .. }))
+                || segment.cycle.is_some())
+        {
+            output.findings.push(motion.finding(
+                machine,
+                0.0,
+                "unbounded_blend",
+                "Replay cannot bound the programmed blend for this motion.".into(),
+                Severity::Error,
+            ));
+            break;
+        }
         if let Some(message) = motion.unsupported_rotary(machine) {
             output.findings.push(motion.finding(
                 machine,
@@ -540,13 +576,14 @@ pub fn from_interpreted_with_tools_until(
                 || motion.joint_range(i, machine_from, machine_to),
                 |trace| trace.ranges[i],
             );
+            let margin = if joint.name.is_rotary() { 0.0 } else { bound };
             let low_f = joint
                 .min
-                .filter(|limit| low.0 < limit - EPSILON)
+                .filter(|limit| low.0 - margin < limit - EPSILON)
                 .map(|_| low.1);
             let high_f = joint
                 .max
-                .filter(|limit| high.0 > limit + EPSILON)
+                .filter(|limit| high.0 + margin > limit + EPSILON)
                 .map(|_| high.1);
             if let Some(f) = low_f.or(high_f)
                 && tripped_limits.insert((line, i))
@@ -558,8 +595,8 @@ pub fn from_interpreted_with_tools_until(
                     format!(
                         "{} spans {:.4} to {:.4}, outside the configured joint travel.",
                         joint.name.as_str().to_ascii_uppercase(),
-                        low.0,
-                        high.0,
+                        low.0 - margin,
+                        high.0 + margin,
                     ),
                     Severity::Error,
                 ));
@@ -686,6 +723,7 @@ impl JointMove {
             op: None,
             source: None,
             semantic: None,
+            blend_mm: 0.0,
             line: 0,
             t0,
             t1,

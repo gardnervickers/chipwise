@@ -12,6 +12,41 @@ fn names() -> [Joint; 3] {
     [JointName::X, JointName::Y, JointName::Z].map(Joint::new)
 }
 
+#[test]
+fn modal_g64_reserves_p_and_q_in_xyz_travel() {
+    let mut joints = names();
+    joints[1].max = Some(1.0);
+    let machine = Xyz::with_joints(IDENTITY, joints).unwrap();
+    let source = "G20 G90 G94\nG64 P0.001 Q0.002\nG1 X0.5 Y0.038 F10\nG61\nG1 X1\nG1 X1.5\nM2";
+    let result = decode(source, &MachineConfig::default(), &machine, &[], None);
+    let [blend, exit, exact] = result.moves.as_slice() else {
+        panic!("unexpected moves")
+    };
+    near(blend.blend_mm, 0.0762);
+    near(exit.blend_mm, 0.0762);
+    near(exact.blend_mm, 0.0);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|f| f.code == "joint_limit" && f.line == Some(3))
+    );
+
+    let unbounded = decode(
+        "G64\nG1 X10 F100\nM2",
+        &MachineConfig::default(),
+        &machine,
+        &[],
+        None,
+    );
+    assert!(
+        unbounded
+            .findings
+            .iter()
+            .any(|f| f.code == "unbounded_blend")
+    );
+}
+
 fn pm728() -> Box<dyn Kinematics> {
     let machines = chipwise_tools::bundled_machines().unwrap();
     let machine = machines
