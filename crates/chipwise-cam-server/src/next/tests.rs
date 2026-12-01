@@ -5,10 +5,7 @@ use axum::{
     http::{Request, header},
 };
 use base64::Engine;
-use chipwise_cam::{
-    Planner, analyse_step,
-    engine::{NextPlanInput, NextPlanner, PlanChain, PlannedOperation},
-};
+use chipwise_cam::engine::{NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
@@ -110,39 +107,24 @@ async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value
 
 #[tokio::test]
 async fn contour_setup_sheet_uses_posted_spindle_speed() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::router_for(server.clone());
-    let part = analyse_step(BRACKET).unwrap();
-    let mut draft = crate::draft::Draft::new("bracket.step", &part.sha256);
-    // Resolve operation IDs for the draft before enabling the contour edit.
-    draft.engine.operations = Planner::default()
-        .plan_preview_with_registry(
-            &part,
-            draft.prepare(&part).unwrap(),
-            &NextRegistry::default(),
-        )
-        .unwrap()
-        .job
-        .operations;
-    for operation in &mut draft.engine.operations {
-        operation.enabled = false;
-    }
-    let session = server.reopen(draft, Some(BRACKET.to_vec())).unwrap();
-    let job = format!("/api/jobs/{}", session.id);
-    wait_for_plan(&app, &job).await;
+    let app = super::super::router(None).unwrap();
+    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
     let file = format!("{job}/file");
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
     draft["settings"]["workholding"] = json!("plate");
-    let contour = draft["engine"]["operations"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|operation| operation["kind"] == "outside_profile")
-        .unwrap();
-    contour["enabled"] = json!(true);
-    contour["overrides"]["floor_z_mm"] = json!(-25.5);
-    let contour = contour["id"].as_str().unwrap().to_owned();
+    let mut contour = None;
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
+        match op["kind"].as_str() {
+            Some("outside_profile") => {
+                contour = op["id"].as_str().map(str::to_owned);
+                op["enabled"] = json!(true);
+                op["overrides"]["floor_z_mm"] = json!(-25.5);
+            }
+            _ => op["enabled"] = json!(false),
+        }
+    }
+    let contour = contour.unwrap();
     let updated = call(&app, "PUT", &file, draft, StatusCode::OK).await;
     let plan = &updated["job"];
     let row = plan["setups"][0]["ops"]
@@ -225,6 +207,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "scallop_finish",
             "spot",
             "spot_drill",
+            "swarf_finish",
             "tap",
             "tapping",
             "thread",

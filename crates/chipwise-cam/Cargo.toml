@@ -14,6 +14,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }
 chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
 chipwise-ops-rotary = { path = "../chipwise-ops-rotary" }
 chipwise-ops-surface = { path = "../chipwise-ops-surface" }

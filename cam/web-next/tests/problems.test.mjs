@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { acceptanceScope, blocksPosting, hasProblemMove, problemList, simulationProblems } from '../ui.js';
+import { acceptanceScope, blocksPosting, hasProblemMove, problemList, refusalSetupPoint, selectionProblems, simulationProblems } from '../ui.js';
+
+test('a refusal jump uses the coordinates of the operation’s displayed setup', () => {
+  const op = {id:'finish',refusal:{at:{frame:'setup',xyz:[1,2,-3]}}};
+  assert.deepEqual(refusalSetupPoint(op),[1,2,-3]);
+  op.refusal.at.frame = 'model';
+  assert.equal(refusalSetupPoint(op),undefined);
+});
 
 test('simulation findings keep anonymous and untimed locations and preserve acceptance', () => {
   const s = {
-    simSetup:'setup-1', verified:true, step:'sim',
+    simSetup:'setup-1', verified:true, step:'paths',
     timeline:{problems:[
       {kind:'gouge',t:4,title:'Timed anonymous gouge'},
       {kind:'gouge',title:'Untimed anonymous gouge'},
@@ -34,7 +41,7 @@ test('simulation findings keep anonymous and untimed locations and preserve acce
 test('simulation findings use posted setup coordinates and transform verification-only witnesses', () => {
   const setup = 'bottom';
   const state = {
-    step:'sim', simSetup:setup,
+    step:'paths', simSetup:setup,
     job:{setups:[
       {id:'top',ops:[],frame:{originModel:[0,0,0],rotation:[[1,0,0],[0,1,0],[0,0,1]]}},
       {id:setup,ops:[],frame:{originModel:[-10,0,0],rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}},
@@ -51,6 +58,39 @@ test('simulation findings use posted setup coordinates and transform verificatio
   assert.deepEqual(verification.xyz,[14,-5,-6]);
   assert.deepEqual(verification.bounds,{min:[12,-5,-8],max:[14,-4,-6]});
   assert.deepEqual(verification.regionSize,[2,1,2]);
+  // The job-wide Readiness drawer names a location in its finding's setup even before a jump.
+  assert.deepEqual(simulationProblems({...state,step:'setup',simSetup:'top'})[1].xyz,[14,-5,-6]);
+});
+
+test('focused findings retain their own time, place and actions across operation and setup selection', () => {
+  const s = {step:'paths',op:'finish',simSetup:'top',job:{rev:7,setups:[
+    {id:'top',ops:[{id:'face'},{id:'finish'}]}, {id:'bottom',ops:[{id:'back'}]},
+  ]},verified:true,verification:{rev:7,problems:[
+    {id:3,op:'finish',kind:'left',severity:'note',text:'Remaining material',xyz:[5,6,7]},
+    {id:4,op:'back',kind:'limit',text:'Bottom travel limit'},
+    {id:5,nearestOp:{id:'face'},kind:'collision',text:'Facing holder contact'},
+    {id:6,setup:'top',kind:'note',text:'Top setup note',accepted:true},
+  ]},timeline:{ops:[{id:'finish',t0:58,t1:902}],problems:[
+    {id:2,op:'finish',kind:'gouge',severity:'error',t:251,line:52,xyz:[1,2,-3]},
+  ]}};
+  const focused = () => problemList(s,'focus',selectionProblems(s));
+  const op = focused();
+  assert.deepEqual(selectionProblems(s).map(({id}) => id),[2,3]);
+  assert.match(op,/Jump to 3:13/);
+  assert.match(op,/data-action="problem-code" [^>]*data-value="2"[^>]*>Open in G-code/);
+  assert.match(op,/data-action="problem" [^>]*data-value="3"[^>]*>Show location/);
+  assert.match(op,/data-action="accept" [^>]*data-value="3"[^>]*>Accept this note/);
+  assert.doesNotMatch(op,/data-action="accept" [^>]*data-value="2"|Top setup note|Facing holder|Bottom travel/);
+  s.op = null;
+  assert.deepEqual(selectionProblems(s).map(({id}) => id),[2,3,5,6]);
+  assert.match(focused(),/Jump to 4:11/);
+  assert.match(focused(),/Accepted/);
+  // Shortcuts in Post and Job setup still reach findings outside the last focused operation.
+  for (const step of ['setup','post']) {
+    assert.deepEqual(selectionProblems({...s,step,op:'face',timeline:null}).map(({id}) => id),[3,5,6]);
+  }
+  s.verification.rev--;
+  assert.deepEqual(selectionProblems(s),[]);
 });
 
 test('matching findings share one summary and keep individually actionable locations', () => {

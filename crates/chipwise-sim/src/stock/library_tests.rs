@@ -287,7 +287,8 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
             }
         }))
     };
-    let short = simulate(authorize(vec![cylinder(1., 1.)]));
+    let short_authorization = authorize(vec![cylinder(1., 1.8)]);
+    let short = simulate(short_authorization.clone());
     let full = simulate(authorize(vec![cylinder(1., 2.), cylinder(5., 2.)]));
     assert_eq!(full.summary.remaining_mm3, baseline.summary.remaining_mm3);
     assert_eq!(
@@ -295,8 +296,28 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         serde_json::to_value(&baseline.collisions).unwrap()
     );
     let original = scoped(&baseline, 0).gouge_volume_mm3;
-    let short = scoped(&short, 0).gouge_volume_mm3;
-    assert!(short > 0. && short < original, "{short}, {original}");
+    let short_metrics = scoped(&short, 0);
+    assert!(short_metrics.gouge_volume_mm3 > 0. && short_metrics.gouge_volume_mm3 < original);
+    assert!(
+        (short_metrics.gouge_max_mm - 0.15).abs() < 1e-9,
+        "{short_metrics:?}"
+    );
+    let mut encoded = simulate(short_authorization);
+    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    encoded
+        .classify_runs(&part, &crossings, encoded.finish_tolerance, &NEVER_CANCELED)
+        .unwrap();
+    assert_eq!(scoped(&encoded, 0), short_metrics);
+    assert_eq!(
+        encoded
+            .deviation_metrics(DeviationScope::default())
+            .unwrap(),
+        short.deviation_metrics(DeviationScope::default()).unwrap(),
+    );
+    assert_eq!(
+        serde_json::to_value(&encoded.regions).unwrap(),
+        serde_json::to_value(&short.regions).unwrap()
+    );
     assert_eq!(scoped(&full, 0).gouge_volume_mm3, 0.);
     assert_eq!(scoped(&full, 1), scoped(&baseline, 1));
     assert!(
@@ -487,7 +508,17 @@ fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
     let first = metrics(&authorized, 1);
     assert!(first.gouge_volume_mm3 > 0.0);
     assert!(first.gouge_volume_mm3 < metrics(&baseline, 1).gouge_volume_mm3);
-    assert_eq!(metrics(&authorized, 2), metrics(&baseline, 2));
+    let second = metrics(&authorized, 2);
+    assert_eq!(second, metrics(&baseline, 2));
+    let first_only = run(&moves[..1], Some(authorization.clone()));
+    assert_eq!(first, metrics(&first_only, 1));
+    let final_metrics = authorized
+        .deviation_metrics(DeviationScope::default())
+        .unwrap();
+    assert!(
+        (final_metrics.gouge_volume_mm3 - first.gouge_volume_mm3 - second.gouge_volume_mm3).abs()
+            < 1e-9
+    );
     assert_eq!(
         authorized.summary.remaining_mm3,
         baseline.summary.remaining_mm3
@@ -517,6 +548,35 @@ fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
     }
     assert!(reclassified > 0);
 
+    let mut encoded = simulate_poses_from_with_removal(
+        &moves,
+        StockSource::Shape(SHAPE),
+        &tools,
+        Some(&part),
+        settings,
+        Some(authorization.clone()),
+    )
+    .unwrap();
+    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    encoded
+        .classify_runs(
+            &part,
+            &crossings,
+            settings.finish_tolerance,
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+    assert_eq!(
+        encoded
+            .deviation_metrics(DeviationScope::default())
+            .unwrap(),
+        final_metrics
+    );
+    assert_eq!(
+        serde_json::to_vec(&encoded.regions).unwrap(),
+        serde_json::to_vec(&authorized.regions).unwrap()
+    );
+
     let mut rapid = moves[0];
     rapid.rapid = true;
     let illegal = run(&[rapid], Some(authorization));
@@ -535,4 +595,188 @@ fn stale_stock_work_observes_cancellation_without_returning_partial_artifacts() 
     let sim = simulate_poses(&[], SHAPE, &BTreeMap::new(), None, settings).unwrap();
     assert!(sim.volume_until(64, 0.0, &stopped).is_none());
     assert!(sim.mesh_until(&stopped).is_none());
+}
+
+#[test]
+fn mesh_stock_keeps_internal_voids_and_can_be_cut() {
+    let mesh = target_with_internal_cavity();
+    let motion = cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [3.0, 2.0, 2.0], 0, 0.0);
+    let sim = simulate_poses_from(
+        &[motion],
+        StockSource::Mesh(&mesh),
+        &tools(),
+        None,
+        Settings::default(),
+    )
+    .unwrap();
+    assert!(!sim.contains([3.0, 2.0, 2.0], 0.0));
+    assert!(sim.contains([5.0, 2.0, 2.0], 0.0));
+    assert!(!sim.contains([5.0, 2.0, 2.0], f64::INFINITY));
+    assert!(sim.contains([1.0, 2.0, 2.0], f64::INFINITY));
+    assert_eq!(
+        sim.dexel_intervals(0, [10, 10])
+            .unwrap()
+            .collect::<Vec<_>>(),
+        [[0.0, 2.0]]
+    );
+    assert!(sim.summary.remaining_mm3 < 88.0);
+}
+
+#[test]
+fn replay_inherits_planning_stock_on_its_native_grid() {
+    let settings = Settings {
+        spacing: Some(0.125),
+        ..Settings::default()
+    };
+    let motion = cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [2.0, 2.0, 2.0], 0, 0.0);
+    let slabs = BTreeMap::from([(
+        1,
+        vec![planning::ProfileSlab {
+            z: [0.0, 6.0],
+            radius: planning::SlabRadius::Linear {
+                low: 0.5,
+                high: 0.5,
+            },
+            component: Component::Cutter,
+        }],
+    )]);
+    let prior = planning::sweep(&[motion], SHAPE, &slabs, settings, None)
+        .unwrap()
+        .stock;
+    let resume = |moves: &[PoseMove]| {
+        simulate_poses_from(
+            moves,
+            StockSource::Transferred(prior.simulation_transfer(IDENTITY).unwrap()),
+            &tools(),
+            None,
+            Settings::default(),
+        )
+        .unwrap()
+    };
+    let inherited = resume(&[]);
+    assert_eq!(inherited.sampling_grid(), prior.sampling_grid());
+    assert_eq!(inherited.summary.remaining_mm3, prior.remaining_mm3());
+    assert!(!inherited.contains([4.0, 2.0, 2.0], 0.0));
+    let next = cut([1.0, 0.0, 0.0], [7.0, 3.0, 3.0], [2.0, 3.0, 3.0], 0, 0.0);
+    let replay = resume(&[next]);
+    assert!(!replay.contains([4.0, 2.0, 2.0], 0.0));
+    assert!(replay.contains([4.0, 3.0, 3.0], 0.0));
+    assert!(!replay.contains([4.0, 3.0, 3.0], f64::INFINITY));
+    assert!(prior.contains([4.0, 3.0, 3.0], f64::INFINITY));
+}
+
+#[test]
+fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
+    let part = target_with_internal_cavity();
+    let moves = [
+        cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [2.0, 2.0, 2.0], 0, 0.0),
+        PoseMove {
+            rapid: true,
+            ..cut([0.0, 0.0, 1.0], [3.0, 1.0, 5.0], [3.0, 1.0, 0.9], 1, 2.0)
+        },
+    ];
+    let settings = Settings {
+        spacing: Some(0.125),
+        finish_tolerance: 0.01,
+    };
+    let replay = || simulate_poses(&moves, SHAPE, &tools(), Some(&part), settings).unwrap();
+    let dense = replay();
+    let pool = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    };
+    for threads in [1, 4] {
+        let mut encoded = replay();
+        let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+        pool(threads).install(|| {
+            encoded
+                .classify_runs(
+                    &part,
+                    &crossings,
+                    settings.finish_tolerance,
+                    &NEVER_CANCELED,
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::to_vec(&dense.regions).unwrap(),
+                serde_json::to_vec(&encoded.regions).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(&dense.summary).unwrap(),
+                serde_json::to_vec(&encoded.summary).unwrap()
+            );
+            assert_eq!(dense.mesh(), encoded.mesh());
+            assert!(encoded.mesh_bounded_until(&NEVER_CANCELED, 1).is_none());
+            for resolution in [32, 48] {
+                assert_eq!(
+                    dense.volume(resolution, 4.0).bytes,
+                    encoded.volume(resolution, 4.0).bytes
+                );
+            }
+            for op in [None, Some(0), Some(1)] {
+                let scope = DeviationScope {
+                    operation: op,
+                    faces: None,
+                };
+                assert_eq!(
+                    dense.deviation_metrics(scope).unwrap(),
+                    encoded.deviation_metrics(scope).unwrap()
+                );
+            }
+            let review = |sim: &Simulation| {
+                sim.leftover_review_where(
+                    |_, hit| hit.face >= 6,
+                    |point, _| point[0] > 2.7 && point[0] < 3.2,
+                    &NEVER_CANCELED,
+                )
+                .unwrap()
+            };
+            let a = review(&dense);
+            let b = review(&encoded);
+            assert_eq!(a.max_mm, b.max_mm);
+            assert_eq!(
+                serde_json::to_vec(&a.regions).unwrap(),
+                serde_json::to_vec(&b.regions).unwrap()
+            );
+        });
+    }
+}
+
+#[test]
+#[ignore = "explicit 100 mm stock memory and timing check"]
+fn hundred_millimeter_blank_at_five_hundredths() {
+    let motion = cut(
+        [0.0, 0.0, 1.0],
+        [50.0, 50.0, 101.0],
+        [50.0, 50.0, 99.0],
+        0,
+        0.0,
+    );
+    let sim = simulate_poses(
+        &[motion],
+        StockShape::Box {
+            min: [0.0; 3],
+            max: [100.0; 3],
+        },
+        &tools(),
+        None,
+        Settings {
+            spacing: Some(0.05),
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sim.sampling_grid().dims, [2000; 3]);
+    let removed = 1_000_000.0 - sim.summary.remaining_mm3;
+    assert!((removed - std::f64::consts::PI * 0.25).abs() < 0.02);
+    assert_eq!(sim.top_z([50.0, 50.0]), Some(99.0));
+    assert!(sim.contains([50.0, 50.0, 99.5], 0.0));
+    assert!(!sim.contains([50.0, 50.0, 99.5], f64::INFINITY));
+    assert!(
+        sim.volume(32, 1.0).bytes[3 * 32_usize.pow(3)..]
+            .iter()
+            .all(|&class| class == STOCK)
+    );
 }

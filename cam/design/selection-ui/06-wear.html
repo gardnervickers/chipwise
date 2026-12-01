@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Wear compensation</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:6, vp:'vp-wear',
+ scene: lab(330,520,'Nominal centre path')+lab(740,478,'Wear range, not to scale','brown')+lab(306,126,'T7 Ø12'),
+ review:'server and planner support this today · D-entry reminder needs UI only',
+ inspector: taskHead('Mill outside profile','Compensation')+`<div class="pbody task">
+ <section class="sect"><div class="seg full"><button>Computer</button><button aria-checked="true">Wear (G41/G42)</button></div>
+  <p class="hintline">Finish and spring passes only. Roughing stays in computer.</p></section>
+ <section class="sect"><h3>At the control</h3><dl class="kv"><dt>Register</dt><dd>D7</dd><dt>Enter for nominal</dt><dd>0.000 mm</dd><dt>Allowed on diameter</dt><dd>±0.200 mm</dd><dt>+ 0.020 leaves</dt><dd>0.010 mm more per wall</dd></dl>
+  <p class="note warn" style="margin-top:12px">T7 tool-table diameter must hold the wear value, not 12 mm.</p></section>
+ <section class="sect"><h3>Leads</h3>
+  <div class="check-line"><span class="g">✓</span><span>Lead in, over 0.100</span><b>Line 2.00</b></div>
+  <div class="check-line"><span class="g">✓</span><span>Lead out, over 0.200</span><b>Line 2.00</b></div>
+  <p class="hintline"><a style="color:var(--accent-ink)">Edit leads…</a></p></section></div>`
+ +taskFoot('Compensation <s>Computer</s> → <em>Wear, D7</em>','Apply and plan')});
+</script></body></html>

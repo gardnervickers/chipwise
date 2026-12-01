@@ -171,7 +171,11 @@ fn with_environment<'scene, T>(
             PlanStage::Validation => Stage::Validate,
             _ => Stage::Plan,
         };
-        failure(stage, e)
+        Failure {
+            stage,
+            detail: e.to_string(),
+            plan_error: Some(Box::new(e)),
+        }
     })?;
     Ok((path, scene, removal))
 }

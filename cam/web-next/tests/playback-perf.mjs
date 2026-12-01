@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { withWorkbench } from './browser.mjs';
+import { viewportMenu, withWorkbench } from './browser.mjs';
 import { checkCoincidentSurfaces } from './coincident-surfaces.mjs';
 import { coincidentRegions, makeSimFixture, tcpFixtureNames } from './fixtures/make-sim-fixture.mjs';
 
@@ -39,10 +39,10 @@ async function load(page,url,name) {
     await route.fulfill({response,body:(await response.text())+'\nwindow.playbackWorkbench = {s,viewport};\n'});
   });
   await page.addInitScript(({sessionKey,jobId}) => {
-    sessionStorage.setItem(sessionKey,JSON.stringify({jobId,step:'sim'}));
+    sessionStorage.setItem(sessionKey,JSON.stringify({jobId,step:'paths'}));
   },{sessionKey,jobId});
   await page.goto(url);
-  await page.locator('#step-sim').click();
+  await page.locator('#tree-setup-setup-1').click();
   await page.locator('#readiness[data-state=blocked]').waitFor();
   await page.locator('#program-position:enabled').waitFor();
   await volumeAt(page,384);
@@ -138,7 +138,7 @@ function maxTipSpeed({segments,joints,kinematics,tools}) {
   return maximum;
 }
 
-async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
+async function checkPlayback(page,manifest,name,rate,driver) {
   const start = tcpFixtureNames.includes(name) ? 5 : name === 'pocket' ? 16 : name === 'rotary' ? 36 : 20;
   await seek(page,start);
   await page.locator('#speed').selectOption(String(rate));
@@ -204,8 +204,7 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
     await click('first-play');
     await waitForDraw('first-play',192);
     firstRequests = requests.length;
-    assert.equal(requests.filter(({pathname,searchParams}) => pathname.endsWith('/volume') &&
-      searchParams.get('resolution') === '192').length,cold ? 1 : 0,'Playback should only fetch coarse stock when cold');
+    assert.equal(firstRequests,0,'Coarse stock should already be uploaded when playback starts');
 
     await click('pause');
     await waitForDraw('pause',384);
@@ -245,10 +244,7 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
     assert.equal(draws.find((entry) => entry.phase === phase)?.resolution,resolution,`Cached ${resolution} stock should appear on the first draw after ${phase}`);
   }
   const beforeCoarse = draws.slice(0,draws.indexOf(firstDraw('first-play',192)));
-  if (cold) {
-    assert.ok(beforeCoarse.length > 0 && beforeCoarse.every(({resolution}) => resolution === 384),
-      'Fine stock should stay displayed until the first coarse upload finishes');
-  } else assert.equal(beforeCoarse.length,0,'Cached coarse stock should appear on the first playback frame');
+  assert.equal(beforeCoarse.length,0,'Cached coarse stock should appear on the first playback frame');
 
   const firstResume = draws.findIndex(({phase,playing}) => phase === 'resume' && playing);
   const resumed = draws.slice(firstResume);
@@ -272,7 +268,7 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
     if (budget > 0) maxMotionRatio = Math.max(maxMotionRatio,jump/budget);
     assert.ok(jump <= budget*1.5+1e-7,`Tool jump ${jump} mm exceeds ${budget*1.5} mm over ${gap} ms`);
   }
-  const stats = {fixture:name,rate,driver,rendererClass:software ? 'software' : 'hardware',gapLimitMs,cold,
+  const stats = {fixture:name,rate,driver,rendererClass:software ? 'software' : 'hardware',gapLimitMs,
     frames:steady.length,durationMs:last.stamp-first.stamp,
     p50Ms:percentile(intervals,.5),p95Ms:percentile(intervals,.95),maxMs:Math.max(...intervals,...drawIntervals),
     firstCoarseMs:phaseLatency('first-play',192),cachedFineMs:phaseLatency('pause',384),
@@ -285,10 +281,16 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
   return stats;
 }
 
+async function selectView(page,view) {
+  const menu = await viewportMenu(page,'camera');
+  await button(menu,view === 'machine' ? 'Machine view' : 'Part view').click();
+  await menu.locator('summary').click();
+}
+
 async function checkScreens(page,manifest,name) {
   await mkdir(screens,{recursive:true});
   for (const view of ['machine','part']) {
-    await button(page,view === 'machine' ? 'Machine view' : 'Part view').click();
+    await selectView(page,view);
     for (const [label,t] of [['start',0],['mid',manifest.total/2],['end',manifest.total]]) {
       await seek(page,t);
       await page.screenshot({path:resolve(screens,`${name}-${view}-${label}.png`)});
@@ -300,35 +302,44 @@ async function checkRotary(page,manifest) {
   const index = 1;
   const middle = (manifest.segments.t0[index]+manifest.segments.t1[index])/2;
   await seek(page,middle);
-  await button(page,'Machine view').click();
+  await selectView(page,'machine');
   const machine = await partFrame(page);
   const machineTip = await tip(page);
   assert.ok(closeTo(machine[5],Math.SQRT1_2) && closeTo(machine[6],Math.SQRT1_2),'Part frame must rotate halfway through indexing A90');
   assert.ok(distance(machineTip,[-24,0,15]) < 1e-7);
-  await button(page,'Part view').click();
+  // Aim through the cylinder while the A table is at 45°. Authoring stores setup coordinates.
+  const picked = await page.evaluate(async () => {
+    const {Vector3} = await import('three');
+    const {viewport} = window.playbackWorkbench;
+    viewport.draw();
+    const rect = viewport.renderer.domElement.getBoundingClientRect();
+    const center = new Vector3().project(viewport.camera);
+    const screen = [rect.left + (center.x+1)*rect.width/2,rect.top + (1-center.y)*rect.height/2];
+    const world = viewport.ray(screen).intersectObject(viewport.layers.Part,true).find((hit) => hit.object.isMesh).point;
+    const {xyz} = viewport.hitTest(screen);
+    return {xyz,world:world.toArray(),transformed:new Vector3(...xyz).applyMatrix4(viewport.partFrame.matrix).toArray()};
+  });
+  assert.ok(distance(picked.xyz,picked.world) > 1);
+  assert.ok(distance(picked.transformed,picked.world) < 1e-7,'A rotated pick round-trips to its visible surface');
+  await selectView(page,'part');
   const part = await partFrame(page);
   const partTip = await tip(page);
   assert.ok(closeTo(part[5],1) && closeTo(part[6],0),'Part frame must stay fixed in part view');
   assert.ok(distance(partTip,[-24,15*Math.SQRT1_2,15*Math.SQRT1_2]) < 1e-7);
-  await button(page,'Machine view').click();
+  await selectView(page,'machine');
 }
 
 async function checkTcpPlayback(page,manifest,name) {
-  const {segments,joints} = manifest;
+  const {segments} = manifest;
   const arc = segments.arc.index.find((i) => segments.interp[i] === 1);
   assert.ok(arc >= 0,'TCP fixture must include an arc');
   const midpoint = (segments.t0[arc]+segments.t1[arc])/2;
   await page.locator('#view-display > summary').click();
   await button(page,'Toolpath trail').click();
-  await page.locator('#view-layers > summary').click();
-  await button(page,'Origin').click();
   for (const view of ['machine','part']) {
-    await button(page,view === 'machine' ? 'Machine view' : 'Part view').click();
+    await selectView(page,view);
     await seek(page,midpoint);
-    assert.equal(await page.locator('#sim-interp').isVisible(),true);
-    assert.equal((await page.locator('#sim-interp').textContent()).trim(),'TCP');
-    const readout = await page.locator('#sim-joints').textContent();
-    for (const name of joints) assert.match(readout,new RegExp(`(?:^| +)${name.toUpperCase()} -?\\d`));
+    assert.match(await page.locator('#tool-position').textContent(),/X -?[\d.]+\s+Y -?[\d.]+\s+Z -?[\d.]+/);
     await checkScenePose(page,view);
     if (name === 'head-table') {
       // At this exact time the tool uses TCP, but the trail ends at the
@@ -336,10 +347,8 @@ async function checkTcpPlayback(page,manifest,name) {
       const firstTcp = segments.interp.indexOf(1);
       assert.ok(firstTcp > 0);
       await seek(page,segments.t1[firstTcp-1]-.001);
-      assert.equal(await page.locator('#sim-interp').isVisible(),false);
       await checkScenePose(page,view);
       await seek(page,segments.t0[firstTcp]);
-      assert.equal(await page.locator('#sim-interp').isVisible(),true);
       await checkScenePose(page,view);
     }
     await seek(page,midpoint);
@@ -360,7 +369,7 @@ async function checkTcpPlayback(page,manifest,name) {
     });
     assert.equal(clipped,false,`Fit should include the ${view}-frame tool assembly`);
   }
-  await button(page,'Machine view').click();
+  await selectView(page,'machine');
 }
 
 async function checkScenePose(page,view) {
@@ -416,17 +425,15 @@ async function checkTransport(page,manifest) {
   await button(page,'Play').waitFor();
   await seek(page,0);
 
-  const [first,last] = manifest.problems;
-  await button(page,'Next problem').click();
-  assert.ok(closeTo(await current(),first.t));
-  await button(page,'Next problem').click();
-  assert.ok(closeTo(await current(),last.t));
-  await button(page,'Previous problem').click();
-  assert.ok(closeTo(await current(),first.t));
+  const last = manifest.problems.at(-1);
   const marker = page.locator(`.sim-marker[data-value="${last.id}"]`);
   await marker.click();
   assert.equal(await marker.getAttribute('aria-pressed'),'true');
   assert.ok(closeTo(await current(),last.t));
+  await page.locator(`#inspector [data-action="problem"][data-value="${last.id}"]`).click();
+  const op = manifest.ops.find(({id}) => id === last.op);
+  assert.equal(await page.locator(`#tree-${op.id}`).getAttribute('aria-selected'),'true');
+  assert.ok(closeTo(await current(),last.t-op.t0));
   const selected = page.locator('#inspector .finding-location.sel');
   assert.match(await selected.textContent(),new RegExp(`Line ${last.line}\\b`));
   await selected.getByRole('button',{name:'Open in G-code',exact:true}).click();
@@ -435,41 +442,39 @@ async function checkTransport(page,manifest) {
   assert.match(await line.textContent(),new RegExp(`^\\s*${last.line}\\s*G[0-3]\\b`));
 }
 
-export async function checkSimulationFixtures(browser,url,names = ['pocket','rotary',...tcpFixtureNames,'stress','coincident']) {
+export async function checkSimulationFixtures(context,url,names = ['pocket','rotary',...tcpFixtureNames,'stress','coincident']) {
   const timing = [];
   const runs = names.map((name) => ({name,rate:25}));
   for (const {name,rate} of runs) {
-    const context = await browser.newContext({viewport:{width:1360,height:900}});
-    try {
-      const page = await context.newPage();
-      if (name === 'stress') page.setDefaultTimeout(90_000);
-      const errors = [];
-      page.on('pageerror',(error) => errors.push(error.message));
-      page.on('console',(message) => {
-        if (message.type() === 'error' && /WebGL|shader/i.test(message.text())) errors.push(message.text());
-      });
-      const manifest = await load(page,url,name);
-      if (name === 'coincident') {
-        await seek(page,manifest.total);
-        await checkCoincidentSurfaces(page,coincidentRegions,screens);
-        assert.deepEqual(errors,[]);
-        continue;
-      }
-      const driver = await rendererName(page);
-      if (name === 'rotary') await checkRotary(page,manifest);
-      timing.push(await checkPlayback(page,manifest,name,rate,driver));
-      if (name === 'stress' && rate === 25) {
-        if (softwareRenderer(driver)) timing.push(await checkPlayback(page,manifest,name,500,driver,false));
-        else runs.push({name,rate:500});
-      } else if (name !== 'stress') {
-        if (tcpFixtureNames.includes(name)) await checkTcpPlayback(page,manifest,name);
-        await checkScreens(page,manifest,name);
-        await checkTransport(page,manifest);
-      }
+    const page = await context.newPage();
+    await page.setViewportSize({width:1360,height:900});
+    if (name === 'stress') page.setDefaultTimeout(90_000);
+    const errors = [];
+    page.on('pageerror',(error) => errors.push(error.message));
+    page.on('console',(message) => {
+      if (message.type() === 'error' && /WebGL|shader/i.test(message.text())) errors.push(message.text());
+    });
+    const manifest = await load(page,url,name);
+    if (name === 'coincident') {
+      await seek(page,manifest.total);
+      await checkCoincidentSurfaces(page,coincidentRegions,screens);
       assert.deepEqual(errors,[]);
-    } finally {
-      await context.close();
+      await page.close();
+      continue;
     }
+    const driver = await rendererName(page);
+    if (name === 'rotary') await checkRotary(page,manifest);
+    timing.push(await checkPlayback(page,manifest,name,rate,driver));
+    if (name === 'stress' && rate === 25) {
+      if (softwareRenderer(driver)) timing.push(await checkPlayback(page,manifest,name,500,driver));
+      else runs.push({name,rate:500});
+    } else if (name !== 'stress') {
+      if (tcpFixtureNames.includes(name)) await checkTcpPlayback(page,manifest,name);
+      await checkScreens(page,manifest,name);
+      await checkTransport(page,manifest);
+    }
+    assert.deepEqual(errors,[]);
+    await page.close();
   }
   return timing;
 }
@@ -477,6 +482,6 @@ export async function checkSimulationFixtures(browser,url,names = ['pocket','rot
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   await withWorkbench(async ({browser,url,native}) => {
     if (native) throw new Error('Fixture timing runs against the stub. Unset CHIPWISE_WEB_URL.');
-    await checkSimulationFixtures(browser,url,process.argv.length > 2 ? process.argv.slice(2) : undefined);
+    await checkSimulationFixtures(await browser.newContext(),url,process.argv.length > 2 ? process.argv.slice(2) : undefined);
   });
 }

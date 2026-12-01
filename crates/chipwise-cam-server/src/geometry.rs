@@ -592,9 +592,9 @@ fn write_display_operation(
         |((_, kind, _), parts)| {
             let kind = match kind {
                 MoveKind::Rapid => "rapid",
-                MoveKind::Lead | MoveKind::Link | MoveKind::Retract => "lead",
+                MoveKind::Lead | MoveKind::Ramp | MoveKind::Link | MoveKind::Retract => "lead",
                 MoveKind::Plunge => "plunge",
-                MoveKind::Ramp | MoveKind::Cut => "cut",
+                MoveKind::Cut => "cut",
             };
             std::iter::repeat_n(kind, parts)
         },
@@ -731,9 +731,16 @@ pub(crate) fn deviation(
     simulation: &chipwise_sim::stock::Simulation,
     canceled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
+    const MAX_TRIANGLES: usize = 2_000_000;
     let (positions, triangles, classes) = simulation
-        .mesh_until(canceled)
-        .ok_or("Simulation revision was superseded")?;
+        .mesh_bounded_until(canceled, MAX_TRIANGLES)
+        .ok_or_else(|| {
+            if canceled.load(std::sync::atomic::Ordering::Relaxed) {
+                "Simulation revision was superseded".into()
+            } else {
+                format!("Stock contour needs more than {MAX_TRIANGLES} triangles")
+            }
+        })?;
     let positions: Vec<_> = positions
         .into_iter()
         .map(|point| point.map(f64::from))

@@ -55,6 +55,7 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
             "Waterline finish — steep walls".into()
         }
         "waterline_finish" => "Waterline surface finish".into(),
+        "swarf_finish" => "Swarf flank finish".into(),
         "scallop_finish" => "Scallop surface finish".into(),
         "outside_profile" => "Mill outside profile".into(),
         "slot" => geometry["width"]

@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/swarf-cone/flat1.5",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.002347,
+    "leftover_p95_mm": 0.064641,
+    "leftover_volume_mm3": 0.182965,
+    "faces": {
+      "neighbours": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.002347,
+        "leftover_p95_mm": 0.071387,
+        "leftover_volume_mm3": 0.182965,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.99,
+            2.61,
+            1.5
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "swarf": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.002347,
+          "leftover_p95_mm": 0.064641,
+          "leftover_volume_mm3": 0.182965,
+          "leftover_location": {
+            "op_id": "swarf",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.99,
+              2.61,
+              1.5
+            ]
+          }
+        },
+        "faces": {
+          "wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.002347,
+            "leftover_p95_mm": 0.071387,
+            "leftover_volume_mm3": 0.182965,
+            "leftover_location": {
+              "op_id": "swarf",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                0.99,
+                2.61,
+                1.5
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 7.902469
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 28,
+      "gouge_count": 0,
+      "max_mm": 0.002347,
+      "volume_mm3": 0.182972
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 25.305624,
+    "cycle_time_s": 7.902469,
+    "rotary_rate_max": 8.487995,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "swarf": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 194,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {}
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.415,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/swarf/wall",
+      "metric": "leftover_max_mm",
+      "value": 0.002347,
+      "limit": 0.415,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "outward-normal-reversed",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 1.495127,
+          "limit": 0.415,
+          "pass": false,
+          "location": {
+            "op_id": "swarf",
+            "span": 1,
+            "item": 123,
+            "point_mm": [
+              -0.81,
+              -0.99,
+              1.5
+            ]
+          }
+        },
+        {
+          "name": "leftover/swarf/wall",
+          "metric": "leftover_max_mm",
+          "value": 0.625665,
+          "limit": 0.415,
+          "pass": false,
+          "location": {
+            "op_id": "swarf",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.89,
+              -2.61,
+              2.911765
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "swarf",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "first-cut-feed-missing",
+      "kind": "feed_missing",
+      "failed_gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "swarf",
+            "span": 1,
+            "item": 1,
+            "point_mm": [
+              3.755784,
+              0.122952,
+              0.025715
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "validation",
+            "window": {
+              "op_id": "swarf",
+              "spans": {
+                "start": 1,
+                "end": 1
+              },
+              "items": {
+                "start": 1,
+                "end": 1
+              },
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

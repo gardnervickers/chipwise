@@ -1,6 +1,6 @@
 //! Adapt a native workbench operation and its stock to the part-frame oracle.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use chipwise_cam::{
     Operation, Part, Planned, effective_tool_library,
@@ -101,18 +101,26 @@ fn oracle_operation(
     allowance_mm: f64,
 ) -> OracleOperation {
     let mut face_targets = Vec::new();
-    if let Some(targets) = &operation.targets {
-        for &id in &targets.faces {
-            let Ok(id) = u32::try_from(id) else {
-                continue;
-            };
-            let id = FaceId(id);
-            if mesh.face_of().contains(&id) {
-                let name = format!("face-{}", id.0);
-                if !face_sets.contains_key(&name) {
-                    face_sets.insert(name.clone(), BTreeSet::from([id]));
-                    face_targets.push(name);
-                }
+    let authored = operation
+        .targets
+        .iter()
+        .flat_map(|targets| &targets.faces)
+        .copied();
+    let swarf = operation.readouts["swarfDeviation"]["passes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pass| pass["face"].as_u64());
+    for id in authored.chain(swarf) {
+        let Ok(id) = u32::try_from(id) else {
+            continue;
+        };
+        let id = FaceId(id);
+        if mesh.face_of().contains(&id) {
+            let name = format!("face-{}", id.0);
+            if let Entry::Vacant(entry) = face_sets.entry(name.clone()) {
+                entry.insert(BTreeSet::from([id]));
+                face_targets.push(name);
             }
         }
     }

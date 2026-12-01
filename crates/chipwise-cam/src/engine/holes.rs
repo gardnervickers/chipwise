@@ -30,7 +30,7 @@ use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection,
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
-use crate::Operation;
+use crate::{Operation, timing};
 
 pub(super) struct Planner;
 
@@ -41,6 +41,7 @@ impl NextPlanner for Planner {
         _: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
+        let prepare = timing::stage("hole target preparation");
         let invalid = |message| super::input_error(operation, message);
         let geometry = input.geometry;
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
@@ -294,12 +295,17 @@ impl NextPlanner for Planner {
             allow_rapids_inside_stock_bound: true,
             ..Default::default()
         };
-        let scene_error = |failure: chipwise_gate::Failure| NextPlanError::Strategy {
-            operation: operation.id.clone(),
-            stage: format!("{:?}", failure.stage),
-            location: None,
-            message: failure.detail,
+        drop(prepare);
+        let scene_error = |failure: chipwise_gate::Failure| match failure.plan_error {
+            Some(error) => to_next_error(*error),
+            None => NextPlanError::Strategy {
+                operation: operation.id.clone(),
+                stage: format!("{:?}", failure.stage),
+                location: None,
+                message: failure.detail,
+            },
         };
+        let selection_timer = timing::stage("hole mouth selection");
         let selected = if matches!(selection.target, Target::WholePart)
             && selection.containment.is_empty()
             && !selection
@@ -312,15 +318,14 @@ impl NextPlanner for Planner {
             input
                 .chain
                 .with_input(&op, link_options.clone(), |env_input| {
-                    let mut error = None;
                     chipwise_gate::chain::with_planning_environment(&op, env_input, |op, env, _| {
                         select_hole_mouths(op, env, &mouth_coordinates)
-                            .inspect_err(|err| error = Some(err.clone()))
                     })
                     .map(|(selected, _)| selected)
-                    .map_err(|failure| error.map_or_else(|| scene_error(failure), to_next_error))
+                    .map_err(scene_error)
                 })?
         };
+        drop(selection_timer);
         let selected: Vec<_> = candidates
             .into_iter()
             .zip(selected)
@@ -388,19 +393,17 @@ impl NextPlanner for Planner {
             .collect();
         let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
         let mut planned = input.chain.with_input(&op, link_options, |env_input| {
-            let mut error = None;
             chipwise_gate::chain::with_permitted_removal(
                 &op,
                 env_input,
                 &authorized_removal,
                 |op, env, linker| {
-                    strategy
-                        .plan(op, env, linker)
-                        .inspect_err(|err| error = Some(err.clone()))
+                    let _timer = timing::stage("hole strategy");
+                    strategy.plan(op, env, linker)
                 },
             )
             .map(|(planned, _)| planned)
-            .map_err(|failure| error.map_or_else(|| scene_error(failure), to_next_error))
+            .map_err(scene_error)
         })?;
         if let Some(path) = &mut planned.path {
             let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {

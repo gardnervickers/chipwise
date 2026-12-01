@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Refused operation selected</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, sel:3, vp:'vp-sim-ref', scene: lab(452,455,'Stock here at entry','red'), caption:'<span>Stock operation 3 would meet · 2 not cut</span>',
+ review:'real stock and refusal · entry cutter drawn',
+ dock: dockBar({off:1, bands:[], time:'–:––', state:'No path'}),
+ inspector: heading(3,'Parallel surface finish','Refused','bad')+`<div class="pbody op-inspector">
+ <div class="finding"><h3>Stock in the way at entry</h3><p>Stock stands 10.0 mm above the tool tip near X54.00 Y23.64 Z−11.00. Rough an entry opening first, or raise Floor Z.</p></div>
+ <div class="sel-rows">${row('Faces','Automatic','def')}${row('Boundary','Whole part','def')}${row('Limits','Automatic','def')}${row('Tool axis','Setup Z','def')}</div>
+ <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}</section></div>`});
+</script></body></html>

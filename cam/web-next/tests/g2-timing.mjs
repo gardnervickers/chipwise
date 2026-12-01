@@ -11,7 +11,14 @@ export async function checkCycleTime(page) {
 
   const selected = await page.locator('[role=option][aria-selected=true]').getAttribute('id');
   const largest = ops.reduce((longest,op) => op.time > longest.time ? op : longest);
-  await page.locator(`[id="tree-${largest.id}"]`).click();
+  const setup = snapshot.setups.find((setup) => setup.ops.some((op) => op.id === largest.id));
+  for (const id of ['setup-'+setup.id,largest.id]) {
+    const row = page.locator(`[id="tree-${id}"]`);
+    await row.click();
+    await page.locator('#play:enabled').waitFor();
+    const rowTime = await row.locator('.time').evaluate((el) => el.firstChild.textContent.trim());
+    assert.equal((await page.locator('#timeline-position').textContent()).split(' / ')[1],rowTime);
+  }
   const breakdown = page.locator('.op-cycle');
   await breakdown.getByText(/Cycle time/).click();
   for (const label of ['Cutting','Rapids','Ramps / plunges','Linking','Tool change']) {

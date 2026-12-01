@@ -1,5 +1,7 @@
 # Chipwise CAM workbench
 
+This document records the earlier four-step workbench and its screenshots. The current workbench places simulation, playback and focused findings in Toolpaths. Readiness details holds job-wide verification. See the [workbench README](../web-next/README.md).
+
 Opening a STEP file lands on its suggested toolpaths. The selected cut occupies the centre of the window. Job-wide constraints live in Job setup, geometric verification lives in Simulate, and Post presents the program the operator can download.
 
 ## Screens from the Rust server

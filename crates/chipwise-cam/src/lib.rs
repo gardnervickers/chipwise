@@ -294,6 +294,23 @@ pub fn operation_catalog() -> Value {
             ],
         ),
         (
+            "swarf_finish",
+            "Swarf flank finishing",
+            &[
+                "tool",
+                "plunge_mm_min",
+                "stepdown_mm",
+                "radial_allowance_mm",
+                "cut_direction",
+                "containment",
+                "floor_offset_mm",
+                "max_segment_mm",
+                "max_fanning_deg_per_mm",
+                "max_tilt_deg",
+                "near_ruled_tolerance_mm",
+            ],
+        ),
+        (
             "scallop_finish",
             "3D scallop finishing",
             &[
@@ -344,7 +361,6 @@ pub fn operation_catalog() -> Value {
                 "lead_out_type",
                 "lead_out_mm",
                 "start_point",
-                "containment",
             ],
         ),
         (
@@ -734,6 +750,7 @@ fn plan_inner(
                 .position(|op| op.id == id)
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
+            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let operation_index_result =
                 if !operation.enabled || !registry.supports(&operation.kind) {
                     Ok(None)
@@ -763,12 +780,14 @@ fn plan_inner(
                     ) {
                         Ok(operation_setup) => (Some(index), operation_setup),
                         Err(error) => {
+                            outcome["diagnostic"] = error.diagnostic(setup);
                             target["refusal"] = json!(error.to_string());
                             (None, None)
                         }
                     }
                 }
                 Err(error) => {
+                    outcome["diagnostic"] = error.diagnostic(setup);
                     target["refusal"] = json!(error.to_string());
                     (None, None)
                 }
@@ -805,7 +824,6 @@ fn plan_inner(
             }
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
-            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
                 Err(error) => {
@@ -874,6 +892,7 @@ fn plan_inner(
                         Err(error) => {
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.to_string());
+                            outcome["diagnostic"] = error.diagnostic(setup);
                             None
                         }
                     }
@@ -998,6 +1017,7 @@ fn plan_inner(
             .expect("stock producer has an outcome");
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
+        outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
@@ -1141,6 +1161,9 @@ fn normalize_operations(
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
             }
+        }
+        if operation.kind == "swarf" && operation.geometry.is_some() {
+            operation.kind = "swarf_finish".into();
         }
         if operation.geometry.is_some() || operation.targets.is_some() {
             if operation.id.is_empty() {
@@ -1309,6 +1332,12 @@ fn normalize_operations(
                     .is_some_and(|geometry| geometry.get("template").is_some());
             let mut geometry = match if selected {
                 operation_targets::geometry(&operation, &templates, &surface)
+            } else if operation.kind == "swarf_finish" {
+                operation
+                    .geometry
+                    .as_ref()
+                    .ok_or_else(|| "Missing swarf guides".into())
+                    .and_then(|source| user_geometry(&operation.kind, source, roughing))
             } else if operation.orientation.is_some() {
                 user_geometry(
                     &operation.kind,
@@ -1323,7 +1352,10 @@ fn normalize_operations(
                     .and_then(|source| user_geometry(&operation.kind, &source, roughing))
             } {
                 Ok(geometry) => {
-                    if !selected && operation.orientation.is_none() {
+                    if !selected
+                        && operation.orientation.is_none()
+                        && operation.kind != "swarf_finish"
+                    {
                         operation
                             .geometry_frame
                             .get_or_insert_with(|| frame.clone());
@@ -1454,6 +1486,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         ],
         "counterbore" => &["centers", "diameter", "top_z", "floor_z"],
         "slot" => &["a", "b", "width", "top_z", "floor_z", "bottom"],
+        "swarf_finish" => &["lower_guide", "upper_guide"],
         "roughing" | "parallel_finish" => {
             geometry = roughing
                 .filter(|target| target.get("refusal").is_none())
