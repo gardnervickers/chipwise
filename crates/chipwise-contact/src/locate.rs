@@ -8,7 +8,7 @@ mod polynomial;
 mod surface;
 mod triangle;
 
-use chipwise_cutter::{BoundingCylinder, Cutter, Profile, SegmentRole};
+use chipwise_cutter::{BoundingCylinder, Cutter, Profile, ProfileSegment, SegmentRole};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
 use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, TriMesh, Unit3, Vec2, Vec3, VecIn};
 use rayon::prelude::*;
@@ -122,6 +122,11 @@ pub struct Contact {
     pub cc_point: Point3,
     /// Winding normal or feature pseudonormal, where defined.
     pub cc_normal: Option<Unit3>,
+    /// Part-frame normal pointing out of the offset cutter at the witness.
+    /// At a tool corner this is the reported band's normal, where defined.
+    /// A miss has no tool normal.
+    #[serde(default)]
+    pub tool_normal: Option<Unit3>,
     /// Index in the offset profile's `bands()`, when a band is hit.
     /// An implicit top cap has no band index.
     pub band_index: Option<usize>,
@@ -170,6 +175,7 @@ pub struct Locator<'m> {
     offset: Profile,
     pieces: Vec<Piece>,
     implicit_top_radius: Option<f64>,
+    axial_ball: Option<(f64, f64)>,
     directional_bands: Vec<directional::Band>,
     tolerance: f64,
 }
@@ -247,6 +253,7 @@ impl<'m> Locator<'m> {
             .map(|s| s.end().r)
             .filter(|&r| r > 0.0);
         Ok(Self {
+            axial_ball: pieces.first().and_then(|piece| piece.low.spherical_nose()),
             directional_bands: directional::bands(&offset),
             bvh,
             swept_bound,
@@ -504,16 +511,38 @@ impl<'m> Locator<'m> {
         let precision = || ContactError::Precision {
             location: query.guide,
         };
+        let padded_radius = bound.r_max + roundoff(bound.r_max);
+        let radial_limit_squared = padded_radius * padded_radius;
         for candidate in &scratch.triangles {
-            if !Triangle::bounds_reach(candidate.points, bound.r_max) {
+            let radial_squared = Triangle::radial_bounds_distance_squared(candidate.points);
+            if radial_squared > radial_limit_squared {
                 continue;
             }
             let [a, b, c] = candidate.points;
-            let upper = a.z.max(b.z).max(c.z) - bound.z_low;
+            let max_z = a.z.max(b.z).max(c.z);
+            let upper = max_z - bound.z_low;
             let below_start = upper < query.t_max - roundoff(upper.abs().max(query.t_max.abs()));
             let minimum = best.map_or(query.t_min, |(hit, _, _)| hit.t);
-            if below_start && upper + roundoff(upper.abs().max(minimum.abs())) < minimum {
-                continue;
+            if below_start {
+                if upper + roundoff(upper.abs().max(minimum.abs())) < minimum {
+                    continue;
+                }
+                if let Some((center, radius)) = self.axial_ball {
+                    // Every point of this triangle remains below the ball
+                    // center as the tool moves farther toward the start.
+                    // There only the spherical nose can reach it, and the
+                    // box-to-center distance increases with travel.
+                    let pad =
+                        roundoff(center.abs().max(radius).max(minimum.abs()).max(max_z.abs()));
+                    let axial = minimum + center - max_z;
+                    let padded_sphere_squared = (radius + 4.0 * pad).powi(2);
+                    if axial > pad
+                        && padded_sphere_squared.is_normal()
+                        && radial_squared + axial * axial > padded_sphere_squared
+                    {
+                        continue;
+                    }
+                }
             }
             let triangle = Triangle::new(candidate.points, candidate.vertices);
             let mut previous_slab: Option<&Piece> = None;
@@ -599,11 +628,8 @@ impl<'m> Locator<'m> {
             return Ok(miss(query.t_min, end_tip));
         };
         let cc_normal = contact_normal(self.bvh.mesh(), index, hit.feature);
-        let cc_point = pose.tip
-            + frame
-                .inverse()
-                .apply_vec(VecIn::new(hit.point))
-                .into_inner();
+        let to_part = frame.inverse();
+        let cc_point = pose.tip + to_part.apply_vec(VecIn::new(hit.point)).into_inner();
         if !cc_point.is_finite() {
             return Err(ContactError::NonFinite {
                 what: "Cutter contact point",
@@ -619,6 +645,7 @@ impl<'m> Locator<'m> {
                     radial < r - roundoff(r) || (hit.t == query.t_max && radial <= r + roundoff(r))
                 }
         });
+        let band_index = (!implicit_cap).then_some(piece.band_index);
         Ok(Contact {
             t: hit.t,
             tip: tip_at(hit.t),
@@ -627,7 +654,12 @@ impl<'m> Locator<'m> {
             feature: hit.feature,
             cc_point,
             cc_normal,
-            band_index: (!implicit_cap).then_some(piece.band_index),
+            tool_normal: self.tool_normal(
+                band_index,
+                hit.point.with_z(hit.point.z - hit.t),
+                to_part,
+            ),
+            band_index,
             role: if implicit_cap {
                 SegmentRole::NonCutting
             } else {
@@ -635,6 +667,49 @@ impl<'m> Locator<'m> {
             },
         })
     }
+
+    fn tool_normal(
+        &self,
+        band_index: Option<usize>,
+        tool_point: Point3,
+        to_part: Rigid<Tool, Part>,
+    ) -> Option<Unit3> {
+        let normal = match band_index {
+            None => Vec3::Z, // Implicit top cap.
+            Some(i) => match *self.offset.segments().get(i)? {
+                ProfileSegment::Line { start, end, .. } => {
+                    meridian_normal(tool_point, end.z - start.z, start.r - end.r)?
+                }
+                ProfileSegment::Arc { center, ccw, .. } => {
+                    let normal = if center.r == 0.0 {
+                        tool_point.with_z(tool_point.z - center.z)
+                    } else {
+                        let radius = tool_point.x.hypot(tool_point.y);
+                        meridian_normal(tool_point, radius - center.r, tool_point.z - center.z)?
+                    };
+                    if ccw { normal } else { -normal }
+                }
+            },
+        };
+        let scaled = normal / normal.abs().max_element();
+        Unit3::new(to_part.apply_vec(VecIn::new(scaled)).into_inner())
+    }
+}
+
+// A nonzero radial component at the axis has no unique azimuth, as at
+// the point of a cone. A purely axial normal needs no radial direction.
+fn meridian_normal(point: Point3, radial: f64, axial: f64) -> Option<Vec3> {
+    if radial == 0.0 {
+        return Some(Vec3::Z * axial);
+    }
+    let radius = point.x.hypot(point.y);
+    (radius > 0.0).then(|| {
+        Vec3::new(
+            (point.x / radius) * radial,
+            (point.y / radius) * radial,
+            axial,
+        )
+    })
 }
 
 #[derive(Default)]
@@ -736,6 +811,7 @@ fn miss(t: f64, tip: Point3) -> Contact {
         feature: ContactFeature::Facet,
         cc_point: tip,
         cc_normal: None,
+        tool_normal: None,
         band_index: None,
         role: SegmentRole::Cutting,
     }

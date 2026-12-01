@@ -705,3 +705,143 @@ fn exact_move_comment_tags_are_one_shot_and_preserve_active_messages() {
     );
     assert_eq!(program.events[0].message.as_deref(), Some("approaching"));
 }
+
+#[test]
+fn wear_preserves_nominal_replay_at_zero_and_offsets_lines_arcs_and_leads() {
+    let source = "G21 G17 G90 G40\nG0 Y-1\nG41 D7 G1 Y0 F100\nG1 X2\n\
+                  G3 X3 Y1 I0 J1\nG2 X4 Y2 I1 J0\nG1 X6\nG40 G1 X7\nM2";
+    let nominal = MachineConfig {
+        tools: [(
+            7,
+            Tool {
+                length_mm: 20.0,
+                diameter_mm: 8.0,
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let mut zero = interpret(source, &nominal);
+    assert!(zero.diagnostics.is_empty(), "{:?}", zero.diagnostics);
+    assert_eq!(
+        zero.segments[1].compensation.take(),
+        Some(CutterCompensation::Left { register: 7 })
+    );
+    assert_eq!(
+        zero.segments[6].compensation.take(),
+        Some(CutterCompensation::Off)
+    );
+    let computer = source.replace("G41 D7 ", "").replace("G40 G1", "G1");
+    assert_eq!(zero, interpret(&computer, &nominal));
+
+    let machine = MachineConfig {
+        wear_diameters_mm: [(7, 0.10)].into(),
+        work_offsets: [("G54".into(), [8.0, -4.0, 2.0])].into(),
+        initial_machine_xyz: [8.0, -4.0, 2.0],
+        ..nominal
+    };
+    let adjusted = interpret(source, &machine);
+    assert!(
+        adjusted.diagnostics.is_empty(),
+        "{:?}",
+        adjusted.diagnostics
+    );
+    let [_, entry, roll, wall, concave, convex, final_wall, exit] = adjusted.segments.as_slice()
+    else {
+        panic!("unexpected adjusted path");
+    };
+    let near = |actual: Xyz, expected: Xyz| {
+        assert!(
+            distance(actual, expected) < 1e-10,
+            "{actual:?} != {expected:?}"
+        );
+    };
+    near(entry.start_work, [0.0, -1.0, 0.0]);
+    near(entry.end_work, [-0.05, 0.0, 0.0]);
+    assert_eq!(roll.kind, SegmentKind::ArcCw);
+    assert_eq!(roll.line, wall.line);
+    near(roll.arc.as_ref().unwrap().center_work, [0.0; 3]);
+    near(wall.start_work, [0.0, 0.05, 0.0]);
+    near(wall.end_work, [2.0, 0.05, 0.0]);
+    near(concave.end_work, [2.95, 1.0, 0.0]);
+    near(convex.end_work, [4.0, 2.05, 0.0]);
+    near(final_wall.end_work, [6.0, 2.05, 0.0]);
+    near(exit.end_work, [7.0, 2.0, 0.0]);
+    near(exit.start_machine, [14.0, -1.95, 2.0]);
+    for pair in adjusted.segments.windows(2) {
+        near(pair[0].end_work, pair[1].start_work);
+        near(pair[0].end_machine, pair[1].start_machine);
+    }
+
+    let right = interpret(&source.replace("G41 D7", "G42 D7"), &machine);
+    assert!(right.diagnostics.is_empty(), "{:?}", right.diagnostics);
+    near(right.segments[1].end_work, [0.05, -0.05, 0.0]);
+    near(right.segments[2].end_work, [2.0, -0.05, 0.0]);
+    let signed = interpret(
+        source,
+        &MachineConfig {
+            wear_diameters_mm: [(7, -0.10)].into(),
+            ..machine
+        },
+    );
+    assert_eq!(right.segments.len(), signed.segments.len());
+    for (right, signed) in right.segments.iter().zip(&signed.segments) {
+        near(right.start_work, signed.start_work);
+        near(right.end_work, signed.end_work);
+    }
+}
+
+#[test]
+fn wear_rejects_unsafe_modal_lifetimes_and_lead_geometry() {
+    let machine = MachineConfig {
+        wear_diameters_mm: [(7, 0.10)].into(),
+        rotary_a: Some(Default::default()),
+        ..Default::default()
+    };
+    let entry = "G0 X-1\nG41 D7 G1 X0 F100";
+    let invalid = [
+        (format!("{entry}\nG1 X1\nM2"), 4),
+        (format!("{entry}\nG1 X1"), 3),
+        (format!("{entry}\nG1 X1 A90"), 3),
+        (format!("{entry}\nG1 X1 ; CAM move: link"), 3),
+        (format!("{entry}\nG0 Z1"), 3),
+        (format!("{entry}\nT7 M6"), 3),
+        (format!("{entry}\nG40 G2 X1 I.5"), 3),
+        (format!("{entry}\nG40 G1 X.09"), 3),
+        ("G0 X-.04\nG41 D7 G1 X0 F100".into(), 2),
+        ("G18 G0 X-1\nG41 D7 G1 X0 F100".into(), 2),
+        (format!("{entry}\nG3 X.02 Y.02 J.02\nG40 G1 X1\nM2"), 3),
+    ];
+    for (source, line) in invalid {
+        let report = interpret(&source, &machine);
+        assert_eq!(
+            report.diagnostics.len(),
+            1,
+            "{source}\n{:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.diagnostics[0].line, Some(line), "{source}");
+        assert_eq!(
+            report.diagnostics[0].code, "invalid_cutter_compensation",
+            "{source}"
+        );
+        assert!(
+            report
+                .segments
+                .iter()
+                .all(|segment| segment.compensation.is_none()),
+            "{source}"
+        );
+    }
+    let tcp = MachineConfig {
+        tcp: Some(TcpCodes::default()),
+        ..machine
+    };
+    let report = interpret_with_tcp_frames(
+        "G43.4 H7\nG0 X-1\nG41 D7 G1 X0 F100\nG40 G1 X1\nM2",
+        &tcp,
+        |xyz, _, _, _| Ok(xyz),
+    );
+    assert_eq!(report.diagnostics[0].line, Some(3));
+    assert_eq!(report.diagnostics[0].code, "invalid_cutter_compensation");
+}

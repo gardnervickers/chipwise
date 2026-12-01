@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use chipwise_camcheck::{
     Case, CaseReport, L4Options, NamedTransform, Operation, RunOptions, Tier,
@@ -7,17 +10,20 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::{
-    axis::{AxisPolicy, MachineAdmissible},
+    axis::{AxisPolicy, Fixed, MachineAdmissible},
     chart::{Chart, PlaneChart},
     link::{EntryStyle, StandardLinker},
+    pattern::Pattern,
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Projection},
 };
 use chipwise_contact::ClearanceScene;
-use chipwise_geom::{Aabb3, Bvh, Part, Rigid, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Aabb3, Bvh, Part, Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{Setup, TcpMotion, profiles};
-use chipwise_ops_prismatic::contour::{Contour, Lead};
+use chipwise_ops_prismatic::contour::{Contour, Lead, StockCutting};
 use chipwise_sim::stock::StockShape;
-use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 
 pub const SPACING: f64 = 0.06;
@@ -29,6 +35,7 @@ pub struct Run {
     pub spacing: f64,
     pub entry: Vec<EntryStyle>,
     pub lead_in: Lead,
+    pub lead_out: Lead,
     pub protect_part: bool,
 }
 
@@ -52,6 +59,7 @@ impl Run {
                 },
             ],
             lead_in: Lead::None,
+            lead_out: Lead::None,
             protect_part: true,
         }
     }
@@ -86,6 +94,65 @@ pub fn plan(
     policy: &dyn AxisPolicy,
     chart: &dyn Chart,
 ) -> Result<Toolpath, PlanError> {
+    plan_timed(case, pattern, run, policy, chart).map(|(path, _)| path)
+}
+
+pub fn plan_timed(
+    case: &Case,
+    pattern: &Contour,
+    run: &Run,
+    policy: &dyn AxisPolicy,
+    chart: &dyn Chart,
+) -> Result<(Toolpath, Duration), PlanError> {
+    plan_pattern(case, pattern, pattern, run, policy, chart, None)
+}
+
+pub fn plan_stock(
+    case: &Case,
+    profile: &Contour,
+    cutting: StockCutting,
+    run: &Run,
+) -> Result<(Toolpath, Duration), PlanError> {
+    plan_pattern(
+        case,
+        profile,
+        &profile.from_stock(cutting),
+        run,
+        &Fixed(Unit3::Z),
+        &plane(),
+        None,
+    )
+}
+
+pub fn plan_in_process(
+    case: &Case,
+    profile: &Contour,
+    pattern: &dyn Pattern,
+    run: &Run,
+    stock: &dyn StockView,
+) -> Result<Toolpath, PlanError> {
+    plan_pattern(
+        case,
+        profile,
+        pattern,
+        run,
+        &Fixed(Unit3::Z),
+        &plane(),
+        Some(stock),
+    )
+    .map(|(path, _)| path)
+}
+
+fn plan_pattern(
+    case: &Case,
+    profile: &Contour,
+    pattern: &dyn Pattern,
+    run: &Run,
+    policy: &dyn AxisPolicy,
+    chart: &dyn Chart,
+    incoming: Option<&dyn StockView>,
+) -> Result<(Toolpath, Duration), PlanError> {
+    let start = Instant::now();
     let mut scene = ClearanceScene::new();
     if run.protect_part {
         scene.add_part("target", &case.part, 0.0, 0.0).unwrap();
@@ -118,6 +185,7 @@ pub fn plan(
         },
     };
     let stock = AnalyticStock::new(stock, tolerance.total()).unwrap();
+    let stock = incoming.unwrap_or(&stock);
     let mut env = PlanEnv {
         part: &case.part,
         part_bvh: &Bvh::new(&case.part),
@@ -129,7 +197,7 @@ pub fn plan(
         },
         pose_obstacles: None,
         tolerance,
-        stock: Some(&stock),
+        stock: Some(stock),
         cancellation: Default::default(),
         progress: None,
     };
@@ -144,7 +212,7 @@ pub fn plan(
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
-        depth: pattern.floor,
+        depth: profile.floor,
         feeds: MoveFeeds {
             cut: 240.0,
             lead: 120.0,
@@ -157,22 +225,22 @@ pub fn plan(
         clearance_margin: 1.0,
         parameters: Default::default(),
     };
-    let mut links = pattern.link_options(run.lead_in, Lead::None);
+    let mut links = profile.link_options(run.lead_in, run.lead_out);
     links.entry.clone_from(&run.entry);
     links.stock_margin = 0.02;
-    let start = Instant::now();
     let result = pipeline::plan(
         &operation,
         &mut env,
-        &StandardLinker::new(links, Some(&stock)),
+        &StandardLinker::new(links, Some(stock)),
     );
+    let elapsed = start.elapsed();
     eprintln!(
         "{} on {} planned in {:.3} ms",
         case.id,
         run.machine,
-        start.elapsed().as_secs_f64() * 1e3
+        elapsed.as_secs_f64() * 1e3
     );
-    result
+    result.map(|path| (path, elapsed))
 }
 
 pub fn cuts(path: &Toolpath) -> impl Iterator<Item = &Move> {
@@ -203,7 +271,7 @@ pub fn assign(case: &mut Case, path: Toolpath, targets: &[&str]) {
     }];
 }
 
-fn evaluate(case: &Case, run: &Run, tier: Tier) -> CaseReport {
+fn evaluate(case: &Case, run: &Run, tier: Tier, plan_time: Option<Duration>) -> CaseReport {
     let point_count = case.operations[0]
         .path
         .spans
@@ -221,6 +289,7 @@ fn evaluate(case: &Case, run: &Run, tier: Tier) -> CaseReport {
             tier,
             spacing_mm: Some(run.spacing),
             point_count: Some(point_count),
+            plan_time_s: plan_time.map(|time| time.as_secs_f64()),
             ..RunOptions::default()
         },
         run.l4(),
@@ -255,9 +324,10 @@ pub fn verify(
     run: &Run,
     targets: &[&str],
     tier: Tier,
+    plan_time: Duration,
 ) -> CaseReport {
     assign(case, path, targets);
-    let report = evaluate(case, run, tier);
+    let report = evaluate(case, run, tier, Some(plan_time));
     let failures: Vec<_> = report.gates.iter().filter(|gate| !gate.pass).collect();
     assert!(report.passed, "{}: {failures:#?}", case.id);
     report
@@ -266,7 +336,7 @@ pub fn verify(
 pub fn fails(case: &Case, path: Toolpath, run: &Run, gate_name: &str) {
     let mut mutated = case.clone();
     mutated.operations[0].path = path;
-    let report = evaluate(&mutated, run, Tier::Fast);
+    let report = evaluate(&mutated, run, Tier::Fast, None);
     let failed = report
         .gates
         .iter()
@@ -285,7 +355,7 @@ pub fn fails(case: &Case, path: Toolpath, run: &Run, gate_name: &str) {
     eprintln!("{} rejected by {failed:?}", case.id);
 }
 
-fn program(case: &Case, run: &Run) -> PostedCase {
+pub fn program(case: &Case, run: &Run) -> PostedCase {
     post_case(&run.mounted_case(case), run.l4()).unwrap()
 }
 
@@ -337,8 +407,8 @@ pub fn baseline(name: &str, report: &CaseReport) {
         Tier::Full => "full",
     };
     std::fs::write(
-        directory.join(format!("{name}.{tier}.json")),
-        report.baseline_json().unwrap(),
+        directory.join(format!("{name}.{tier}.baseline.json")),
+        serde_json::to_vec_pretty(report).unwrap(),
     )
     .unwrap();
 }

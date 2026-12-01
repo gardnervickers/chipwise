@@ -44,10 +44,7 @@ impl NextPlanner for Planner {
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
             return Ok(PlannedOperation::new(empty_path(operation, ""), 0.0));
         }
-        let (frame, axis) = super::facing::setup_frame(
-            &environment::setup_mount(input.resolved_setup).map_err(invalid)?,
-        )
-        .map_err(invalid)?;
+        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
         let chart = PlaneChart::new(frame);
         let tool = input.tool.ok_or_else(|| {
             invalid(
@@ -95,7 +92,7 @@ impl NextPlanner for Planner {
         let helix_pitch = number("helix_pitch_mm")?.or(number("stepdown_mm")?);
         let clearance = number("clearance_z_mm")?;
         let point_angle = tool["point_angle"].as_f64().map(f64::to_radians);
-        let stock_bottom = input.resolved_setup["stock"]["min"][2]
+        let stock_bottom = input.operation_setup["stock"]["min"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no bottom level.".into()))?;
         let features = hole_features(input.part);
@@ -204,7 +201,7 @@ impl NextPlanner for Planner {
             retract_mm: number("retract_mm")?.unwrap_or(0.5),
             initial_clearance_mm: clearance,
         };
-        let stock_top = input.resolved_setup["stock"]["max"][2]
+        let stock_top = input.operation_setup["stock"]["max"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no top level.".into()))?;
         let clearance_choice = clearance
@@ -302,11 +299,9 @@ impl NextPlanner for Planner {
                 ],
             );
         }
-        Ok(PlannedOperation {
-            path,
-            allowance: 0.0,
-            hole_notes: planned.notes,
-        })
+        let mut operation = PlannedOperation::new(path, 0.0);
+        operation.hole_notes = planned.notes;
+        Ok(operation)
     }
 }
 

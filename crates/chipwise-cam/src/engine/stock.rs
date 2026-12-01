@@ -130,7 +130,7 @@ impl JobStock {
 
     // Keep derived raster and mesh views out of the cached stock's byte
     // budget. The strategy and linker share them for this one operation.
-    pub(super) fn query_view(&self) -> Option<DexelStock> {
+    pub(crate) fn query_view(&self) -> Option<DexelStock> {
         self.committed
             .as_ref()
             .map(|stock| stock.dexels.fresh_query_view())

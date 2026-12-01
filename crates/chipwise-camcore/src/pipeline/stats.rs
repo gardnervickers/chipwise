@@ -47,6 +47,18 @@ pub struct PlanWork {
     pub guide_samples: usize,
     /// Requests made to the operation's axis policy.
     pub axis_policy_queries: usize,
+    /// Axis and contact evaluations in the coupled policy solves.
+    #[serde(default)]
+    pub contact_policy_iterations: usize,
+    /// Most evaluations in any single coupled policy solve.
+    #[serde(default)]
+    pub max_contact_policy_iterations: usize,
+    /// Under-relaxed axis updates made after a reversal.
+    #[serde(default)]
+    pub contact_policy_damping_steps: usize,
+    /// Gaps inserted where a contact-dependent policy could not be certified.
+    #[serde(default)]
+    pub policy_splits: usize,
     /// Individual projected contact queries, including work reported by adaptive queries.
     pub locate_calls: usize,
     /// Direct gouge checks at poses outside swept queries.
@@ -57,7 +69,7 @@ pub struct PlanWork {
     pub swept_checks: usize,
     /// Sum of pose evaluations reported by swept queries.
     pub sweep_evaluations: usize,
-    /// Endpoint-travel certificates requested by the linker without a sweep report.
+    /// Endpoint-margin checks and successful motion-bounds certificates before sweeping.
     pub bounded_path_checks: usize,
     /// Outer iterations of the optional axis smoothing solver.
     pub smoothing_iterations: usize,
@@ -85,6 +97,10 @@ impl PlanWork {
             passes,
             guide_samples,
             axis_policy_queries,
+            contact_policy_iterations,
+            max_contact_policy_iterations,
+            contact_policy_damping_steps,
+            policy_splits,
             locate_calls,
             pose_gouge_checks,
             pose_clearance_checks,
@@ -104,6 +120,12 @@ impl PlanWork {
         self.passes += passes;
         self.guide_samples += guide_samples;
         self.axis_policy_queries += axis_policy_queries;
+        self.contact_policy_iterations += contact_policy_iterations;
+        self.max_contact_policy_iterations = self
+            .max_contact_policy_iterations
+            .max(max_contact_policy_iterations);
+        self.contact_policy_damping_steps += contact_policy_damping_steps;
+        self.policy_splits += policy_splits;
         self.locate_calls += locate_calls;
         self.pose_gouge_checks += pose_gouge_checks;
         self.pose_clearance_checks += pose_clearance_checks;

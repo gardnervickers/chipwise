@@ -124,6 +124,35 @@ controller switch and tool-length sequence and can read dialect-owned
 settings from `Options::controller`. A controller using a new grammar
 also needs an independent interpreter adapter.
 
+## Contour wear compensation
+
+The LinuxCNC and generic ISO posts program the nominal tool-centre path.
+`G41 Dn` shifts it to the left when material is on the right of travel.
+`G42 Dn` shifts it to the right when material is on the left. The post
+selects the active tool number as `n` and uses its tool-table diameter
+entry as a signed wear delta. Enter **twice the desired radial adjustment**
+in that diameter entry. Enter `0.000 mm` for the nominal path or
+`+0.100 mm` for a `+0.050 mm` radial shift away from the material. A
+negative value shifts toward the material. The supported range is
+`-0.200 mm` through `+0.200 mm` in the diameter entry. The tool's nominal
+diameter is already included in the path, and its length register retains
+the usual length offset. For generic ISO use a control with these same
+tool-table semantics.
+[LinuxCNC G41/G42 and D register](https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g41-g42),
+[LinuxCNC signed diameter handling](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_convert.cc#L1829-L1889).
+
+Wear runs in G17 XY with the tool fixed along work Z and TCP off. The post
+starts compensation on a G1 lead longer than `0.100 mm` in XY and cancels
+it with G40 on a G1 exit longer than `0.200 mm` in XY. These checks use
+the rounded program coordinates. Each arc radius must exceed `0.100 mm`
+because one sign of wear makes that arc concave relative to the offset.
+Compensation ends before any link, retract, reposition or tool change.
+The post checks the side, register, cancellation and nominal geometry by
+decoding the program with zero wear. Replay can apply a signed diameter
+delta per register through `MachineConfig::wear_diameters_mm`.
+[LinuxCNC G40 exit rule](https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g40),
+[LinuxCNC linear entry rule](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_convert.cc#L4858-L4865).
+
 ## XYZ LinuxCNC gaps after legacy post removal
 
 The camlib Motion post was retired on 2026-11-30. The canonical facing

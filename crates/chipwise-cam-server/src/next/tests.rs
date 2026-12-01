@@ -24,6 +24,9 @@ use tower::ServiceExt;
 
 use super::*;
 
+#[path = "tests/indexed.rs"]
+mod indexed;
+
 const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
 
@@ -120,6 +123,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "spot_drill",
             "tap",
             "tapping",
+            "trace",
             "waterline_finish"
         ])
     );

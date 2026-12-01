@@ -28,10 +28,9 @@ fn local_stock_clearance_remains_available_above_the_boundary_budget() {
     assert!(stock.excludes_box(empty_corner));
     assert!(!stock.excludes_box(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
     assert!(!stock.excludes_box(bounds(Point3::ZERO, Point3::ZERO)));
-    match stock.distance_source() {
-        Err(error) => assert!(error.to_string().contains("planning boundary budget")),
-        Ok(_) => panic!("an oversized cylinder unexpectedly produced a planning boundary"),
-    }
+    let coarse = stock.distance_source().unwrap();
+    assert!(coarse.contains(p(10.0, 0.0, 0.0)));
+    assert!(!coarse.contains(empty_corner.center()));
 }
 
 #[test]

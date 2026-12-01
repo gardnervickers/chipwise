@@ -40,7 +40,10 @@ fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
         "bore_top_z":-2.0, "bottom_z":-12.0, "bottom":"through",
         "features":["left", "right"], "centers":[[0.,0.],[8.,0.]],
         "hole_faces":{"left":[2],"right":[3]}})];
-    let result = crate::operation_targets::geometry(&operation, &targets).unwrap();
+    let part = analyse_step(MANIFOLD).unwrap();
+    let setup = Value::Null;
+    let surface = crate::operation_targets::SurfaceTargets::new(&part, &setup);
+    let result = crate::operation_targets::geometry(&operation, &targets, &surface).unwrap();
     assert_eq!(result["centers"], json!([[8., 0.]]));
     assert_eq!(result["major"], 6.0);
     assert_eq!(result["start_diameter"], 5.0);
@@ -307,7 +310,7 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
         .find(|setup| setup["id"] == program.setup)
         .unwrap();
     let mut setup = setup_mount(resolved).unwrap();
-    let (frame, axis) = super::super::facing::setup_frame(&setup).unwrap();
+    let (frame, axis) = environment::operation_frame(resolved).unwrap();
     let chart = PlaneChart::new(frame);
     let mut assemblies = BTreeMap::new();
     let mut tools = BTreeMap::new();

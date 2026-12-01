@@ -288,6 +288,7 @@ fn combined_open_probe_matches_separate_mold_queries_across_threads() {
     let zero_radius = (surface + Vec3::Z * 40.0, 0.0);
     let expected: Vec<_> = probes
         .into_iter()
+        .flat_map(|(point, distance)| [(point, distance), (point, 0.5 * distance)])
         .chain([zero_radius])
         .map(|(point, distance)| {
             let inside = source.contains(point);

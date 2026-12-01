@@ -184,12 +184,11 @@ impl OperationCache {
             .filter(|_| inputs.persist_paths)
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
-            let (path, allowance) = store.load(key)?;
-            let cached =
-                CachedOperation::new(PlannedOperation::new(path, allowance), &inputs, operation)
-                    .ok()?;
-            (allowance.is_finite() && cached.sweep.as_ref()?.validates(&cached.planned.path))
-                .then_some(cached)
+            let planned = store.load(key)?;
+            let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
+            (cached.planned.allowance.is_finite()
+                && cached.sweep.as_ref()?.validates(&cached.planned.path))
+            .then_some(cached)
         });
         let (result, activity) = if let Some(cached) = persisted {
             (Ok(cached), OperationPlanning::REUSED)
@@ -200,17 +199,16 @@ impl OperationCache {
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result)
                 && cached.sweep.is_some()
-                && cached.planned.hole_notes.is_empty()
             {
-                store.store(key, &cached.planned.path, cached.planned.allowance);
+                store.store(key, &cached.planned);
             }
             (result, activity)
         };
         if let Some(key) = key {
             let payload_bytes = match &result {
-                Ok(cached) => serde_json::to_vec(&cached.planned.path).ok().map(|bytes| {
-                    bytes.len() * 2 + size_of_val(cached.planned.hole_notes.as_slice())
-                }),
+                Ok(cached) => serde_json::to_vec(&cached.planned)
+                    .ok()
+                    .map(|bytes| bytes.len() * 2),
                 Err(error) => Some(error.to_string().len()),
             };
             if let Some(payload_bytes) = payload_bytes {
@@ -248,7 +246,7 @@ impl CachedOperation {
         } else {
             Some(Arc::new(prepare_sweep(inputs, operation, &planned.path)?))
         };
-        let fingerprint = digest((&planned.path, planned.allowance));
+        let fingerprint = digest(&planned);
         Ok(Self {
             planned,
             fingerprint,
@@ -257,8 +255,7 @@ impl CachedOperation {
     }
 
     fn valid(&self) -> bool {
-        self.fingerprint.is_some()
-            && digest((&self.planned.path, self.planned.allowance)) == self.fingerprint
+        self.fingerprint.is_some() && digest(&self.planned) == self.fingerprint
     }
 }
 
@@ -285,6 +282,11 @@ fn operation_key(
         &operation.kind,
         authored_setup,
         setup,
+        (
+            inputs.operation_setup,
+            inputs.index.map(|index| index.joints),
+            &operation.orientation,
+        ),
         target,
         &operation.overrides,
         &operation.calculated,

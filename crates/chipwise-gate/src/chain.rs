@@ -101,9 +101,16 @@ pub fn with_plan_env<'scene, T>(
             )
             .map_err(|e| failure(Stage::Configure, e))?;
     }
+    let fallback;
+    let part_bvh = if let Some(bvh) = scene.part_bvh(input.part) {
+        bvh
+    } else {
+        fallback = Bvh::new(input.part);
+        &fallback
+    };
     let mut env = PlanEnv {
         part: input.part,
-        part_bvh: &Bvh::new(input.part),
+        part_bvh,
         scene: &scene,
         pose_obstacles: None,
         assembly: input.assembly,

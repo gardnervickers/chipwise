@@ -203,6 +203,116 @@ pub(crate) fn plane_bitmap(
     })
 }
 
+pub(crate) fn above(
+    model: &impl Model,
+    frame: &PlaneFrame,
+    pitch: f64,
+) -> Result<Arc<PlaneSection>> {
+    positive(pitch, "Section pitch must be positive and finite")?;
+    let mut key = frame_key(frame);
+    key.extend([pitch.to_bits(), 0]);
+    model.cache().planes.get(key, || {
+        let inverse = frame.inverse();
+        let points =
+            corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
+        if points.iter().any(|p| !p.is_finite()) {
+            return Err(StockError::InvalidInput(
+                "Unrepresentable plane chart coordinates",
+            ));
+        }
+        let extent = Aabb3::from_points(points);
+        if extent.max.z <= 0.0 || model.is_empty() {
+            return Ok(PlaneSection {
+                region: Region2::default(),
+            });
+        }
+        let domain = Aabb2 {
+            min: extent.min.truncate(),
+            max: extent.max.truncate(),
+        };
+        let tolerance = pitch * 1e-7;
+        if let Some(analytic) = model.analytic() {
+            let matrix = frame.to_matrix();
+            let axis = matrix.z_axis.truncate();
+            let polygon = match analytic.blank() {
+                StockBlank::Box(bounds) => Some(box_projection(bounds, frame, domain)),
+                StockBlank::Cylinder { start, end, radius }
+                    if (end - start).normalize().cross(axis).length() < 1e-12 =>
+                {
+                    let center = inverse
+                        .apply_point(PointIn::new(start))
+                        .into_inner()
+                        .truncate();
+                    return Ok(PlaneSection {
+                        region: Region2::circle(center, radius).map_err(geometry)?,
+                    });
+                }
+                _ => None,
+            };
+            if let Some(polygon) = polygon {
+                let contours = contour(polygon, tolerance)?.into_iter().collect();
+                return Ok(PlaneSection {
+                    region: Region2::from_contours(contours, tolerance).map_err(geometry)?,
+                });
+            }
+        }
+        let up = frame
+            .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
+            .into_inner();
+        let failed = std::sync::OnceLock::new();
+        let lattice = Lattice::sample(domain, pitch, false, |p| {
+            match model.height(lift(frame, p), up) {
+                Ok(height) => height.is_some_and(|z| z >= 0.0),
+                Err(error) => {
+                    let _ = failed.set(error);
+                    true
+                }
+            }
+        })?;
+        let contours = lattice
+            .loops()
+            .into_iter()
+            .filter_map(|(_, boundary)| contour(boundary.points, tolerance).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(error) = failed.into_inner() {
+            return Err(error);
+        }
+        Ok(PlaneSection {
+            region: Region2::from_contours(contours, tolerance).map_err(geometry)?,
+        })
+    })
+}
+
+fn box_projection(bounds: Aabb3, frame: &PlaneFrame, domain: Aabb2) -> Vec<Point2> {
+    // Eliminate the axial coordinate from the box half-spaces and z >= 0.
+    // In the projection every lower bound on z must be below every upper bound.
+    let matrix = frame.to_matrix();
+    let origin = lift(frame, Point2::ZERO);
+    let mut polygon = rect_corners(domain).to_vec();
+    let mut lower = vec![(Vec2::ZERO, 0.0)];
+    let mut upper = Vec::new();
+    for i in 0..3 {
+        for (sign, end) in [(1.0, bounds.max[i]), (-1.0, bounds.min[i])] {
+            let offset = sign * (end - origin[i]);
+            let xy = sign * Vec2::new(matrix.x_axis[i], matrix.y_axis[i]);
+            let z = sign * matrix.z_axis[i];
+            if z > 0.0 {
+                upper.push((xy / z, offset / z));
+            } else if z < 0.0 {
+                lower.push((xy / z, offset / z));
+            } else {
+                clip_polygon(&mut polygon, |p| xy.dot(p) - offset);
+            }
+        }
+    }
+    for (a, b) in lower {
+        for &(c, d) in &upper {
+            clip_polygon(&mut polygon, |p| (c - a).dot(p) + b - d);
+        }
+    }
+    polygon
+}
+
 pub(crate) fn cylinder(
     model: &impl Model,
     chart: &CylinderChart,

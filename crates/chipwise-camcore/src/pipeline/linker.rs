@@ -1,7 +1,10 @@
 //! Linker boundary and the direct retract reference.
 
-use chipwise_contact::{PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge};
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3};
+use chipwise_contact::{
+    ClearanceScene, PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge,
+};
+use chipwise_cutter::Assembly;
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_toolpath::{
     Clearance, InterpRule, Move, MoveKind, MoveTag, Pose, PoseSample, RepositionReason, Span,
     Toolpath, ValidationCode,
@@ -43,6 +46,46 @@ pub trait Linker: Send + Sync {
         _stock: Option<super::StockFingerprint>,
     ) {
         h.mark_uncacheable();
+    }
+
+    /// Link passes produced and checked by the pipeline in this environment.
+    fn link_resolved(
+        &self,
+        passes: ResolvedPasses<'_, '_>,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+    ) -> Result<Vec<Span>, PlanError> {
+        self.link(passes.passes, job, env)
+    }
+}
+
+/// Pipeline output with fixed-scene clearance checked for analytic cutting curves.
+pub struct ResolvedPasses<'passes, 'scene> {
+    passes: &'passes [ResolvedPass],
+    scene: &'scene ClearanceScene<'scene>,
+    assembly: &'scene Assembly,
+    tolerance: ToleranceBudget,
+}
+
+impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
+    pub(super) fn new(passes: &'passes [ResolvedPass], env: &PlanEnv<'scene>) -> Self {
+        Self {
+            passes,
+            scene: env.scene,
+            assembly: env.assembly,
+            tolerance: env.tolerance,
+        }
+    }
+
+    /// View the pipeline's passes in pattern order.
+    pub fn as_slice(&self) -> &'passes [ResolvedPass] {
+        self.passes
+    }
+
+    pub(crate) fn verified_in(&self, env: &PlanEnv<'_>) -> bool {
+        std::ptr::eq(self.scene, env.scene)
+            && std::ptr::eq(self.assembly, env.assembly)
+            && self.tolerance == env.tolerance
     }
 }
 
@@ -116,6 +159,10 @@ impl PoseCurve for FixedAxisCurve {
         } else {
             self.travel * span + self.roundoff
         }
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        Some((self.curve.bounds().expanded(self.roundoff), self.axis))
     }
 }
 

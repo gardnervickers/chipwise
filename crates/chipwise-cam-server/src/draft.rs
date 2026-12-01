@@ -224,6 +224,7 @@ impl Draft {
         job.operations.retain(|op| {
             !op.enabled
                 || is_authored(op)
+                || op.orientation.is_some()
                 || !op.overrides.is_empty()
                 || self
                     .ops
@@ -397,7 +398,7 @@ impl Draft {
                 if has_explicit_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, &id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, &id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -408,7 +409,7 @@ impl Draft {
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -562,6 +563,11 @@ impl Draft {
     }
 
     fn edit_op(&mut self, id: &str, body: &Value) -> Result<(), String> {
+        let orientation = body
+            .get("orientation")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| format!("Invalid operation orientation: {error}"))?;
         let index = self.operation_index(id)?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
@@ -620,6 +626,9 @@ impl Draft {
                 }
             }
         }
+        if let Some(orientation) = orientation {
+            op.orientation = orientation;
+        }
         Ok(())
     }
 
@@ -643,13 +652,15 @@ impl Draft {
             if keep_edited {
                 return true;
             }
-            let edited = self.ops.remove(&op.id).is_some() || !op.enabled;
+            let edited =
+                self.ops.remove(&op.id).is_some() || !op.enabled || op.orientation.is_some();
             if is_authored(op) {
                 removed.push(op.id.clone());
                 false
             } else {
                 op.enabled = true;
                 op.overrides.clear();
+                op.orientation = None;
                 op.order = None;
                 if edited {
                     changed.push(op.id.clone());
@@ -1285,6 +1296,9 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("plunge", "plunge_mm_min"),
     ("stepdown", "stepdown_mm"),
     ("stepover", "stepover_mm"),
+    ("roughingStepdown", "roughing_stepdown_mm"),
+    ("roughingStepover", "roughing_stepover_mm"),
+    ("roughingFeed", "roughing_feed_mm_min"),
     ("peck", "peck_mm"),
     ("leaveWalls", "radial_allowance_mm"),
     ("leaveFloors", "bottom_allowance_mm"),
@@ -1319,6 +1333,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("fullDiameterDepth", "full_diameter_depth_mm"),
     ("depthReference", "depth_reference"),
     ("breakthrough", "breakthrough_mm"),
+    ("compensation", "compensation"),
     ("leadInType", "lead_in_type"),
     ("leadInSize", "lead_in_mm"),
     ("leadOutType", "lead_out_type"),
@@ -1372,9 +1387,10 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
+        "compensation" => Some(&["computer", "wear"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),
         "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
-        "leadInType" | "leadOutType" => Some(&["arc", "line", "none"]),
+        "leadInType" | "leadOutType" => Some(&["arc", "arc_with_line", "line", "none"]),
         _ => None,
     };
     if let Some(choices) = choices {
@@ -1390,6 +1406,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             return Some("Each tab position must contain X and Y.".into());
         }
         return None;
+    }
+    if matches!(key, "slopeMin" | "slopeMax") {
+        return (!value.is_null()
+            && !value
+                .as_f64()
+                .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
+        .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
     }
     if key == "containment" {
         if value.is_null() {
@@ -1446,6 +1469,9 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "stepdown_mm"
                 | "stepover"
                 | "stepover_mm"
+                | "roughingStepdown"
+                | "roughingStepover"
+                | "roughingFeed"
                 | "stepoverPct"
                 | "radialEngagementPct"
                 | "radialPasses"
@@ -1505,11 +1531,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     let profile = machine["profileId"]
         .as_str()
         .and_then(|id| cutting::machine_profile(id).ok());
-    if matches!(key, "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min")
-        && machine["maxFeed"]
-            .as_f64()
-            .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
-            .is_some_and(|max| value > max)
+    if matches!(
+        key,
+        "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min" | "roughingFeed"
+    ) && machine["maxFeed"]
+        .as_f64()
+        .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
+        .is_some_and(|max| value > max)
     {
         return Some("The requested feed exceeds the machine's maximum feed.".into());
     }

@@ -1,0 +1,34 @@
+{
+  "format": "chipwise-toolpath",
+  "version": 1,
+  "toolpaths": [{
+    "op": "profile",
+    "tool": "tool-1",
+    "spans": [{
+      "constant_axis": {
+        "axis": [0, 0, 1],
+        "moves": [
+          {
+            "curve": {"line": {"from": [0, 0, 0], "to": [1, 0, 0]}},
+            "kind": "lead",
+            "feed": {"per_minute": 100},
+            "tag": {"wear": "left"}
+          },
+          {
+            "curve": {"line": {"from": [1, 0, 0], "to": [1, 1, 0]}},
+            "kind": "link",
+            "feed": {"per_minute": 100},
+            "tag": {}
+          },
+          {
+            "curve": {"line": {"from": [1, 1, 0], "to": [0, 1, 0]}},
+            "kind": "lead",
+            "feed": {"per_minute": 100},
+            "tag": {"wear": "off"}
+          }
+        ]
+      }
+    }],
+    "tolerance": {"used": {"tessellation": 0, "contact": 0, "orientation": 0, "fitting": 0, "post": 0}}
+  }]
+}

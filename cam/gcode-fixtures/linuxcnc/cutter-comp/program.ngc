@@ -1,4 +1,4 @@
-(Profile posted with controller cutter compensation)
+(Nominal profile with controller wear compensation)
 (T2 flat end mill, 8 mm)
 G21 G90 G17 G40 G49 G80 G94
 G54
@@ -12,7 +12,7 @@ G0 Z1.
 G1 Z-2. F180.
 G41 D2 G1 X24. F680.
 G1 Y24.
-G40
+G40 G1 Y25.
 G0 Z10.
 M9
 M5

@@ -11,7 +11,10 @@ use chipwise_contact::{
     SweepStatus, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
-use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
+use chipwise_geom::{
+    Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
+};
+use chipwise_stockview::{Grid2, StockView};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -151,6 +154,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) local_stock: Option<LocalStock<'a>>,
+    pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
@@ -158,6 +162,40 @@ pub(super) struct Checks<'a, 'job, 'env> {
 impl<'a> Checks<'a, '_, '_> {
     pub(super) fn error(&self, at: Point3, kind: PlanErrorKind, message: &str) -> PlanError {
         PlanError::new(&self.job.op, Stage::Linking, Some(at), kind, message)
+    }
+
+    pub(super) fn no_entry(&self, pose: ToolPose) -> PlanError {
+        let mut error = self.error(
+            pose.tip,
+            PlanErrorKind::NoAdmissibleEntry,
+            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+        );
+        if let Some(height) = self
+            .incoming_height_above(pose)
+            .filter(|&height| height >= 0.05)
+        {
+            error.message.push_str(&format!(
+                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+            ));
+        }
+        error
+    }
+
+    fn incoming_height_above(&self, pose: ToolPose) -> Option<f64> {
+        let stock = self.incoming_stock?;
+        let (u, v) = pose.axis.any_orthonormal_pair();
+        let frame = Rigid::from_axes(pose.tip, u, v, 1e-9).ok()?;
+        let cell = Grid2::new(
+            Aabb2 {
+                min: -Point2::ONE,
+                max: Point2::ONE,
+            },
+            [1, 1],
+        )
+        .ok()?;
+        // Only the stock column through the failing tip. This is an aid to
+        // choosing a roughing approach, and is never used to certify links.
+        stock.heightfield(&frame, cell).ok()?.heights_mm[0]
     }
 
     pub(super) fn contact(&self, at: Point3, error: chipwise_contact::ContactError) -> PlanError {
@@ -181,6 +219,17 @@ impl<'a> Checks<'a, '_, '_> {
             && let Some(at) = self.avoid_blocked_at(avoid, path)?
         {
             return Ok(Some(at));
+        }
+        self.fixed_scene_blocked_at(path)
+    }
+
+    fn fixed_scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
+        if self
+            .fixed
+            .sweep_bounds_clear(path, self.env.tolerance.total())
+        {
+            stats::record(|work| work.bounded_path_checks += 1);
+            return Ok(None);
         }
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
@@ -348,23 +397,50 @@ impl<'a> Checks<'a, '_, '_> {
                 let lo = a * band.z_low;
                 let hi = a * band.z_high;
                 let radial = cross * band.r_max + Vec3::splat(margin);
-                let solid = Aabb3 {
-                    min: tip_bounds.min + lo.min(hi) - radial,
-                    max: tip_bounds.max + lo.max(hi) + radial,
+                let centers = Aabb3 {
+                    min: tip_bounds.min + lo.min(hi),
+                    max: tip_bounds.max + lo.max(hi),
                 };
-                !solid.intersects(&stock)
-                    || self.local_stock.as_ref().is_some_and(|local| {
-                        local.excludes(solid)
-                            || axial
-                                && self.axial_band_clear(
-                                    local,
-                                    tip_bounds,
-                                    a,
-                                    *band,
-                                    margin,
-                                    MAX_AXIAL_BAND_SPLITS,
-                                )
-                    })
+                let solid = Aabb3 {
+                    min: centers.min - radial,
+                    max: centers.max + radial,
+                };
+                if !solid.intersects(&stock) {
+                    return true;
+                }
+                // Even with overlapping boxes, the cylindrical band may clear
+                // a corner. Project the radius perpendicular to the tool axis
+                // onto the separating direction between the two center boxes.
+                let gap = (stock.min - centers.max).max(Vec3::ZERO)
+                    - (centers.min - stock.max).max(Vec3::ZERO);
+                let distance = gap.length();
+                if distance > 0.0 && distance.is_finite() {
+                    let support = band.r_max * (gap / distance).cross(a).length();
+                    let scale = centers
+                        .min
+                        .abs()
+                        .max(centers.max.abs())
+                        .max(stock.min.abs())
+                        .max(stock.max.abs())
+                        .max_element()
+                        .max(band.r_max)
+                        .max(margin);
+                    if distance > support + margin + 64.0 * f64::EPSILON * scale {
+                        return true;
+                    }
+                }
+                self.local_stock.as_ref().is_some_and(|local| {
+                    local.excludes(solid)
+                        || axial
+                            && self.axial_band_clear(
+                                local,
+                                tip_bounds,
+                                a,
+                                *band,
+                                margin,
+                                MAX_AXIAL_BAND_SPLITS,
+                            )
+                })
             })
     }
 
@@ -532,12 +608,15 @@ impl<'a> Checks<'a, '_, '_> {
             .transpose()
     }
 
-    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+    pub(super) fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
         let bounds = Aabb3::from_points([pose.tip]);
         let z_min = self.bands.iter().map(|band| band.z_low).fold(0.0, f64::min);
-        if z_min >= self.stock_top(pose) + margin
+        z_min >= self.stock_top(pose) + margin
             || self.bands_disjoint(bounds, pose.axis, margin, false)
-        {
+    }
+
+    pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+        if self.station_outside_bound(pose, margin) {
             return Ok(true);
         }
         if self.virtual_stock
@@ -648,15 +727,23 @@ impl<'a> Checks<'a, '_, '_> {
             if !self.line_clear(motion)? {
                 return Ok(None);
             }
-            // The terminal pose can already clear the actual stock even
-            // when its enclosure overlaps the cutter. A positive swept gap
-            // is enough for an exit that starts next to a cut surface.
+            // The terminal pose can clear the actual stock even when its
+            // enclosure overlaps the cutter. Reserve the downstream motion
+            // error before treating this near-stock withdrawal as non-cutting.
+            // Lowering measures orientation at the tool reach. Expand both
+            // budgets to cover the furthest point of the assembly.
+            let lever = self.env.assembly.reach();
+            let scale = (self.radius / if lever > 0.0 { lever } else { 1.0 }).max(1.0);
+            let tolerance = self.env.tolerance;
+            let execution_margin = scale
+                * (tolerance.share(ToleranceStage::Orientation)
+                    + tolerance.share(ToleranceStage::Post));
             let clear_rapid = if self.local_stock.is_some() {
-                self.stock_enclosure_clear(motion, false, CURVE_EPS)
+                self.stock_enclosure_clear(motion, false, execution_margin)
             } else {
                 self.stock
                     .is_some_and(|stock| !stock.source.contains(from.tip))
-                    && self.stock_clear(motion, false, CURVE_EPS)?
+                    && self.stock_clear(motion, false, execution_margin)?
             };
             if clear_rapid {
                 return Ok(Some(vec![motion]));
@@ -684,19 +771,46 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
-        for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
-            if matches!(curve, Curve3::Line { .. }) || !pair[1].kind.is_cutting() {
-                continue;
+        let curves: Vec<_> = pass
+            .curves
+            .iter()
+            .zip(pass.samples.windows(2))
+            .filter(|(curve, pair)| {
+                !matches!(curve, Curve3::Line { .. }) && pair[1].kind.is_cutting()
+            })
+            .map(|(&curve, pair)| FixedAxisCurve::new(curve, pair[0].axis))
+            .collect();
+        let check = |curve: &FixedAxisCurve| {
+            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+            if let Some(avoid) = &self.avoid
+                && let Some(hit) = avoid
+                    .scenes
+                    .sweep_hit(self.env.assembly, curve, self.sweep())
+                    .map_err(|error| self.contact(curve.pose(0.0).tip, error))?
+            {
+                return Err(hit.error(self.job, Stage::Linking, Some(pass.info.id)));
             }
-            if let Some(at) = self.scene_blocked_at(&FixedAxisCurve::new(curve, pair[0].axis))? {
-                return Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
-                    self.error(
-                        at,
-                        PlanErrorKind::CollisionUnresolved,
-                        "A curved cutting move cannot clear the part and fixed obstacles.",
-                    )
-                }));
+            if let Some(at) = self.fixed_scene_blocked_at(curve)? {
+                Err(self.error(
+                    at,
+                    PlanErrorKind::CollisionUnresolved,
+                    "A curved cutting move cannot clear the part and fixed obstacles.",
+                ))
+            } else {
+                Ok(())
             }
+        };
+        if curves.len() < 2 {
+            return curves.iter().try_for_each(check);
+        }
+        let enabled = stats::enabled();
+        let results: Vec<_> = curves
+            .par_iter()
+            .map(|curve| stats::measure(enabled, || check(curve)))
+            .collect();
+        for (result, work) in results {
+            stats::record(|total| total.merge(work));
+            result?;
         }
         Ok(())
     }

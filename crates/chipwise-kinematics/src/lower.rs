@@ -46,6 +46,9 @@ pub struct LowerOptions {
     pub allow_rewind: bool,
     /// Per-operation overrides keyed by canonical operation ID.
     pub rewind_by_op: BTreeMap<String, bool>,
+    /// Optional physical rotary assignments for fixed-index operation paths.
+    /// A leading reposition may start at the preceding operation's index.
+    pub indexed_rotaries: BTreeMap<String, Joints>,
     /// Initial withdrawal in mm for generated reposition clearance.
     pub rewind_distance_mm: f64,
     /// Radius in mm covering every clearance-checked material point about the
@@ -62,6 +65,7 @@ impl Default for LowerOptions {
             pole_cone_rad: 1.0_f64.to_radians(),
             allow_rewind: true,
             rewind_by_op: BTreeMap::new(),
+            indexed_rotaries: BTreeMap::new(),
             rewind_distance_mm: 10.0,
             clearance_radius_mm: 0.0,
         }
@@ -105,8 +109,8 @@ impl LowerControl<'_> {
     }
 }
 
-/// Fixed-obstacle clearance for the tool assembly during repositioning.
-/// Machine-component collisions can be added at the reposition trace hook.
+/// Part-frame clearance for the assembly during repositioning. Workpieces,
+/// stock and table-mounted fixtures are stationary in this reference frame.
 pub trait PoseClearance: Send + Sync {
     /// Conservative signed margin in mm at a part-frame pose.
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64;
@@ -118,6 +122,10 @@ pub trait PoseClearance: Send + Sync {
     /// Certify each adjacent pair using its supplied material travel bound
     /// in mm. Return the index of the first unproved interval.
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize>;
+    /// Substitute an operation's incoming stock and active tool assembly.
+    fn for_operation(&self, _operation: &str) -> Option<&dyn PoseClearance> {
+        None
+    }
 }
 
 /// Source location in an operation's canonical part-frame motion.
@@ -191,6 +199,11 @@ pub enum LoweringError {
         /// Source location.
         at: Location,
     },
+    /// A fixed-index operation changed orientation without a canonical boundary.
+    MissingIndexReposition {
+        /// Start of the operation that requires the boundary.
+        at: Location,
+    },
     /// A carriage sample is outside physical travel.
     TravelExceeded {
         /// Source location and actual part-frame witness.
@@ -233,6 +246,7 @@ impl fmt::Display for LoweringError {
                 write!(f, "Cannot tessellate curve within tolerance at {at}")
             }
             Self::RepositionBlocked { at } => write!(f, "Reposition is blocked at {at}"),
+            Self::MissingIndexReposition { at } => write!(f, "Missing index reposition at {at}"),
             Self::TravelExceeded {
                 at,
                 joint,
@@ -520,7 +534,8 @@ pub fn lower_with_control(
             machine,
             setup,
             options,
-            clearance,
+            clearance: clearance
+                .map(|provider| provider.for_operation(&path.op.0).unwrap_or(provider)),
             kin: kin.as_ref(),
             principal: principal.as_ref(),
             admissible: &admissible,
@@ -542,7 +557,10 @@ pub fn lower_with_control(
             .copied()
             .unwrap_or(options.allow_rewind);
         control.report(op, LowerStage::Select, 0.0)?;
-        let selected = select::select(&context, &nodes, current.as_ref(), allow_rewind)?;
+        let selected = match options.indexed_rotaries.get(&path.op.0) {
+            Some(&index) => select::pinned(&context, &nodes, current.as_ref(), index)?,
+            None => select::select(&context, &nodes, current.as_ref(), allow_rewind)?,
+        };
         control.report(op, LowerStage::Select, 1.0)?;
         control.report(op, LowerStage::Emit, 0.0)?;
         let mut commands = selected.iter();

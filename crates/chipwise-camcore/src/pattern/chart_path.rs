@@ -93,6 +93,7 @@ impl ChartPath {
         chart: &dyn Chart,
         default_depth: f64,
         tolerance: f64,
+        exact_planar: bool,
         op: &OpId,
         cancellation: &CancellationToken,
     ) -> Result<LiftedChartPath, PlanError> {
@@ -159,7 +160,10 @@ impl ChartPath {
                     model,
                     segment,
                     [depth, next_depth],
-                    tolerance,
+                    CurveAccuracy {
+                        tolerance,
+                        exact_planar,
+                    },
                     op,
                     cancellation,
                 )?
@@ -282,12 +286,20 @@ fn lift_line(
     Ok((samples, lifted.chord_bound_mm))
 }
 
+struct CurveAccuracy {
+    tolerance: f64,
+    exact_planar: bool,
+}
+
 fn lift_curved(
     chart: &dyn Chart,
     model: OffsetModel,
     segment: Seg2,
     depths: [f64; 2],
-    tolerance: f64,
+    CurveAccuracy {
+        tolerance,
+        exact_planar,
+    }: CurveAccuracy,
     op: &OpId,
     cancellation: &CancellationToken,
 ) -> Result<Samples, PlanError> {
@@ -306,6 +318,7 @@ fn lift_curved(
     let sweep = segment.sweep().abs();
     let second = segment.length() * sweep;
     let bound = match model {
+        OffsetModel::Plane if exact_planar => 0.0,
         OffsetModel::Plane => second / 8.0,
         OffsetModel::Cylinder { radius } => {
             let outer = radius + depth.max(next_depth);

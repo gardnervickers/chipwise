@@ -6,6 +6,7 @@
 
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram, chain};
 use chipwise_post::{WorkOffset, tcp};
+use chipwise_toolpath::MAX_WEAR_RADIUS_MM;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,6 +150,7 @@ pub fn post(
     let mut checks = Vec::new();
     let mut sections = Vec::new();
     let mut numbers = BTreeSet::new();
+    let mut wear_registers = BTreeSet::new();
     let mut limitations = BTreeSet::new();
     for setup in setups {
         let index = setup_index(planned, setup);
@@ -167,6 +169,7 @@ pub fn post(
             Ok(posted) => {
                 limitations.extend(posted.warnings);
                 numbers.extend(posted.gauge_lengths.keys().copied());
+                wear_registers.extend(posted.wear_registers.iter().copied());
                 sections.extend(post_sections(setup, &posted.move_lines, &tools, &name));
                 file_infos.push(json!({
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
@@ -201,17 +204,21 @@ pub fn post(
             json!({"number":number, "description":description})
         })
         .collect();
-    Ok(Posted {
-        response: json!({
-            "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
-            "toolNumbers":numbers, "programTools":program_tools,
-            "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(),
-                "canPostAnyway":blockers.is_empty() && !review.is_empty() && !files.is_empty(),
-                "blockedReasons":blocked_reasons, "mustResolveReasons": blockers,
-                "criticalReviewReasons":critical_reasons, "limitations":limitations},
-        }),
-        files,
-    })
+    let mut response = json!({
+        "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
+        "toolNumbers":numbers, "programTools":program_tools,
+        "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(),
+            "canPostAnyway":blockers.is_empty() && !review.is_empty() && !files.is_empty(),
+            "blockedReasons":blocked_reasons, "mustResolveReasons": blockers,
+            "criticalReviewReasons":critical_reasons, "limitations":limitations},
+    });
+    if !wear_registers.is_empty() {
+        response["cutterWear"] = json!({
+            "registers":wear_registers,
+            "maxDiameterMm":2.0 * MAX_WEAR_RADIUS_MM,
+        });
+    }
+    Ok(Posted { response, files })
 }
 
 fn tool_record(tools: &Value, number: u32) -> Option<&Value> {
@@ -499,6 +506,7 @@ mod tests {
         });
         let post = Posted {
             response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top"}],
+                "cutterWear":{"registers":[7], "maxDiameterMm":0.2},
                 "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5}]}),
             files: vec![(
                 "part-setup1.ngc".into(),
@@ -507,6 +515,9 @@ mod tests {
         };
         let sheet = setup_sheet(job, None, Some(&post), "2026-11-27 14:02", &json!({})).unwrap();
         assert_eq!(sheet.generated_at, "2026-11-27 14:02");
+        assert_eq!(sheet.tools[0].tool, "T7");
+        assert!(sheet.tools[0].note.contains("For D7 wear"));
+        assert!(sheet.tools[0].note.contains("within ±0.2 mm"));
         let setup = &sheet.setups[0];
         assert_eq!(setup.ops[0].z.text, "−3.0");
         assert!(

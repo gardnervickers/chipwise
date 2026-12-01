@@ -43,7 +43,9 @@ pub struct PassPoint {
     /// Directed unit tangent along the guide. At a sharp corner each
     /// side supplies its one-sided tangent.
     pub feed_direction: Unit3,
-    /// Outward surface normal from an earlier contact solve, when available.
+    /// The part-frame surface normal reference at the located contact.
+    /// The pipeline usually interpolates mesh normals within a smoothing group.
+    /// A policy can request a verified analytic source normal where available.
     pub contact_normal: Option<Unit3>,
 }
 
@@ -179,8 +181,17 @@ pub trait AxisPolicy: Send + Sync {
         Ok(self.axis(at, ctx))
     }
 
-    /// Whether requests use the surface normal returned by the locator.
+    /// Whether requests use a normal at the located contact.
     fn needs_contact_normal(&self) -> bool {
+        false
+    }
+
+    /// Whether to prefer a verified analytic source normal at a ball nose contact.
+    ///
+    /// The pipeline currently supports outward spherical source faces within
+    /// the tessellation budget. Other contacts use the standard contact-normal
+    /// selection in the planning options.
+    fn prefers_source_normal(&self) -> bool {
         false
     }
 
@@ -194,6 +205,11 @@ pub trait AxisPolicy: Send + Sync {
     /// Return strictly increasing finite parameters. Keys outside the guide are ignored.
     fn guide_keys(&self) -> &[(f64, Unit3)] {
         &[]
+    }
+
+    /// Whether the policy makes the same request at every guide location.
+    fn is_constant(&self) -> bool {
+        false
     }
 
     /// Optional operation tilt constraint, applied after collision avoidance.
@@ -281,6 +297,10 @@ impl AxisPolicy for AxisStack<'_> {
         self.primary.needs_contact_normal()
     }
 
+    fn prefers_source_normal(&self) -> bool {
+        self.primary.prefers_source_normal()
+    }
+
     fn needs_contact(&self) -> bool {
         self.primary.needs_contact()
     }
@@ -308,6 +328,10 @@ impl AxisPolicy for Fixed {
 
     fn axis(&self, _: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         AxisRequest::new(self.0, AxisFreedom::Exact)
+    }
+
+    fn is_constant(&self) -> bool {
+        true
     }
 }
 

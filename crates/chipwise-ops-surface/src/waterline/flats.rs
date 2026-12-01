@@ -160,7 +160,6 @@ pub(super) fn rows(
         .map_err(error)?
         .region;
     if let Some(region) = ctx.region {
-        // TODO(WP-14d): Share selection clipping with level loops.
         let mut boundary = Vec::new();
         for component in region.components() {
             for contour in std::iter::once(&component.outer).chain(&component.holes) {

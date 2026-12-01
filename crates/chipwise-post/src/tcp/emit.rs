@@ -14,7 +14,10 @@ use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
 use chipwise_kinematics::{
     IDENTITY, Joints, Kinematics, LoweredItem, Point, Setup, TcpMotion, TcpMove, add, norm, sub,
 };
-use chipwise_toolpath::{CoolantMode, Feed, MachineEvent, SpindleDirection};
+use chipwise_toolpath::{
+    CompensationChange, CoolantMode, Feed, MAX_WEAR_RADIUS_MM, MachineEvent, MoveKind,
+    SpindleDirection,
+};
 
 use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
 use super::{
@@ -101,6 +104,7 @@ struct Writer<'a> {
     rotary: NumberFormat,
     feed: NumberFormat,
     current_tool: Option<usize>,
+    wear_active: Option<(usize, usize)>,
     coolant: Coolant,
     converted_feeds: BTreeMap<usize, usize>,
     angles: Point,
@@ -155,6 +159,29 @@ pub(super) fn emit<'a>(
     let machine = request.machine;
     let desc = dialect.descriptor();
     let rotaries = machine.rotaries();
+    if let Some(&entry) = moves
+        .iter()
+        .find(|(_, motion)| motion.tag.as_ref().is_some_and(|tag| tag.wear.is_some()))
+    {
+        if !dialect.supports_wear_compensation() {
+            return Err(error(
+                request,
+                Some(entry),
+                None,
+                ErrorKind::WearCompensation,
+                "This dialect does not support tool-table wear compensation",
+            ));
+        }
+        if !rotaries.is_empty() {
+            return Err(error(
+                request,
+                Some(entry),
+                None,
+                ErrorKind::WearCompensation,
+                "Wear compensation requires a fixed tool axis along work Z with TCP off",
+            ));
+        }
+    }
     if rotaries.len() > desc.max_rotaries
         || rotaries.iter().any(|axis| {
             !desc
@@ -263,6 +290,7 @@ pub(super) fn emit<'a>(
         rotary,
         feed: num(desc.feed_decimals),
         current_tool: None,
+        wear_active: None,
         coolant: Coolant {
             mist: false,
             flood: false,
@@ -302,6 +330,7 @@ pub(super) fn emit<'a>(
                 decoded_moves: Vec::new(),
                 machine_config: config,
                 gauge_lengths,
+                wear_registers: Vec::new(),
             },
         },
     };
@@ -427,6 +456,7 @@ fn num(decimals: usize) -> NumberFormat {
 
 const XYZ: &[u8; 3] = b"XYZ";
 const IJK: &[u8; 3] = b"IJK";
+const WEAR_NUMERICAL_MM: f64 = 1e-10;
 
 impl<'a> Writer<'a> {
     fn bad(&self, message: impl Into<String>) -> Error {
@@ -435,6 +465,16 @@ impl<'a> Writer<'a> {
             self.at.map(|at| (at.item, at.motion)),
             None,
             ErrorKind::Input,
+            message,
+        )
+    }
+
+    fn bad_wear(&self, message: impl Into<String>) -> Error {
+        error(
+            self.request,
+            self.at.map(|at| (at.item, at.motion)),
+            None,
+            ErrorKind::WearCompensation,
             message,
         )
     }
@@ -504,6 +544,11 @@ impl<'a> Writer<'a> {
             });
             self.at = here.map(|(_, motion)| At { item: i, motion });
             self.plan.item_context.push(here.map(|(_, motion)| motion));
+            if self.wear_active.is_some() && !matches!(item, LoweredItem::Move(_)) {
+                return Err(self.bad_wear(
+                    "Cancel wear compensation with G40 before a reposition, cycle or machine event",
+                ));
+            }
             if let Some((_, motion)) = here
                 && prior_op != Some(motion.op)
             {
@@ -544,6 +589,11 @@ impl<'a> Writer<'a> {
             }
             self.plan.posted.item_lines.push(self.range(start));
         }
+        if self.wear_active.is_some() {
+            return Err(self.bad_wear("Cancel wear compensation with G40 before program end"));
+        }
+        self.plan.posted.wear_registers.sort_unstable();
+        self.plan.posted.wear_registers.dedup();
         let shutdown = self.block("M5 M9")?;
         self.expect_spindle(shutdown, "M5", None, Some(DecodedDirection::Off));
         self.expect_coolant(shutdown, "M9");
@@ -832,22 +882,112 @@ impl<'a> Writer<'a> {
         self.move_index += 1;
     }
 
+    fn wear_motion(
+        &mut self,
+        motion: &TcpMove,
+        from: Point,
+        to: Point,
+    ) -> Result<Option<CompensationChange>, Error> {
+        let change = motion.tag.as_ref().and_then(|tag| tag.wear);
+        if self.wear_active.is_none() && change.is_none() {
+            return Ok(None);
+        }
+        let identity = (motion.op, motion.tool);
+        if self.wear_active.is_some_and(|active| active != identity)
+            || !matches!(
+                motion.semantic,
+                MoveKind::Cut | MoveKind::Lead | MoveKind::Ramp
+            )
+            || motion.motion == TcpMotion::Rapid
+            || abc(motion.from) != abc(motion.to)
+            || motion.flags.rewind
+        {
+            return Err(self.bad_wear(
+                "Wear compensation requires fixed-axis cutting with one tool. Use G40 before linking, repositioning or changing tools.",
+            ));
+        }
+        if motion.flags.subdivided {
+            return Err(self.bad_wear("Wear compensation requires unmodified lines and arcs"));
+        }
+        if let Some(change) = change {
+            if motion.motion != TcpMotion::Linear || motion.semantic != MoveKind::Lead {
+                return Err(self.bad_wear("Switch wear compensation on a linear feed lead"));
+            }
+            let turn_off = change == CompensationChange::Off;
+            if self.wear_active.is_some() != turn_off {
+                return Err(
+                    self.bad_wear("Wear compensation must alternate between G41/G42 and G40")
+                );
+            }
+            self.wear_active = (!turn_off).then_some(identity);
+        }
+        if motion.motion == TcpMotion::Linear {
+            self.check_wear_line(change, from, to)?;
+        }
+        Ok(change)
+    }
+
+    fn check_wear_line(
+        &self,
+        change: Option<CompensationChange>,
+        from: Point,
+        to: Point,
+    ) -> Result<(), Error> {
+        let from = grid(self.linear, from).map_err(|e| self.bad_wear(e))?;
+        let to = grid(self.linear, to).map_err(|e| self.bad_wear(e))?;
+        let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        let (lead, minimum) = match change {
+            Some(CompensationChange::Left | CompensationChange::Right) => {
+                ("entry", MAX_WEAR_RADIUS_MM)
+            }
+            Some(CompensationChange::Off) => ("exit", 2.0 * MAX_WEAR_RADIUS_MM),
+            None if length > 0.0 => return Ok(()),
+            None => {
+                return Err(self.bad_wear("Wear compensation requires XY motion on a feed line"));
+            }
+        };
+        if length <= minimum + WEAR_NUMERICAL_MM {
+            return Err(self.bad_wear(format!(
+                "Wear compensation {lead} needs a rounded XY lead longer than {minimum} mm"
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_wear_arc(&self, arc: ArcBlock, from: Point, to: Point) -> Result<(), Error> {
+        let from = grid(self.linear, from).map_err(|e| self.bad_wear(e))?;
+        let to = grid(self.linear, to).map_err(|e| self.bad_wear(e))?;
+        let center = add(from, arc.offsets);
+        let radius = |p: Point| (p[0] - center[0]).hypot(p[1] - center[1]);
+        // Either sign of wear is allowed, so the arc becomes concave relative
+        // to the applied offset at one of the two limits.
+        if radius(from).min(radius(to)) <= MAX_WEAR_RADIUS_MM + WEAR_NUMERICAL_MM {
+            return Err(self.bad_wear(format!(
+                "Arc radius must exceed the maximum wear radius of {MAX_WEAR_RADIUS_MM} mm"
+            )));
+        }
+        Ok(())
+    }
+
     fn motion(&mut self, motion: &'a TcpMove) -> Result<(), Error> {
         self.at = Some(At {
             item: self.plan.moves[self.move_index].0,
             motion,
         });
-        self.prepare(motion)?;
-        let first = self.line + 1;
         let from = self.plan.frame.work_point(xyz(motion.from));
         let to = self.plan.frame.work_point(xyz(motion.to));
+        let change = self.wear_motion(motion, from, to)?;
+        self.prepare(motion)?;
+        let first = self.line + 1;
         if let Some(curve) = Curve::new(motion, self.plan.frame) {
             if !curve.valid() || abc(motion.from) != abc(motion.to) {
                 return Err(
                     self.bad("An analytic arc requires valid geometry and stationary rotaries")
                 );
             }
-            let planes = if self.plan.multi {
+            let planes = if self.wear_active.is_some() {
+                &[Plane::Xy]
+            } else if self.plan.multi {
                 self.desc.tcp_arc_planes
             } else {
                 &[Plane::Xy, Plane::Zx, Plane::Yz]
@@ -858,9 +998,17 @@ impl<'a> Writer<'a> {
                 self.linear,
                 self.plan.posted.checks.rounding_mm * 0.45,
             ) {
+                if self.wear_active.is_some() {
+                    self.check_wear_arc(arc, from, to)?;
+                }
                 self.arc(motion, to, arc)?;
                 self.plan.posted.checks.arcs += 1;
             } else {
+                if self.wear_active.is_some() {
+                    return Err(self.bad_wear(
+                        "Wear compensation requires the arc to fit the programmed G17 XY plane without chord approximation",
+                    ));
+                }
                 let count = curve
                     .chord_pieces(self.plan.posted.checks.linearization_mm)
                     .ok_or_else(|| self.bad("Arc exceeds the post linearization work limit"))?;
@@ -868,13 +1016,13 @@ impl<'a> Writer<'a> {
                 for i in 1..=count {
                     let fraction = [(i - 1) as f64 / count as f64, i as f64 / count as f64];
                     let point = curve.at(fraction[1]);
-                    self.line_motion(motion, previous, point, fraction)?;
+                    self.line_motion(motion, previous, point, fraction, None)?;
                     previous = point;
                 }
                 self.plan.posted.checks.linearized_arcs += 1;
             }
         } else {
-            self.line_motion(motion, from, to, [0.0, 1.0])?;
+            self.line_motion(motion, from, to, [0.0, 1.0], change)?;
         }
         self.remember(motion, self.range(first));
         Ok(())
@@ -917,6 +1065,7 @@ impl<'a> Writer<'a> {
         from: Point,
         to: Point,
         fraction: [f64; 2],
+        wear: Option<CompensationChange>,
     ) -> Result<(), Error> {
         let still_tip = grid(self.linear, from).map_err(|e| self.bad(e))?
             == grid(self.linear, to).map_err(|e| self.bad(e))?;
@@ -937,6 +1086,20 @@ impl<'a> Writer<'a> {
         }
         let rapid = motion.motion == TcpMotion::Rapid;
         let mut words = vec![if rapid { "G0" } else { "G1" }.into()];
+        match wear {
+            Some(side @ (CompensationChange::Left | CompensationChange::Right)) => {
+                let code = if side == CompensationChange::Left {
+                    "G41"
+                } else {
+                    "G42"
+                };
+                let register = self.plan.tool_table[motion.tool].number;
+                words.extend(["G17".into(), code.into(), format!("D{register}")]);
+                self.plan.posted.wear_registers.push(register);
+            }
+            Some(CompensationChange::Off) => words.push("G40".into()),
+            None => {}
+        }
         if !still_tip {
             self.coordinates(&mut words, XYZ, to, self.linear)?;
         }

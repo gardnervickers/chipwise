@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use chipwise_cam::engine::OperationPathStore;
-use chipwise_toolpath::Toolpath;
+use chipwise_cam::engine::{OperationPathStore, PlannedOperation};
 use sha2::{Digest, Sha256};
 
 use super::{BUILD, PlanCache, PlanKeys};
@@ -27,12 +26,12 @@ impl OperationPaths {
 }
 
 impl OperationPathStore for OperationPaths {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)> {
+    fn load(&self, key: [u8; 32]) -> Option<PlannedOperation> {
         let key = Self::key(key);
         PlanCache::read(&self.0.directory.join(format!("{key}-{key}.plan")))
     }
 
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64) {
+    fn store(&self, key: [u8; 32], operation: &PlannedOperation) {
         let key = Self::key(key);
         let _ = self.0.store(
             PlanKeys {
@@ -40,7 +39,7 @@ impl OperationPathStore for OperationPaths {
                 reconciled: key,
                 overwrite: true,
             },
-            &(path, allowance),
+            operation,
         );
     }
 }
@@ -56,6 +55,9 @@ mod tests {
     };
 
     use chipwise_cam::{Job, Planner, analyse_step};
+    use chipwise_geom::{Curve3, Point3, Unit3};
+    use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+    use serde_json::json;
 
     use super::*;
 
@@ -65,20 +67,54 @@ mod tests {
     }
 
     impl OperationPathStore for CountWrites {
-        fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)> {
+        fn load(&self, key: [u8; 32]) -> Option<PlannedOperation> {
             self.files.load(key)
         }
 
-        fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64) {
+        fn store(&self, key: [u8; 32], operation: &PlannedOperation) {
             self.writes.fetch_add(1, Ordering::Relaxed);
-            self.files.store(key, path, allowance);
+            self.files.store(key, operation);
+        }
+    }
+
+    #[test]
+    fn operation_path_store_round_trips_optional_metadata() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = OperationPaths::new(workspace.path());
+        let path = Toolpath {
+            op: OpId("hole".into()),
+            tool: ToolId("drill".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::Z, Point3::ZERO).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let without_metadata = json!({"path": path, "allowance": 0.0});
+        let mut with_metadata = without_metadata.clone();
+        with_metadata["hole_notes"] = json!([{"AlreadyCleared": {"mouth": [1., 2., 3.]}}]);
+        with_metadata["execution"] = json!({
+            "readouts": {"depthMm": 1.0},
+            "notes": ["Stock permits a shorter drill move."]
+        });
+        for (key, expected) in [([0; 32], without_metadata), ([1; 32], with_metadata)] {
+            let operation = serde_json::from_value(expected.clone()).unwrap();
+            store.store(key, &operation);
+            let restart = OperationPaths::new(workspace.path());
+            let actual = serde_json::to_value(restart.load(key).unwrap()).unwrap();
+            assert_eq!(actual, expected);
         }
     }
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The default manifold produces both facing and hole toolpaths.
-        const EXPECTED_PATHS: usize = 6;
+        // The default manifold produces two facing, one contour, and five hole paths.
+        const EXPECTED_PATHS: usize = 8;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -96,7 +132,9 @@ mod tests {
                     .iter()
                     .map(|setup| setup.toolpaths.len())
                     .sum::<usize>(),
-                EXPECTED_PATHS
+                EXPECTED_PATHS,
+                "{:?}",
+                plan.operation_outcomes
             );
             serde_json::to_vec(&plan).unwrap()
         };

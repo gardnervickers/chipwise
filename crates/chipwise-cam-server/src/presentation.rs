@@ -1,7 +1,7 @@
 //! The workbench snapshot and reference data for the section 8 API.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::OnceLock,
 };
 
@@ -58,7 +58,7 @@ pub fn libraries() -> &'static Value {
                     _ => id,
                 };
                 let motion = cutting::machine(id).unwrap_or_default();
-                json!({"id":id, "name":name, "description":machine["description"],
+                let mut view = json!({"id":id, "name":name, "description":machine["description"],
                 "powerKw":machine["spindle_power_kw"], "rpmMin":machine["min_rpm"],
                 "rpmMax":machine["max_rpm"], "maxFeed":machine["max_feed_mm_min"],
                 "rapid":motion["rapid_mm_min"],
@@ -66,7 +66,16 @@ pub fn libraries() -> &'static Value {
                 "travelZ":motion["travel_mm"][2],
                 "toolSlots":machine["tool_changer"]["capacity"],
                 "toolChangeSeconds":machine["tool_changer"]["tool_change_time_s"],
-                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]})
+                "coolant":machine["coolant"], "rigidTap":machine["rigid_tapping"]});
+                let rotaries: BTreeSet<_> = rows(&machine["rotaries"])
+                    .chain(machine.get("rotary"))
+                    .filter_map(|axis| axis["name"].as_str())
+                    .map(str::to_ascii_uppercase)
+                    .collect();
+                if !rotaries.is_empty() && machine["tcp"].is_object() {
+                    view["rotaryAxes"] = json!(rotaries);
+                }
+                view
             })
             .collect::<Vec<_>>();
         let tools = tool_views(&catalog["tool_library"]["tools"]);
@@ -816,6 +825,7 @@ fn operation_view(
         }
     }
     let edited = !op.enabled
+        || op.orientation.is_some()
         || !op.overrides.is_empty()
         || edit.is_some_and(|edit| {
             edit.name.is_some()
@@ -867,12 +877,16 @@ fn operation_view(
                 "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
         })
         .collect::<Vec<_>>();
-    json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
+    let mut view = json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
-        "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)})
+        "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
+    if let Some(orientation) = &op.orientation {
+        view["orientation"] = json!(orientation);
+    }
+    view
 }
 
 fn missing_tool(reason: &str) -> bool {
@@ -1367,7 +1381,7 @@ fn parameter(value: Value, source: &str, unit: &str) -> Value {
 
 fn unit(key: &str) -> &'static str {
     match key {
-        "feed" | "plunge" => "mm/min",
+        "feed" | "plunge" | "roughingFeed" => "mm/min",
         "rpm" => "rpm",
         "dwell" => "s",
         "ra" => "µm",
@@ -1381,7 +1395,8 @@ fn unit(key: &str) -> &'static str {
         | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" | "depthZ" | "pitch"
         | "leadInSize" | "leadOutSize" | "profileStart" | "holeEntryZ" | "boreEntryZ"
         | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ" | "drillTipLength"
-        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
+        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" | "roughingStepdown"
+        | "roughingStepover" => "mm",
         _ => "",
     }
 }
@@ -1469,6 +1484,21 @@ pub fn changed(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotary_machine_picker_exposes_joint_addresses() {
+        let machine = |id| {
+            rows(&libraries()["machines"])
+                .find(|profile| profile["id"] == id)
+                .unwrap()
+        };
+        assert_eq!(machine("xyza-table")["rotaryAxes"], json!(["A"]));
+        assert_eq!(
+            machine("xyzac-table-table")["rotaryAxes"],
+            json!(["A", "C"])
+        );
+        assert!(machine("generic-mill").get("rotaryAxes").is_none());
+    }
 
     #[test]
     fn operation_view_rounds_display_fields_without_changing_native_values() {

@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 use chipwise_contact::ToolPose;
 use chipwise_geom::Curve3;
 use chipwise_toolpath::{
-    Clearance, InterpRule, MoveKind, MoveTag, PoseSample, RepositionReason, Span,
+    Clearance, CompensationChange, CompensationSide, InterpRule, MoveKind, MoveTag, PoseSample,
+    RepositionReason, Span,
 };
 
 use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
@@ -14,7 +15,7 @@ use super::{
     clearance::{chord_outside, exit, raise, transfer},
     cut_spans,
     entry::{self, Access, Lead},
-    motion_span,
+    motion_move, motion_span,
     order::PieceOrder,
     tag,
 };
@@ -83,24 +84,57 @@ impl State {
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
         checks.reset_avoid();
-        checks.resolved_curves_clear(pass)?;
         let tag = tag(pass.info.id);
+        let wear = match pass.info.wear {
+            Some(CompensationSide::Left) => Some(CompensationChange::Left),
+            Some(CompensationSide::Right) => Some(CompensationChange::Right),
+            _ => None,
+        };
+        if wear.is_some()
+            && pass
+                .samples
+                .iter()
+                .any(|sample| sample.axis != pass.samples[0].axis)
+        {
+            return Err(checks.error(
+                pass.samples[0].tip,
+                PlanErrorKind::InvalidInput,
+                "Wear compensation requires a fixed axis throughout the profile.",
+            ));
+        }
         let mut selected = None;
         let leads = entry::leads(checks, pass, true);
-        for lead in leads {
-            if !valid_lead(checks, lead)? {
-                continue;
+        for cutting in [false, true]
+            .into_iter()
+            .take(1 + usize::from(wear.is_some()))
+        {
+            for &lead in &leads {
+                if valid_lead(checks, lead, true, cutting)?
+                    && let Some(connection) =
+                        self.connect(checks, surface, pass, lead, &tag, cutting)?
+                {
+                    selected = Some((lead, connection));
+                    break;
+                }
             }
-            if let Some(connection) = self.connect(checks, surface, pass, lead, &tag)? {
-                selected = Some((lead, connection));
+            if selected.is_some() {
                 break;
             }
         }
         let Some((lead, connection)) = selected else {
-            return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| checks.error(
-                pass.samples[0].tip, PlanErrorKind::NoAdmissibleEntry,
-                "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
-            )));
+            return Err(checks
+                .avoid_error(pass.info.id)
+                .unwrap_or_else(|| {
+                    if wear.is_some() {
+                        checks.error(
+                            pass.samples[0].tip,
+                            PlanErrorKind::NoAdmissibleEntry,
+                            "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
+                        )
+                    } else {
+                        checks.no_entry(at(&pass.samples[0]))
+                    }
+                }));
         };
 
         checks.reset_avoid();
@@ -117,31 +151,77 @@ impl State {
         let exit_choices = entry::leads(checks, pass, false);
         let upper = raise(surface, checks.options.retract_distance);
         let mut exit_lead = None;
-        for out in exit_choices {
-            if valid_lead(checks, out)?
-                && (out.motion.is_none()
-                    || self.withdraw(checks, upper, out.outer, false)?.is_some())
-            {
-                exit_lead = Some(out);
+        for cutting in [false, true]
+            .into_iter()
+            .take(1 + usize::from(wear.is_some()))
+        {
+            for &out in &exit_choices {
+                if valid_lead(checks, out, false, cutting)?
+                    && (out.motion.is_none()
+                        || self.withdraw(checks, upper, out.outer, cutting)?.is_some())
+                {
+                    exit_lead = Some((out, cutting));
+                    break;
+                }
+            }
+            if exit_lead.is_some() {
                 break;
             }
         }
-        let Some(out) = exit_lead else {
+        let Some((out, cutting_exit)) = exit_lead else {
             return Err(checks.avoid_error(pass.info.id).unwrap_or_else(|| {
                 checks.error(
                     last.tip,
                     PlanErrorKind::CollisionUnresolved,
-                    "No admissible lead-out leaves this piece.",
+                    if wear.is_some() {
+                        "Wear compensation needs a checked linear lead-out longer than twice the maximum wear radius. Choose a line or an arc with a line."
+                    } else {
+                        "No admissible lead-out leaves this piece."
+                    },
                 )
             }));
         };
 
         self.spans.extend(connection.spans);
-        self.spans
-            .extend(lead.motion.map(|m| motion_span(m, checks.job, &tag)));
-        cut_spans(pass, checks.job, checks.env, &mut self.spans);
-        self.spans
-            .extend(out.motion.map(|m| motion_span(m, checks.job, &tag)));
+        if let Some(wear) = wear {
+            let lead_moves = |lead: Lead, incoming: bool, transition: CompensationChange| {
+                let index = usize::from(!incoming && lead.extension.is_some());
+                lead.motions(incoming).enumerate().map({
+                    let tag = &tag;
+                    move |(i, motion)| {
+                        let tag = MoveTag {
+                            wear: (i == index).then_some(transition),
+                            ..tag.clone()
+                        };
+                        motion_move(motion, checks.job, tag)
+                    }
+                })
+            };
+            let axis = pass.samples[0].axis;
+            let cuts =
+                pass.samples
+                    .windows(2)
+                    .enumerate()
+                    .map(|(index, pair)| chipwise_toolpath::Move {
+                        curve: resolved_curve(pass, index, pair),
+                        kind: pair[1].kind,
+                        feed: pair[1].feed,
+                        tag: pair[1].tag.clone(),
+                    });
+            self.spans.push(Span::ConstantAxis {
+                axis,
+                moves: lead_moves(lead, true, wear)
+                    .chain(cuts)
+                    .chain(lead_moves(out, false, CompensationChange::Off))
+                    .collect(),
+            });
+        } else {
+            self.spans
+                .extend(lead.motions(true).map(|m| motion_span(m, checks.job, &tag)));
+            cut_spans(pass, checks.job, checks.env, &mut self.spans);
+            self.spans
+                .extend(out.motions(false).map(|m| motion_span(m, checks.job, &tag)));
+        }
         for (index, pair) in pass.samples.windows(2).enumerate() {
             // Matching poses certify a straight replay only if the original
             // cut swept the same straight chord.
@@ -157,7 +237,7 @@ impl State {
         }
         self.end = Some(Endpoint {
             lead: out,
-            cut_here: out.motion.is_none() && last.kind.is_cutting(),
+            cut_here: cutting_exit || (out.motion.is_none() && last.kind.is_cutting()),
             pass: pass.info.id,
             split: pass.split_after,
             guide_end: pass
@@ -184,6 +264,7 @@ impl State {
         pass: &ResolvedPass,
         lead: Lead,
         tag: &MoveTag,
+        cutting_lead: bool,
     ) -> Result<Option<Connection>, PlanError> {
         if let Some(previous) = self.end
             && let Some(link) = self.local(checks, previous, pass, lead, tag)?
@@ -202,14 +283,23 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        if lead.motion.is_none() {
+        if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
             for (index, style) in checks.options.entry.iter().enumerate() {
-                if pass.split_before.is_some()
-                    && matches!(style, EntryStyle::FromOutsideStock { .. })
+                // Orientation splits change the pose, so validate a fresh
+                // approach at the new axis. Keep outside extrapolation
+                // disabled at geometric splits such as a containment edge.
+                if matches!(style, EntryStyle::FromOutsideStock { .. })
+                    && pass.split_before.is_some_and(|reason| {
+                        !matches!(
+                            reason,
+                            SplitReason::AxisCorner | SplitReason::PolicyDiscontinuity
+                        )
+                    })
                 {
                     continue;
                 }
-                for access in entry::candidates(checks, pass, index)? {
+                for access in entry::candidates(checks, pass, index, cutting_lead.then_some(lead))?
+                {
                     stats::link_candidate();
                     if checks.station_air(access.start, checks.options.stock_margin)?
                         && checks.path(&access.moves, true, 0.0)?
@@ -554,11 +644,17 @@ fn link_samples(checks: &Checks<'_, '_, '_>, from: ToolPose, to: ToolPose, tag: 
     }
 }
 
-fn valid_lead(checks: &Checks<'_, '_, '_>, lead: Lead) -> Result<bool, PlanError> {
+fn valid_lead(
+    checks: &Checks<'_, '_, '_>,
+    lead: Lead,
+    incoming: bool,
+    cutting: bool,
+) -> Result<bool, PlanError> {
     stats::link_candidate();
-    if let Some(motion) = lead.motion {
-        checks.checked(motion, false, checks.options.stock_margin)
-    } else {
-        Ok(true)
+    for motion in lead.motions(incoming) {
+        if !checks.checked(motion, cutting, checks.options.stock_margin)? {
+            return Ok(false);
+        }
     }
+    Ok(true)
 }

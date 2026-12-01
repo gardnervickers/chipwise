@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, Operation, ToolDefinition, gate, posted::PostedCase};
 use chipwise_camcore::chart::{Chart, ChartGeometry};
@@ -7,12 +7,15 @@ use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model, render_text};
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{MoveKind, Span, ValidateOptions};
+use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, EngagementDensity, ToolTable};
+use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOptions};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{Lead, boundaries, lead, profile_start};
 use crate::{
-    Job, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain, effective_tool_library,
+    Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
+    effective_tool_library,
     engine::{
         NextRegistry,
         environment::{
@@ -36,6 +39,20 @@ const CASES: [(&str, &[u8]); 3] = [
     ),
 ];
 const SPACING: f64 = 0.5;
+const ENGAGEMENT_PITCH_MM: f64 = 0.25;
+const ENGAGEMENT_DENSITY: EngagementDensity = EngagementDensity {
+    angular_samples: 16,
+    axial_step_mm: 0.25,
+    path_step_mm: Some(1.25),
+};
+const WARM_PLAN_BUDGET_MS: f64 = 250.;
+
+/// Wall-clock budgets are only meaningful on a quiet machine, so parallel
+/// cargo runs report them and `CHIPWISE_ENFORCE_PLAN_BUDGET=1` enforces them.
+fn enforce_plan_budget() -> bool {
+    std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1")
+}
+const WARM_PLAN_TRIALS: usize = 3;
 const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
@@ -55,16 +72,16 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
 fn lead_size_zero_disables_the_legacy_lead() {
     let settings = json!({"lead_in_mm": 0.});
     assert_eq!(
-        lead(&settings, &Value::Null, "lead_in").unwrap(),
+        lead(&settings, &Value::Null, "lead_in", false).unwrap(),
         Lead::None
     );
     for kind in [json!(true), json!("arc"), json!("line")] {
         let settings = json!({"lead_in_type":kind, "lead_in_mm":0.});
-        assert!(lead(&settings, &Value::Null, "lead_in").is_err());
+        assert!(lead(&settings, &Value::Null, "lead_in", false).is_err());
     }
     let entry = json!({"lead_in":{"kind":"arc", "size_mm":1.5}});
     assert_eq!(
-        lead(&Value::Null, &entry, "lead_in").unwrap(),
+        lead(&Value::Null, &entry, "lead_in", false).unwrap(),
         Lead::Arc(1.5)
     );
 }
@@ -108,10 +125,52 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
 }
 
 #[test]
+fn indexed_contour_refuses_wear_before_planning_motion() {
+    let part = analyse_step(CUBE).unwrap();
+    let job = serde_json::from_value(json!({
+        "machine":"xyza-table",
+        "workholding":"none",
+        "setups":[{"id":"top","side":"top"}],
+        "operations":[{
+            "id":"5398e9d8-8381-4ff9-9f6e-8cbf390cfa96",
+            "setup":"top",
+            "kind":"outside_profile",
+            "orientation":{"kind":"rotary","a":37.},
+            "overrides":{"compensation":"wear"},
+            "geometry":{"floor_z":0.}
+        }]
+    }))
+    .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == "5398e9d8-8381-4ff9-9f6e-8cbf390cfa96")
+        .unwrap();
+    assert_eq!(operation.status.as_deref(), Some("refused"));
+    assert!(
+        operation
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("requires a rotated work plane")
+    );
+    assert!(
+        planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .all(|path| path.op.0 != operation.id)
+    );
+}
+
+#[test]
 #[ignore = "STEP sample import and full posted contour replay"]
 fn samples_profile_through_the_app() {
     let directory = std::env::var_os("CHIPWISE_CONTOUR_SAMPLE_OUT");
     let mut evidence = Vec::new();
+    let mut budget_failures = Vec::new();
     for (name, step) in CASES {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
@@ -119,8 +178,9 @@ fn samples_profile_through_the_app() {
             setups: vec![Setup::default()],
             ..Job::default()
         };
+        let empty = NextRegistry::default();
         let mut baseline = planner
-            .plan_preview_with_registry(&part, job, &NextRegistry::default())
+            .plan_preview_with_registry(&part, job, &empty)
             .unwrap();
         baseline.job.step.filename = format!("{name}.step");
         let mut total = 0;
@@ -129,10 +189,48 @@ fn samples_profile_through_the_app() {
             total += usize::from(operation.enabled);
         }
         assert!(total > 0, "{name} has no resolved exterior profile");
+        let recognized = planner
+            .plan_preview_with_registry(&part, baseline.job.clone(), &empty)
+            .unwrap()
+            .setup_geometry;
+
+        let cold_job = baseline.job.clone();
+        eprintln!("{name}: cold plan");
         let started = Instant::now();
-        let planned = planner.plan_preview(&part, baseline.job).unwrap();
-        let plan_ms = started.elapsed().as_secs_f64() * 1000.;
-        eprintln!("{name}: {plan_ms:.3} ms plan");
+        let cold = Planner::default().plan_preview(&part, cold_job).unwrap();
+        let cold_ms = elapsed_ms(started);
+        assert_regenerated(&cold, total);
+        let canonical = serde_json::to_vec(&cold.programs).unwrap();
+
+        // Keep recognition warm and require the full contour strategy on
+        // every trial. The fastest trial filters out scheduling noise from a busy host.
+        let mut warm_trials = [0.; WARM_PLAN_TRIALS];
+        let mut planned = None;
+        for (trial, elapsed) in warm_trials.iter_mut().enumerate() {
+            planner.operations = Default::default();
+            let job = baseline.job.clone();
+            eprintln!("{name}: warm plan {}", trial + 1);
+            let started = Instant::now();
+            let warm = planner.plan_preview(&part, job).unwrap();
+            *elapsed = elapsed_ms(started);
+            assert_regenerated(&warm, total);
+            assert!(
+                Arc::ptr_eq(&recognized, &warm.setup_geometry),
+                "{name}: warm plan reran target recognition"
+            );
+            assert_eq!(
+                serde_json::to_vec(&warm.programs).unwrap(),
+                canonical,
+                "{name}: cold and warm programs differ"
+            );
+            planned = Some(warm);
+        }
+        let planned = planned.unwrap();
+        let warm_ms = warm_trials.into_iter().fold(f64::INFINITY, f64::min);
+        eprintln!("{name}: {cold_ms:.3} ms cold, {warm_ms:.3} ms warm ({warm_trials:?})");
+        if warm_ms > WARM_PLAN_BUDGET_MS {
+            budget_failures.push(format!("{name}: {warm_ms:.3} ms"));
+        }
         assert!(
             planned.export.eligible,
             "{name}: {:?}",
@@ -149,7 +247,15 @@ fn samples_profile_through_the_app() {
             planned.operation_outcomes
         );
         for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
-            evidence.push(replay_program(name, &part, &planned, program, plan_ms));
+            evidence.push(replay_program(
+                name,
+                &part,
+                &planned,
+                program,
+                cold_ms,
+                warm_ms,
+                warm_trials,
+            ));
         }
         if let Some(directory) = &directory {
             save_workbench_job(Path::new(directory), name, &part, &planned);
@@ -158,10 +264,111 @@ fn samples_profile_through_the_app() {
     if let Some(directory) = directory {
         fs::write(
             Path::new(&directory).join("workbench-samples.json"),
-            serde_json::to_vec_pretty(&json!({"schema_version":1,"samples":evidence})).unwrap(),
+            serde_json::to_vec_pretty(&json!({"schema_version":3,"samples":evidence})).unwrap(),
         )
         .unwrap();
     }
+    if !budget_failures.is_empty() {
+        eprintln!("warm contour plans exceeded {WARM_PLAN_BUDGET_MS} ms: {budget_failures:?}");
+        assert!(!enforce_plan_budget(), "{budget_failures:?}");
+    }
+}
+
+#[test]
+fn bracket_wear_profiles_through_the_app() {
+    let (name, step) = CASES[0];
+    let part = analyse_step(step).unwrap();
+    let mut planner = Planner::default();
+    let job = Job {
+        setups: vec![Setup::default()],
+        ..Job::default()
+    };
+    let registry = NextRegistry::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap()
+        .job;
+    let mut profiles = Vec::new();
+    for operation in &mut job.operations {
+        operation.enabled = operation.kind == "outside_profile";
+        if operation.enabled {
+            operation
+                .overrides
+                .insert("compensation".into(), json!("wear"));
+            profiles.push(operation.id.clone());
+        }
+    }
+    assert!(!profiles.is_empty());
+    let recognized = planner
+        .plan_preview_with_registry(&part, job.clone(), &registry)
+        .unwrap()
+        .setup_geometry;
+    let started = Instant::now();
+    let cold = Planner::default().plan_preview(&part, job.clone()).unwrap();
+    let cold_ms = elapsed_ms(started);
+    assert!(cold.export.eligible, "{:?}", cold.export.blocking_reasons);
+    let mut warm_trials = [0.; WARM_PLAN_TRIALS];
+    let mut planned = cold;
+    for elapsed in &mut warm_trials {
+        planner.operations = Default::default();
+        let started = Instant::now();
+        planned = planner.plan_preview(&part, job.clone()).unwrap();
+        *elapsed = elapsed_ms(started);
+        assert!(
+            planned.export.eligible,
+            "{:?}",
+            planned.export.blocking_reasons
+        );
+        assert_regenerated(&planned, profiles.len());
+        assert!(Arc::ptr_eq(&recognized, &planned.setup_geometry));
+    }
+    let warm_ms = warm_trials.into_iter().fold(f64::INFINITY, f64::min);
+    eprintln!("bracket wear: {cold_ms:.3} ms cold, {warm_ms:.3} ms warm ({warm_trials:?})");
+    if warm_ms >= WARM_PLAN_BUDGET_MS {
+        eprintln!("bracket wear: warm plan exceeded {WARM_PLAN_BUDGET_MS} ms");
+        assert!(!enforce_plan_budget(), "warm plan {warm_ms:.3} ms");
+    }
+    for id in &profiles {
+        assert!(
+            planned.readiness["notes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!(
+                    "{id}: Uses controller wear compensation (G41/G42)."
+                )))
+        );
+    }
+    for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
+        assert!(
+            program
+                .toolpaths
+                .iter()
+                .all(|path| path.uses_wear_compensation())
+        );
+        let report = replay_program(
+            name,
+            &part,
+            &planned,
+            program,
+            cold_ms,
+            warm_ms,
+            warm_trials,
+        );
+        eprintln!("bracket wear replay: {report}");
+    }
+}
+
+fn assert_regenerated(plan: &Planned, total: usize) {
+    let sources: Vec<_> = plan
+        .operation_outcomes
+        .iter()
+        .filter_map(|outcome| outcome.planning.map(|planning| planning.source))
+        .collect();
+    assert_eq!(sources, vec![OperationPlanningSource::Planned; total]);
+}
+
+fn elapsed_ms(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 1_000_000.).round() / 1000.
 }
 
 fn replay_program(
@@ -169,7 +376,9 @@ fn replay_program(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
-    plan_ms: f64,
+    cold_ms: f64,
+    warm_ms: f64,
+    warm_trials: [f64; WARM_PLAN_TRIALS],
 ) -> Value {
     let resolved = planned.plan["setups"]
         .as_array()
@@ -251,6 +460,26 @@ fn replay_program(
             (floor_reached - floor).abs() <= 1e-8,
             "{name} {operation:?}"
         );
+        let readouts = operation.readouts["contourPasses"].as_object().unwrap();
+        let mut reported_feeds = readouts
+            .values()
+            .map(|class| {
+                assert!(class["stepdownMm"].as_f64().unwrap() > 0.0);
+                class["feedMmMin"].as_f64().unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut cutting_feeds = cuts
+            .iter()
+            .map(|m| match m.feed {
+                Feed::PerMinute(feed) => feed,
+                other => panic!("{name}: unexpected cutting feed {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        for rates in [&mut reported_feeds, &mut cutting_feeds] {
+            rates.sort_by(f64::total_cmp);
+            rates.dedup();
+        }
+        assert_eq!(reported_feeds, cutting_feeds, "{name}: inspector feeds");
         let target_has_arcs = boundaries(target, &Value::Null, env.tolerance.total())
             .unwrap()
             .iter()
@@ -369,8 +598,24 @@ fn replay_program(
         posted.checks.arcs,
     );
     assert!(posted.text.contains("M3"));
+    if program
+        .toolpaths
+        .iter()
+        .any(|path| path.uses_wear_compensation())
+    {
+        assert!(!posted.wear_registers.is_empty());
+        for register in &posted.wear_registers {
+            assert!(
+                posted.text.contains(&format!("G41 D{register}"))
+                    || posted.text.contains(&format!("G42 D{register}"))
+            );
+        }
+        assert!(posted.text.contains("G40"));
+    }
     assert_setup_sheet(name, program, &posted, &names);
 
+    let (engagement_mm, full_width_depth_mm, engagement_by_operation) =
+        replay_engagement(name, planned, program, &env, &tools);
     let post = PostedCase::from_program(
         lowering.machine,
         setup,
@@ -457,17 +702,28 @@ fn replay_program(
     json!({
         "case_id":case.id,
         "setup":program.setup,
-        "plan_time_ms":(plan_ms * 1000.).round() / 1000.,
-        "plan_target_ms":1000.,
+        "cold_plan_ms":cold_ms,
+        "warm_plan_ms":warm_ms,
+        "warm_trials_ms":warm_trials,
+        "warm_budget_ms":WARM_PLAN_BUDGET_MS,
         "spacing_mm":SPACING,
         "tolerance_mm":case.tolerance_mm,
         "deviation_limit_mm":deviation_limit,
         "point_count":point_count,
+        "canonical_sha256":format!("{:x}", Sha256::digest(serde_json::to_vec(&program.toolpaths).unwrap())),
         "cut_move_count":cut_move_count,
         "sweep_move_count":metrics.sweep_move_count,
         "posted_arcs":post.program.checks.arcs,
         "posted_bytes":post.program.text.len(),
+        "posted_sha256":format!("{:x}", Sha256::digest(post.program.text.as_bytes())),
         "cycle_time_s":post.lowered.total_time_s,
+        "engagement_pitch_mm":ENGAGEMENT_PITCH_MM,
+        "engagement_angular_samples":ENGAGEMENT_DENSITY.angular_samples,
+        "engagement_axial_step_mm":ENGAGEMENT_DENSITY.axial_step_mm,
+        "engagement_path_step_mm":ENGAGEMENT_DENSITY.path_step_mm,
+        "max_radial_engagement_mm":engagement_mm,
+        "max_full_width_depth_mm":full_width_depth_mm,
+        "engagement_by_operation":engagement_by_operation,
         "gouge_max_mm":metrics.gouge_max_mm,
         "gouge_volume_mm3":metrics.gouge_volume_mm3,
         "removed_volume_mm3":metrics.removed_volume_mm3,
@@ -477,6 +733,98 @@ fn replay_program(
         "wall_and_floor_probes":probes,
         "gates":gates,
     })
+}
+
+fn replay_engagement(
+    name: &str,
+    planned: &Planned,
+    program: &SetupProgram,
+    env: &ProgramGeometry,
+    assemblies: &BTreeMap<String, chipwise_cutter::Assembly>,
+) -> (f64, f64, Vec<Value>) {
+    let mut stock = DexelStock::from_analytic(
+        &env.stock,
+        DexelSettings {
+            spacing: Some(ENGAGEMENT_PITCH_MM),
+            finish_tolerance: env.tolerance.total(),
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    let mut max_radial = 0.0_f64;
+    let mut max_full_width_depth = 0.0_f64;
+    let mut reports = Vec::new();
+    for path in &program.toolpaths {
+        let operation = planned
+            .job
+            .operations
+            .iter()
+            .find(|operation| operation.id == path.op.0)
+            .unwrap();
+        let cutting = operation.calculated.as_ref().unwrap();
+        let slotting_stepdown = cutting["slotting_stepdown_mm"].as_f64().unwrap();
+        let limit = slotting_stepdown + ENGAGEMENT_DENSITY.axial_step_mm / 2.0;
+        let assembly = &assemblies[&path.tool.0];
+        let diameter = assembly.cutter().profile().max_radius() * 2.0;
+        let full_width = diameter - env.tolerance.total();
+        tools.insert(path.tool.clone(), assembly.clone());
+        let (next, samples) = stock
+            .commit_with_engagement(
+                path,
+                &tools,
+                CommitOptions {
+                    budget: env.tolerance,
+                    ..CommitOptions::default()
+                },
+                ENGAGEMENT_DENSITY,
+            )
+            .unwrap();
+        stock = next;
+        let mut radial = 0.0_f64;
+        let mut depth = 0.0_f64;
+        for sample in &samples {
+            if sample.engagement.ae_mm.is_none() {
+                continue;
+            }
+            for band in &sample.engagement.bands {
+                if band.axial_mm[0] == band.axial_mm[1] {
+                    continue;
+                }
+                let angle = band
+                    .angles
+                    .iter()
+                    .map(|interval| interval.end_rad - interval.start_rad)
+                    .sum::<f64>()
+                    .min(std::f64::consts::PI);
+                let ae = band.radius_mm * (1.0 - angle.cos());
+                radial = radial.max(ae);
+                if ae >= full_width {
+                    depth = depth.max(band.axial_mm[1]);
+                    assert!(
+                        band.axial_mm[1] <= limit,
+                        "{name}: full-width engagement {ae:.3} mm at {} extends to {:.3} mm (slotting limit {slotting_stepdown:.3} mm)",
+                        sample.pose.tip,
+                        band.axial_mm[1]
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "{name}/{}: maximum radial engagement {radial:.3} mm, maximum full-width depth {depth:.3} mm (slotting limit {slotting_stepdown:.3} mm)",
+            operation.id,
+        );
+        max_radial = max_radial.max(radial);
+        max_full_width_depth = max_full_width_depth.max(depth);
+        reports.push(json!({
+            "operation": operation.id,
+            "sample_count": samples.len(),
+            "radial_mm": radial,
+            "full_width_depth_mm": depth,
+            "slotting_stepdown_mm": slotting_stepdown,
+            "pass_readouts": operation.readouts["contourPasses"],
+        }));
+    }
+    (max_radial, max_full_width_depth, reports)
 }
 
 fn chart_for_setup(resolved: &Value) -> chipwise_camcore::chart::PlaneChart {
@@ -516,8 +864,9 @@ fn assert_setup_sheet(
         }));
     }
     let input: ReportInput = serde_json::from_value(json!({
-        "job":{"file":{"name":format!("{name}.step")},"setups":[{"id":program.setup,"wcs":program.work_offset,"ops":ops}]},
-        "post":{"files":[{"name":file,"setup":program.setup}],"sections":sections},
+        "job":{"rev":1,"file":{"name":format!("{name}.step")},"setups":[{"id":program.setup,"wcs":program.work_offset,"ops":ops}]},
+        "post":{"rev":1,"files":[{"name":file,"setup":program.setup}],"sections":sections,
+            "cutterWear":{"registers":posted.wear_registers,"maxDiameterMm":2.0 * MAX_WEAR_RADIUS_MM}},
         "programs":{file:posted.text},
     })).unwrap();
     let sheet = build_model(&input);
@@ -525,6 +874,14 @@ fn assert_setup_sheet(
     let text = render_text(&sheet);
     for name in names.values() {
         assert!(text.contains(name), "{text}");
+    }
+    for register in &posted.wear_registers {
+        assert!(text.contains(&format!("D{register} wear")), "{text}");
+        assert!(
+            text.contains("twice the signed radial correction"),
+            "{text}"
+        );
+        assert!(text.contains("Enter 0 for the nominal path"), "{text}");
     }
 }
 

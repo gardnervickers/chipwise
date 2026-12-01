@@ -106,6 +106,9 @@ pub trait StockView: Send + Sync {
         clip: Option<Aabb2>,
         pitch: f64,
     ) -> Result<Arc<PlaneSection>>;
+    /// Project all material above the chart plane onto it. This includes
+    /// overhangs that a cutter at the plane would pass through on approach.
+    fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>>;
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>>;
     fn cylinder_section(
         &self,
@@ -331,6 +334,10 @@ impl<M: Model + Send> StockView for M {
         pitch: f64,
     ) -> Result<Arc<PlaneSection>> {
         section::plane(self, frame, clip, pitch)
+    }
+
+    fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>> {
+        section::above(self, frame, pitch)
     }
 
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>> {

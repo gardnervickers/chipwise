@@ -2,7 +2,8 @@ use super::*;
 use chipwise_camcore::{
     link::{LinkOptions, StandardLinker},
     pipeline::{
-        Linker, PlanOptions, PlanStats, SmoothingOptions, plan_with_stats, resolve_with_stats,
+        Linker, PlanOptions, PlanStats, Projection, SmoothingOptions, plan_with_stats,
+        resolve_with_stats,
     },
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
@@ -26,7 +27,7 @@ fn default_selection_performs_zero_selection_work() {
             assert_eq!(path, plan(job, &mut environment, linker).unwrap());
             let work = stats.work;
             assert!(work.guide_samples > 2);
-            assert!(work.swept_checks > 0);
+            assert!(work.swept_checks + work.bounded_path_checks > 0);
             assert_eq!(work.selection_derivations, 0);
             assert_eq!(work.selection_pose_checks, 0);
             assert_eq!(work.selection_chord_checks, 0);
@@ -35,6 +36,78 @@ fn default_selection_performs_zero_selection_work() {
             assert_eq!(work.avoid_scenes, 0);
         }
     }
+}
+
+#[test]
+fn check_only_prefetch_preserves_selection_avoid_diagnostics_and_work() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let admissible = Admissible::Single(Unit3::Z);
+    let pattern = guide(&[Point3::new(-4.0, 0.0, 0.0), Point3::new(4.0, 0.0, 0.0)]);
+    let policy = Fixed(Unit3::Z);
+    let mut job = op(&chart, &pattern, &policy);
+    job.projection = Projection::CheckOnly;
+    let keepout = |x| Avoid {
+        name: "check-only keepout".into(),
+        geometry: AvoidGeometry::Volume(box_mesh(
+            Point3::new(x - 0.25, -0.25, 0.1),
+            Point3::new(x + 0.25, 0.25, 0.8),
+        )),
+        clearance: 0.05,
+    };
+    let mut selection = Selection {
+        containment: vec![Boundary {
+            geometry: BoundaryGeometry::Chart(
+                Region2::rectangle(Point2::new(-2.0, -1.0), Point2::new(2.0, 1.0))
+                    .unwrap()
+                    .components()[0]
+                    .outer
+                    .clone(),
+            ),
+            tool: ToolContainment::Center,
+            offset: 0.0,
+        }],
+        avoid: vec![keepout(12.0)],
+        ..Selection::default()
+    };
+    let run = |threads, selection: &Selection| {
+        ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut environment = env(&bvh, &scene, &assembly, &admissible);
+                let job = job.with_selection(selection);
+                let linker = StandardLinker::new(LinkOptions::default(), None);
+                plan_with_stats(
+                    &job.as_input(),
+                    &mut environment,
+                    &linker,
+                    &PlanOptions::default(),
+                )
+            })
+    };
+    let (serial, serial_stats) = run(1, &selection).unwrap();
+    let (parallel, parallel_stats) = run(4, &selection).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&serial).unwrap(),
+        serde_json::to_vec(&parallel).unwrap()
+    );
+    let work = parallel_stats.work;
+    assert_eq!(serial_stats.work, work);
+    assert!(work.guide_samples >= 8);
+    assert_eq!(work.selection_pose_checks, work.guide_samples);
+    assert!(work.selection_pose_checks > work.pose_gouge_checks);
+    assert!(work.selection_chord_checks > 0);
+    assert!(work.avoid_pose_checks > 0);
+    assert!(work.avoid_swept_checks > 0);
+
+    selection.avoid = vec![keepout(0.0)];
+    let serial = run(1, &selection).unwrap_err();
+    let parallel = run(4, &selection).unwrap_err();
+    assert_eq!(serial.stage, Stage::Clearance);
+    assert!(serial.to_string().contains("check-only keepout"));
+    assert_eq!(serial, parallel);
 }
 
 #[test]
@@ -87,6 +160,7 @@ fn plan_work_is_repeatable_across_thread_counts_and_caches_regions_by_level() {
         smoothing: Some(SmoothingOptions {
             max_turn_per_mm: 0.2,
         }),
+        ..PlanOptions::default()
     };
     let standard = StandardLinker::new(LinkOptions::default(), None);
     for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
