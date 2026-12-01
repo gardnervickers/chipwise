@@ -501,6 +501,7 @@ pub fn operation_catalog() -> Value {
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
                 "cut_direction",
+                "spring_passes",
                 "surface_finish_ra",
             ],
         ),
@@ -801,7 +802,7 @@ fn plan_with_assemblies(
         .setups
         .first()
         .map_or_else(|| "top".to_owned(), |setup| setup.side.clone());
-    let plastic_finish = job.prefs.plastic_finish.unwrap_or(job.material == "acetal");
+    let plastic_finish = job.prefs.full_depth_finish(&job.material);
     let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, &rough_from);
     let primary_frame = plan::setup_coordinates(
         part.bbox,
@@ -1860,6 +1861,7 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
     features.sort_unstable();
     let target = geometry
         .get("edge_ids")
+        .or_else(|| geometry.get("identity_faces"))
         .or_else(|| geometry.get("faces"))
         .or_else(|| {
             if kind == "spot" {

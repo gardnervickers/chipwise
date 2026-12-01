@@ -32,6 +32,9 @@ impl NextPlanError {
                         ("entry_blocked", detail)
                     }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
+                    PlanErrorKind::RegionEmpty if message.starts_with("Wall corner leftover") => {
+                        ("wall_corner_fit", message.to_owned())
+                    }
                     PlanErrorKind::RegionEmpty
                         if message
                             != "No continuous cutting motion remains in the selected region." =>

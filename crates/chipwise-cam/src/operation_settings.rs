@@ -43,6 +43,10 @@ pub struct OperationPreferences {
 }
 
 impl OperationPreferences {
+    pub(crate) fn full_depth_finish(&self, material: &str) -> bool {
+        self.plastic_finish.unwrap_or(material == "acetal")
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         let (walls, floors) = self.finish_allowance.values();
         if [walls, floors]
