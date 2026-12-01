@@ -287,6 +287,7 @@ pub fn operation_catalog() -> Value {
                 "max_engagement_pct",
                 "strategy",
                 "cut_direction",
+                "chip_clearance",
             ],
         ),
         (
@@ -1740,6 +1741,36 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
+        && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");
+    notes.extend(job.operations.iter().filter_map(|op| {
+        let data = &op.readouts["chipEvacuation"];
+        let ratio = data["depthToDiameter"].as_f64()?;
+        let [x, y, z] = serde_json::from_value::<[f64; 3]>(data["location"].clone()).ok()?;
+        let retracts = data["retracts"].as_u64()?;
+        let mut text = format!(
+            "Chip evacuation for the closed roughing cavity at X{x:.2} Y{y:.2} Z{z:.2} mm. Depth is {ratio:.2}× tool diameter."
+        );
+        if data["enabled"] == false {
+            text.push_str(" Periodic chip-clearance retracts are disabled.");
+        } else if retracts == 0 {
+            text.push_str(" No periodic chip-clearance retract was scheduled.");
+        } else {
+            text.push_str(&format!(" {retracts} full chip-clearance retracts with fed returns."));
+        }
+        if air_blast {
+            if op.params["coolant"]["value"] == "air" && !coolant_blocked.contains(op.id.as_str()) {
+                text.push_str(" Air blast uses M7.");
+            } else {
+                text.push_str(" The post declares M7 air blast.");
+            }
+        }
+        Some(json!({
+            "kind":"chip_evacuation", "severity":"note", "text":text,
+            "target":{"op":op.id, "setup":op.setup, "location":[x,y,z]},
+            "diagnostic":data,
+        }))
+    }));
     if let Some(refusal) = geometry.get("flip_refusal") {
         let reason = format!(
             "{} {}",

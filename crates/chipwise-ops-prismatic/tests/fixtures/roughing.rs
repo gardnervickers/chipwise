@@ -15,6 +15,8 @@ pub const ISLAND_RADIUS: f64 = 2.4;
 pub const BOTTOM: f64 = -2.5;
 pub const FLOOR: f64 = -1.75;
 pub const TOP: f64 = 0.0;
+pub const DEEP_FLOOR: f64 = -9.0;
+pub const DEEP_STOCK_TOP: f64 = 0.65;
 const SECTORS: usize = 96;
 const POCKET_FLOOR: FaceId = FaceId(5);
 const OUTSIDE_FLOOR: FaceId = FaceId(1);
@@ -23,15 +25,30 @@ const WALLS: [FaceId; 3] = [FaceId(2), FaceId(4), FaceId(6)];
 /// A solid of revolution with a full annular pocket around an island and a
 /// thin outside band open to air. The revolved profile closes on its axis.
 pub fn annulus(center: Point2) -> Case {
+    annulus_at_depth(center, FLOOR, BOTTOM, TOP, 3.5, 5.0)
+}
+
+pub fn deep_annulus() -> Case {
+    annulus_at_depth(Point2::ZERO, DEEP_FLOOR, -10.0, DEEP_STOCK_TOP, 11.0, 14.0)
+}
+
+fn annulus_at_depth(
+    center: Point2,
+    floor: f64,
+    bottom: f64,
+    stock_top: f64,
+    flute_length: f64,
+    stickout: f64,
+) -> Case {
     let profile = [
-        (0.0, BOTTOM),
-        (STOCK_RADIUS, BOTTOM),
-        (STOCK_RADIUS, FLOOR),
-        (PART_RADIUS, FLOOR),
+        (0.0, bottom),
+        (STOCK_RADIUS, bottom),
+        (STOCK_RADIUS, floor),
+        (PART_RADIUS, floor),
         (PART_RADIUS, TOP),
         (POCKET_RADIUS, TOP),
-        (POCKET_RADIUS, FLOOR),
-        (ISLAND_RADIUS, FLOOR),
+        (POCKET_RADIUS, floor),
+        (ISLAND_RADIUS, floor),
         (ISLAND_RADIUS, TOP),
         (0.0, TOP),
     ];
@@ -92,8 +109,8 @@ pub fn annulus(center: Point2) -> Case {
         "Open outside band and annular pocket around an island",
         mesh,
         StockShape::Cylinder {
-            start: center.extend(BOTTOM).to_array(),
-            end: center.extend(TOP).to_array(),
+            start: center.extend(bottom).to_array(),
+            end: center.extend(stock_top).to_array(),
             radius: STOCK_RADIUS,
         },
     );
@@ -110,10 +127,10 @@ pub fn annulus(center: Point2) -> Case {
             geometry: Geometry {
                 diameter: Some(2.0 * super::RADIUS),
                 shank_diameter: Some(2.0 * super::RADIUS),
-                flute_length: Some(3.5),
+                flute_length: Some(flute_length),
                 ..Default::default()
             },
-            stickout: Some(5.0),
+            stickout: Some(stickout),
             ..Default::default()
         },
         holder: None,

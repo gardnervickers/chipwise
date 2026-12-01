@@ -194,6 +194,9 @@ pub struct MoveTag {
     /// Controller wear compensation transition executed on this lead move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<CompensationChange>,
+    /// Axial withdrawal or fed return for chip evacuation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chip_clearance: bool,
 }
 
 /// Maximum absolute radial wear correction supported by checked contour leads, in mm.

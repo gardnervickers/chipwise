@@ -486,7 +486,12 @@ pub(crate) fn snapshot(
                     .filter(|note| {
                         matches!(
                             note["kind"].as_str(),
-                            Some("coolant_fallback" | "flip_needed" | "flip_workholding_refused")
+                            Some(
+                                "coolant_fallback"
+                                    | "flip_needed"
+                                    | "flip_workholding_refused"
+                                    | "chip_evacuation"
+                            )
                         ) || (verification.is_none() && note["kind"] == "left")
                     })
                     .cloned(),
@@ -664,14 +669,17 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 name.to_owned(),
             )
         });
+        let cavity_op = (kind == "chip_evacuation")
+            .then(|| note["target"]["op"].as_str().map(str::to_owned))
+            .flatten();
         groups
-            .entry((kind, region, fixture, wall))
+            .entry((kind, region, fixture, wall, cavity_op))
             .or_default()
             .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _, fixture, _), entries)| {
+        .map(|((kind, _, fixture, _, _), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -1185,6 +1193,7 @@ fn calculated_params(
             Some(strategy) => strategy,
         };
         add("strategy", &json!(strategy), "auto");
+        add("chipClearance", &json!(true), "auto");
     }
     if op.kind == "edge_chamfer" {
         add("chamferWidth", &geometry["width"], "auto");

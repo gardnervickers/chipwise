@@ -498,6 +498,8 @@ pub(crate) fn run(
             }
             if operation.kind == "edge_chamfer" {
                 chamfer::checked_path(op, input, inputs.contact_backend)
+            } else if operation.kind == "roughing" {
+                chain::plan_roughing(op, input, inputs.contact_backend)
             } else if crate::finish_selection::supports_kind(&operation.kind)
                 || crate::operation_targets::rest_kind(&operation.kind)
             {

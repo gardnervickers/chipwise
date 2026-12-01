@@ -50,6 +50,9 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Measured depth below the closed rim at a roughing component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_cavity_depth_mm: Option<f64>,
     /// Preceding pass whose end can connect to this start within the pattern's
     /// finishing region. The linker still checks the swept assembly and stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +71,7 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            closed_cavity_depth_mm: None,
             finish_link_from: None,
             wear: None,
         }
