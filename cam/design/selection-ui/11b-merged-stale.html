@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>After Apply, planning</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, sel:5, vp:'vp-stale', mode:'Toolpaths', readyState:'working', ready:'Planning your change · posting waits for the check',
+ summary:'6 operations · planning 3 s',
+ ops:{1:{g:'…',time:''},2:{g:'…',time:''},3:{g:'…',time:'',why:'',meta:'T10 · 6 mm corner-radius'},4:{g:'…',time:'',why:'',meta:'T9 · 6 mm 2-flute ball end mill'},5:{g:'…',time:''},6:{g:'…',time:''}},
+ scene: lab(309,236,'Grey: path before this change','dark'),
+ review:'server reports all six as planning until the plan returns',
+ dock: dockBar({stale:1, time:'–:––', state:'<span class="spin"></span>Out of date · playback off'}),
+ inspector: heading(5,'Dome top and dish','Planning','')+`<div class="pbody op-inspector"><p class="changed">Boundary: <b>Whole part → rectangle 45 × 45 mm</b></p>
+ <div class="sel-rows">${row('Faces','2 picked')}${row('Boundary','Rectangle 45 × 45 mm','')}${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
+ <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}
+ ${field('Stepover','','mm','0.72')}${field('Stepdown','','mm','0.2')}</section>
+ <section class="sect"><h3>Feeds &amp; speeds<button class="btn link">Bulk edit…</button></h3>${field('Spindle','','rpm','24000')}${field('Feed','','mm/min','4455')}</section></div>`});
+</script></body></html>

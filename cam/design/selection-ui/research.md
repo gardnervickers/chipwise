@@ -60,6 +60,24 @@ Unmarked links were opened.
 - PowerMill's automatic check keeps only safe sections by default, so the result can have gaps; keeping and listing the colliding moves is a choice. [Autodesk](https://help.autodesk.com/cloudhelp/2019/ENU/PWRM-ReferenceHelp/files/GUID-10D4F2FF-1D84-4F7C-8BD7-DF14C9FD5D1E.htm)
 - **Chipwise:** Simulate already has finding jumps. Never trim silently; report what was dropped.
 
+## Simulation together with toolpath editing
+
+| Product | Where simulation lives |
+|---|---|
+| Fusion | A separate mode: starting it replaces every tab in the Manufacture workspace. Timeline click, drag on the canvas, previous/next move and operation. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-SIMULATION-CONTEXTUAL-ENVIRONMENT.htm). Links, leads, cuts and points can be shown or hidden. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-SIMULATE-DISPLAY-TOOLPATHS.htm) |
+| Fusion, out of date | Warns, then allows simulating an invalid toolpath. An unfinished one can be previewed, without its links. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUID2E6FC7F2-CE9B-47BA-ACE0-71EDB7ABEBD5.htm) |
+| Inventor CAM (HSMWorks family) | The model view becomes a dedicated simulation view. Tool, toolpath and stock toggle separately; path can be whole, before, after, current operation or a tail. [Autodesk](https://help.autodesk.com/cloudhelp/2020/ENU/INVCAM/files/GUID-746B5222-5E9D-4EF4-8566-2F6B1F2312BB.htm). No HSMWorks-specific page was opened. |
+| Mastercam | Two places: classic Backplot runs in the graphics window, Verify runs in the simulator, and Backplot can also be a simulator mode. [camInstructor](https://blog.caminstructor.com/mastercam-tips-backplot-interfaces) |
+| SolidCAM | Simulate from the tree or from inside the open operation. Simulating one operation starts from raw stock. [Penn wiki](https://medesign.seas.upenn.edu/index.php/Software.SolidCAMMillingSimulationVerifyPlus). Another mode shows the path but no removal. [Penn wiki](https://medesign.seas.upenn.edu/index.php/Software.SolidCAMMillingSimulation3DSimulation) |
+| Onshape | Three levels: backplot, stock removal, machine. [Onshape](https://www.onshape.com/en/resource-center/tech-tips/when-to-simulate-verify-or-backplot-in-onshape-cam-studio) |
+| Kiri:Moto | A sequence: arrange, slice, preview, animate, export. After a change you slice again. [docs](https://docs.grid.space/kiri-moto/CAM/) |
+| Carbide Create | A 3D view of the toolpaths, taught as a lesson of its own. The page does not say where it sits on screen. [course](https://carbide3d.com/hub/courses/create/simulation/) |
+
+- **Complaints:** too many clicks between changing an operation and seeing it simulated, with a request for a scrubber. [idea](https://forums.autodesk.com/t5/fusion-360-ideastation-archived/tool-path-simulation-scrubber-mode/idc-p/8187301) *(excerpt, 403 on open)*. An operation-coloured timeline in the CAM screen was requested. [idea](https://forums.autodesk.com/t5/fusion-360-ideastation-archived/cam-timeline/idc-p/7539991) *(excerpt)*. Wanting a regenerate-and-verify button inside the operation dialog. [forum](https://forums.autodesk.com/t5/fusion-manufacture-forum/generating-and-viewing-toolpath-while-in-operations-window/m-p/7892087) *(excerpt)*. An old path can stay visible during an edit and does not follow the change. [forum](https://forums.autodesk.com/t5/fusion-manufacture/tool-path-preview-not-showing-while-editing/td-p/12989943) *(excerpt, 403 on open)*. Wanting Mastercam Verify in its own window, to check roughing while programming finishing. [profile](https://www.emastercam.com/profile/10280-beej/content/page/21/) *(excerpt)*
+- **Against merging:** the last request wants two separate places at once. Fusion and Inventor both give simulation a dedicated view; the pages do not say why.
+- **Chipwise:** one screen; a timeline that is always there; single-operation playback starts from the stock the earlier operations left, not raw stock; a stale simulation cannot be played, unlike Fusion's warn-and-continue.
+- **Not found:** whether any of these allow editing while simulating. Fusion's and Inventor's pages do not say.
+
 ## Where solid information was not found
 
 - **Kiri:Moto:** the [CAM overview](https://docs.grid.space/kiri-moto/CAM/) was opened; it does not cover selection modes or orientation. Its operations page was not read.

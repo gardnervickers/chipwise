@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Editing with simulation present</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, sel:5, vp:'vp-edit', mode:'Toolpaths', scene: lab(492,396,'Boundary','blue'),
+ review:'panel edits are not applied, so the simulation is still current',
+ dock: dockBar({time:'0:00 <small>/ 18:49</small>', sel:'Dome top and dish', state:'Before this edit'}),
+ inspector: taskHead('Dome top and dish','Boundary')+`<div class="pbody task">
+ <section class="sect"><div class="seg full"><button>Whole part</button><button>Edge loop ${need('server')}</button><button aria-checked="true">Rectangle</button></div>
+  <div style="margin-top:9px">${field('X','60 – 105','mm')}${field('Y','30 – 75','mm')}</div></section>
+ <section class="sect"><h3>Cutter at the boundary</h3><div class="modes" role="radiogroup">${modeList('centre')}</div></section>
+ <section class="sect"><p class="hintline" style="margin:0">Limits cutting passes. Entries and links may start outside it.</p></section></div>`+taskFoot('<s>Whole part</s> → <em>rectangle 45 × 45 mm, centre inside</em>','Apply and plan')});
+</script></body></html>
