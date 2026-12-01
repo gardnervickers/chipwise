@@ -475,13 +475,14 @@ pub(super) fn select(
     let winding_policy = bounded || preferred;
     let mut entry = Vec::new();
     let mut blocked = false;
+    let mut machine_blocker = None;
     for state in ctx.candidates(first, &bases, reference, hold, !initial_is_entry)? {
         if initial_is_entry && initial.is_some_and(|start| !start.matches(&state)) {
             continue;
         }
         if let Some(start) = initial.filter(|start| ctx.changes_winding(start, &state)) {
             let via = ctx.generated_clearance(start.pose, state.pose);
-            if !ctx.rewind_is_clear(start, &state, via, &first.at)? {
+            if !ctx.rewind_is_clear(start, &state, via, &first.at, &mut machine_blocker)? {
                 blocked = true;
                 continue;
             }
@@ -498,7 +499,9 @@ pub(super) fn select(
     }
     if entry.is_empty() {
         let at = first.at.clone();
-        return Err(if blocked {
+        return Err(if let Some(error) = machine_blocker {
+            error
+        } else if blocked {
             LoweringError::RepositionBlocked { at }
         } else {
             LoweringError::Singular { at }
@@ -525,6 +528,7 @@ pub(super) fn select(
         let mut labels = Vec::new();
         let mut found_target = false;
         let mut blocked = false;
+        let mut machine_blocker = None;
         let at_clearance = matches!(from.kind, Some(MoveKind::Rapid | MoveKind::Retract))
             || matches!(to.kind, Some(MoveKind::Rapid));
         let pass_boundary = from.at.span != to.at.span
@@ -570,7 +574,13 @@ pub(super) fn select(
                             rewind: None,
                         },
                         |position| match via {
-                            Some(via) => ctx.rewind_is_clear(start, position, via, &to.at),
+                            Some(via) => ctx.rewind_is_clear(
+                                start,
+                                position,
+                                via,
+                                &to.at,
+                                &mut machine_blocker,
+                            ),
                             None => Ok(true),
                         },
                     )?;
@@ -645,8 +655,13 @@ pub(super) fn select(
                                     return Ok(clear);
                                 }
                                 let via = ctx.generated_clearance(path.state.pose, alternate.pose);
-                                let certified =
-                                    ctx.rewind_is_clear(&path.state, &alternate, via, &to.at)?;
+                                let certified = ctx.rewind_is_clear(
+                                    &path.state,
+                                    &alternate,
+                                    via,
+                                    &to.at,
+                                    &mut machine_blocker,
+                                )?;
                                 clear = Some(certified);
                                 Ok(certified)
                             },
@@ -660,7 +675,9 @@ pub(super) fn select(
             }
         }
         if labels.is_empty() {
-            return Err(if blocked {
+            return Err(if let Some(error) = machine_blocker {
+                error
+            } else if blocked {
                 LoweringError::RepositionBlocked {
                     at: from.at.clone(),
                 }

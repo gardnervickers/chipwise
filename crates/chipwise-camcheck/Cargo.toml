@@ -14,6 +14,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-sim = { path = "../chipwise-sim" }
+chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-tools = { path = "../chipwise-tools" }
 serde.workspace = true

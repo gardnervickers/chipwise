@@ -281,7 +281,7 @@ pub(super) fn axial_approach(
     let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
         return Ok(Some(Vec::new()));
     };
-    if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
+    if checks.approach_stock_clear(motion)? && checks.line_clear(motion)? {
         // The first posted block can start from the controller's tool-change
         // position. Only promote approaches whose start is established in
         // the same linked path.

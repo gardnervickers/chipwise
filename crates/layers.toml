@@ -6,9 +6,10 @@ chipwise-gcode = { rank = 10, tier = "foundation" }
 chipwise-geom = { rank = 20, tier = "library" }
 chipwise-cutter = { rank = 30, tier = "library" }
 chipwise-toolpath = { rank = 40, tier = "library" }
+# Contact clearance is shared by lowering and the planning and replay layers.
+chipwise-contact = { rank = 45, tier = "library" }
 chipwise-kinematics = { rank = 50, tier = "library" }
 chipwise-sim = { rank = 60, tier = "library" }
-chipwise-contact = { rank = 70, tier = "library" }
 chipwise-stockview = { rank = 80, tier = "library" }
 chipwise-camcore = { rank = 90, tier = "library" }
 chipwise-post = { rank = 95, tier = "library" }
