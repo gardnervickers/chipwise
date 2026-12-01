@@ -1,0 +1,15 @@
+[package]
+name = "chipwise-contact-gpu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Opt-in wgpu radial candidate culling spike"
+
+[features]
+gpu = ["dep:bytemuck", "dep:chipwise-contact", "dep:pollster", "dep:wgpu"]
+
+[dependencies]
+chipwise-contact = { path = "../chipwise-contact", optional = true }
+bytemuck = { version = "1", optional = true }
+pollster = { version = "=1.0.3", optional = true }
+wgpu = { version = "=30.0.2", default-features = false, features = ["metal", "vulkan", "wgsl", "std"], optional = true }

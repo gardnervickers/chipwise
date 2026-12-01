@@ -1,5 +1,6 @@
 [workspace]
 # The Python source distribution ships a subset of these crates.
+# The contact GPU spike is a member with its dependencies disabled by default.
 members = ["crates/chipwise-*"]
 exclude = [
     "cam/vendor/specify-core",

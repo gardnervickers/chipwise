@@ -6,10 +6,14 @@ license = "Apache-2.0"
 description = "Native STEP recognition and checked CAM planning"
 publish = false
 
+[features]
+contact-gpu-spike = ["dep:chipwise-contact-gpu"]
+
 [dependencies]
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-gate = { path = "../chipwise-gate" }
 chipwise-contact = { path = "../chipwise-contact" }
+chipwise-contact-gpu = { path = "../chipwise-contact-gpu", features = ["gpu"], optional = true }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
 chipwise-geom = { path = "../chipwise-geom" }

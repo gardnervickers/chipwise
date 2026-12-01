@@ -14,6 +14,8 @@ use serde_json::json;
 use super::*;
 use crate::{NO_TOOLPATHS, OperationTargets, Planner, analyse_step};
 
+#[cfg(feature = "contact-gpu-spike")]
+mod contact_gpu;
 mod stock_timing;
 mod surface;
 mod timing;

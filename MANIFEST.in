@@ -1,6 +1,7 @@
 include flake.nix flake.lock pytest.ini AGENTS.md docs-feeds-and-speeds.md
 include Cargo.toml Cargo.lock
 recursive-include crates *.rs *.json *.ngc *.step *.md *.tbl Cargo.toml
+include crates/chipwise-contact-gpu/src/radial.wgsl
 recursive-include cam *.py *.patch *.json *.js *.mjs *.css *.html *.md *.step *.LICENSE
 include cam/LICENSE cam/web-next/vendor/LICENSE
 prune cam/web-next/node_modules
