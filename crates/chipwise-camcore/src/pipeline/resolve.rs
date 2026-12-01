@@ -1519,19 +1519,23 @@ impl PassResolver<'_, '_, '_> {
             // A planar proof for the complete fixed-axis chord also covers
             // its arriving pose. Keep the original fallback for any
             // changed axis, recovered state or undecidable chord.
-            let guide_certified = planar_guide.as_ref().is_some_and(|level| {
-                let previous = pieces.samples.last().unwrap_or(&sample);
-                if pieces.last_recovered || previous.axis != path_axis || sample.axis != path_axis {
-                    return false;
-                }
-                let curve = incoming_curve(previous, &sample).unwrap_or(Curve3::Line {
-                    from: previous.tip,
-                    to: sample.tip,
+            let guide_certified = !graph_changed
+                && planar_guide.as_ref().is_some_and(|level| {
+                    let previous = pieces.samples.last().unwrap_or(&sample);
+                    if pieces.last_recovered
+                        || previous.axis != path_axis
+                        || sample.axis != path_axis
+                    {
+                        return false;
+                    }
+                    let curve = incoming_curve(previous, &sample).unwrap_or(Curve3::Line {
+                        from: previous.tip,
+                        to: sample.tip,
+                    });
+                    level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
+                        !level.has_open_boundary || open_probes_clear(midpoint, travel)
+                    })
                 });
-                level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
-                    !level.has_open_boundary || open_probes_clear(midpoint, travel)
-                })
-            });
             let (prefetched_pose, prefetched_sweep) =
                 prefetched.map_or((None, None), |checks| (Some(checks.pose), checks.sweep));
             let avoid = if AVOID {
