@@ -519,6 +519,7 @@ fn projection_fit_smoothing_and_link_options_change_the_key() {
             smoothing: Some(SmoothingOptions {
                 max_turn_per_mm: 0.3,
             }),
+            ..PlanOptions::default()
         };
         assert_ne!(
             base,

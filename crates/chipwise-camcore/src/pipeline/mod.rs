@@ -36,11 +36,39 @@ pub use stats::{PlanStats, PlanTimings, PlanWork};
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use std::time::Instant;
 
+/// Ask an operation pattern for its material-removal authorization using the
+/// same initial selection and stock snapshot as pass generation.
+pub fn authorized_removal(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
+    let selection = job.selection();
+    let selected = (selection.has_filters() || !selection.avoid.is_empty())
+        .then(|| crate::select::derive_region(job, env, job.depth))
+        .transpose()?;
+    job.pattern.authorized_removal(&crate::pattern::PatternCtx {
+        op: &job.op,
+        chart: job.chart,
+        region: selected
+            .as_ref()
+            .and_then(|selection| selection.region.as_ref())
+            .or(job.region),
+        cutter: env.assembly.cutter(),
+        tolerance: &env.tolerance,
+        stock: env.stock,
+        depth: job.depth,
+        cancellation: &env.cancellation,
+    })
+}
+
 /// Optional stages of the shared pipeline.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PlanOptions {
     /// Smooth each resolved pass piece at the unchanged programmed feed.
     pub smoothing: Option<SmoothingOptions>,
+    /// Use the model's conservative stock enclosure when one is available
+    /// without building a sampled stock boundary.
+    pub local_stock_bounds: bool,
 }
 
 /// Run the standard pipeline and validate its canonical toolpath. The linker

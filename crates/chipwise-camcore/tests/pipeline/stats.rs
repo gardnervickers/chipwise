@@ -70,7 +70,7 @@ fn check_only_prefetch_preserves_selection_avoid_diagnostics_and_work() {
         avoid: vec![keepout(12.0)],
         ..Selection::default()
     };
-    let run = |threads, selection: &Selection| {
+    let run = |threads, job: &OpInput<'_>, selection: &Selection| {
         ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -87,8 +87,8 @@ fn check_only_prefetch_preserves_selection_avoid_diagnostics_and_work() {
                 )
             })
     };
-    let (serial, serial_stats) = run(1, &selection).unwrap();
-    let (parallel, parallel_stats) = run(4, &selection).unwrap();
+    let (serial, serial_stats) = run(1, &job, &selection).unwrap();
+    let (parallel, parallel_stats) = run(4, &job, &selection).unwrap();
     assert_eq!(
         serde_json::to_vec(&serial).unwrap(),
         serde_json::to_vec(&parallel).unwrap()
@@ -103,11 +103,21 @@ fn check_only_prefetch_preserves_selection_avoid_diagnostics_and_work() {
     assert!(work.avoid_swept_checks > 0);
 
     selection.avoid = vec![keepout(0.0)];
-    let serial = run(1, &selection).unwrap_err();
-    let parallel = run(4, &selection).unwrap_err();
+    let serial = run(1, &job, &selection).unwrap_err();
+    let parallel = run(4, &job, &selection).unwrap_err();
     assert_eq!(serial.stage, Stage::Clearance);
     assert!(serial.to_string().contains("check-only keepout"));
     assert_eq!(serial, parallel);
+
+    job.collision_response = CollisionResponse::Trim;
+    let (serial, serial_stats) = run(1, &job, &selection).unwrap();
+    let (parallel, parallel_stats) = run(4, &job, &selection).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&serial).unwrap(),
+        serde_json::to_vec(&parallel).unwrap()
+    );
+    assert_eq!(serial_stats.work, parallel_stats.work);
+    assert!(parallel_stats.work.avoid_swept_checks > 0);
 }
 
 #[test]
@@ -160,6 +170,7 @@ fn plan_work_is_repeatable_across_thread_counts_and_caches_regions_by_level() {
         smoothing: Some(SmoothingOptions {
             max_turn_per_mm: 0.2,
         }),
+        ..PlanOptions::default()
     };
     let standard = StandardLinker::new(LinkOptions::default(), None);
     for linker in [&DirectRetractLinker as &dyn Linker, &standard] {

@@ -145,6 +145,14 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
+    /// Closed volumes where the cutting tool may remove design material.
+    fn authorized_removal(
+        &self,
+        _ctx: &PatternCtx<'_>,
+    ) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
+        Ok(Default::default())
+    }
+
     /// Append this pattern's stable identity and all generation parameters.
     /// The default opts the operation out of caching.
     fn fingerprint(&self, h: &mut FingerprintHasher) {

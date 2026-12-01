@@ -171,7 +171,17 @@ fn resolve_inner(
             "Supply a finite positive clearance margin.",
         ));
     }
-    let stock_bounds = env.stock_bounds(&job.op, Stage::Clearance)?;
+    let local_bounds = options
+        .local_stock_bounds
+        .then(|| {
+            env.stock
+                .and_then(chipwise_stockview::StockView::local_clearance_bounds)
+        })
+        .flatten();
+    let stock_bounds = match local_bounds {
+        Some(bounds) => Some(bounds),
+        None => env.stock_bounds(&job.op, Stage::Clearance)?,
+    };
     if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,
@@ -1064,7 +1074,10 @@ impl PassResolver<'_, '_, '_> {
         let mut prefetched = guide
             .filter(|_| {
                 check_only
-                    && matches!(job.collision_response, CollisionResponse::Fail)
+                    && matches!(
+                        job.collision_response,
+                        CollisionResponse::Fail | CollisionResponse::Trim
+                    )
                     && located.samples.len() >= 8
                     && rayon::current_num_threads() > 1
             })
@@ -1344,9 +1357,9 @@ impl PassResolver<'_, '_, '_> {
         })
     }
 
-    // Fail-only check passes keep the input poses. Selection and avoid predicates
-    // still run at their original sites. Only merge work for the queries the
-    // ordered loop consumes, and check any changed adjacency there.
+    // Fail and Trim preserve each accepted pose. Selection and avoid
+    // predicates still run in order. Consume cached chords only when both
+    // poses are adjacent in the current piece after trimming.
     fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
         let ResolveCtx { job, env, .. } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();

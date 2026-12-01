@@ -258,6 +258,9 @@ fn operation_hasher(
     }
     h.write_value(&feeds.rapid);
     h.write_value(&options.smoothing.map(|smoothing| smoothing.max_turn_per_mm));
+    if options.local_stock_bounds {
+        h.write_str("local-stock-bounds");
+    }
     collision_response(&mut h, job.collision_response);
     selection(&mut h, job.selection());
     h.write_value(&env.assembly);
