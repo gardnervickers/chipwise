@@ -30,8 +30,7 @@ impl Planned {
         operation: &Operation,
         orientation: Option<Orientation>,
     ) -> Result<Value, String> {
-        let machine =
-            environment::machine_model(crate::catalogs::machine_profile(&self.job.machine)?)?;
+        let machine = crate::catalogs::machine_model(&self.job.machine)?;
         let setup = self.plan["setups"]
             .as_array()
             .and_then(|setups| setups.iter().find(|setup| setup["id"] == operation.setup))
@@ -152,6 +151,8 @@ pub(crate) fn prepare(
                 let z = to_chart.apply_point(PointIn::new(p)).into_inner().z;
                 (bottom.min(z), top.max(z))
             });
+    setup["part_bounds"]["min"][2] = json!(bottom);
+    setup["part_bounds"]["max"][2] = json!(top);
     let direct = operation.geometry.is_some()
         && operation.targets.is_none()
         && operation

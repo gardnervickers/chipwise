@@ -292,7 +292,8 @@ async fn create(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let job = if content_type.starts_with("multipart/form-data;") {
+    // Saved jobs carry their edits. A bare STEP starts from defaults.
+    let (job, fresh) = if content_type.starts_with("multipart/form-data;") {
         let mut multipart = Multipart::from_request(request, &app)
             .await
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
@@ -343,9 +344,9 @@ async fn create(
         let (filename, bytes) =
             step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?;
         if let Some(draft) = saved {
-            app.reopen(draft, Some(bytes))?
+            (app.reopen(draft, Some(bytes))?, false)
         } else {
-            app.create(&filename, bytes)?
+            (app.create(&filename, bytes)?, true)
         }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
@@ -368,16 +369,23 @@ async fn create(
                         ));
                     }
                 };
-                app.create(&format!("{sample}.step"), step.to_vec())?
+                (app.create(&format!("{sample}.step"), step.to_vec())?, true)
             }
-            Import::Saved(draft) => app.reopen(*draft, None)?,
+            Import::Saved(draft) => (app.reopen(*draft, None)?, false),
         }
+    };
+    let earlier = if fresh {
+        let sha = job.lock()?.draft.engine.step.sha256.clone();
+        app.earlier_edits(&sha, &job.id)
+    } else {
+        None
     };
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({
             "jobId": job.id, "rev": 1, "progress": format!("/api/jobs/{}/events", job.id),
             "eventLogEnabled": app.event_log.is_some(),
+            "earlier": earlier,
             "changed": {"opsRecalculated": 0, "opsNoTool": [], "cycleTime": {"before":0,"after":0}},
         })),
     ))
@@ -492,7 +500,7 @@ async fn mesh(
     let (part, planned) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        let planned = state.require_plan()?;
+        let planned = state.display_plan()?;
         (state.part.clone().expect("planned part"), planned)
     };
     let bytes = tokio::task::spawn_blocking(move || {
@@ -523,7 +531,7 @@ async fn features(
     let (part, planned) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        (state.part.clone(), state.require_plan()?)
+        (state.part.clone(), state.display_plan()?)
     };
     let result = tokio::task::spawn_blocking(move || {
         geometry::features(
@@ -709,10 +717,21 @@ async fn mutate(
     let started = Instant::now();
     let expected_rev = expected(&headers, &mut edit.body)?;
     let job = app.find(&id)?;
-    let (rev, previous, extra) = {
+    // The client follows the plan through events and can edit again meanwhile.
+    let respond_async = headers
+        .get("prefer")
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"respond-async"));
+    let (rev, previous, extra, replanning) = {
         let mut state = job.lock()?;
         check_rev(&state, expected_rev)?;
-        if state.working {
+        // These refer to geometry or findings of a finished plan. Any other
+        // edit replaces the plan in progress.
+        let needs_plan = match edit.action {
+            "accept" => true,
+            "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
+            _ => false,
+        };
+        if state.working && (needs_plan || state.part.is_none()) {
             return Err(ApiError::new(
                 StatusCode::TOO_EARLY,
                 "Wait for the current plan before editing",
@@ -724,7 +743,7 @@ async fn mutate(
             .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
         let rev = state.rev + 1;
         let before = state.snapshot(&id);
-        let mut draft = state.draft.clone();
+        let mut draft = state.editable_draft().clone();
         let extra = match edit.action {
             "restore" => {
                 draft =
@@ -818,19 +837,25 @@ async fn mutate(
             }
         }
         job.begin_revision(&mut state, draft, rev);
-        (rev, before, extra)
+        let replanning = respond_async.then(|| job.client_snapshot(&mut state, "edit"));
+        (rev, before, extra, replanning)
     };
     log_timing(rev, "authoring mutation", started);
-    let snapshot = app
-        .start_plan(&job, rev, None, edit.action)
-        .await
-        .map_err(ApiError::internal)?;
-    // The snapshot describes this committed edit even if another client has
-    // edited the job since publication. A conflict here would invite a replay.
-    let snapshot = snapshot.ok_or_else(|| ApiError::internal("Plan snapshot was unavailable"))?;
+    let plan = app.start_plan(&job, rev, None, edit.action);
+    let snapshot = match replanning {
+        Some(snapshot) => snapshot,
+        // The snapshot describes this committed edit even if another client has
+        // edited the job since publication. A conflict here would invite a replay.
+        None => match plan.await.map_err(ApiError::internal)? {
+            Some(snapshot) => snapshot,
+            // A later edit replaced this plan.
+            None => job.client_snapshot(&mut *job.lock()?, "edit"),
+        },
+    };
+    let planned = snapshot["planning"] == false;
     let mut result = json!({
         "rev":rev, "job":snapshot,
-        "changed":presentation::changed(&previous, &snapshot),
+        "changed":planned.then(|| presentation::changed(&previous, &snapshot)),
     });
     if let Some(op_id) = extra["opId"].as_str() {
         result["op"] = snapshot["setups"]
@@ -1098,11 +1123,22 @@ fn setup_has_toolpaths(planned: &Planned, setup: &str) -> bool {
         .any(|program| program.setup == setup && !program.toolpaths.is_empty())
 }
 
+struct SimulationPresentation {
+    problems: Vec<Value>,
+    labels: presentation::DiagnosticLabels,
+}
+
 async fn with_simulation<T: Send + 'static>(
     app: &Arc<App>,
     job: Arc<Session>,
     query: SimulationQuery,
-    response: impl FnOnce(u64, &str, &SetupSimulation, &[Value], &AtomicBool) -> Result<T, String>
+    response: impl FnOnce(
+        u64,
+        &str,
+        &SetupSimulation,
+        Option<SimulationPresentation>,
+        &AtomicBool,
+    ) -> Result<T, String>
     + Send
     + 'static,
     include_problems: bool,
@@ -1119,13 +1155,13 @@ async fn with_simulation<T: Send + 'static>(
             return Err(ApiError::invalid(NO_TOOLPATHS));
         }
         let run = state.verification_run();
-        let cache = app.simulation_cache(&job.id, state.rev, &run);
+        let cache = app.simulation_cache(&job.id, state.rev, &run, &plan);
         (
             state.rev,
             setup,
             plan,
             state.part.clone().expect("planned part"),
-            state.draft.clone(),
+            include_problems.then(|| state.draft.clone()),
             run,
             cache,
         )
@@ -1153,9 +1189,9 @@ async fn with_simulation<T: Send + 'static>(
                 }
             };
             let simulation = cache
-                .get(rev, &setup, &part, &planned, &draft)
+                .get(rev, &setup, &part, &planned)
                 .map_err(ApiError::invalid)?;
-            let problems = if let Some(report) = report {
+            let presentation = if let Some(report) = report {
                 let response = output::verification_response(&report);
                 let mut problems: Vec<_> = response["problems"]
                     .as_array()
@@ -1166,11 +1202,14 @@ async fn with_simulation<T: Send + 'static>(
                     .collect();
                 geometry::reframe_problems(&planned, &setup, &mut problems)
                     .map_err(ApiError::invalid)?;
-                problems
+                Some(SimulationPresentation {
+                    problems,
+                    labels: presentation::DiagnosticLabels::new(draft.as_ref(), Some(&planned)),
+                })
             } else {
-                Vec::new()
+                None
             };
-            response(rev, &setup, &simulation, &problems, cache.canceled())
+            response(rev, &setup, &simulation, presentation, cache.canceled())
                 .map_err(ApiError::invalid)
         })
         .await;
@@ -1203,12 +1242,18 @@ async fn simulation(
         &app,
         job,
         query,
-        move |rev, setup, simulation, problems, _| {
+        move |rev, setup, simulation, presentation, _| {
+            let started = Instant::now();
+            let SimulationPresentation { problems, labels } =
+                presentation.expect("requested simulation presentation");
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
             );
-            serde_json::to_vec(&simulation.manifest(rev, setup, url, resolution, problems))
-                .map_err(|error| error.to_string())
+            let bytes = serde_json::to_vec(
+                &simulation.manifest(rev, setup, url, resolution, &problems, &labels),
+            );
+            log_timing(rev, "simulation manifest serialization", started);
+            bytes.map_err(|error| error.to_string())
         },
         true,
     )
@@ -1244,7 +1289,12 @@ async fn deviation(
         &app,
         job,
         query,
-        |_, _, simulation, _, canceled| geometry::deviation(&simulation.stock, canceled),
+        |rev, _, simulation, _, canceled| {
+            let started = Instant::now();
+            let bytes = geometry::deviation(&simulation.stock, canceled);
+            log_timing(rev, "simulation deviation mesh export", started);
+            bytes
+        },
         false,
     )
     .await?;

@@ -327,6 +327,7 @@ dependencies = [
  "chipwise-kinematics",
  "chipwise-post",
  "chipwise-sim",
+ "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
  "rayon",
@@ -463,12 +464,15 @@ dependencies = [
 name = "chipwise-kinematics"
 version = "0.1.0"
 dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-feeds",
  "chipwise-geom",
  "chipwise-toolpath",
  "chipwise-tools",
  "serde",
  "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -586,6 +590,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

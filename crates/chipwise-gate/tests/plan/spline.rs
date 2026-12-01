@@ -108,6 +108,7 @@ fn spline_link_posts_and_replays_with_lower_jerk_time_than_its_chords() {
                     stock_linking: StockLinking::Incoming,
                     ..stock_entry()
                 },
+                cancellation: Default::default(),
             },
         )
         .unwrap()

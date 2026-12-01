@@ -9,7 +9,7 @@ use chipwise_camcore::{
 use chipwise_cutter::CutterShape;
 use chipwise_toolpath::{CycleKind, HoleCycle, MoveKind};
 
-use super::{CutMode, Hole, HoleKind, Holes, ThreadMillForm, invalid};
+use super::{BoreOrbits, CutMode, Hole, HoleKind, Holes, ThreadMillForm, invalid};
 
 impl Holes {
     pub(super) fn validate(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<(), PlanError> {
@@ -24,6 +24,9 @@ impl Holes {
             || !nonnegative(self.breakthrough_mm)
             || !nonnegative(self.axial_stock_mm)
             || !nonnegative(self.radial_stock_mm)
+            || self
+                .bore_finish_allowance_mm
+                .is_some_and(|a| !nonnegative(a))
             || self.point_angle_rad.is_some_and(|a| !positive(a) || a > PI)
             || self.tap_lead_mm.is_some_and(|a| !nonnegative(a))
             || self.tap_pilot_diameter_mm.is_some_and(|diameter| {
@@ -302,13 +305,19 @@ impl Holes {
                     "Helix pitch exceeds the cutter's flute length.",
                 ));
             }
-            return Ok((
-                CutMode::Interpolate {
-                    orbit: (diameter - tool) / 2.0,
-                    pitch,
-                },
-                diameter / 2.0,
-            ));
+            let orbits = BoreOrbits::new(
+                (diameter - tool) / 2.0,
+                tool / 2.0,
+                self.bore_finish_allowance_mm,
+            )
+            .ok_or_else(|| {
+                invalid(
+                    job,
+                    Some(hole.mouth),
+                    "The bore finish allowance must be smaller than the tool-center orbit radius.",
+                )
+            })?;
+            return Ok((CutMode::Interpolate { orbits, pitch }, diameter / 2.0));
         }
         let kind = match self.kind {
             HoleKind::Tapping => CycleKind::RigidTap,

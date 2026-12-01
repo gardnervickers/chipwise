@@ -177,6 +177,7 @@ impl Planner<'_> {
                 tolerance: budget(),
                 stock: self.stock,
                 link_options,
+                cancellation: Default::default(),
             },
         );
         eprintln!(

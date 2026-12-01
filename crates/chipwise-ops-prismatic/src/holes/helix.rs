@@ -9,7 +9,7 @@ use chipwise_camcore::{
 use chipwise_geom::{Point2, Vec2, plane2d::Seg2};
 use chipwise_toolpath::MoveKind;
 
-use super::{Cut, CutMode, invalid};
+use super::{BoreOrbits, Cut, CutMode, invalid};
 
 mod thread;
 
@@ -22,15 +22,14 @@ impl Interpolated {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         cuts: &[Cut],
-        tool_radius: f64,
     ) -> Result<Self, PlanError> {
         let mut passes = Vec::new();
         let mut segment_count = 0;
         for cut in cuts {
             match cut.mode {
                 CutMode::Cycle(_) => (),
-                CutMode::Interpolate { orbit, pitch } => {
-                    let path = pocket(job, cut, tool_radius, orbit, pitch, &mut segment_count)?;
+                CutMode::Interpolate { orbits, pitch } => {
+                    let path = pocket(job, cut, orbits, pitch, &mut segment_count)?;
                     push_pass(&mut passes, cut.tip_level, path);
                 }
                 CutMode::ThreadMill { .. } => {
@@ -65,19 +64,20 @@ fn push_pass(passes: &mut Vec<Pass>, depth: f64, path: ChartPath) {
 fn pocket(
     job: &OpInput<'_>,
     cut: &Cut,
-    tool_radius: f64,
-    orbit: f64,
+    orbits: BoreOrbits,
     pitch: f64,
     segment_count: &mut usize,
 ) -> Result<ChartPath, PlanError> {
     let layers = ((cut.r_level - cut.tip_level) / pitch).ceil();
-    let rings = (orbit / tool_radius).ceil();
+    let rings = orbits.rings;
     let single_orbit = rings == 1.0;
-    let segments = if single_orbit {
+    let finish = orbits.rough < orbits.finish;
+    let rough_segments = if single_orbit {
         layers + 3.0
     } else {
         layers * (2.0 * rings + 2.0)
     };
+    let segments = rough_segments + if finish { 3.0 } else { 0.0 };
     if !segments.is_finite() || segments > (MAX_SEGMENTS - *segment_count) as f64 {
         return Err(invalid(
             job,
@@ -88,7 +88,7 @@ fn pocket(
     *segment_count += segments as usize;
     let rings = rings as usize;
     let layers = layers as usize;
-    let seed = orbit / rings as f64;
+    let seed = orbits.seed_radius();
     let center = cut.center;
     let mut level = cut.r_level;
     let mut paths = Chain::new(level);
@@ -129,7 +129,7 @@ fn pocket(
         paths.arc(center, at, at, next, MoveKind::Cut);
         for ring in 2..=rings {
             let radius = if ring == rings {
-                orbit
+                orbits.rough
             } else {
                 ring as f64 * seed
             };
@@ -138,8 +138,15 @@ fn pocket(
             paths.arc(center, out, out, next, MoveKind::Cut);
             at = out;
         }
-        // Centre the tool before the linker withdraws it along the hole axis.
+        // Stay centered between roughing layers and before the finish leads.
         paths.line(at, center, next, MoveKind::Cut);
+    }
+    if finish {
+        let edge = center + Vec2::X * orbits.finish;
+        let lead_center = center.midpoint(edge);
+        paths.arc(lead_center, center, edge, level, MoveKind::Cut);
+        paths.arc(center, edge, edge, level, MoveKind::Cut);
+        paths.arc(lead_center, edge, center, level, MoveKind::Cut);
     }
     Ok(paths.finish())
 }

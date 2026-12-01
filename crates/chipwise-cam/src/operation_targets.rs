@@ -4,6 +4,7 @@ use std::cell::OnceCell;
 
 mod edge_faces;
 mod edge_loop;
+mod roughing;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -227,6 +228,11 @@ pub(crate) fn geometry(
         .targets
         .as_ref()
         .ok_or("missing operation targets")?;
+    if kind == "roughing"
+        && (!targets.faces.is_empty() || !targets.features.is_empty() || !targets.edges.is_empty())
+    {
+        return roughing::geometry(targets, templates, surface);
+    }
     if rest_kind(kind) {
         let faces = surface.faces(targets)?;
         let mut geometry = json!({});
@@ -595,15 +601,37 @@ impl<'a> SurfaceTargets<'a> {
 
 /// Resolve a set of face IDs without constructing a cutter containment region.
 fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
+    let mut unique = faces.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let triangles = selected_triangles(template, &unique)?;
+    let upward = triangles
+        .iter()
+        .filter(|[a, b, c]| (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]));
+    let (low, high) = upward
+        .flatten()
+        .map(|point| point[2])
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), z| {
+            (low.min(z), high.max(z))
+        });
+    if low > high {
+        return Err("selected faces have no upward-facing 3D finishing area in this setup".into());
+    }
+    let error = template["surface_error_mm"].as_f64().unwrap_or(0.);
+    let mut geometry = template.clone();
+    geometry["faces"] = json!(unique);
+    geometry["selected_floor_z"] = json!(low - error);
+    geometry["selected_finish_flat"] = json!(high - low <= 1e-6);
+    Ok(geometry)
+}
+
+fn selected_triangles(template: &Value, faces: &[u64]) -> Result<Vec<[[f64; 3]; 3]>, String> {
     let ranges = template["face_ranges"]
         .as_array()
         .ok_or("setup is missing its face ranges")?;
     let indices = template["indices"]
         .as_array()
         .ok_or("setup is missing its surface indices")?;
-    let mut unique = faces.to_vec();
-    unique.sort_unstable();
-    unique.dedup();
     let mut selected = Vec::new();
     let index = |triangle: u64| {
         triangle
@@ -611,7 +639,7 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
             .and_then(|index| usize::try_from(index).ok())
             .ok_or("surface face range exceeds index limits")
     };
-    for &face in &unique {
+    for &face in faces {
         let range = ranges
             .get(usize::try_from(face).map_err(|_| "face ID is outside this part")?)
             .ok_or_else(|| format!("face {face} is outside this part"))?;
@@ -631,25 +659,7 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
                 .ok_or("surface face range exceeds index limits")?,
         );
     }
-    let triangles = crate::plan::indexed_triangles(&template["positions"], &selected)?;
-    let upward = triangles
-        .iter()
-        .filter(|[a, b, c]| (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]));
-    let (low, high) = upward
-        .flatten()
-        .map(|point| point[2])
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), z| {
-            (low.min(z), high.max(z))
-        });
-    if low > high {
-        return Err("selected faces have no upward-facing 3D finishing area in this setup".into());
-    }
-    let error = template["surface_error_mm"].as_f64().unwrap_or(0.);
-    let mut geometry = template.clone();
-    geometry["faces"] = json!(unique);
-    geometry["selected_floor_z"] = json!(low - error);
-    geometry["selected_finish_flat"] = json!(high - low <= 1e-6);
-    Ok(geometry)
+    crate::plan::indexed_triangles(&template["positions"], &selected)
 }
 
 /// Change the target of a generated operation without changing its identity.

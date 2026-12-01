@@ -7,10 +7,10 @@
   "sha": "0007…5028",
   "generated_at": "2026-11-27 14:02",
   "status": {
-    "class": "ok",
-    "label": "READY TO RUN",
+    "class": "partial",
+    "label": "POSTED — PART INCOMPLETE",
     "sentences": [
-      "Native post checked 2549 motion blocks.",
+      "The program leaves part of the job undone: 64 places with material left. Native post checked 2549 motion blocks.",
       "2 notes and 0 accepted items below."
     ]
   },
@@ -193,7 +193,7 @@
         },
         {
           "label": "Deepest cut",
-          "value": "Z −40.2 mm (op 2, rough3d)",
+          "value": "Z −40.248 mm (op 2, rough3d)",
           "detail": ""
         }
       ],
@@ -267,7 +267,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−40.2",
+            "text": "−40.248",
             "overridden": false,
             "invalid": false
           },
@@ -546,7 +546,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−9.7",
+            "text": "−9.748",
             "overridden": false,
             "invalid": false
           },
@@ -643,6 +643,6 @@
   "total_time": "19:57",
   "total_changes": 7,
   "total_ops": 7,
-  "footer": "manifold · — · rev 1",
+  "footer": "manifold · — · rev 1 · POSTED — PART INCOMPLETE",
   "pages": 3
 }

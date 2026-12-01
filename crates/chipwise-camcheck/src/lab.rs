@@ -452,7 +452,7 @@ fn write_json(path: &Path, data: &impl Serialize) -> Result<(), Box<dyn std::err
 mod tests {
     use chipwise_toolpath::{Span, ToolpathDocument};
     use serde_json::Value;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -460,14 +460,19 @@ mod tests {
 
     impl Scratch {
         fn new() -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("chipwise-lab-{}-{unique}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            // The process id separates test runs. A counter separates parallel
+            // tests, and AlreadyExists skips folders left by an earlier run.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            loop {
+                let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir()
+                    .join(format!("chipwise-lab-{}-{sequence}", std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create {}: {error}", path.display()),
+                }
+            }
         }
     }
 
@@ -543,6 +548,18 @@ mod tests {
             assert_eq!(profile, &serde_json::to_value(assembly.profile()).unwrap());
             let rebuilt: Tool = serde_json::from_value(wire).unwrap();
             assert_eq!(rebuilt.revolved.unwrap().profile(), assembly.profile());
+
+            let with_spindle = definition
+                .assembly_with_spindle_nose(Some(chipwise_cutter::AxialCylinder {
+                    diameter: 16.0,
+                    length: 5.0,
+                }))
+                .unwrap();
+            assert_eq!(with_spindle.cutter(), assembly.cutter());
+            assert_eq!(with_spindle.gauge_length(), assembly.gauge_length());
+            assert!(with_spindle.components().iter().any(|component| {
+                component.kind == chipwise_cutter::ComponentKind::SpindleNose
+            }));
         }
     }
 
@@ -580,6 +597,19 @@ mod tests {
                     .as_array()
                     .is_some_and(|moves| !moves.is_empty())
             );
+            let machine = &bundle["machine"];
+            let profile =
+                chipwise_kinematics::profiles::named(machine["profile"].as_str().unwrap()).unwrap();
+            let bodies = machine["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), profile.bodies().len());
+            for (display, body) in bodies.iter().zip(profile.bodies()) {
+                assert_eq!(display["name"], body.name);
+                let expected = serde_json::to_vec(&Mesh::from(&body.mesh)).unwrap();
+                assert_eq!(
+                    display["mesh"],
+                    serde_json::from_slice::<Value>(&expected).unwrap()
+                );
+            }
             assert!(report.get("baseline").is_none());
             let voxels: u64 = report["volume"]["dims"]
                 .as_array()

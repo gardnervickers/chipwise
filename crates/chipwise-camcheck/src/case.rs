@@ -125,6 +125,13 @@ impl ToolDefinition {
     /// frusta in the stock model, per the simulator's profile-error bound.
     /// Barrel tools share the exact catalog assembly with the stock model.
     pub fn assembly(&self) -> Result<Assembly, Error> {
+        self.assembly_with_spindle_nose(None)
+    }
+
+    pub(crate) fn assembly_with_spindle_nose(
+        &self,
+        spindle_nose: Option<AxialCylinder>,
+    ) -> Result<Assembly, Error> {
         let invalid = |error: chipwise_cutter::CutterError| {
             Error::Invalid(format!("Tool {}: {error}", self.id()))
         };
@@ -135,9 +142,13 @@ impl ToolDefinition {
                     self.id()
                 )));
             }
-            return Assembly::from_tool(&self.definition, self.holder.as_ref())
-                .map(|mapped| mapped.assembly)
-                .map_err(invalid);
+            return Assembly::from_tool_with_spindle(
+                &self.definition,
+                self.holder.as_ref(),
+                spindle_nose,
+            )
+            .map(|mapped| mapped.assembly)
+            .map_err(invalid);
         }
         let tool = self.simulator()?;
         let diameter = tool.diameter;
@@ -193,7 +204,7 @@ impl ToolDefinition {
                     .zip(tool.neck_length)
                     .map(|(diameter, length)| AxialCylinder { diameter, length }),
                 gauge_length: Some(tool.effective_gauge_length()),
-                spindle_nose: None,
+                spindle_nose,
             },
             holder.as_ref(),
         )

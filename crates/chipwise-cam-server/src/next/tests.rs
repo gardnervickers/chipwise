@@ -27,8 +27,12 @@ use tower::ServiceExt;
 
 use super::*;
 
+#[path = "tests/bottom_roughing.rs"]
+mod bottom_roughing;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/workbench_preview.rs"]
+mod workbench_preview;
 
 const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");

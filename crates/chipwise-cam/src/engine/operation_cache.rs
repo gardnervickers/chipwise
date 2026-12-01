@@ -19,7 +19,8 @@ use crate::{Job, Operation, OperationPlanning, Part};
 pub(crate) type Key = [u8; 32];
 
 const MAX_ENTRIES: usize = 24;
-const MAX_PATH_BYTES: usize = 32 * 1024 * 1024;
+// Keep the roughing path and its neighboring paths resident through local edits.
+const MAX_PATH_BYTES: usize = 96 * 1024 * 1024;
 const MAX_COMMIT_BYTES: usize = 352 * 1024 * 1024;
 
 pub(super) fn digest(value: impl Serialize) -> Option<Key> {
@@ -56,6 +57,7 @@ pub(crate) fn scope(
         settings,
         inputs,
         machine,
+        crate::catalogs::external_machine_fingerprint().ok()?,
         registry_revision,
         super::uses_swarf(job),
     ))
@@ -190,7 +192,7 @@ impl OperationCache {
             .path_store
             .as_deref()
             // Chamfer skip notes are kept only in the in-memory result.
-            .filter(|_| inputs.persist_paths && operation.kind != "edge_chamfer")
+            .filter(|_| inputs.production && operation.kind != "edge_chamfer")
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
@@ -206,6 +208,16 @@ impl OperationCache {
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, operation, target, inputs, stock);
+            // A canceled plan can surface as any refusal. None of it is kept.
+            if inputs.cancellation.is_cancelled() {
+                let result = result.and_then(|_| {
+                    Err(NextPlanError::Input {
+                        operation: operation.id.clone(),
+                        message: crate::PLAN_CANCELED.into(),
+                    })
+                });
+                return (result, OperationPlanning::planned(start.elapsed()));
+            }
             if let Err(NextPlanError::Pipeline {
                 source,
                 linear_lead_proven,
@@ -231,6 +243,11 @@ impl OperationCache {
                                 .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
                         })
                     });
+            }
+            if inputs.cancellation.is_cancelled()
+                && let Err(error) = result
+            {
+                return (Err(error), OperationPlanning::planned(start.elapsed()));
             }
             let result =
                 result.and_then(|planned| CachedOperation::new(planned, &inputs, operation));
@@ -316,14 +333,29 @@ fn operation_key(
     target: &Value,
     stock: &JobStock,
 ) -> Option<Key> {
-    let authored_setup = inputs
-        .job
-        .setups
-        .iter()
-        .find(|setup| setup.id == operation.setup)?;
+    // Native planners use the resolved mounting below. Workbench drafts can
+    // persist equivalent defaults explicitly after a first plan (e.g. X/Y
+    // minimum), so hashing the authored form makes that prefix miss on edit.
+    let authored_setup = if inputs.production {
+        None
+    } else {
+        Some(
+            inputs
+                .job
+                .setups
+                .iter()
+                .find(|setup| setup.id == operation.setup)?,
+        )
+    };
+    let stock_key = if inputs.production {
+        stock.material_key()?
+    } else {
+        // Custom planners can inspect replay history through the stock view.
+        digest(stock.key()?)?
+    };
     digest((
         inputs.cache_scope?,
-        stock.key()?,
+        stock_key,
         &operation.id,
         &operation.kind,
         authored_setup,

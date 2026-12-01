@@ -23,6 +23,15 @@ pub(crate) fn length(value: f64) -> String {
     minus(format!("{value:.1}"))
 }
 
+pub(crate) fn posted_length(value: f64, decimals: usize) -> String {
+    let value = if value == 0.0 { 0.0 } else { value };
+    let text = format!("{value:.decimals$}");
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    minus(format!("{whole}.{fraction}"))
+}
+
 pub(crate) fn compact(value: f64) -> String {
     if value.round() == value {
         integer(value)

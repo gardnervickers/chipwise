@@ -97,3 +97,33 @@ test('one stuck episode ends when a refused plan becomes visible', (t) => {
   assert.equal(states[3].op_index,1);
   assert.equal(playbackRange(model.s).status,'No path');
 });
+
+test('edits follow each other while the plan is running', async (t) => {
+  const model = new Workbench();
+  t.mock.method(model,'scheduleSync',() => {});
+  t.mock.method(model,'sync',async () => {});
+  const refetch = t.mock.method(api,'job',async () => assert.fail('waited for a plan'));
+  model.jobId = 'job';
+  const op = {id:'face',n:1,status:'generated',time:60,params:{feed:1000}};
+  const job = (rev,time,planning) => ({rev,planRevision:planning ? null : rev,planning,
+    setups:[{id:'top',time,ops:[{...op,time}]}]});
+  model.apply(job(1,60,false));
+  const prior = model.s.job;
+  const submitted = [];
+  const edit = (name,rev) => model.enqueue(name,async (id,current) => {
+    submitted.push([name,current.rev]);
+    return {rev,job:job(rev,60,true),changed:null};
+  },{after:() => { if (name === 'material') model.s.materialChange = {prior,before:'Steel'}; }});
+  edit('material',2);
+  edit('feed',3);
+  const drained = new Promise((resolve) => model.addEventListener('change',() => { if (!model.s.pending) resolve(); }));
+  await drained;
+  assert.deepEqual(submitted,[['material',1],['feed',2]]);
+  assert.equal(refetch.mock.callCount(),0);
+  assert.equal(model.s.planning,true);
+  assert.equal(model.s.materialChange.cycleTime,undefined);
+  model.apply(job(3,45,false));
+  assert.equal(model.s.planning,false);
+  assert.equal(model.s.materialChange.opsRecalculated,1);
+  assert.deepEqual(model.s.materialChange.cycleTime,{before:60,after:45});
+});
