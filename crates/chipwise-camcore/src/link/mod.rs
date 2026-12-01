@@ -305,6 +305,12 @@ impl<'a> StandardLinker<'a> {
         let mut local_profile = (local_scope.is_some()
             && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some())
         .then(LocalClearanceStats::default);
+        let add_local_stats = |total: &mut LocalClearanceStats, stock: &LocalStockClearance<'_>| {
+            let batch = stock.stats();
+            total.cache_hits += batch.cache_hits;
+            total.cache_misses += batch.cache_misses;
+            total.outside_scope += batch.outside_scope;
+        };
         // Under fixed workholding and removal-only machining, remaining
         // material is a subset of the incoming snapshot. Certifying the
         // same motions against incoming stock therefore cannot hide a stock
@@ -439,11 +445,8 @@ impl<'a> StandardLinker<'a> {
                 if cursor == schedule.len() {
                     state.finish(&checks, surface)?;
                 }
-                if let (Some(total), Some(stock)) = (&mut local_profile, local_stock) {
-                    let batch = stock.stats();
-                    total.cache_hits += batch.cache_hits;
-                    total.cache_misses += batch.cache_misses;
-                    total.outside_scope += batch.outside_scope;
+                if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
+                    add_local_stats(total, stock);
                 }
             }
             if simulate {
@@ -489,7 +492,10 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
-        if let Some(work) = local_profile {
+        if let Some(mut work) = local_profile {
+            if let Some(stock) = &local_incoming {
+                add_local_stats(&mut work, stock);
+            }
             eprintln!("chipwise-camcore: {} local stock boxes {work:?}", job.op.0);
         }
 
