@@ -170,17 +170,70 @@ pub(crate) fn post_with_setup(
     options: L4Options<'_>,
     rigid: Rigid<Part, Part>,
 ) -> Result<PostedCase, Error> {
-    case.check_inputs()?;
-    let profile = options.machine;
-    let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
     let dialect = tcp::lookup(options.dialect)
         .ok_or_else(|| Error::Invalid(format!("Unknown TCP dialect {}", options.dialect)))?;
+    let CaseLowering {
+        machine,
+        setup,
+        lowered,
+        options: lower_options,
+    } = lower_case(case, options.machine, rigid)?;
+    let assignments = case
+        .tools
+        .iter()
+        .map(|tool| {
+            (
+                tool.id().into(),
+                ToolAssignment {
+                    number: tool.number(),
+                    length_register: tool.number(),
+                    comment: Some(tool.id().into()),
+                },
+            )
+        })
+        .collect();
+    let names = BTreeMap::new();
+    let request = Request {
+        lowered: &lowered,
+        machine: &machine,
+        setup: &setup,
+        tools: &assignments,
+        operation_names: &names,
+        work_offset: WorkOffset::G54,
+        header_comments: std::slice::from_ref(&case.title),
+        lowering_options: Some(&lower_options),
+    };
+    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
+        .map_err(|e| Error::Oracle(e.to_string()))?;
+    Ok(PostedCase {
+        machine,
+        setup,
+        lowered,
+        program,
+        rigid,
+        levers: lower_options.tool_axis_levers,
+    })
+}
+
+pub(crate) struct CaseLowering {
+    pub machine: MachineModel,
+    pub setup: Setup,
+    pub lowered: Lowered,
+    pub options: LowerOptions,
+}
+
+pub(crate) fn lower_case(
+    case: &Case,
+    profile: &str,
+    rigid: Rigid<Part, Part>,
+) -> Result<CaseLowering, Error> {
+    case.check_inputs()?;
+    let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
     let mut setup = Setup {
         work_from_part: transpose_array(rigid),
         work_offset: Some([0.0; 3]),
         ..Setup::default()
     };
-    let mut assignments = BTreeMap::new();
     let mut levers = BTreeMap::new();
     for tool in &case.tools {
         let reach = tool.assembly()?.reach();
@@ -190,14 +243,6 @@ pub(crate) fn post_with_setup(
             .unwrap_or(reach);
         setup.gauge_lengths.insert(tool.id().into(), length);
         levers.insert(tool.id().into(), reach);
-        assignments.insert(
-            tool.id().into(),
-            ToolAssignment {
-                number: tool.number(),
-                length_register: tool.number(),
-                comment: Some(tool.id().into()),
-            },
-        );
     }
     let entry = case.operations.iter().find_map(|op| {
         op.path
@@ -250,36 +295,21 @@ pub(crate) fn post_with_setup(
     )?;
     let lower_options = LowerOptions {
         tolerance,
-        tool_axis_levers: levers.clone(),
+        tool_axis_levers: levers,
         ..LowerOptions::default()
     };
     let paths: Vec<_> = case.operations.iter().map(|op| op.path.clone()).collect();
     let lowered = lower(&paths, &machine, &setup, &lower_options, None)
         .map_err(|e| Error::Lowering(e.to_string()))?;
-    let names = BTreeMap::new();
-    let request = Request {
-        lowered: &lowered,
-        machine: &machine,
-        setup: &setup,
-        tools: &assignments,
-        operation_names: &names,
-        work_offset: WorkOffset::G54,
-        header_comments: std::slice::from_ref(&case.title),
-        lowering_options: Some(&lower_options),
-    };
-    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
-        .map_err(|e| Error::Oracle(e.to_string()))?;
-    Ok(PostedCase {
+    Ok(CaseLowering {
         machine,
         setup,
         lowered,
-        program,
-        rigid,
-        levers,
+        options: lower_options,
     })
 }
 
-fn stock_bounds(stock: StockShape) -> [Vec3; 2] {
+pub(crate) fn stock_bounds(stock: StockShape) -> [Vec3; 2] {
     match stock {
         StockShape::Box { min, max } => [min.into(), max.into()],
         StockShape::Cylinder { start, end, radius } => {
@@ -299,4 +329,4 @@ fn transpose_array(rigid: Rigid<Part, Part>) -> [f64; 16] {
 
 #[cfg(test)]
 #[path = "posted_tests.rs"]
-mod tests;
+pub(crate) mod tests;
