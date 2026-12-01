@@ -215,6 +215,11 @@ pub struct LinkOptions {
     pub max_stay_down_distance: f64,
     /// Height of the local lift in mm. Default is 1.
     pub min_lift_height: f64,
+    /// Try a tangent-matched fed spline between consecutive pieces at the same
+    /// tool orientation. An unavailable or uncleared spline leaves the other
+    /// connector choices available. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spline_stay_down: bool,
     /// Stay-down tip profile. Default is lift/line/drop.
     pub lift_profile: LiftProfile,
     /// Maximum direct fed link length in mm. Default is 2.
@@ -258,6 +263,7 @@ impl Default for LinkOptions {
             ],
             max_stay_down_distance: 15.0,
             min_lift_height: 1.0,
+            spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
             clearance: ClearanceChoice::Auto,

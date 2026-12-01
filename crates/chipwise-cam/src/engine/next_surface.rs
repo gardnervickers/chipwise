@@ -84,6 +84,15 @@ impl NextPlanner for FinishingPlanner {
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
+        let spline_stay_down =
+            operation
+                .overrides
+                .get("spline_stay_down")
+                .map_or(Ok(false), |value| {
+                    value.as_bool().ok_or_else(|| {
+                        error("Spline stay-down linking must be true or false.".into())
+                    })
+                })?;
         let mut selection = selection(&input)?;
 
         let (frame, axis) =
@@ -119,7 +128,8 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        let run = |pattern: &dyn Pattern, options: LinkOptions| {
+        let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
+            options.spline_stay_down = spline_stay_down;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
