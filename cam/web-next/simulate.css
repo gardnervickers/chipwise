@@ -1,23 +1,16 @@
-/* Simulation review and transport share the workbench's neutral panel tokens. */
-.sim-head .sub { margin:5px 0 0; }
-.sim-panel { padding:0 22px 28px; }
-.sim-findings { padding:22px 0 24px; }
-.sim-findings h3 { display:flex; align-items:baseline; gap:8px; font-size:15px; }
-.sim-findings h3 span { color:var(--muted); font:12px var(--mono); }
 .finding-families { margin:12px 0 0; padding:0; list-style:none; }
 .finding-family { position:relative; border-bottom:1px solid var(--line); }
-.finding-family > details, .sim-disclosure { margin:0; }
-.finding-family > details > summary, .sim-disclosure > summary {
+.finding-family > details { margin:0; }
+.finding-family > details > summary {
   position:relative; display:block; list-style:none; cursor:pointer; color:var(--text);
 }
 .finding-family > details > summary { padding:12px 55px 12px 17px; }
-.finding-family > details > summary::-webkit-details-marker,
-.sim-disclosure > summary::-webkit-details-marker { display:none; }
-.finding-family > details > summary::before, .sim-disclosure > summary::before {
+.finding-family > details > summary::-webkit-details-marker { display:none; }
+.finding-family > details > summary::before {
   content:''; position:absolute; left:1px; top:1.3em; width:5px; height:5px;
   border:solid var(--muted); border-width:1px 1px 0 0; transform:rotate(45deg);
 }
-.finding-family > details[open] > summary::before, .sim-disclosure[open] > summary::before { transform:rotate(135deg); }
+.finding-family > details[open] > summary::before { transform:rotate(135deg); }
 .finding-family summary strong { display:block; font-weight:550; }
 .finding-family summary small { display:block; margin-top:3px; color:var(--muted); font-size:12px; }
 .finding-family .family-jump { position:absolute; right:2px; top:15px; text-decoration:none; font-size:12px; }
@@ -32,10 +25,6 @@
 .finding-caption span, .finding-status { color:var(--muted); font-size:11.5px; }
 .finding-family .acts { margin-top:8px; }
 .finding-families.stale { opacity:.7; }
-.sim-disclosure { border-top:1px solid var(--line); }
-.sim-disclosure > summary { padding:14px 0 14px 16px; font-weight:550; }
-.sim-disclosure > div { display:grid; gap:9px; padding:0 0 16px 16px; }
-.sim-disclosure .seg, .sim-disclosure .actions { justify-self:start; }
 .issue-summary { display:block; margin-top:3px; color:var(--muted); }
 .finding-map, .deviation-legend {
   position:absolute; bottom:38px; margin:0; padding:8px 10px; pointer-events:none;
@@ -44,38 +33,25 @@
 }
 .finding-map { right:16px; text-align:center; }
 #scene .finding-map canvas { width:140px; height:76px; }
-.deviation-legend { left:16px; pointer-events:auto; }
-.deviation-legend ul { display:flex; gap:12px; margin:0; padding:0; list-style:none; }
+.deviation-legend { left:16px; max-width:calc(100% - 32px); }
+.deviation-legend ul { display:flex; flex-wrap:wrap; gap:4px 12px; margin:0; padding:0; list-style:none; }
 .deviation-legend li { display:flex; align-items:center; gap:5px; }
-.deviation-legend .f { display:flex; align-items:center; gap:6px; margin-top:7px; }
-.deviation-legend .f label { font-size:11px; color:inherit; }
-.deviation-legend .f .ctl { display:flex; align-items:center; gap:4px; }
-.deviation-legend .f input { width:56px; height:22px; padding:0 5px; font-size:11px; color:inherit; background:#fff; border-color:#52625c40; }
-.deviation-legend .f .unit { color:inherit; }
-.jump-operations { display:grid; justify-items:start; }
-.jump-operations button { text-align:left; white-space:normal; border:0; padding-left:0; }
-.sim-reference {
-  display:flex; background:#f4f7f4ef; border-radius:5px; padding:2px;
-  box-shadow:0 1px 3px #1628231c;
-}
-.sim-reference .btn {
-  min-height:26px; padding:0 8px; border:0; border-radius:4px; background:none; color:#30403c;
-}
-.sim-reference .btn[aria-pressed=true] { background:#d0e3db; color:#1d3c33; }
-#simulation-status:not([hidden]) { margin:12px 0 0; }
-.transport {
-  display:grid; gap:7px; padding:9px clamp(16px,2.4vw,38px);
-  font-variant-numeric:tabular-nums;
-}
-.sim-scrubber, .sim-controls, .sim-telemetry { display:flex; align-items:center; gap:12px; min-width:0; }
+#view-display .menu-list { min-width:215px; }
+.stock-display { display:grid; gap:5px; margin-top:5px; padding:8px; border-top:1px solid var(--line); }
+.stock-display .f { grid-template-columns:auto 1fr; }
+.stock-display .ctl { justify-content:flex-end; }
+.stock-display .ctl .unit { min-width:0; }
+.stock-display > span { color:var(--muted); font-size:12px; }
+.transport { display:flex; align-items:center; gap:6px; min-height:43px; padding:4px 12px; font-variant-numeric:tabular-nums; }
+.sim-scrubber { display:flex; flex:1; align-items:center; gap:12px; min-width:0; }
 .sim-track { position:relative; flex:1; min-width:50px; height:31px; }
-.op-bands, .sim-markers { position:absolute; inset-inline:9px; }
-.op-bands { top:7px; height:4px; border-radius:2px; background:var(--line-strong); }
+.op-bands, .sim-markers { position:absolute; inset-inline:5px; }
+.op-bands { top:13px; height:5px; border-radius:2px; background:var(--line-strong); }
 .op-bands span { position:absolute; height:100%; opacity:.8; border-radius:2px; }
 .transport input[type=range] {
-  position:absolute; inset:auto 0 0; width:100%; height:18px; margin:0; accent-color:var(--accent);
+  position:absolute; appearance:none; inset:0; width:100%; height:100%; margin:0; background:transparent; padding:0; border:0; cursor:pointer;
 }
-.sim-markers { top:0; height:14px; pointer-events:none; }
+.sim-markers { top:1px; height:14px; pointer-events:none; }
 .sim-marker.btn {
   position:absolute; left:var(--position); top:0; width:14px; height:14px; min-height:0;
   transform:translateX(-50%); padding:0; border:0; background:none; pointer-events:auto;
@@ -89,25 +65,23 @@
 .sim-marker[aria-pressed=true]::before { outline:1px solid var(--text); }
 .sim-marker:hover::before { transform:rotate(45deg) scale(1.2); }
 .transport output { min-width:13ch; text-align:right; color:var(--muted); font:12px var(--mono); white-space:nowrap; }
-.transport label { color:var(--muted); font-size:12px; white-space:nowrap; }
-.transport #play { min-width:85px; justify-content:center; }
-.step-moves, .transport-field { display:flex; align-items:center; gap:7px; }
-.step-moves { gap:0; border-left:1px solid var(--line); padding-left:5px; }
+.transport #play { min-width:28px; padding:0 4px; color:var(--accent); border:0; background:transparent; }
+.step-moves { display:flex; align-items:center; }
 .step-moves button { border:0; background:transparent; padding:0 6px; }
 .step-moves button:hover:not(:disabled) { background:var(--raised); }
-.transport #move-number { width:calc(6ch + 30px); font-variant-numeric:tabular-nums; }
-.sim-telemetry {
-  min-height:20px; color:var(--muted); font:12px var(--mono); white-space:nowrap;
+.op-bands span + span { border-left:1px solid var(--panel); }
+.transport input[type=range]::-webkit-slider-thumb {
+  appearance:none; width:6px; height:18px; background:var(--text); border-radius:2px; box-shadow:0 0 0 1px var(--panel);
 }
-.sim-telemetry strong { overflow:hidden; text-overflow:ellipsis; color:var(--text); font-weight:500; }
-.sim-coordinates { display:inline-flex; align-items:center; gap:6px; }
-#sim-interp { padding:1px 4px; border-radius:3px; background:var(--panel); color:var(--text); }
-#sim-joints { white-space:pre; }
-@media (max-width:740px) {
-  .transport { padding-inline:12px; }
-  .sim-controls { flex-wrap:wrap; gap:6px; }
-  .sim-telemetry { overflow:auto; }
+.transport input[type=range]::-moz-range-thumb { width:6px; height:18px; border:0; border-radius:2px; background:var(--text); }
+.transport input:disabled { visibility:hidden; }
+.transport #speed { width:60px; border:0; color:var(--muted); background:var(--panel); }
+.transport-status { color:var(--muted); font-size:12px; white-space:nowrap; }
+#tool-position { white-space:pre; }
+@media (max-width:1000px) {
+  #tool-position { display:none; }
 }
-.sim-setup { display:flex; align-items:center; gap:8px; margin-top:16px; color:var(--muted); }
-.sim-setup select { flex:1; min-width:0; }
-.jump-operations h5 { margin:8px 0 3px; color:var(--muted); font-weight:500; }
+/* In the three-column layout the dock can be narrower than on a phone. */
+@media (max-width:850px) {
+  .transport .step-moves, .transport #speed { display:none; }
+}

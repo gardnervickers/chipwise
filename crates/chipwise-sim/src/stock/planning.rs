@@ -164,6 +164,7 @@ pub fn sweep(
             initial,
             &sweeps,
             offset,
+            None,
             &NEVER_CANCELED,
         )?;
         let (u, v) = axes(axis);
@@ -232,7 +233,7 @@ pub fn sweep(
             .copied()
             .chain(moves.iter().map(recorded))
             .collect(),
-        classes: Vec::new(),
+        classes: Classes::Unclassified,
         part_columns: Vec::new(),
         part: None,
         finish_tolerance: settings.finish_tolerance,
@@ -293,6 +294,11 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Use this snapshot's final material to start an independent replay.
+    pub fn simulation_transfer(&self, new_to_previous: Transform) -> Option<StockTransfer<'_>> {
+        StockTransfer::new(&self.stock, new_to_previous)
+    }
+
     /// Approximate bytes owned by the replay grids and flat motion history.
     pub fn estimated_bytes(&self) -> usize {
         let sim = &self.stock;
@@ -305,11 +311,7 @@ impl PlanningStock {
                         .iter()
                         // Charge the full capacity to each ray even if
                         // another ray or snapshot shares its allocation.
-                        .map(|ray| {
-                            ray.intervals.capacity() * size_of::<Interval>()
-                                + size_of::<Vec<Interval>>()
-                                + 2 * size_of::<usize>()
-                        })
+                        .map(|ray| ray.intervals.bytes())
                         .sum::<usize>()
             })
             .sum::<usize>();
@@ -404,10 +406,11 @@ impl PlanningStock {
             };
             let start = axial.intervals.partition_point(|i| i.range.high <= low);
             let end = axial.intervals.partition_point(|i| i.range.low < high);
-            let candidates = &axial.intervals[start..end];
+            let candidates = start..end;
             let mut boundary = if upward { high } else { low };
-            for i in 0..candidates.len() {
-                let hit = candidates[if upward { candidates.len() - 1 - i } else { i }];
+            for i in candidates.clone() {
+                let index = if upward { end - 1 - (i - start) } else { i };
+                let hit = axial.intervals.get(index).expect("indexed interval");
                 let [near, far] = if upward {
                     [hit.range.high.min(high), hit.range.low.max(low)]
                 } else {

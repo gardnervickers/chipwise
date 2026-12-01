@@ -14,7 +14,7 @@ use chipwise_ops_surface::{
     scallop::{Scallop, Source},
     waterline::Waterline,
 };
-use chipwise_toolpath::{OpId, ToolId};
+use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
 use super::{
@@ -81,6 +81,7 @@ impl NextPlanner for FinishingPlanner {
         };
         let feed = positive("feed_mm_min")?;
         let plunge = positive("plunge_mm_min")?;
+        let rpm = positive("spindle_rpm")?;
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
@@ -156,18 +157,19 @@ impl NextPlanner for FinishingPlanner {
                 tests::ENTRY_PROBE_REFUSALS.set(tests::ENTRY_PROBE_REFUSALS.get() + 1);
             }
             let result = if probe.refused()
-                || matches!(&attempt, Err(NextPlanError::Strategy { message, .. })
-                    if message.rsplit_once(" — ")
-                        .is_some_and(|(_, detail)| detail.contains(STOCK_BOUNDARY_LIMIT)))
+                || matches!(&attempt, Err(NextPlanError::Pipeline { source, .. })
+                    if source.message.contains(STOCK_BOUNDARY_LIMIT))
             {
                 attempt
             } else {
                 run(pattern, options)
             };
-            result.map_err(|error| finishing_error(error, input.stock_bounds, kind, frame))
+            result.map_err(|error| {
+                finishing_error(error, input.stock_bounds, kind, input.resolved_setup)
+            })
         };
 
-        if kind == FinishKind::Scallop {
+        let mut planned = if kind == FinishKind::Scallop {
             let mesh = part_mesh(input.part).map_err(error)?;
             let cusp = match wanted("max_cusp_height_mm")? {
                 Some(cusp) if cusp.is_finite() && cusp > 0.0 => cusp,
@@ -228,8 +230,9 @@ impl NextPlanner for FinishingPlanner {
                     ..LinkOptions::default()
                 },
             );
-            let mut planned =
-                result.map_err(|err| finishing_error(err, input.stock_bounds, kind, frame))?;
+            let mut planned = result.map_err(|err| {
+                finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+            })?;
             if let Some(diagnostics) = pattern.diagnostics() {
                 planned.execution = Some(OperationExecution {
                     readouts: json!({
@@ -242,7 +245,7 @@ impl NextPlanner for FinishingPlanner {
                     notes: diagnostics.notes(),
                 });
             }
-            Ok(planned)
+            planned
         } else if kind == FinishKind::Parallel {
             let direction = if matches!(
                 operation.overrides.get("linking").and_then(Value::as_str),
@@ -276,7 +279,7 @@ impl NextPlanner for FinishingPlanner {
                 stepover: positive("stepover_mm")?,
                 direction,
             };
-            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
+            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)?
         } else {
             let mesh = part_mesh(input.part).map_err(error)?;
             let part = Bvh::new(&mesh);
@@ -300,8 +303,18 @@ impl NextPlanner for FinishingPlanner {
                     stock_linking: StockLinking::Incoming,
                     ..LinkOptions::default()
                 },
-            )
+            )?
+        };
+        if let Some(path) = &mut planned.path {
+            path.spans.insert(
+                0,
+                Span::Event(MachineEvent::Spindle {
+                    rpm,
+                    direction: SpindleDirection::Cw,
+                }),
+            );
         }
+        Ok(planned)
     }
 }
 
@@ -352,13 +365,15 @@ fn finishing_error(
     mut error: NextPlanError,
     stock: crate::Bounds,
     kind: FinishKind,
-    frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
+    setup: &Value,
 ) -> NextPlanError {
-    let NextPlanError::Strategy { message, .. } = &mut error else {
+    let NextPlanError::Pipeline {
+        source, message, ..
+    } = &mut error
+    else {
         return error;
     };
-    // The app chain passes the rendered camcore error through this boundary.
-    let (context, detail) = message.rsplit_once(" — ").unwrap_or(("", message));
+    let detail = &source.message;
     let advice = if let Some((_, budget)) = detail.split_once(STOCK_BOUNDARY_LIMIT) {
         let tolerance = budget
             .strip_suffix(" lattice points")
@@ -390,26 +405,15 @@ fn finishing_error(
     } else {
         return error;
     };
-    *message = if let Some(point) = failure_point(context) {
-        let [x, y, z] = frame
-            .inverse()
-            .apply_point(PointIn::new(point))
-            .into_inner()
-            .to_array();
+    *message = if let Some(point) = source.location
+        && let Ok(transform) = crate::plan::setup_transform(setup)
+    {
+        let [x, y, z] = transform(point.to_array());
         format!("{advice} Check near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.")
     } else {
         advice
     };
     error
-}
-
-fn failure_point(context: &str) -> Option<Point3> {
-    let (_, coordinates) = context.rsplit_once(") at [")?;
-    let mut coordinates = coordinates.strip_suffix("] mm")?.split(", ");
-    let x = coordinates.next()?.parse().ok()?;
-    let y = coordinates.next()?.parse().ok()?;
-    let z = coordinates.next()?.parse().ok()?;
-    Some(Point3::new(x, y, z))
 }
 
 fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
@@ -440,18 +444,26 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 }
 
 fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
-    let error = |message| input_error(input.operation, message);
-    let overrides = &input.operation.overrides;
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
     let target = if input.geometry["selected_floor_z"].is_number() {
         Target::Faces(
-            serde_json::from_value(input.geometry["target_faces"].clone())
-                .map_err(|err| error(format!("Finishing target faces: {err}")))?,
+            serde_json::from_value(input.geometry["target_faces"].clone()).map_err(|err| {
+                input_error(input.operation, format!("Finishing target faces: {err}"))
+            })?,
         )
     } else {
         Target::WholePart
     };
+    selection_for_target(input, target)
+}
+
+pub(super) fn selection_for_target(
+    input: &NextPlanInput<'_>,
+    target: Target,
+) -> Result<Selection, NextPlanError> {
+    let error = |message| input_error(input.operation, message);
+    let overrides = &input.operation.overrides;
     let containment = overrides
         .get("containment")
         .filter(|value| !value.is_null())

@@ -10,6 +10,8 @@ mod plane;
 mod ruled;
 #[path = "plan/sphere.rs"]
 mod sphere;
+#[path = "plan/swarf.rs"]
+mod swarf;
 
 use chipwise_camcheck::{Case, ToolDefinition, coupon};
 use chipwise_camcore::{

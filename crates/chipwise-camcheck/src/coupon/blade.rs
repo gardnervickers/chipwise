@@ -31,6 +31,8 @@ pub const AIRFOIL_FACES: [&str; 4] = [
 ];
 /// Nominal finishing cutter radius in mm.
 pub const BALL_RADIUS_MM: f64 = 2.0;
+/// Relieved flat end mill for independent flank milling experiments.
+pub const SWARF_TOOL_ID: &str = "blade-swarf-flat4";
 
 const PRESSURE: u32 = 1;
 const SUCTION: u32 = 2;
@@ -336,10 +338,18 @@ pub(super) fn build() -> Result<Case, Error> {
         31.0,
         Some((12.0, 10.0)),
     )];
+    let mut flank_tool = tool(
+        SWARF_TOOL_ID,
+        2,
+        ToolKind::FlatEndmill,
+        4.0,
+        72.0,
+        76.0,
+        Some((12.0, 10.0)),
+    );
+    flank_tool.definition.geometry.shank_diameter = Some(1.5);
+    case.tools.push(flank_tool);
     case.tolerance_mm = 0.10;
-    // The 0.08 mm Full default would require 73 million voxels, above
-    // the simulator's 64-million-voxel grid budget.
-    case.full_replay_spacing_mm = Some(0.10);
     case.operations.push(reference(blade));
     case.benchmark = Some(Limits {
         leftover_mean: Threshold::with_spacing(0.20, 1.0),

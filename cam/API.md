@@ -9,15 +9,15 @@ revision that built the current plan and is null while planning is pending.
 Workspaces cache same-input canonical plans in `.chipwise-cache/plans-v2`.
 
 The strategy registry is the sole planner. A setup's program consists of
-canonical toolpaths in operation order. The production registry includes
-facing, contour, trace, parallel finishing, and waterline finishing.
-Enabled operations without a strategy report
-`no strategy available yet for <kind>` as an informational status. Job editing,
-tool and cutting-data resolution, and geometry remain available.
+canonical toolpaths in operation order. `GET /api/next/kinds` returns the
+registered native IDs. The production registry supplies `facing`,
+`outside_profile`, `trace`, `parallel_finish`, and `waterline_finish`.
+Enabled operations without a strategy report `no strategy available yet for <kind>`.
+Job editing, tool and cutting-data resolution, and geometry remain available.
 
 The snapshot exposes `programEmpty` and `programMessage` so clients can render
 `no toolpaths yet: no strategies are available`. Use the same empty state in
-the toolpath view, Simulate, Verify, Post and the setup sheet.
+Toolpaths, Readiness details, Post and the setup sheet.
 
 ## Revisions and failures
 
@@ -37,12 +37,22 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
 | `GET /api/jobs/{id}/features` | Optional `setup`. | Array of `{id,kind,name,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
-| `GET /api/next/kinds` | | Array of registered operation kind IDs |
-| `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}`. Unsupported kinds return **422** with `details.kind`. |
+| `GET /api/next/kinds` | | Array of registered operation kind IDs, including `swarf_finish` |
+| `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
 A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
+
+An enabled operation with a planner refusal or an unavailable strategy
+includes `refusal:{code,stage,title,detail,at?,actions}`. The original planner
+message remains in `reason`. Codes are `entry_blocked`, `stock_too_large`,
+`empty_region`, `wear_lead`, `unreachable`, `no_strategy`, and `unspecified`
+when the planner gives no specific cause. When supplied,
+`at:{frame:"setup",xyz:[x,y,z]}` is in millimetres in the operation's owning
+setup, including for indexed operations. Each action has a `label`. A `field`
+opens an editor. A `patch` can be submitted as the body of
+`PATCH /ops/{opId}` at the displayed revision.
 
 Each parameter appears as `{value,source,calc,valid,unit,message,suggested,reason,explanations}`
 with optional values where available. Sources are `calc`, `override`, `job`
@@ -53,16 +63,23 @@ removal rate and power when the calculator supplies them.
 
 Readiness is `working`, `ready` or `blocked`. Blockers carry a `kind`,
 `text` and a `target` that can point to an operation, field or verification
-problem. Notes include a `count` and `targets` list. An unavailable strategy
-by itself is informational.
+problem. Readiness counts a planner refusal once, including after verification.
+Notes include a `count` and `targets` list. When a program has toolpaths, an
+enabled operation without a strategy blocks posting until it is disabled or removed.
 
 The event stream replays a bounded history for the current revision and
 then follows live changes. Events include `{type:"phase",rev,phase,pct}`,
 `{type:"rev",rev,state}` for `planning`, `ready` or `error`, and
 `{type:"verify",rev,pct}`. The snapshot exposes
 `verification:{pct,current}` and `history:{undo,redo}` for the server's next
-action labels. Re-read the snapshot after reconnecting and ignore events
+action labels. If verification fails, `verification.error` carries the failure,
+posting stays blocked, and the planned paths remain available. Run verification
+to retry the check at the same revision. Re-read the snapshot after reconnecting and ignore events
 older than the last applied revision.
+
+Mesh, feature and toolpath requests accept an optional `rev` to read geometry
+for the displayed job revision. A mismatch returns **409** with the current
+job revision in `details.rev`.
 
 The default meshes and display toolpaths use the first setup. Supply
 `?setup=<id>` on mesh, features and toolpath routes to request another
@@ -73,7 +90,9 @@ model coordinates.
 The toolpath endpoint streams a single JSON document. Display segments
 encode little-endian float32 values in order `x0,y0,z0,x1,y1,z1`, as standard
 Base64. Companion arrays carry motion kinds and playback metadata. The
-preview endpoint returns one canonical toolpath in a version 1
+display kind `lead` includes fed entries such as the straight approach from
+outside stock to the first point of a cutting pass. The preview endpoint
+returns one canonical toolpath in a version 1
 `chipwise-toolpath` document. Gates are included when available.
 Otherwise `gates` is null and `gatesReason` explains why.
 
@@ -106,6 +125,19 @@ Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces
 
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
 
+Operations report `targetsAuthored` when their target selection contains saved
+picks or filters. Parallel and waterline operations with resolved geometry include `planFaces`.
+An empty array means whole-part contact selection. Otherwise its face IDs restrict
+cutting contact. Automatic `targets.faces` may list recognized faces even when
+`planFaces` is empty. Patch `{"targets":null}` to restore automatic targeting.
+
+Parallel and waterline finishes accept a setup-XY `containment` rectangle
+with `minX`, `maxX`, `minY`, and `maxY`. Creating or setting a contour
+boundary, or duplicating a contour with a boundary, returns **422**. Contours
+follow the selected walls. A saved job with a contour boundary can be reopened
+or restored. The planner refuses that contour until its boundary is cleared
+with `{"reset":["containment"]}`.
+
 Set `orientation` on a fixed-axis operation in a rotary setup with
 `{"kind":"rotary","a":90}`, `{"kind":"rotary","a":35,"c":25}`, or
 `{"kind":"tool_axis","axis":[0,0.6,0.8]}`. Rotary angles are in degrees
@@ -130,6 +162,27 @@ include holes.
 An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, `leadInType`, `leadInSize`, `leadOutType`, `leadOutSize`, `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Pocket and 3D roughing operations accept `strategy` and `radialEngagementPct`. 3D roughing also accepts `floorZ`. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
 
 An operation can include `calculationNotes` with explanations such as the spindle-power limit.
+
+Add a `swarf` operation with `POST /ops` and put the STEP wall face IDs in
+`targets.faces`. For tilted walls, select a capable catalog machine such as
+`generic-tcp-trunnion`. Set `stepdown` for walls taller than the usable flute
+and `leaveWalls` for radial stock to leave. Optional controls include
+`floorOffset` and `maxSegment` in mm, `maxFanning` in degrees per mm,
+`maxTilt` in degrees, `nearRuledTolerance` in mm, and `cutDirection`.
+Set `maxTilt` to zero to retain the two-point placement. The setup supplies
+the spindle-side orientation for the rulings. Use
+`containment` to restrict the cutter center to the setup XY bounds.
+
+After planning, `readouts.swarfDeviation` contains the two-point and refined
+predicted overcut and undercut for each pass, with witness points in STEP
+part coordinates. The operation preview returns the same report before
+posting. The report measures deviation from the requested radial allowance.
+
+A native job can instead supply an authored `geometry` object with
+`lower_guide` and `upper_guide` polylines. Use XYZ triples in part coordinates
+in millimetres. For named STEP faces, an authored operation with `targets`
+can add names to `overrides.face_names`. Use the camcore avoid-zone
+representation in `overrides.avoid`.
 
 Machine IDs come from the shared chipwise-tools catalog. Saved jobs with the `generic-vmc-linuxcnc` profile use `generic-mill`, a 300–24000 RPM mill with a 12-pocket carousel and an 8-second estimated tool change. Saved jobs can retain the `machine.rigidTap` preference.
 
@@ -167,6 +220,11 @@ An empty simulation manifest has no volume. Post creates an artifact only
 when a program contains toolpaths. Download URLs use `/posted/{key}/{name}`.
 The setup sheet formats use the same [report model](report/README.md), so
 stock, workholding and operation details remain available.
+
+The Toolpaths tree uses `setup.playbackTime` and each generated operation's
+`playbackTime` from the job snapshot, in seconds. They match the manifest's
+`total` and the operation's `t1 - t0`. Cycle time also includes estimated tool changes
+(`setup.toolChangeTime` and `op.timeBreakdown.toolChange`).
 
 `GET /api/materials`, `/api/machines`, `/api/tools` and `/api/posts` supply
 picker rows keyed by ID. `GET /api/operation-kinds` supplies operation kind

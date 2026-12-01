@@ -9,7 +9,10 @@ export async function checkFeeds(page) {
   assert.ok(contour,'bracket needs an outside profile');
   await page.locator(`[id="tree-${contour.id}"]`).click();
   const inspector = page.locator('.op-inspector');
-  const profileKeys = ['breakthrough','leadInType','leadInSize','leadOutType','leadOutSize','profileStart','stickout'];
+  await inspector.locator('[data-action="open-panel"][data-value="depth"]').click();
+  await page.locator('#param-breakthrough:enabled').waitFor();
+  await page.locator('#inspector').getByRole('button',{name:'Cancel',exact:true}).click();
+  const profileKeys = ['leadInType','leadInSize','leadOutType','leadOutSize','profileStart','stickout'];
   for (const key of profileKeys) assert.equal(await inspector.locator(`#param-${key}`).isVisible(),false);
   await inspector.getByText('More parameters',{exact:true}).click();
   for (const key of profileKeys) {
@@ -18,10 +21,9 @@ export async function checkFeeds(page) {
     assert.equal(await input.isEnabled(),true);
   }
   assert.ok(Number(await inspector.locator('#param-stickout').inputValue()) > 0);
-  await page.getByRole('option',{name:/Machine 1 × Ø20 mm/}).click();
-  const arc = page.getByLabel('Arc and helix feeds');
-  await arc.getByText('Arc tool centre').waitFor();
-  await arc.getByText('Outer edge equivalent').waitFor();
+  const facing = job.setups.flatMap(({ops}) => ops).find((op) => op.kind === 'facing' && op.status === 'generated');
+  assert.ok(facing,'bracket needs a generated facing operation with cutting data');
+  await page.locator(`[id="tree-${facing.id}"]`).click();
   assert.match(await page.locator('.feed-readouts').first().textContent(),/mm\/tooth.*m\/min.*%/s);
 
   await button('Bulk edit…').click();

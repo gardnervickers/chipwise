@@ -12,7 +12,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::{EntryStyle, OrderingMode, StockLinking},
     pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection, Stage},
 };
 use chipwise_geom::{
     Point2, Vec3,
@@ -300,7 +300,9 @@ impl NextPlanner for Planner {
             incoming.stock_linking = StockLinking::Incoming;
             incoming.local_stock_clearance = true;
             match chain(&op, incoming) {
-                Err(NextPlanError::Strategy { stage, .. }) if stage == "Link" => chain(&op, links),
+                Err(NextPlanError::Pipeline { source, .. }) if source.stage == Stage::Linking => {
+                    chain(&op, links)
+                }
                 result => result,
             }
         } else {

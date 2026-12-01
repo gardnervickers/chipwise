@@ -207,6 +207,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "scallop_finish",
             "spot",
             "spot_drill",
+            "swarf_finish",
             "tap",
             "tapping",
             "trace",

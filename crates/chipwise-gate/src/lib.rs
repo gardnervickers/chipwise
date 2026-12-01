@@ -12,7 +12,10 @@ use chipwise_camcheck::{
     gate::{Gate, standard_gates},
     metrics,
 };
-use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
+use chipwise_camcore::{
+    link::LinkOptions,
+    pipeline::{OpInput, PlanError},
+};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Lowered, Setup, profiles};
@@ -78,6 +81,8 @@ pub struct Failure {
     pub stage: Stage,
     /// Underlying machine, framework or oracle diagnostic.
     pub detail: String,
+    /// Original pipeline diagnostic, including its part-frame witness.
+    pub plan_error: Option<Box<PlanError>>,
 }
 
 impl fmt::Display for Failure {
@@ -348,6 +353,7 @@ fn failure(stage: Stage, detail: impl fmt::Display) -> Failure {
     Failure {
         stage,
         detail: detail.to_string(),
+        plan_error: None,
     }
 }
 

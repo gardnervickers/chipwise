@@ -1,13 +1,15 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { atTime, jointsAt, loadSimulationManifest, loadSimulationVolume } from './simulation.js';
-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
+import { focusRange, jointsAt, playbackRange, selectionHead, SimulationStockCache } from './simulation.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
-import { bulkFeedsDialog, featuresPanel, fillAddDialog, indexAtAngle, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
+import { bulkFeedsDialog, fillAddDialog, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
+import { featuresPanel, isTargetPanel, matchesFilter } from './target-panel.js';
+import { canDownload, dock, postPanel, readiness, readinessDetails, setupInspector, stockCaption, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
+const pickingDialog = (kind) => kind === 'targets';
 const model = new Workbench();
 const s = model.s;
 const dialog = byId('dialog');
@@ -19,12 +21,12 @@ const viewport = new Viewport(byId('scene'), pick, (center,size) => {
 let modal;
 let restorePending;
 let lastPlaybackFrame;
+let range;
 let pendingJump;
-let simulationKey;
-let simulationRevision;
-let activeSimulation;
-const simulations = new Map();
-let fallbackRequest;
+let refusalJump;
+const stockCache = new SimulationStockCache(viewport,
+  (rev,setup,resolution) => api.simulationUrl(model.jobId,rev,setup,resolution),
+  (conflict) => conflict ? model.observeConflict(conflict) : render());
 let codeTarget;
 viewport.onFrame = playbackFrame;
 let closingImport = false;
@@ -89,11 +91,24 @@ function drawProgress() {
 
 function render(reason) {
   if (!s.job?.setups.some(({id}) => id === s.simSetup)) s.simSetup = s.job?.setups[0]?.id;
-  if (model.useDisplaySetup(s.step === 'sim' ? s.simSetup : undefined)) {
-    viewport.clearDisplayGeometry();
+  if (s.panel && (s.panel.opId !== s.op || s.step !== 'paths' || s.panel.rev !== s.job?.rev ||
+      s.panel.rev < model.revFloor || s.pending || s.planning)) s.panel = null;
+  const frameChanged = model.displaySetup !== displaySetup(s);
+  if (model.useDisplaySetup(displaySetup(s))) {
+    if (frameChanged) Object.assign(s,{selected:{},pickPoint:null,selectionActive:false});
+    const job = s.job;
+    const setup = job?.setups.find(({id}) => id === displaySetup(s));
+    const fixtureInputs = JSON.stringify([job?.fixtures,job?.settings?.origin,job?.settings?.stock,setup?.side,setup?.workholding]);
+    viewport.clearDisplayGeometry(frameChanged,fixtureInputs);
     currentSelection = undefined;
   }
   syncSimulation();
+  range = playbackRange(s);
+  s.pickingStock = s.step === 'paths' && Boolean(s.panel ? s.panel.key !== 'compensation' : s.geometryPick || s.selectionActive || pickingDialog(modal?.kind));
+  if (s.timeline && s.step === 'paths') {
+    if (!s.playbackStarted) setHead(range.t0);
+    if (pendingJump) applyPendingJump();
+  }
   if (!s.pending && submittedFields.size) {
     submittedFields.clear();
     priorMarkup.delete(byId('inspector'));
@@ -103,36 +118,47 @@ function render(reason) {
   const app = byId('app');
   app.classList.toggle('empty',!s.job);
   app.dataset.step = s.job ? s.step : 'empty';
-  byId('dock').hidden = !s.job || s.step !== 'sim' || Boolean(emptyProgramMessage(s.job));
   const [readinessClass, content] = readiness(s);
   byId('readiness').dataset.state = readinessClass;
   patch(byId('readiness'),content);
   if (reason === 'phase' && s.loading) return;
   patch(byId('workbench-header'),topBar(s));
+  const waitingForSnapshot = s.job && s.job.rev < model.revFloor;
   patch(byId('tree'),tree(s));
   const view = byId('view');
   view.setAttribute('aria-busy',String(Boolean(s.pending || s.planning)));
-  byId('scene').hidden = !s.job || s.step === 'post';
-  patch(byId('view-controls'),viewMarkup());
+  byId('scene').hidden = !s.job || (waitingForSnapshot && s.step !== 'paths') || s.step === 'post';
+  const waitingCaption = s.step === 'paths' ? `<div class="scene-caption"><span id="stock-caption">${h(stockCaption(s))}</span></div>` : '';
+  patch(byId('view-controls'),waitingForSnapshot ? waitingCaption : viewMarkup());
+  if (codeTarget && codeTarget.id !== s.problem) codeTarget = undefined;
   if (codeTarget && s.step === 'post' && s.postFiles.length) {
     const section = s.postResult?.sections?.find(({op}) => op != null && op === codeTarget.op);
-    const index = s.postFiles.findIndex(({name},i) => name === section?.file || i === section?.file);
+    const index = s.postFiles.findIndex(({name,setup},i) => section?.file != null ?
+      name === section.file || i === section.file : setup === codeTarget.setup);
     if (index >= 0) s.fileIndex = index;
   }
-  const panel = !s.job ? '' : s.step === 'setup' ? setupPanel(s,model.stockPreview()) : s.step === 'paths' ? opPanel(s) : s.step === 'sim' ? simPanel(s) :
-    postPanel(s,Boolean(codeTarget || byId('post-preview')?.open));
+  const panel = waitingForSnapshot && s.step !== 'paths' ? hint('Loading the current job revision…') : inspectorPanel();
   patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
-  patch(byId('dock'),dock(s));
+  const transport = dock(s);
+  byId('dock').hidden = !transport;
+  patch(byId('dock'),transport);
   updatePlayButton();
   if (modal?.kind === 'readiness') patch(byId('dialog-details'), currentReadinessDetails());
   if (modal?.kind === 'tool-library') patch(byId('dialog-details'),toolLibraryDialog(s.tools));
   if (modal?.kind === 'targets' && modal.draft) updateTargetDialog();
-  if (modal?.kind === 'summary') byId('job-summary').textContent = s.summary || 'Loading job summary…';
+  if (modal?.kind === 'summary') byId('job-summary').textContent = !waitingForSnapshot && s.summary || 'Loading job summary…';
   if (modal?.kind === 'log') byId('job-log').textContent = s.log.join('\n');
-  updatePlaybackText();
   focusCodeTarget();
   reflectScene(reason);
+  updatePlaybackText();
   model.maybePost();
+}
+
+function inspectorPanel() {
+  if (!s.job) return '';
+  if (s.step === 'setup') return setupPanel(s,model.stockPreview());
+  if (s.step === 'paths') return !s.op && s.simSetup ? setupInspector(s) : opPanel(s);
+  return postPanel(s,Boolean(codeTarget || byId('post-preview')?.open));
 }
 
 function workbenchMessage() {
@@ -150,23 +176,35 @@ function viewMarkup() {
 }
 
 function reflectScene(reason) {
+  if (refusalJump && (s.step !== 'paths' || s.op !== refusalJump.op || s.pending || s.planning ||
+      model.revFloor > refusalJump.rev || s.job?.rev !== refusalJump.rev || s.job?.jobId !== refusalJump.jobId)) refusalJump = undefined;
   if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJump = undefined; codeTarget = undefined; }
   if (reason === 'paths') viewport.toolpaths(s.paths);
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
-  if (currentSelection !== s.selected) {
-    viewport.highlight(geometryHighlights(s.selected));
-    currentSelection = s.selected;
+  const selection = isTargetPanel(s.panel?.key) ? s.panel.draft : s.selected;
+  if (currentSelection !== selection) {
+    viewport.highlight(geometryHighlights(selection));
+    currentSelection = selection;
   }
-  const sim = s.step === 'sim';
-  const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
-  viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
-  const finding = sim && currentFinding();
-  viewport.showFinding(finding && findingLocation(finding)?.center,Boolean(finding && blocksPosting(finding)));
-  viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{
-    sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,
+  const paths = s.step === 'paths';
+  const picking = s.job.rev >= model.revFloor && !s.drawing &&
+    (s.layers.Part || s.pickingStock) && (s.panel ? isTargetPanel(s.panel.key) : s.geometryPick || s.selectionActive);
+  viewport.setPicking(picking ? s.panel?.mode || s.selectionMode : null,hoverGeometry);
+  const finding = paths && currentFinding();
+  viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),Boolean(refusalJump || finding && blocksPosting(finding)));
+  let layers = s.layers;
+  if (paths && !s.timeline) layers = {...layers,Part:true};
+  if ((paths && s.op && s.timeline && !range.playable) || (!paths && s.planning)) {
+    layers = {...layers,Toolpaths:false,Rapids:false};
+  }
+  viewport.visibility(layers,(paths || s.selectedOnly) ? s.op : null,{
+    sim:paths && Boolean(s.timeline || s.staleStockTime != null),toolpaths:paths,picking:s.pickingStock,
+    stale:paths && s.planning,staleStockTime:s.staleStockTime,
+    simulation:{stock:s.layers.Stock,tool:s.playbackStarted && s.simulation.tool,trail:s.playbackStarted && s.simulation.trail},
+    colour:s.colour,drawing:s.drawing,
   });
-  if (sim && s.timeline?.count) viewport.move(s.timeline,s.playhead,s.jointValues,s.simulation.view,!s.playing);
+  if (paths && s.timeline?.count) moveTool();
 }
 
 model.addEventListener('change', (event) => render(event.detail));
@@ -179,16 +217,17 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
     applied?.();
     if (layer === 'Part') {
       if (!viewport.fitted) viewport.fit();
-      const finding = s.step === 'sim' && currentFinding();
+      const finding = s.step === 'paths' && currentFinding();
       if (finding) frameFinding(finding);
-      viewport.origin(s.job.settings.wcs || 'G54');
-      viewport.highlight(geometryHighlights(s.selected));
+      else if (refusalJump) frameFinding(refusalJump);
+      viewport.origin(displayWcs());
+      currentSelection = undefined;
       s.meshError = null;
     }
     patch(byId('view-controls'),viewMarkup());
     reflectScene();
   } catch (error) {
-    if (!guard()) return;
+    if (!guard() || model.observeConflict(error)) return;
     model.log(`Could not load ${layer.toLowerCase()} geometry: ${error.message}`);
     if (layer === 'Part') {
       s.meshError = 'Part geometry unavailable. The geometry checklist and job settings remain available.';
@@ -203,6 +242,7 @@ window.addEventListener('pagehide',() => model.rememberSession());
 
 function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cancel', kind } = {}) {
   closeDialog();
+  if (s.panel) { s.panel = null; render(); }
   const trigger = document.activeElement;
   modal = { submit, trigger, kind };
   dialog.innerHTML = `<h2 id="dialog-title">${h(title)}</h2><form id="dialog-form">
@@ -212,6 +252,11 @@ function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cance
   dialog.classList.toggle('drawer',kind === 'readiness');
   if (kind === 'readiness') dialog.show();
   else dialog.showModal();
+  if (pickingDialog(kind)) {
+    pendingJump = undefined;
+    restPlayback();
+    render();
+  }
 }
 
 function closeDialog() {
@@ -220,6 +265,7 @@ function closeDialog() {
   if (dialog.open) dialog.close();
   if (trigger?.isConnected) trigger.focus({preventScroll:true});
   else if (kind === 'readiness') byId('readiness')?.querySelector('[data-action="readiness-details"]')?.focus({preventScroll:true});
+  if (pickingDialog(kind)) render();
 }
 
 dialog.addEventListener('cancel',(event) => { event.preventDefault(); if (modal?.kind === 'restore') restorePending = null; closeDialog(); });
@@ -236,6 +282,7 @@ function setStep(step) {
   if (!s.job) return;
   if (step === 'setup' && s.step !== 'setup') s.previousStep = s.step;
   if (step !== s.step) {
+    restPlayback();
     if (s.geometryPick) stopTargetPicking();
     s.selectionFilterByStep[s.step] = s.selectedOnly;
     s.selectedOnly = s.selectionFilterByStep[step] ?? false;
@@ -243,11 +290,7 @@ function setStep(step) {
     s.layers = s.layersByStep[step] || {...s.layersByStep.paths};
   }
   s.step = step;
-  if (step !== 'sim') {
-    s.playing = false;
-    pendingJump = undefined;
-    lastPlaybackFrame = undefined;
-  }
+  if (step !== 'paths') pendingJump = undefined;
   if (step !== 'post') { codeTarget = undefined; s.codeLine = null; }
   if (step !== 'setup') s.drawing = false;
   render();
@@ -274,19 +317,45 @@ function setSetupSections(open) {
 }
 
 function selectOp(id, focus = false) {
-  if (!allOps(s.job).some((op) => op.id === id)) return;
-  if (id !== s.op && s.geometryPick) stopTargetPicking();
+  const setup = setupForOp(s.job,id);
+  if (!setup) return;
+  s.panel = null;
+  restPlayback();
+  pendingJump = undefined;
+  refusalJump = undefined;
+  s.problem = null;
+  if (id !== s.op) {
+    if (s.geometryPick) stopTargetPicking();
+    s.selectionActive = false;
+  }
   s.op = id;
+  s.simSetup = setup.id;
   setStep('paths');
   const row = byId(`tree-${id}`);
   row?.scrollIntoView({block:'nearest'});
   if (focus) row?.focus({preventScroll:true});
 }
 
+function selectSetup(id, focus = false) {
+  if (!s.job.setups.some((setup) => setup.id === id)) return;
+  s.panel = null;
+  restPlayback();
+  pendingJump = undefined;
+  refusalJump = undefined;
+  s.problem = null;
+  if (s.geometryPick) stopTargetPicking();
+  s.selectionActive = false;
+  s.op = null;
+  s.simSetup = id;
+  setStep('paths');
+  const row = byId(`tree-setup-${id}`);
+  row?.scrollIntoView({block:'nearest'});
+  if (focus) row?.focus({preventScroll:true});
+}
+
 function next() {
   if (s.step === 'post') return downloadProgram();
-  if (s.step === 'sim') return openPost();
-  setStep(s.step === 'setup' ? 'paths' : 'sim');
+  setStep(s.step === 'setup' ? 'paths' : 'post');
   byId(`step-${s.step}`)?.focus();
 }
 
@@ -456,10 +525,14 @@ function addFixture(kind, overrides) {
   },{settled:() => { s.addingFixture = false; }});
 }
 
+function displayWcs() {
+  return s.job?.setups.find(({id}) => id === displaySetup(s))?.wcs || s.job?.settings.wcs || 'G54';
+}
+
 function partBounds() {
-  if (s.job.file.bounds?.min && s.job.file.bounds?.max) {
-    return [s.job.file.bounds.min,s.job.file.bounds.max];
-  }
+  const setup = s.job.setups.find(({id}) => id === displaySetup(s));
+  const bounds = setup?.partBounds ?? (setup === s.job.setups[0] ? s.job.file.bounds : null);
+  if (bounds?.min && bounds?.max) return [bounds.min,bounds.max];
   if (viewport.bounds && !viewport.bounds.isEmpty()) {
     const {min,max} = viewport.bounds;
     return [min.toArray(),max.toArray()];
@@ -493,23 +566,9 @@ function updateTargetDialog() {
   }
 }
 
-function targetSession(edit, add) {
-  const op = activeOp(s);
-  const draft = structuredClone(edit && op ? op.targets || {} : s.selected);
-  if (draft.filter) {
-    const selectedFilters = targetFilters(draft.filter);
-    const categories = new Set(selectedFilters.map((filter) => filter === 'allTopFaces' ? 'faces' : 'edges'));
-    for (const category of categories) {
-      const resolved = edit && op?.resolvedTargets;
-      const ids = resolved ? resolved[category] || [] : s.features
-        .filter((feature) => featureTargets(feature) === category && selectedFilters.some((filter) => matchesFilter(feature,filter)))
-        .map(({id}) => id);
-      draft[category] = [...new Set([...(draft[category] || []),...ids])];
-    }
-    delete draft.filter;
-  }
-  const initial = Object.fromEntries(Object.entries(draft).map(([key, ids]) => [key,new Set(ids)]));
-  const kind = add?.kind ?? (edit ? op?.kind : null);
+function openTargets(add) {
+  const draft = structuredClone(s.selected);
+  const kind = add?.kind;
   if (add && kind === 'chamfer') {
     delete draft.faces;
     delete draft.features;
@@ -517,25 +576,21 @@ function targetSession(edit, add) {
   const filter = kind === 'chamfer' || kind === 'contour' ? 'edges'
     : ['spot','drill','peck','tap','threadMill','bore','counterbore'].includes(kind) ? 'holes'
     : add ? 'faces' : '';
-  return {draft,initial,filter,query:'',add,op:edit ? op : null};
-}
-
-function openTargets(edit, add) {
-  showTargetDialog(targetSession(edit,add));
+  showTargetDialog({draft,filter,query:'',add});
 }
 
 function showTargetDialog(session) {
-  const {add,op} = session;
-  openDialog(add ? `Pick targets for ${add.label}` : op ? 'What it machines' : 'Choose geometry',targetTemplate(session),{
-    kind:'targets',submitText:add ? 'Add operation' : op ? 'Use checked geometry' : 'Select checked geometry',
+  const {add} = session;
+  openDialog(add ? `Pick targets for ${add.label}` : 'Choose geometry',targetTemplate(session),{
+    kind:'targets',submitText:add ? 'Add operation' : 'Select checked geometry',
     submit:() => finishTargets(session),
   });
   // Use the dialog's state for checklist edits and the same draft in the view.
-  Object.assign(modal,session);
+  session = Object.assign(modal,session);
   updateTargetDialog();
 }
 
-function finishTargets({draft,initial,add,op}) {
+function finishTargets({draft,add}) {
   if (s.geometryPick) stopTargetPicking();
   const targets = Object.fromEntries(Object.entries(draft).filter(([,ids]) => ids.length));
   if (add) {
@@ -543,21 +598,17 @@ function finishTargets({draft,initial,add,op}) {
     render();
     return;
   }
-  const changed = ['faces','edges','features'].some((key) => {
-    const chosen = targets[key] || [];
-    return chosen.length !== (initial[key]?.size || 0) || chosen.some((id) => !initial[key]?.has(id));
-  });
   s.selected = targets;
   s.pickPoint = null;
-  if (op && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
-  else render();
+  render();
 }
 
-function startTargetPicking({draft,initial,filter,query,op,add}) {
+function startTargetPicking({draft,filter,query,add}) {
   closeDialog();
+  restPlayback();
   const mode = filter === 'edges' || draft.edges?.length ? 'Edges'
     : filter === 'holes' || draft.features?.length ? 'Features' : 'Faces';
-  s.geometryPick = {draft,initial,filter,query,op,add,previous:s.selected,previousMode:s.selectionMode,previousPoint:s.pickPoint};
+  s.geometryPick = {draft,filter,query,add,previous:s.selected,previousMode:s.selectionMode,previousPoint:s.pickPoint};
   Object.assign(s,{selected:draft,pickPoint:null,selectionMode:mode});
   byId('view').focus();
   render();
@@ -579,20 +630,27 @@ function showPickChecklist() {
   showTargetDialog(session);
 }
 
-function setSelection(mode,value,extend) {
-  const targets = extend ? structuredClone(s.selected) : {};
-  const ids = new Set(targets[mode] || []);
-  if (value != null) {
-    if (extend && ids.has(value)) ids.delete(value);
-    else ids.add(value);
+function toggleTarget(targets, key, id, extend) {
+  const selection = extend ? {...targets} : {};
+  const ids = new Set(selection[key] || []);
+  if (id != null) {
+    if (extend && ids.has(id)) ids.delete(id);
+    else ids.add(id);
   }
-  targets[mode] = [...ids];
-  s.selected = targets;
+  selection[key] = [...ids];
+  return selection;
 }
 
 function pick(hit, extend) {
   const op = activeOp(s);
-  if (s.step === 'sim' || s.step === 'post') return;
+  if (s.step === 'post' || s.job?.rev < model.revFloor) return;
+  if (s.panel) {
+    if (!isTargetPanel(s.panel.key)) return;
+    const key = s.panel.mode.toLowerCase();
+    const id = geometryHit(hit,key);
+    if (id) { s.panel.draft = toggleTarget(s.panel.draft,key,id,true); render(); }
+    return;
+  }
   if (!s.geometryPick && !s.selectionActive && op?.params?.holdingTabs?.value && op.params?.tabPlacement?.value === 'pick') {
     tabPosition((positions) => positions.push(hit.xyz.slice(0,2)));
     return;
@@ -601,7 +659,7 @@ function pick(hit, extend) {
   const id = geometryHit(hit,key);
   const toggling = s.geometryPick || s.selectionActive;
   if (toggling && !id) return;
-  setSelection(key,id,extend || toggling);
+  s.selected = toggleTarget(s.selected,key,id,extend || toggling);
   if (s.geometryPick) s.geometryPick.draft = s.selected;
   s.pickPoint = hit.vertex || hit.xyz;
   render();
@@ -620,7 +678,7 @@ function geometryHighlights(selection) {
 }
 
 function hoverGeometry(hit) {
-  const key = s.selectionMode.toLowerCase();
+  const key = (s.panel?.mode || s.selectionMode).toLowerCase();
   const id = geometryHit(hit,key);
   if (id) return {id,selection:geometryHighlights({[key]:[id]})};
 }
@@ -635,11 +693,11 @@ function selectedTargets(kind, selection) {
 }
 
 function addOp(kind, setupId, selection = s.selected) {
-  const setup = setupId || setupForOp(s.job,s.op)?.id || s.job.setups[0]?.id;
+  const setup = setupId || displaySetup(s);
   const targets = selectedTargets(kind,selection);
   const label = Object.values(operationGroups).flat().find(([id]) => id === kind)?.[1] || titleCase(kind);
   if (!Object.keys(targets).length) {
-    openTargets(false,{kind,setup,label});
+    openTargets({kind,setup,label});
     return;
   }
   closeDialog();
@@ -647,6 +705,7 @@ function addOp(kind, setupId, selection = s.selected) {
     after:(result,job) => {
       if (!result?.op) return;
       s.op = result.op.id;
+      s.simSetup = setup;
       const ops = setupForOp(job,s.op)?.ops || [];
       const index = ops.findIndex(({id}) => id === s.op);
       s.opMessage = {id:s.op,text:`Added ${result.op.name}. ${index > 0 ? `Placed after op ${ops[index-1].n} ${ops[index-1].name}.` : 'Placed first in this setup.'}`};
@@ -664,6 +723,11 @@ function updateBulkFeedsDialog() {
 }
 
 function openBulkFeeds(scope) {
+  if (s.geometryPick || s.selectionActive) {
+    if (s.geometryPick) stopTargetPicking();
+    s.selectionActive = false;
+    render();
+  }
   openDialog('Bulk edit feeds & speeds',bulkFeedsDialog(s,scope === 'material'),{
     kind:'bulk-feeds',submitText:'Apply to matching operations',submit:(data) => {
       const [mode,...parts] = String(data.get('bulk-scope')).split(':');
@@ -712,60 +776,54 @@ function tabPosition(update,id = s.op) {
 }
 
 function syncSimulation() {
-  const rev = s.job?.rev;
+  const job = s.job;
+  const rev = job?.rev;
   const setup = s.simSetup;
-  const revision = setup && rev >= model.revFloor && !emptyProgramMessage(s.job) ? JSON.stringify([model.epoch,rev]) : undefined;
-  const key = revision && s.step === 'sim' ? JSON.stringify([model.epoch,rev,setup]) : undefined;
-  if (key !== simulationKey) {
-    for (const request of activeSimulation?.requests.values() || []) request.abort();
-    activeSimulation?.requests.clear();
-    activeSimulation = undefined;
-    fallbackRequest?.abort();
-    fallbackRequest = undefined;
-    simulationKey = key;
+  const plan = job?.planRevision === undefined ? rev : job.planRevision;
+  const key = !job ? null : !s.planning && plan != null && rev >= model.revFloor ? JSON.stringify([model.epoch,plan]) : undefined;
+  const checked = key && !s.pending && !s.planning && s.verified && s.verification?.rev === rev;
+  // A planning snapshot has no plan identity. Keep only the previous setup's
+  // loaded volume as visual context; the old timeline cannot drive playback.
+  const oldSetup = s.planning && viewport.volumeMesh && viewport.simulationKey === setup &&
+    model.lastCheckedJob?.setups.find(({id}) => id === setup);
+  s.staleStockTime = oldSetup && (!s.op || oldSetup.ops.some(({id}) => id === s.op))
+    ? focusRange(stockCache.entry(setup).timeline,oldSetup.ops,s.op).t0 : null;
+  if (stockCache.select(key,checked ? rev : undefined,setup)) {
     lastPlaybackFrame = undefined;
     Object.assign(s,{
       timeline:null, simResolution:null, simResolutionLimit:null, simPending:null, simError:null, simFallback:null,
-      simFallbackError:null, simFallbackReady:false, playing:false, jointValues:null,
+      playing:false, playbackStarted:false, jointValues:null,
       playhead:{index:-1,fraction:0,time:0},
     });
-    viewport.setSimulation(null);
+    if (pendingJump?.rev < model.revFloor) pendingJump = undefined;
   }
-  if (revision !== simulationRevision) {
-    simulationRevision = revision;
-    simulations.clear();
-    viewport.disposeVolumeCache();
-    if (pendingJump?.rev !== rev) pendingJump = undefined;
+  if (!checked || !setup) {
+    if ((!s.planning || viewport.simulationKey !== setup) && viewport.simulationManifest) viewport.setSimulation(null);
+    return;
   }
-  if (!key || s.pending || s.planning) return;
-  if (!simulations.has(key)) simulations.set(key,{timeline:null, specs:new Map(), requests:new Map(), errors:new Map()});
-  const entry = activeSimulation = simulations.get(key);
-  if (entry.timeline && !s.timeline) activateTimeline(entry.timeline,key);
-
-  if (!viewport.canRenderVolume && !s.simFallback) {
-    s.simFallback = viewport.renderer ? 'Volumetric stock is unavailable. Showing final stock while the tool animates.' :
-      'WebGL is unavailable. Timeline playback is available.';
+  const entry = stockCache.entry(setup);
+  if (entry.timeline && !s.timeline) {
+    if (entry.timelineRev !== rev) {
+      // The native manifest embeds the authoring revision's operation names and verification
+      // findings. Current findings come from /verify; only the motion is reused across edits.
+      const names = new Map(job.setups.find(({id}) => id === setup).ops.map(({id,name}) => [id,name]));
+      entry.timeline = {...entry.timeline,problems:[],ops:entry.timeline.ops.map((op) => ({...op,name:names.get(op.id)}))};
+      entry.timelineRev = rev;
+    }
+    activateTimeline(entry.timeline,setup);
   }
-  if (s.simFallback && viewport.renderer && !fallbackRequest && !s.simFallbackReady && !s.simFallbackError) {
-    void loadFinalStock(key,rev,setup);
-  }
-  const resolution = s.simResolutionLimit || (s.playing ? 192 : 384);
-  if (!s.simFallback && s.timeline && !viewport.useVolume(resolution) && !viewport.volumeResolution) {
-    viewport.useVolume(resolution === 192 ? 384 : 192);
+  stockCache.warm(job.setups,s.playing);
+  s.simResolutionLimit = entry.coarseOnly ? 192 : null;
+  s.simError = entry.errors.get(192) || entry.errors.get(384);
+  s.simPending = entry.requests.keys().next().value ?? null;
+  if (entry.empty) return;
+  if (!viewport.canRenderVolume || entry.noVolume || (entry.timeline && entry.errors.has(192))) {
+    s.simFallback = 'Stock unavailable. Timeline playback is available.';
+  } else {
+    s.simFallback = null;
+    if (s.timeline && (s.playing || !viewport.useVolume(384))) viewport.useVolume(192);
   }
   s.simResolution = viewport.volumeResolution ?? null;
-  s.simError = entry.errors.get(resolution);
-  if (s.simFallback ? s.timeline : s.simResolution === resolution) {
-    s.simPending = null;
-    return;
-  }
-  if (s.simError) {
-    s.simPending = null;
-    return;
-  }
-  s.simPending = resolution;
-  if ((!entry.timeline && entry.requests.size) || entry.requests.has(resolution)) return;
-  void loadSimulation(entry,key,rev,setup,resolution);
 }
 
 function activateTimeline(timeline, key) {
@@ -773,73 +831,16 @@ function activateTimeline(timeline, key) {
   s.jointValues = new Float64Array(timeline.joints.length);
   const {kinematics,ops,tools} = timeline;
   viewport.setSimulation({kinematics,ops,tools},key);
-  showHead(atTime(timeline,0));
-  if (pendingJump?.rev !== s.job.rev || pendingJump.setup !== s.simSetup) return;
-  const {kind,id} = pendingJump;
+}
+
+function applyPendingJump() {
+  const {id,rev,setup} = pendingJump;
   pendingJump = undefined;
-  if (kind === 'op') return seekOperation(id);
+  if (rev !== s.job.rev || setup !== s.simSetup || id !== s.problem) return;
   const problem = currentFinding();
   if (problem) {
     seekFinding(problem);
     if (viewport.fitted) frameFinding(problem);
-  }
-}
-
-async function loadFinalStock(key, rev, setup) {
-  const controller = new AbortController();
-  fallbackRequest = controller;
-  const current = () => simulationKey === key && !controller.signal.aborted && rev >= model.revFloor;
-  try {
-    const bytes = await api.finalStock(model.jobId,rev,setup,controller.signal);
-    if (!current()) return;
-    s.simFallbackReady = await viewport.mesh('Deviation',bytes,undefined,undefined,current);
-    if (current() && !s.simFallbackReady) s.simFallbackError = 'Final stock geometry could not be displayed.';
-  } catch (error) {
-    if (current()) s.simFallbackError = error.message;
-  } finally {
-    if (current()) {
-      fallbackRequest = undefined;
-      render();
-    }
-  }
-}
-
-async function loadSimulation(entry, key, rev, setup, resolution) {
-  const controller = new AbortController();
-  const {signal} = controller;
-  entry.requests.set(resolution,controller);
-  const current = () => simulationKey === key && !signal.aborted && rev >= model.revFloor;
-  try {
-    const manifestUrl = api.simulationUrl(model.jobId,rev,setup,resolution);
-    let volume = entry.specs.get(resolution);
-    if (!volume) {
-      const result = await loadSimulationManifest(manifestUrl,{rev,setup,timeline:!entry.timeline},signal);
-      if (!current()) return;
-      volume = result.volume;
-      entry.specs.set(resolution,volume);
-      if (!entry.timeline) {
-        entry.timeline = result.timeline;
-        activateTimeline(entry.timeline,key);
-        render();
-      }
-    }
-    if (s.simFallback || !current()) return;
-    if (!viewport.supportsVolume(volume.dims)) {
-      if (resolution > 192 && viewport.supportsVolume([192,192,192])) s.simResolutionLimit = 192;
-      else s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
-      return;
-    }
-    const decoded = await loadSimulationVolume(new URL(volume.url,manifestUrl).href,volume,signal);
-    if (!current()) return;
-    if (!await viewport.uploadVolume(key,resolution,volume,decoded,signal) && current()) {
-      s.simFallback = 'Volumetric stock is unavailable. Showing final stock while the tool animates.';
-    }
-  } catch (error) {
-    if (current()) entry.errors.set(resolution,{resolution,message:error.status === 404 ?
-      'Simulation is unavailable on this server.' : error.message});
-  } finally {
-    if (entry.requests.get(resolution) === controller) entry.requests.delete(resolution);
-    if (current()) render();
   }
 }
 
@@ -848,57 +849,73 @@ function writeText(id, value) {
   if (element && element.textContent !== value) element.textContent = value;
 }
 
-function updatePlaybackText() {
+function updatePlaybackText(captionChanged = true) {
+  if (s.step !== 'paths') return;
   const timeline = s.timeline;
-  const {index,fraction,time:elapsed} = s.playhead;
-  writeText('timeline-position',timeline?.count ? `${time(elapsed)} / ${time(timeline.total)}` : '—');
-  const range = byId('program-position');
-  if (range && Number(range.value) !== elapsed) range.value = elapsed;
-  const number = byId('move-number');
-  const moveNumber = index > 0 && fraction === 0 && elapsed === timeline.t1[index-1] ? index : Math.max(1,index+1);
-  if (number && document.activeElement !== number && Number(number.value) !== moveNumber) number.value = moveNumber;
-  const tcp = byId('sim-interp');
-  const tcpMode = timeline?.interp[index] === 1;
-  if (tcp && tcp.hidden === tcpMode) tcp.hidden = !tcpMode;
-  if (!timeline?.count) return;
-  const line = timeline.line[index];
-  const op = timeline.ops[timeline.op[index]];
-  const tool = timeline.tools[timeline.tool[index]];
-  writeText('sim-line',line ? `Line ${line}` : 'Line —');
-  writeText('sim-op',op?.name || 'Operation —');
-  writeText('sim-tool',tool ? tool.id : 'Tool —');
-  writeText('sim-joints',timeline.joints.map((name,i) => `${name.toUpperCase()} ${displayNumber(s.jointValues[i],2)}`).join('   '));
+  const {index,time:elapsed} = s.playhead;
+  const local = elapsed - range.t0;
+  writeText('timeline-position',range.playable ? `${time(local)} / ${time(range.t1-range.t0)}` : '—');
+  const slider = byId('program-position');
+  if (slider && Number(slider.value) !== local) slider.value = local;
+  const op = timeline?.ops[timeline.op[index]];
+  const tool = timeline?.tools[timeline.tool[index]];
+  if (captionChanged) writeText('stock-caption',stockCaption(s));
+  const tip = viewport.layers.Tool.position;
+  const coordinates = ['x','y','z'].map((axis) => `${axis.toUpperCase()} ${displayNumber(tip[axis],2)}`);
+  writeText('tool-position',s.playbackStarted ? [tool?.id,...coordinates].filter(Boolean).join('   ') : '');
+  const running = !s.op && s.playing && op && byId(`tree-${op.id}`);
+  const previous = byId('tree').querySelector('.running');
+  if (previous && previous !== running) {
+    previous.classList.remove('running');
+    previous.removeAttribute('aria-current');
+  }
+  if (running && previous !== running) {
+    running.classList.add('running');
+    running.setAttribute('aria-current','true');
+  }
 }
 
-function showHead(head) {
-  s.playhead = head;
-  jointsAt(s.timeline,head,s.jointValues);
-  if (s.step === 'sim') viewport.move(s.timeline,head,s.jointValues,s.simulation.view,!s.playing);
-  updatePlaybackText();
+function setHead(time) {
+  s.playhead = selectionHead(s.timeline,range,time);
+  jointsAt(s.timeline,s.playhead,s.jointValues);
 }
 
-function seek(head) {
-  if (!s.timeline) return;
-  const wasPlaying = s.playing;
+function moveTool() {
+  viewport.move(s.timeline,s.playhead,s.jointValues,s.simulation.view,range.op);
+}
+
+function restPlayback() {
+  s.playing = false;
+  s.playbackStarted = false;
+  lastPlaybackFrame = undefined;
+}
+
+function seek(time) {
+  if (!range.playable) return;
+  const redraw = s.playing || !s.playbackStarted;
   s.playing = false;
   lastPlaybackFrame = undefined;
-  showHead(head);
-  if (wasPlaying) render();
-}
-
-function cursor(index) {
-  if (!s.timeline?.count) return;
-  const end = s.timeline.t1[Math.max(0,Math.min(s.timeline.count-1,Math.trunc(index)))];
-  seek(atTime(s.timeline,end));
+  s.playbackStarted = true;
+  setHead(time);
+  if (redraw) render();
+  else {
+    moveTool();
+    updatePlaybackText();
+    updatePlayButton();
+  }
 }
 
 function playbackFrame(now) {
-  if (s.step !== 'sim' || !s.playing || !s.timeline?.count) return false;
+  if (!s.playing || !range.playable) return false;
   const elapsed = lastPlaybackFrame == null ? 0 : now-lastPlaybackFrame;
   lastPlaybackFrame = now;
-  const rate = s.speed === 'fit' ? s.timeline.total/60 : s.speed;
-  showHead(atTime(s.timeline,s.playhead.time + elapsed*rate/1000));
-  if (s.playhead.time >= s.timeline.total) {
+  const rate = s.speed === 'fit' ? (range.t1-range.t0)/60 : s.speed;
+  const previous = s.playhead.index;
+  setHead(s.playhead.time + elapsed*rate/1000);
+  moveTool();
+  const current = s.playhead.index;
+  updatePlaybackText(s.timeline.op[previous] !== s.timeline.op[current] || s.timeline.kind[previous] !== s.timeline.kind[current]);
+  if (s.playhead.time >= range.t1) {
     s.playing = false;
     lastPlaybackFrame = undefined;
     render();
@@ -911,46 +928,27 @@ document.addEventListener('visibilitychange', () => { lastPlaybackFrame = undefi
 function updatePlayButton() {
   const button = byId('play');
   if (!button) return;
-  button.setAttribute('aria-label',s.playing ? 'Pause' : 'Play');
-  button.textContent = s.playing ? '❚❚ Pause' : '▶ Play';
+  const ended = s.playbackStarted && s.playhead.time >= range.t1;
+  const label = s.playing ? 'Pause' : ended ? 'Replay' : 'Play';
+  const glyph = s.playing ? '❚❚' : ended ? '↻' : '▶';
+  button.setAttribute('aria-label',label);
+  button.title = label;
+  button.textContent = glyph;
 }
 
 function togglePlayback() {
-  if (!s.timeline?.count) return;
+  if (!range.playable) return;
   s.playing = !s.playing;
+  s.playbackStarted = true;
   lastPlaybackFrame = undefined;
-  if (s.playing && s.playhead.time >= s.timeline.total) showHead(atTime(s.timeline,0));
+  if (s.playing && s.playhead.time >= range.t1) setHead(range.t0);
   render();
   viewport.render();
 }
 
-function selectSimulationSetup(setup) {
-  if (!s.job.setups.some(({id}) => id === setup)) return;
-  s.simSetup = setup;
-  s.problem = null;
-  pendingJump = undefined;
-  render();
-  model.rememberSession();
-}
-
-function lane(id) {
-  const setup = setupForOp(s.job,id)?.id;
-  if (!setup) return;
-  s.op = id;
-  s.problem = null;
-  if (s.step === 'sim' && s.simSetup === setup && s.timeline) {
-    seekOperation(id);
-    render();
-    return;
-  }
-  s.simSetup = setup;
-  pendingJump = {kind:'op',id,setup,rev:s.job.rev};
-  setStep('sim');
-}
-
 function seekOperation(id) {
   const op = s.timeline?.ops.find((entry) => entry.id === id);
-  if (op) seek(atTime(s.timeline,op.t0));
+  if (op) seek(op.t0);
 }
 
 function problemById(id) {
@@ -959,7 +957,8 @@ function problemById(id) {
 
 function currentFinding() {
   const problem = problemById(s.problem);
-  if (problem && simulationProblemSetup(s,problem) === s.simSetup) return problem;
+  if (problem && s.verified && simulationProblemSetup(s,problem) === s.simSetup &&
+      (!s.op || (problem.op || problem.nearestOp?.id) === s.op)) return problem;
 }
 
 function findingLocation(problem) {
@@ -985,40 +984,36 @@ function frameFinding(problem) {
   else viewport.fit();
 }
 
-function jumpProblem(id) {
+function jumpProblem(id, focusOperation = true) {
   const problem = problemById(id);
-  if (!problem) return;
+  if (!s.verified || !problem) return;
   const setup = simulationProblemSetup(s,problem);
-  const seekNow = s.step === 'sim' && s.simSetup === setup && s.timeline;
+  const op = problem.op || problem.nearestOp?.id;
+  if (focusOperation && op) selectOp(op);
+  else if (s.step !== 'paths' || s.simSetup !== setup || (focusOperation && s.op)) selectSetup(setup);
   s.problem = problem.id;
-  s.playing = false;
-  lastPlaybackFrame = undefined;
-  if (problem.op || problem.nearestOp?.id) s.op = problem.op || problem.nearestOp.id;
-  s.simSetup = setup;
-  pendingJump = seekNow ? undefined : {kind:'problem',id:problem.id,setup,rev:s.job.rev};
-  if (seekNow) {
-    seekFinding(problem);
-    if (viewport.fitted) frameFinding(problem);
-  }
-  setStep('sim');
+  pendingJump = {id:problem.id,setup,rev:s.job.rev};
+  // Untimed findings can be inspected even if this setup has no timeline.
+  const finding = currentFinding();
+  if (!s.timeline && finding && viewport.fitted) frameFinding(finding);
+  render();
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
 function seekFinding(problem) {
-  if (Number.isFinite(problem.t)) seek(atTime(s.timeline,problem.t));
+  if (Number.isFinite(problem.t)) seek(problem.t);
   else if (problem.attemptedMoveIndex != null) return;
-  else if (problem.kind === 'left') seek(atTime(s.timeline,s.timeline.total));
+  else if (problem.kind === 'left') seek(s.timeline.total);
   else if (problem.op) seekOperation(problem.op);
 }
 
 function nextProblem(delta) {
-  if (!s.timeline) return;
-  const problems = simulationProblems(s).filter((problem) => simulationProblemSetup(s,problem) === s.simSetup &&
-    Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
+  const problems = selectionProblems(s).filter((problem) => Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
   if (!problems.length) return;
   const {time} = s.playhead;
   const next = delta > 0 ? problems.find(({t}) => t > time) : problems.findLast(({t}) => t < time);
-  jumpProblem((next || problems[delta > 0 ? 0 : problems.length-1]).id);
+  const id = (next || problems[delta > 0 ? 0 : problems.length-1]).id;
+  jumpProblem(id,s.step !== 'paths');
 }
 
 function nextMove(delta,byOp = false) {
@@ -1036,11 +1031,11 @@ function nextMove(delta,byOp = false) {
       else hi = mid;
     }
     const boundary = delta > 0 ? timeline.t1[lo] ?? timeline.total : timeline.t1[lo-1] ?? 0;
-    seek(atTime(timeline,boundary));
+    seek(boundary);
     return;
   }
   const op = delta > 0 ? timeline.ops.find(({t0}) => t0 > time) : timeline.ops.findLast(({t0}) => t0 < time);
-  seek(atTime(timeline,op?.t0 ?? (delta > 0 ? timeline.total : 0)));
+  seek(op?.t0 ?? (delta > 0 ? range.t1 : range.t0));
 }
 
 function focusIssue(issue) {
@@ -1068,19 +1063,14 @@ function focusIssueTarget(target) {
   }
   if (target.op) {
     selectOp(target.op,true);
-    if (target.field) {
-      const field = byId(`param-${target.field.split('.').at(-1)}`);
-      const disclosure = field?.closest('details');
-      if (disclosure) disclosure.open = true;
-      field?.focus();
-    }
+    if (target.field) focusOpField(target.field);
     return;
   }
   if (target.field) {
     const group = target.field.split('.')[0];
     jumpSetting(({post:'machine',wcs:'origin',origin:'origin',prefs:'prefs'})[group] || group, target.field.split('.').at(-1));
   } else {
-    setStep('sim');
+    selectSetup(target.setup || s.simSetup);
   }
 }
 
@@ -1175,26 +1165,82 @@ function excludeRegion(featuresOnly) {
 
 function setOrigin() {
   const entry = s.features.find((feature) => Object.values(s.selected).flat().includes(feature.id));
-  const point = s.pickPoint || entry?.center || [0,0,entry?.z ?? 0];
+  const work = s.pickPoint || entry?.center || [0,0,entry?.z ?? 0];
+  const frame = s.job.setups.find(({id}) => id === displaySetup(s))?.frame;
+  const point = frame ? frame.originModel.map((origin,i) =>
+    origin + work.reduce((sum,value,j) => sum + value*frame.rotation[j][i],0)) : work;
   openDialog('Set custom origin',['X','Y','Z'].map((axis,i) =>
     field(`origin-point-${i}`,`Origin ${axis}`,point[i],{type:'number',unit:'mm',extra:'required'})).join(''),{
     submitText:'Set origin',submit:(data) => settings('origin',{custom:[0,1,2].map((i) => Number(data.get(`origin-point-${i}`)))}),
   });
 }
 
-function containmentDialog() {
+function openPanel(key) {
   const op = activeOp(s);
-  const [min,max] = partBounds();
-  const keys = [['minX','Minimum X',min[0]],['maxX','Maximum X',max[0]],['minY','Minimum Y',min[1]],['maxY','Maximum Y',max[1]]];
-  const values = op.params?.containment?.value || {};
-  openDialog('Limit operation to a region',keys.map(([key,label,fallback]) =>
-    field(key,label,values[key] ?? fallback,{type:'number',unit:'mm',extra:'required'})).join(''),{
-    submitText:'Set region',submit:(data) => {
-      const containment = Object.fromEntries(keys.map(([key]) => [key,+data.get(key)]));
-      editOp(op.id,{params:{containment}},'Set operation containment');
-    },
-  });
+  if (!op || s.pending || s.planning || s.job.rev < model.revFloor) return;
+  const row = selectionRows(s,op).find((row) => row.key === key && row.editable);
+  if (!row) return;
+  if (s.geometryPick) stopTargetPicking();
+  s.selectionActive = false;
+  s.selected = {};
+  s.pickPoint = null;
+  if (key !== 'compensation') {
+    pendingJump = undefined;
+    restPlayback();
+  }
+  s.panel = startPanel(s,op,row,key === 'boundary' ? partBounds() : undefined);
+  render();
+  byId('inspector').querySelector('[data-action="cancel-panel"]')?.focus({preventScroll:true});
 }
+
+function cancelPanel() {
+  const key = s.panel?.key;
+  s.panel = null;
+  render();
+  byId('inspector').querySelector(`[data-action="open-panel"][data-value="${key}"]`)?.focus({preventScroll:true});
+}
+
+function applyPanel() {
+  const panel = s.panel;
+  if (!panel || s.pending || panel.rev !== s.job.rev || panel.rev < model.revFloor) return;
+  const op = activeOp(s);
+  const change = panelPatch(s,op,panel);
+  if (!change) return;
+  s.panel = null;
+  pendingJump = undefined;
+  restPlayback();
+  model.enqueue(`Change ${panel.label.toLowerCase()} for op ${op.n}`,(jobId,job) => {
+    if (job.rev !== panel.rev) throw new Error('The job changed. Review the current operation before applying this edit.');
+    return api.editOp(jobId,panel.opId,change);
+  },{retryConflict:false});
+}
+
+function focusOpField(path) {
+  const key = path.split('.').at(-1);
+  if (key === 'stock') return jumpSetting('stock','mode');
+  const rows = selectionRows(s,activeOp(s));
+  const panel = key === 'targets' ? rows[0].key : {
+    containment:'boundary',floorZ:rows.some(({key}) => key === 'depth') ? 'depth' : 'limits',
+    slopeMin:'limits',slopeMax:'limits',breakthrough:'depth',orientation:'axis',compensation:'compensation',
+  }[key];
+  if (rows.some((r) => r.key === panel && r.editable)) openPanel(panel);
+  const control = byId(key === 'toolId' ? 'op-tool' : `param-${key}`);
+  const disclosure = control?.closest('details');
+  if (disclosure) disclosure.open = true;
+  control?.focus();
+}
+
+// Preview list items in the same hover layer as a ray hit on the part.
+byId('inspector').addEventListener('pointerover',(event) => {
+  if (!isTargetPanel(s.panel?.key)) return;
+  const item = event.target.closest('[data-preview-target], .target-list label');
+  const id = item?.dataset.previewTarget || item?.querySelector('input')?.dataset.bind?.slice('target-row:'.length);
+  const feature = id && s.features.find((entry) => entry.id === id);
+  viewport.showHover(feature ? {id,selection:geometryHighlights({[featureTargets(feature)]:[id]})} : null);
+});
+byId('inspector').addEventListener('pointerleave',() => {
+  if (isTargetPanel(s.panel?.key)) viewport.showHover();
+});
 
 // Build the code view only when requested, including after edits to an open preview.
 byId('inspector').addEventListener('toggle',(event) => {
@@ -1212,7 +1258,8 @@ function showCodeLine(line) {
 function openProblemCode(id) {
   const problem = problemById(id);
   if (!(problem?.line > 0)) return;
-  codeTarget = {line:problem.line,op:problem.op || problem.nearestOp?.id};
+  s.problem = problem.id;
+  codeTarget = {id:problem.id,line:problem.line,op:problem.op || problem.nearestOp?.id,setup:simulationProblemSetup(s,problem)};
   s.codeLine = problem.line;
   s.codeQuery = '';
   openPost();
@@ -1270,6 +1317,26 @@ const actions = {
   'close-setup':() => setStep(s.previousStep),
   retry:() => model.retry(),
   op:(id,element) => selectOp(id,element?.matches('[role=option]')),
+  'select-setup':(id,element) => selectSetup(id,element?.matches('[role=option]')),
+  'refusal-field':focusOpField,
+  'show-refusal':(id) => { selectOp(id); actions['refusal-location'](); },
+  'refusal-location':() => {
+    const xyz = refusalSetupPoint(activeOp(s));
+    if (!xyz) return;
+    refusalJump = {xyz,op:s.op,rev:s.job.rev,jobId:s.job.jobId};
+    frameFinding(refusalJump);
+    reflectScene();
+  },
+  'refusal-patch':(index) => {
+    const op = activeOp(s);
+    const action = op?.refusal?.actions?.[index];
+    if (!action?.patch || s.pending || s.planning) return;
+    const rev = s.job.rev;
+    model.enqueue(action.label,(jobId,job) => {
+      if (job.rev !== rev) throw new Error('The plan changed. Review the current operation before applying the fix.');
+      return api.editOp(jobId,op.id,action.patch);
+    },{retryConflict:false});
+  },
   blocker:(index) => focusIssue(s.job.readiness?.blockers?.[index]),
   'fix-blocker':(index) => {
     closeDialog();
@@ -1306,10 +1373,10 @@ const actions = {
       submitText:'Delete operation',submit:() => model.enqueue(`Delete op ${op.n}`,(id) => api.deleteOp(id,op.id)),
     });
   },
-  'add-op':(setupId) => openDialog('Add operation',fillAddDialog(s,setupId || setupForOp(s.job,s.op)?.id || s.job.setups[0]?.id),{kind:'add'}),
+  'add-op':(setupId) => openDialog('Add operation',fillAddDialog(s,setupId || displaySetup(s)),{kind:'add'}),
   'new-op':(kind) => addOp(kind,dialog.open ? byId('operation-setup')?.value : null),
   'deburr-preset':(filter) => addOp('chamfer',byId('operation-setup').value,{filter:filter.split(',')}),
-  'deburr-pick':() => openTargets(false,{kind:'chamfer',setup:byId('operation-setup').value,label:'Chamfer / deburr'}),
+  'deburr-pick':() => openTargets({kind:'chamfer',setup:byId('operation-setup').value,label:'Chamfer / deburr'}),
   'bulk-feeds':openBulkFeeds,
   suggest:(setup) => openDialog('Re-suggest operations',hint('The generator may add, remove or update operations in this setup. Edited operations are kept by default.') +
     check('replace-edited','Replace edited operations too',false),{submitText:'Re-suggest',submit:(data) =>
@@ -1321,29 +1388,44 @@ const actions = {
     field('setup-fixture','Workholding',s.job.settings.workholding || 'vise',{options:choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate'])}),{
       submitText:'Add setup',submit:(data) => model.enqueue('Add setup',(id) => api.addSetup(id,{side:data.get('setup-side'),fixture:data.get('setup-fixture')})),
     }),
-  'edit-targets':() => s.geometryPick ? showPickChecklist() : openTargets(true),
-  'choose-targets':() => s.geometryPick ? showPickChecklist() : openTargets(false),
-  'pick-in-view':() => startTargetPicking(targetSession(true)),
+  'open-panel':openPanel,
+  'cancel-panel':cancelPanel,
+  'apply-panel':applyPanel,
+  'panel-set':(value) => {
+    const [key,setting] = value.split(':');
+    s.panel.draft[key] = setting;
+    render();
+  },
+  'wear-mode':(mode) => { s.panel.draft.mode = mode; render(); },
+  'remove-pick':(id) => {
+    const panel = s.panel;
+    const key = Object.keys(panel.draft).find((key) => panel.draft[key].includes(id));
+    if (key) panel.draft = toggleTarget(panel.draft,key,id,true);
+    render();
+  },
+  'choose-targets':() => s.geometryPick ? showPickChecklist() : openTargets(),
   'targets-in-view':() => startTargetPicking(modal),
   'apply-picked-targets':() => finishTargets(s.geometryPick),
   'cancel-picked-targets':() => { stopTargetPicking(); render(); },
   'all-targets':() => {
-    for (const el of dialog.querySelectorAll('[data-bind^="target-row:"]')) {
+    const session = modal || s.panel;
+    const draft = structuredClone(session.draft);
+    const container = modal ? dialog : byId('inspector');
+    for (const el of container.querySelectorAll('[data-bind^="target-row:"]')) {
       const id = el.dataset.bind.slice('target-row:'.length);
       const feature = s.features.find((entry) => entry.id === id);
       if (!feature) continue;
       const type = featureTargets(feature);
-      modal.draft[type] = [...new Set([...(modal.draft[type] || []),id])];
+      draft[type] = [...new Set([...(draft[type] || []),id])];
     }
-    updateTargetDialog();
+    session.draft = draft;
+    if (modal) updateTargetDialog(); else render();
   },
   'clear-targets':() => {
-    for (const key of Object.keys(modal.draft)) delete modal.draft[key];
-    updateTargetDialog();
+    (modal || s.panel).draft = {};
+    if (!modal) s.panel.clearRequested = true;
+    if (modal) updateTargetDialog(); else render();
   },
-  containment:containmentDialog,
-  'clear-containment':() => editOp(s.op,{reset:['containment']},'Clear containment'),
-  'clear-index':(id) => editOp(id,{orientation:null},'Use setup orientation'),
   'reset-op':() => editOp(s.op,{reset:'all'},'Reset operation overrides'),
   'reset-param':(key) => editOp(s.op,{reset:[key]},`Reset ${titleCase(key).toLowerCase()}`),
   'fix-param':(key) => {
@@ -1358,7 +1440,18 @@ const actions = {
   },
   'tab-add':() => tabPosition((positions) => positions.push([0,0])),
   'tab-delete':(index) => tabPosition((positions) => positions.splice(Number(index),1)),
-  'selection-mode':(mode) => { s.selectionMode = mode; if (!s.geometryPick) s.selectionActive = true; render(); },
+  'selection-mode':(mode) => {
+    if (s.panel) {
+      if (!isTargetPanel(s.panel.key)) return;
+      s.panel.mode = mode;
+      s.panel.filter = mode.toLowerCase();
+    } else {
+      s.selectionMode = mode;
+      if (!s.geometryPick) s.selectionActive = true;
+    }
+    restPlayback();
+    render();
+  },
   'clear-selection':() => {
     s.selected = {};
     s.pickPoint = null;
@@ -1370,7 +1463,7 @@ const actions = {
   'exclude-features':() => excludeRegion(true),
   similar:(filter) => {
     const features = s.features.filter((entry) => matchesFilter(entry,filter));
-    if (!features.length) return openTargets(false);
+    if (!features.length) return openTargets();
     s.selected = {[featureTargets(features[0])]:features.map(({id}) => id)};
     s.pickPoint = null;
     render();
@@ -1390,7 +1483,7 @@ const actions = {
   'sim-layer':(name) => { s.simulation[name] = !s.simulation[name]; render(); },
   'sim-view':(view) => { s.simulation.view = view; render(); },
   camera:(name) => { s.camera = name; if (name !== 'Top') s.drawing = false; render(); },
-  fit:() => { viewport.fit(); viewport.origin(s.job?.settings.wcs || 'G54'); },
+  fit:() => { viewport.fit(); viewport.origin(displayWcs()); },
   clamp:() => addFixture('clamp'),
   keepout:() => addFixture('keepout'),
   corner:cornerDialog,
@@ -1418,20 +1511,28 @@ const actions = {
     render();
   },
   'retry-sim':() => {
-    if (s.simError) activeSimulation?.errors.delete(s.simError.resolution);
-    s.simFallbackError = null;
+    if (s.simError) stockCache.entry(s.simSetup).errors.delete(s.simError.resolution);
     render();
   },
   verify:() => model.verify(),
   'verified-stock':() => {
-    s.simulation.stock = true;
+    if (!s.timeline?.count || !s.verified || s.pending || s.planning) return;
+    s.layers.Stock = true;
     s.colour = 'Deviation';
-    if (s.timeline) seek(atTime(s.timeline,s.timeline.total));
-    render();
+    selectSetup(s.simSetup);
+    seek(s.timeline.total);
   },
-  play:togglePlayback, lane, move:(value) => nextMove(Number(value)), problem:jumpProblem,
-  'op-step':(value) => nextMove(Number(value),true),
-  'problem-step':(value) => nextProblem(Number(value)),
+  play:togglePlayback, move:(value) => nextMove(Number(value)),
+  problem:(id,control) => jumpProblem(id,!control?.closest('#dock')),
+  'post-path':(id) => {
+    const finding = problemById(s.problem);
+    const section = s.postResult?.sections?.find(({op}) => op === id);
+    const op = finding?.op || finding?.nearestOp?.id;
+    if (finding?.line > 0 && finding.line === s.codeLine && (op ? op === id :
+        simulationProblemSetup(s,finding) === setupForOp(s.job,id)?.id &&
+        finding.line >= section?.startLine && finding.line <= section?.endLine)) jumpProblem(finding.id);
+    else selectOp(id,true);
+  },
   'problem-code':openProblemCode,
   fix:(value) => {
     const problem = problemById(value);
@@ -1492,7 +1593,7 @@ document.addEventListener('click',(event) => {
     popover.open = false;
     popover.querySelector('summary').focus();
   }
-  if (modal?.kind === 'actions' || (modal?.kind === 'readiness' && action === 'fix')) closeDialog();
+  if (modal?.kind === 'actions' || (modal?.kind === 'readiness' && dialog.contains(control) && ['problem','op','problem-code','fix','accept'].includes(action))) closeDialog();
   if (action === 'settings' && control.dataset.value === 'machine' && control.getAttribute('aria-label') === 'Change post') {
     jumpSetting('machine','post-processor');
     return;
@@ -1514,6 +1615,12 @@ function handleBinding(el, typing = false) {
   const bind = el.dataset.bind;
   if (!bind || el.disabled) return;
   const [type, first, second, third] = bind.split(':');
+  if (type === 'panel-field' && s.panel) {
+    s.panel.draft[first] = el.value;
+    if (el.tagName === 'SELECT') render();
+    else patch(byId('inspector').querySelector('.panel-footer'),panelFooter(s,activeOp(s),s.panel));
+    return;
+  }
   if (typing && !['ui','target-search','scrub'].includes(type)) return;
   if (el.type === 'radio' && !el.checked) return;
   if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
@@ -1526,18 +1633,19 @@ function handleBinding(el, typing = false) {
     patch(byId('tool-type-fields'),toolTypeFields(data));
   }
   else if (type === 'target-filter' || type === 'target-search') {
-    modal[type === 'target-filter' ? 'filter' : 'query'] = value;
-    updateTargetDialog();
+    (modal || s.panel)[type === 'target-filter' ? 'filter' : 'query'] = value;
+    if (modal) updateTargetDialog(); else render();
   } else if (type === 'target-row') {
     const targetId = bind.slice('target-row:'.length);
     const geometry = s.features.find(({id}) => id === targetId);
     if (!geometry) return;
     const category = featureTargets(geometry);
-    const ids = new Set(modal.draft[category] || []);
+    const session = modal || s.panel;
+    const ids = new Set(session.draft[category] || []);
     if (value) ids.add(targetId);
     else ids.delete(targetId);
-    modal.draft[category] = [...ids];
-    updateTargetDialog();
+    session.draft = {...session.draft,[category]:[...ids]};
+    if (modal) updateTargetDialog(); else render();
   } else if (type === 'settings' && first === 'tools.restrict') editToolSelection((tools) => { tools.restrict = value; });
   else if (type === 'settings') settings(first,value);
   else if (type === 'machine-profile') settings('machine.profileId',value);
@@ -1562,12 +1670,6 @@ function handleBinding(el, typing = false) {
       const bound = [...stockModelBounds(job)[first]];
       bound[Number(second)] = value;
       return {[first]:bound};
-    });
-  } else if (type === 'index-angle') {
-    model.enqueue(`Change ${second} index`,(jobId,job) => {
-      const op = allOps(job).find(({id}) => id === first);
-      if (!op) return {rev:job.rev,job};
-      return api.editOp(jobId,first,{orientation:indexAtAngle(op,second,value)});
     });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
   else if (type === 'param') {
@@ -1638,17 +1740,15 @@ function handleBinding(el, typing = false) {
     options[first] = schema && ['number','integer'].includes(schema.type) ? Number(value) : value;
     model.invalidatePost();
     render();
-  } else if (type === 'simulation-setup') selectSimulationSetup(value);
-  else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
-  else if (type === 'scrub' && s.timeline) seek(atTime(s.timeline,value >= Number(el.max) ? s.timeline.total : value));
-  else if (type === 'move-number') cursor(value-1);
-  else if (type === 'preview-file') { s.fileIndex = Number(value); render(); }
+  } else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
+  else if (type === 'scrub' && s.timeline) seek(value >= Number(el.max) ? range.t1 : range.t0 + value);
+  else if (type === 'preview-file') { s.fileIndex = Number(value); s.codeLine = null; render(); }
   else if (type === 'preview-jump' && value) showCodeLine(value);
 }
 
 function commitBinding(el) {
   const key = el.dataset.bind;
-  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:|index-angle:)/;
+  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:)/;
   if (key && el.matches('input[type=text],input[type=number],select') && persisted.test(key)) {
     if (el.type === 'number' && (el.value === '' || el.validity.badInput)) {
       el.value = submittedFields.get(key) ?? el.defaultValue;
@@ -1677,7 +1777,7 @@ document.addEventListener('change',(event) => {
 document.addEventListener('input',(event) => {
   const el = event.target;
   const key = el.dataset.bind;
-  if (key && el.matches('input[type=text],input[type=number]') && !/^(ui:|target-search)/.test(key)) drafts.set(key,el.value);
+  if (key && el.matches('input[type=text],input[type=number]') && !/^(ui:|target-search|panel-field:)/.test(key)) drafts.set(key,el.value);
   handleBinding(el,true);
 });
 document.addEventListener('focusout',(event) => {
@@ -1698,13 +1798,21 @@ document.addEventListener('keydown',(event) => {
   const editable = target.matches('input,select,textarea,[contenteditable=true]');
   const handled = (fn) => { event.preventDefault(); fn(); };
   if (key === 'Escape' && modal?.kind === 'readiness' && !editable) return handled(closeDialog);
+  if (key === 'Escape' && s.panel) return handled(cancelPanel);
   if (key === 'Enter' && command) return handled(next);
   if (key.toLowerCase() === 'o' && command) return handled(actions.open);
   if (key.toLowerCase() === 's' && command) return handled(saveJob);
-  if (s.step === 'sim' && !command && !altKey && (target.id === 'program-position' || target.id === 'step-sim')) {
+  const timelineFocus = target === byId('view') || target.id === 'program-position' ||
+    (target.closest('.transport') && !editable);
+  if (s.step === 'paths' && timelineFocus && !command && !altKey) {
     if (key === ' ') return handled(togglePlayback);
     if (key === 'ArrowLeft' || key === 'ArrowRight') return handled(() => nextMove(key === 'ArrowLeft' ? -1 : 1,shiftKey));
   }
+  if (key === 'Escape' && s.step === 'paths' && s.playbackStarted) return handled(() => {
+    restPlayback();
+    s.problem = null;
+    render();
+  });
   if (editable) {
     if (key === 'Enter' && target.matches('input[type=text],input[type=number]')) return handled(() => {
       if (drafts.delete(target.dataset.bind)) commitBinding(target);
@@ -1718,9 +1826,10 @@ document.addEventListener('keydown',(event) => {
   if (command) return;
   if (target.matches('[role=option]') && ['ArrowUp','ArrowDown'].includes(key)) {
     const direction = key === 'ArrowUp' ? -1 : 1;
-    if (altKey) return handled(() => moveSelected(direction));
-    const ops = allOps(s.job), index = ops.findIndex(({id}) => id === target.dataset.value);
-    return handled(() => selectOp(ops[index+direction]?.id,true));
+    if (altKey) return handled(() => { if (target.dataset.action === 'op') moveSelected(direction); });
+    const rows = [...byId('tree').querySelectorAll('[role=option]')];
+    const row = rows[rows.indexOf(target)+direction];
+    return handled(() => { if (row) actions[row.dataset.action](row.dataset.value,row); });
   }
   if (target.matches('[role=tab], [role=radio]') && ['ArrowRight','ArrowLeft','ArrowUp','ArrowDown'].includes(key)) {
     const group = target.parentElement;
@@ -1750,8 +1859,6 @@ document.addEventListener('keydown',(event) => {
     '[':() => nextProblem(-1), ']':() => nextProblem(1),
   };
   if (keyboard[key.toLowerCase()]) return handled(keyboard[key.toLowerCase()]);
-  if (s.step === 'sim' && key === ' ' && !target.matches('button,summary')) return handled(togglePlayback);
-  if (s.step === 'sim' && ['ArrowLeft','ArrowRight'].includes(key)) return handled(() => nextMove(key === 'ArrowLeft' ? -1 : 1,shiftKey));
 });
 
 let dragDepth = 0;

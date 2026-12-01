@@ -29,7 +29,7 @@ pub fn select_hole_mouths(
             ..Selection::default()
         };
         let selected = job.with_selection(&boundary_selection);
-        match derive_region(&selected.as_input(), env, job.depth) {
+        match derive_region(&selected.as_input(), env, job.depth, false) {
             Ok(region) => Some(region),
             Err(error) if error.kind == PlanErrorKind::RegionEmpty => None,
             Err(error) => return Err(error),
@@ -45,7 +45,7 @@ pub fn select_hole_mouths(
         ..Selection::default()
     };
     let avoid = job.with_selection(&avoid_selection);
-    let avoid = derive_region(&avoid.as_input(), env, job.depth)?;
+    let avoid = derive_region(&avoid.as_input(), env, job.depth, false)?;
     let whole = matches!(select.target, Target::WholePart) && select.containment.is_empty();
     Ok(mouths
         .iter()

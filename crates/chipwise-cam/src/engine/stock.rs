@@ -136,7 +136,7 @@ impl JobStock {
             .map(|stock| stock.dexels.fresh_query_view())
     }
 
-    fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
+    pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
         let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
         let _timing = label.as_deref().map(crate::timing::stage);
         let incoming = match &self.committed {
