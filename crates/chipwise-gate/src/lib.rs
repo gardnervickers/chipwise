@@ -113,6 +113,8 @@ pub struct GateRun {
     pub failure: Option<Failure>,
     /// Validated part-frame path.
     pub canonical: Option<Toolpath>,
+    /// Setup fixture IDs where cutting motion was trimmed, alongside the posted replay measurements.
+    pub fixture_leftovers: Vec<String>,
     /// Machine-specific program inspected by the post.
     pub lowered: Option<Lowered>,
     /// Checked G-code subsequently supplied to the independent parser.
@@ -140,6 +142,10 @@ impl GateRun {
                 Ok(()) if report.posted_text != repeat.posted_text => Some(failure(
                     Stage::Determinism,
                     "Repeated posts differ byte for byte",
+                )),
+                Ok(()) if report.fixture_leftovers != repeat.fixture_leftovers => Some(failure(
+                    Stage::Determinism,
+                    "Repeated runs differ in fixture leftovers",
                 )),
                 Ok(()) => {
                     report.stages.push(Stage::Determinism);
@@ -229,7 +235,12 @@ impl GateRun {
                         .is_none_or(|error| *stage < error.stage)
                 }),
         );
-        let chain::Planned { path, scene } = planned?;
+        let chain::Planned {
+            path,
+            fixture_leftovers,
+            scene,
+        } = planned?;
+        self.fixture_leftovers = fixture_leftovers;
         self.arcs.canonical = chain::canonical_arcs(&path);
         self.canonical = Some(path.clone());
         let lowering = chain::lower(LowerInput {
@@ -336,13 +347,17 @@ impl GateRun {
         ));
         let failed: Vec<_> = self.gates.iter().filter(|gate| !gate.pass).collect();
         if !failed.is_empty() {
-            return Err(failure(
-                Stage::Verify,
-                format!(
-                    "{} on {} via {}: {failed:?}",
-                    case.id, slice.machine, slice.dialect
-                ),
-            ));
+            let mut detail = format!(
+                "{} on {} via {}: {failed:?}",
+                case.id, slice.machine, slice.dialect
+            );
+            if !self.fixture_leftovers.is_empty() {
+                detail.push_str(&format!(
+                    ". Cutting was trimmed around setup fixtures {}.",
+                    self.fixture_leftovers.join(", ")
+                ));
+            }
+            return Err(failure(Stage::Verify, detail));
         }
         self.stages.push(Stage::Verify);
         Ok(())

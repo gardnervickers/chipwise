@@ -140,6 +140,18 @@ pub struct OperationOutcome {
     pub planning: Option<OperationPlanning>,
 }
 
+impl OperationOutcome {
+    /// Fixtures that trimmed this operation's published cutting path.
+    pub fn fixture_leftovers(&self) -> impl Iterator<Item = &str> {
+        self.value["fixture_leftovers"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+}
+
 impl std::ops::Deref for OperationOutcome {
     type Target = Value;
 
@@ -906,6 +918,9 @@ fn plan_inner(
                             }
                             if result.path.is_some() {
                                 outcome["status"] = json!("planned");
+                                if !result.fixture_leftovers.is_empty() {
+                                    outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
+                                }
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
@@ -1068,6 +1083,9 @@ fn plan_inner(
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
+        if let Some(fields) = outcome.value.as_object_mut() {
+            fields.shift_remove("fixture_leftovers");
+        }
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
@@ -1154,18 +1172,33 @@ fn plan_inner(
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
     };
+    let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    notes.extend(operation_outcomes.iter().flat_map(|outcome| {
+        outcome.fixture_leftovers().map(|fixture| {
+            json!({
+                "kind":"left", "severity":"note",
+                "text":verification::fixture_leftover_message(fixture),
+                "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
+            })
+        })
+    }));
+    let mut readiness = json!({
+        "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
+        "message": empty.then_some(NO_TOOLPATHS),
+        "blockers": blockers,
+        "notes": notes,
+    });
+    let leftovers = verification::leftover_count(&notes);
+    if leftovers > 0 {
+        readiness["leftoverCount"] = json!(leftovers);
+    }
     Ok(Planned {
         job,
         plan: geometry,
         setup_geometry,
         programs,
         operation_outcomes,
-        readiness: json!({
-            "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
-            "message": empty.then_some(NO_TOOLPATHS),
-            "blockers": blockers,
-            "notes": warnings,
-        }),
+        readiness,
         warnings,
         export,
         effective_post_options,

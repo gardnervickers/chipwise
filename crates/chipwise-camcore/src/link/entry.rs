@@ -5,7 +5,7 @@ use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_toolpath::{MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
 
-use crate::pipeline::{PlanError, ResolvedPass};
+use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
 
 use super::{
     EntrySelection, EntryStyle, LeadSelection, LeadSide, LeadStyle,
@@ -463,6 +463,143 @@ pub(super) fn candidates(
         }
     }
     Ok(choices)
+}
+
+/// Build a ramp whose XY trace stays on a surviving route, including arcs.
+pub(super) fn fixture_ramps(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass) -> Vec<Access> {
+    let target = at(&pass.samples[0]);
+    if !matches!(
+        checks.env.assembly.cutter().shape(),
+        CutterShape::Flat { .. }
+    ) || pass.samples.iter().any(|sample| sample.axis != target.axis)
+    {
+        return Vec::new();
+    }
+    let rise = (checks.stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
+        .max(4.0 * CURVE_EPS);
+    let run = rise / 8.0_f64.to_radians().tan();
+    let axis = target.axis.get();
+    let project = |point: Point3| point - axis * (point - target.tip).dot(axis);
+    let mut route = Vec::new();
+    let mut length = 0.0;
+    for (index, pair) in pass.samples.windows(2).enumerate() {
+        let curve = resolved_curve(pass, index, pair);
+        let from = project(curve.start());
+        let to = project(curve.end());
+        if from.distance(to) <= CURVE_EPS {
+            continue;
+        }
+        let level = match curve {
+            Curve3::Line { .. } => Curve3::Line { from, to },
+            Curve3::Arc { center, normal, .. }
+            | Curve3::Helix {
+                center,
+                normal,
+                turns: 0,
+                ..
+            } if normal.get().cross(axis).length() <= ANGULAR_EPS => Curve3::Arc {
+                from,
+                to,
+                center: project(center),
+                normal,
+            },
+            _ => break,
+        };
+        let next = level.length();
+        if !next.is_finite() || next <= CURVE_EPS {
+            break;
+        }
+        route.push(level);
+        length += next;
+        if length >= run {
+            break;
+        }
+    }
+    let legs = (run / length).ceil().max(1.0);
+    if !legs.is_finite() || legs > f64::from(MAX_ENTRY_TURNS) {
+        return Vec::new();
+    }
+    // Try both high-end locations. The fixture may obstruct an axial
+    // approach at one end of the runway.
+    [legs as u32, legs as u32 + 1]
+        .into_iter()
+        .filter_map(|legs| fixture_ramp(&route, run / f64::from(legs), rise, legs, target.axis))
+        .collect()
+}
+
+fn fixture_ramp(route: &[Curve3], run: f64, rise: f64, legs: u32, axis: Unit3) -> Option<Access> {
+    let mut remaining = run;
+    let mut runway = Vec::new();
+    for &curve in route {
+        let length = curve.length();
+        let end = curve.point_at(remaining.min(length));
+        let segment = match curve {
+            Curve3::Line { from, .. } => Curve3::Line { from, to: end },
+            Curve3::Arc {
+                from,
+                center,
+                normal,
+                ..
+            } => Curve3::Arc {
+                from,
+                to: end,
+                center,
+                normal,
+            },
+            Curve3::Helix { .. } => return None,
+        };
+        runway.push(segment);
+        remaining -= length;
+        if remaining <= CURVE_EPS {
+            break;
+        }
+    }
+    let length: f64 = runway.iter().map(Curve3::length).sum();
+    if length <= CURVE_EPS {
+        return None;
+    }
+    let mut moves = Vec::new();
+    let step = rise / f64::from(legs);
+    // Assemble from the cut up to air, then reverse the moves.
+    for leg in 0..legs {
+        let mut height = f64::from(leg) * step;
+        for index in 0..runway.len() {
+            let source = if leg % 2 == 0 {
+                runway[index]
+            } else {
+                runway[runway.len() - 1 - index].reversed()
+            };
+            let start_shift = axis.get() * height;
+            height += step * source.length() / length;
+            let from = source.start() + start_shift;
+            let to = source.end() + axis.get() * height;
+            let curve = match source {
+                Curve3::Line { .. } => Curve3::Line { from, to },
+                Curve3::Arc { center, normal, .. } => Curve3::Helix {
+                    from,
+                    to,
+                    center: center + start_shift,
+                    normal,
+                    turns: 0,
+                },
+                Curve3::Helix { .. } => return None,
+            };
+            if curve.validate(CURVE_EPS).is_err() {
+                return None;
+            }
+            moves.push(Motion {
+                axis,
+                curve: curve.reversed(),
+                kind: MoveKind::Ramp,
+            });
+        }
+    }
+    moves.reverse();
+    Some(Access {
+        start: moves.first()?.start(),
+        moves,
+        selection: EntrySelection::FixtureRamp,
+    })
 }
 
 fn straight_run(pass: &ResolvedPass, frame: EndFrame, tolerance: f64) -> f64 {

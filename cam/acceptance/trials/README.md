@@ -6,11 +6,11 @@ A3 measures whether a fresh machinist can finish a real job and meet a random sh
 
 - The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them. On NixOS, set `NODE_PATH` to the serving checkout's `cam/web-next/node_modules` so `import('playwright')` resolves, and tell the agent the Chromium `executablePath` (for example `google-chrome-stable`) with `--no-sandbox`. The Bracket dry run on 1 December 2026 ran a Codex persona with `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`, piping the filled brief on stdin. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
 - The **persona** acts as the assigned machinist. Use the workbench through the browser, record evidence as you go, and form your own judgment about the job and the posted files. The brief contains the URL and goal. The UI provides the workflow. [Persona brief template](persona-brief.md)
-- After the trial, the orchestrator scores the downloads, fills the round summary table, and turns blocking struggles into fix packages before closing the milestone.
+- After the trial, the orchestrator scores the downloads, archives the round's workbench events, fills the round summary table, and turns blocking struggles into fix packages before closing the milestone.
 
 ## Isolated try-out server
 
-Run the refresh in a clean checkout reserved for trial serving. Use a dedicated free port for the round and an explicit workspace. Gardner's workbench uses port 8792. The example keeps server state outside the source tree, alongside the round outputs. [Try-out server workflow](../metrics/README.md#try-out-server)
+Run the refresh in a clean checkout reserved for trial serving. Use a dedicated free port and a fresh workspace for each round. Gardner's workbench uses port 8792. The example keeps server state outside the source tree, alongside the round outputs. [Try-out server workflow](../metrics/README.md#try-out-server)
 
 ```sh
 TRIAL_ROOT="$HOME/chipwise-trials"
@@ -40,10 +40,15 @@ The round covers Bracket, Manifold, Mold and one seeded challenge part. Challeng
 
 The default output root is `~/chipwise-trials/`. Keep rounds, server state, and their artifacts outside version control. `--output-root` can point to another location.
 
+The manifest also records the server's event log root. It defaults to `OUTPUT_ROOT/server/ROUND/jobs`, the workspace in the example above. Pass `--server-event-dir` if the server uses another workspace or a dedicated event log root. Keep that directory dedicated to the round so the counts cover its sessions.
+
 ```text
 rounds/<round>/
   manifest.json
   summary.md
+  events/
+    summary.md
+    <session>/events.jsonl
   parts/
     bracket.step, manifold.step, mold.step, <generated-id>.step, <generated-id>.json
   <trial-id>/
@@ -100,6 +105,8 @@ For M2 use the three samples to exercise profiling and adaptive roughing and req
 ## Score the downloads
 
 Run the scorer as the orchestrator. Pass the trial directory and the final program filename within it. With exactly one `.ngc` the filename can be omitted. With multiple downloads list the final file or files explicitly. The scorer opens the round manifest and calls the existing checker with the assigned challenge and generated part spec as appropriate. It writes `checks/score.json` and `checks/check-ngc.json`, or records `NO_PROGRAM` when the trial produced no program.
+
+Each score also snapshots the current `events.jsonl` files into the round's `events/` directory and refreshes the linked `events/summary.md`, including when the persona produced no program. The score's `event_log` field and the linked report count server operation refusals (`op_refused`), client stuck-pending episodes (`stuck_pending`), and client seek timeouts (`seek_timeout`) across all archived sessions in the round. A score records the totals at the time it ran. If the serving filesystem is remote, copy its `<session>/events.jsonl` files into the round's `events/` directory before scoring. An `UNAVAILABLE` status means there were no readable version 1 records.
 
 ```sh
 nix develop -c python cam/acceptance/trials/score_trial.py \

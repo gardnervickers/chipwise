@@ -339,6 +339,17 @@ impl State {
                 }
             }
         }
+        if checks.fixture_relink && lead.motion.is_none() {
+            for access in entry::fixture_ramps(checks, pass) {
+                stats::link_candidate();
+                if checks.station_air(access.start, checks.options.stock_margin)?
+                    && checks.path(&access.moves, true, 0.0)?
+                    && let Some(connection) = self.access(checks, surface, &access, tag)?
+                {
+                    return Ok(Some(connection));
+                }
+            }
+        }
         Ok(None)
     }
 

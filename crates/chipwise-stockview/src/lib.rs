@@ -22,7 +22,8 @@ pub use clearance::{LocalClearanceStats, LocalStockClearance, StockDistance, swe
 pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
-    EngagementHeading, EngagementSample,
+    EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
+    EngagementSummarySample,
 };
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
@@ -33,7 +34,6 @@ pub use chipwise_sim::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
-use rayon::prelude::*;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -203,6 +203,23 @@ pub trait StockView: Send + Sync {
     fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
         use chipwise_contact::DistanceSource;
         self.distance_source().map(|source| source.bounds())
+    }
+
+    /// Sample leading-surface engagement independently at each pose on this
+    /// snapshot. Headings are part-frame tip travel directions. Results use
+    /// the order, density and per-pose errors of [`Self::engagement_batch`].
+    /// The optional path step is validated here and only used for path queries.
+    /// An empty query returns an empty result without validating the density.
+    fn engagement_summary_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<EngagementSummary>> {
+        self.engagement_batch(cutter, queries, density)
+            .into_iter()
+            .map(|result| result.map(|engagement| EngagementSummary::from(&engagement)))
+            .collect()
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>>;
@@ -495,19 +512,20 @@ impl<M: Model + Send> StockView for M {
         queries: &[(Pose, Unit3)],
         density: EngagementDensity,
     ) -> Vec<Result<Engagement>> {
-        if queries.is_empty() {
-            return Vec::new();
-        }
-        let prepared = match engagement::Prepared::cached(self, cutter, density) {
-            Ok(prepared) => prepared,
-            Err(error) => return vec![Err(error); queries.len()],
-        };
-        let evaluate = |&(pose, heading): &(Pose, Unit3)| prepared.at(self, pose, heading);
-        if queries.len() < 16 || rayon::current_num_threads() == 1 {
-            queries.iter().map(evaluate).collect()
-        } else {
-            queries.par_iter().with_min_len(8).map(evaluate).collect()
-        }
+        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
+            prepared.at(self, pose, heading)
+        })
+    }
+
+    fn engagement_summary_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<EngagementSummary>> {
+        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
+            prepared.summary_at(self, pose, heading)
+        })
     }
 
     fn conservative_bounds(&self) -> Result<Option<Aabb3>> {

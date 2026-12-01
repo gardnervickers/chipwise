@@ -18,7 +18,7 @@ use chipwise_camcore::{
     link::StandardLinker,
     pipeline::{
         self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection,
-        SplitReason,
+        SplitReason, Stage,
     },
     select::{AvoidGeometry, Selection, Target},
 };
@@ -306,7 +306,7 @@ fn plan(
         let _timer = crate::timing::stage("chamfer resolve");
         let options = pipeline::PlanOptions {
             local_stock_bounds: true,
-            ..Default::default()
+            ..pipeline::PlanOptions::for_setup()
         };
         if crate::timing::enabled() {
             pipeline::resolve_with_stats(job, env, &options).map(|(resolved, stats)| {
@@ -319,7 +319,9 @@ fn plan(
     };
     let mut resolved = match result {
         Ok(resolved) => resolved,
-        Err(error) if error.kind == PlanErrorKind::RegionEmpty => {
+        Err(error)
+            if error.kind == PlanErrorKind::RegionEmpty && error.stage != Stage::Clearance =>
+        {
             return Ok(PlannedOperation {
                 allowance: job.allowance,
                 chamfer_notes: notes,
@@ -357,14 +359,16 @@ fn plan(
                     path: Some(path),
                     allowance: job.allowance,
                     chamfer_notes: notes,
+                    fixture_leftovers: resolved.fixture_leftovers,
                     ..Default::default()
                 });
             }
             Err(error)
-                if matches!(
-                    error.kind,
-                    PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
-                ) =>
+                if resolved.fixture_leftovers.is_empty()
+                    && matches!(
+                        error.kind,
+                        PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
+                    ) =>
             {
                 let Some(at) = error.location else {
                     return Err(error);

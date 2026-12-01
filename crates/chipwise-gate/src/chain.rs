@@ -52,6 +52,8 @@ pub struct PlanInput<'a, 'scene> {
 pub struct Planned<'scene> {
     /// Canonical toolpath in the part frame.
     pub path: Toolpath,
+    /// Setup fixture IDs where planned cutting motion was trimmed.
+    pub fixture_leftovers: Vec<String>,
     /// Part and fixtures with the operation's allowance applied to the part.
     pub scene: ClearanceScene<'scene>,
 }
@@ -73,12 +75,19 @@ pub fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, Failure> {
-    let options = planning_options(&input.link_options);
-    let (path, scene, _) =
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..planning_options(&input.link_options)
+    };
+    let ((path, fixture_leftovers), scene, _) =
         with_environment(operation, input, backend, false, |job, env, linker| {
-            pipeline::plan_with_options(job, env, linker, &options)
+            pipeline::plan_with_fixture_leftovers(job, env, linker, &options)
         })?;
-    Ok(Planned { path, scene })
+    Ok(Planned {
+        path,
+        fixture_leftovers,
+        scene,
+    })
 }
 
 /// Pipeline options for a standard linker's stock model.
