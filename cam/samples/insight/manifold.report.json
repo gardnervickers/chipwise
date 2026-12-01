@@ -328,6 +328,10 @@
         "designation": "M6×1",
         "basis": "tap_drill_diameter",
         "confidence": "medium",
+        "pitch_mm": 1.0,
+        "major_diameter_mm": 6.0,
+        "tap_drill_diameter_mm": 5.0,
+        "thread_depth_mm": 7.0,
         "note": "Matches a common metric coarse tap drill. Check the drawing for thread and usable depth."
       },
       "fit_hint": "Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.",
@@ -368,6 +372,10 @@
         "designation": "M6×1",
         "basis": "nominal_major_diameter",
         "confidence": "low",
+        "pitch_mm": 1.0,
+        "major_diameter_mm": 6.0,
+        "tap_drill_diameter_mm": 5.0,
+        "thread_depth_mm": 13.0,
         "note": "Matches a nominal major diameter. It may be a plain bore or represent a modelled or cosmetic thread."
       },
       "fit_hint": "Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.",
@@ -462,6 +470,10 @@
         "designation": "M8×1.25",
         "basis": "tap_drill_diameter",
         "confidence": "medium",
+        "pitch_mm": 1.25,
+        "major_diameter_mm": 8.0,
+        "tap_drill_diameter_mm": 6.8,
+        "thread_depth_mm": 16.0,
         "note": "Matches a common metric coarse tap drill. Check the drawing for thread and usable depth."
       },
       "fit_hint": null,

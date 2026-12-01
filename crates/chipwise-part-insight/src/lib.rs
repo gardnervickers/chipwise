@@ -6,6 +6,7 @@ mod geometry;
 mod model;
 mod setup;
 mod text;
+mod threads;
 mod tools;
 mod units;
 
@@ -18,6 +19,10 @@ use specify_core::part::LoadedPart;
 pub use diff::{Change, Diff, diff};
 pub use model::*;
 pub use text::{diff_text, report_text};
+pub use threads::{
+    inferred_thread_depth, recognize_thread_diameter, recognized_threads, standard_tap_drill,
+    thread_size,
+};
 pub use tools::{Tool, ToolLibrary, ToolType};
 
 /// Shop warning limits. Measurements strictly below a limit get a finding.
