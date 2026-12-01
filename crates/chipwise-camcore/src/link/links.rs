@@ -203,8 +203,16 @@ impl State {
         }
         if lead.motion.is_none() {
             for (index, style) in checks.options.entry.iter().enumerate() {
-                if pass.split_before.is_some()
-                    && matches!(style, EntryStyle::FromOutsideStock { .. })
+                // Orientation splits change the pose, so validate a fresh
+                // approach at the new axis. Keep outside extrapolation
+                // disabled at geometric splits such as a containment edge.
+                if matches!(style, EntryStyle::FromOutsideStock { .. })
+                    && pass.split_before.is_some_and(|reason| {
+                        !matches!(
+                            reason,
+                            SplitReason::AxisCorner | SplitReason::PolicyDiscontinuity
+                        )
+                    })
                 {
                     continue;
                 }
