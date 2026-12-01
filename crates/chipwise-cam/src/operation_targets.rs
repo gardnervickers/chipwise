@@ -38,6 +38,8 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
         "chamfer" | "deburr" | "edge_chamfer" => "edge_chamfer",
         "spot" | "spot_drill" => "spot",
         "holes" | "drill" | "bore" => "holes",
+        "drilling" => "drilling",
+        "reaming" | "ream" => "reaming",
         "counterbore" => "counterbore",
         "tap" | "tapping" => "tap",
         "thread" | "threadMill" | "thread_mill" => "thread",
@@ -248,8 +250,11 @@ pub(crate) fn geometry(
         }
         return Ok(json!({"faces":faces,"target_faces":faces}));
     }
+    let nominal_tap = kind == "tap" && operation.overrides.contains_key("tap_drill_mm");
     let source_kind = match kind {
         "scallop_finish" | "waterline_finish" => "parallel_finish",
+        "drilling" | "reaming" => "holes",
+        "tap" if nominal_tap => "holes",
         _ => kind,
     };
     let surface_faces = if crate::finish_selection::supports_kind(kind) {
@@ -301,10 +306,17 @@ pub(crate) fn geometry(
                     && filter.contains("allTopFaces")
         });
         let mut exact = OperationTargets::default();
+        let hole_faces = candidate["hole_faces"].as_object();
         for face in candidate["faces"]
             .as_array()
             .into_iter()
             .flatten()
+            .chain(
+                hole_faces
+                    .into_iter()
+                    .flat_map(|faces| faces.values())
+                    .flat_map(|faces| faces.as_array().into_iter().flatten()),
+            )
             .filter_map(Value::as_u64)
         {
             if targets.faces.contains(&face) {
@@ -347,6 +359,20 @@ pub(crate) fn geometry(
         if filter_matches || no_targets {
             matches.push(candidate.clone());
         } else if !exact.faces.is_empty() || !exact.edges.is_empty() || !exact.features.is_empty() {
+            if let Some(hole_faces) = hole_faces {
+                for (id, faces) in hole_faces {
+                    if !exact.features.contains(id)
+                        && faces
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|f| f.as_u64().is_some_and(|face| exact.faces.contains(&face)))
+                    {
+                        exact.features.push(id.clone());
+                    }
+                }
+                exact.faces.clear();
+            }
             matches.push(select(candidate, &exact)?);
         }
     }
@@ -370,7 +396,36 @@ pub(crate) fn geometry(
             geometry.remove("slope_to_deg");
         }
     }
+    if nominal_tap {
+        let pilot = operation.overrides["tap_drill_mm"]
+            .as_f64()
+            .filter(|value| *value > 0.0)
+            .ok_or("Supply a positive tap_drill_mm for the finished hole selection.")?;
+        for candidate in &mut matches {
+            let diameter = candidate["diameter"]
+                .as_f64()
+                .ok_or("Missing finished thread diameter.")?;
+            if pilot >= diameter {
+                return Err(
+                    "The pilot diameter must be smaller than the finished thread diameter.".into(),
+                );
+            }
+            candidate["major"] = json!(diameter);
+            candidate["start_diameter"] = json!(pilot);
+            candidate["pitch"] = operation
+                .overrides
+                .get("pitch_mm")
+                .cloned()
+                .unwrap_or(Value::Null);
+            candidate["top_z"] = candidate["bore_top_z"].clone();
+            candidate["through"] = json!(candidate["bottom"] == "through");
+            candidate["finished_thread_diameter"] = json!(true);
+        }
+    }
     match matches.len() {
+        0 if no_targets && matches!(source_kind, "holes" | "spot" | "tap" | "counterbore") => {
+            Ok(json!({"centers": []}))
+        }
         0 if kind == "edge_chamfer" && no_targets => Ok(json!({"regions":[]})),
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),

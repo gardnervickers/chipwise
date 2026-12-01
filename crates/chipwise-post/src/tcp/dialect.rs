@@ -21,12 +21,25 @@ pub enum Orientation {
     Vector,
 }
 
+/// Policy for a requested TCP feed above a configured joint velocity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedLimit {
+    /// Keep the requested feed and record joint velocity warnings.
+    Warn,
+    /// Reduce the emitted feed to fit all joint velocity limits.
+    #[default]
+    Clamp,
+}
+
 /// Settings common to the built-in TCP dialects.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     /// Orientation encoding, when supported by the dialect.
     pub orientation: Orientation,
+    /// Joint velocity policy for TCP blocks.
+    pub feed_limit: FeedLimit,
     /// XYZ and IJK centre decimal places. The dialect supplies the default.
     pub linear_decimals: Option<usize>,
     /// Optional override for LinuxCNC's TCP-engage remap.
@@ -91,6 +104,8 @@ pub struct Descriptor {
     pub tcp_cycle_planes: &'static [Plane],
     /// Canned-cycle support, including for XYZ programs.
     pub cycles: &'static [CycleKind],
+    /// Support for vertical G33.1 tapping with TCP inactive.
+    pub synchronized_z_tap: bool,
     /// Maximum printed bytes per physical line.
     pub max_line_bytes: usize,
     /// Blocks after the program comments and before the work offset.
@@ -120,6 +135,7 @@ const ISO: Descriptor = Descriptor {
     tcp_arc_planes: PLANES,
     tcp_cycle_planes: PLANES,
     cycles: CYCLES,
+    synchronized_z_tap: false,
     max_line_bytes: 240,
     start: &["G21 G90 G94 G17 G91.1 G40 G80 G61 G97"],
     end: &["M2"],
@@ -160,6 +176,7 @@ fn schema(vector: bool, remap: bool) -> Value {
         "type": "object", "additionalProperties": false,
         "properties": {
             "orientation": {"enum": orientation, "default": "angles"},
+            "feed_limit": {"enum": ["warn", "clamp"], "default": "clamp"},
             "linear_decimals": {"type": "integer", "minimum": 0, "maximum": 9, "default": 4},
             "g28": {"type": "boolean", "default": false}
         }
@@ -227,6 +244,7 @@ impl Dialect for LinuxCnc {
     fn descriptor(&self) -> Descriptor {
         Descriptor {
             cycles: &CYCLES[..6],
+            synchronized_z_tap: true,
             ..ISO
         }
     }

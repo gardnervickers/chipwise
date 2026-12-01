@@ -180,6 +180,25 @@ pub trait StockView: Send + Sync {
 
     fn distance_source(&self) -> Result<StockDistance<'_>>;
 
+    /// Bounds enclosing the current part-frame material, or `None` if empty.
+    /// Native snapshots can answer this without constructing a boundary mesh.
+    fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
+        use chipwise_contact::DistanceSource;
+        Ok(self.distance_source()?.bounds())
+    }
+
+    /// True when the closed box is certified free of stock. A false result
+    /// is inconclusive and also covers snapshots without a local certificate.
+    fn excludes_box(&self, _bounds: Aabb3) -> bool {
+        false
+    }
+
+    /// True when the closed cylinder between two distinct Cartesian-aligned
+    /// endpoints is certified free of stock. False leaves clearance unresolved.
+    fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
+        false
+    }
+
     /// An enclosing box available without constructing the sampled boundary.
     /// When unavailable, callers can use the bounds of the distance source.
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
@@ -244,6 +263,10 @@ trait Model: Sync + Sized {
 
     fn exterior_radius(&self, point: Point3, distance: f64) -> f64;
     fn excludes_box(&self, _bounds: Aabb3) -> bool {
+        false
+    }
+
+    fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
         false
     }
 
@@ -449,11 +472,41 @@ impl<M: Model + Send> StockView for M {
         clearance::source(self, mesh.as_ref().map_err(Clone::clone)?.as_ref())
     }
 
+    fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
+        Ok((!self.is_empty()).then(|| self.bounds()))
+    }
+
+    fn excludes_box(&self, bounds: Aabb3) -> bool {
+        if bounds.is_empty() {
+            return false;
+        }
+        // The native ray predicate certifies open intervals. Expand the
+        // query so faces and degenerate boxes are covered too.
+        let pad = bounds
+            .min
+            .abs()
+            .max(bounds.max.abs())
+            .max_element()
+            .max(1.0)
+            * (16.0 * f64::EPSILON);
+        self.excludes_clearance_box(bounds.expanded(pad))
+    }
+
+    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
+        Model::excludes_axial_cylinder(self, start, end, radius)
+    }
+
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
         Some(self.bounds())
     }
 
     fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {
+        if bounds.is_empty() {
+            return false;
+        }
+        if self.is_empty() || !self.bounds().intersects(&bounds) {
+            return true;
+        }
         if self.analytic().is_some() {
             // The blank's signed distance is a lower bound throughout the box.
             let center = bounds.center();
@@ -461,7 +514,7 @@ impl<M: Model + Send> StockView for M {
             let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
             self.exterior_radius(center, reach) > reach + pad
         } else {
-            self.excludes_box(bounds)
+            Model::excludes_box(self, bounds)
         }
     }
 

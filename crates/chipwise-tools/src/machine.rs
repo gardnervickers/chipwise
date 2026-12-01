@@ -122,6 +122,15 @@ pub struct RotaryAxis {
     pub wrapped: bool,
     pub min: f64,
     pub max: f64,
+    /// The joint can make full revolutions independently of the controller address wrapping.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuous: bool,
+    /// Inclusive absolute unwrapped command limit, in degrees, for a continuous joint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winding_limit_deg: Option<f64>,
+    /// Prefer rotary commands closer to zero when selecting a winding.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_unwound: bool,
     /// Degrees per second.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_velocity: Option<f64>,

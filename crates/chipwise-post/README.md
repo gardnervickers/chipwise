@@ -74,14 +74,24 @@ format removes trailing decimal zeros and negative zero, and uses fixed
 decimal notation. The post sets mm, absolute positioning, incremental
 IJK arc offsets and exact path mode.
 
-Linear feed remains canonical tip feed. G95 uses mm/rev and an active
-spindle speed. Dialects without G95 convert to G94 and warn once per operation with
-the number of converted blocks.
-On a pure-angular G94 block the feed is the Euclidean length of the
-unwrapped rotary delta in degrees divided by the lowered duration in
-minutes. Readback checks nominal duration to the greater of 10 µs and
-one part per million. Actual move times depend on controller rates and
-acceleration. [LinuxCNC feed-rate semantics](https://linuxcnc.org/docs/devel/html/en/gcode/machining-center.html).
+The canonical linear feed requests a tool-tip speed. Both TCP dialects
+default to `feed_limit: "clamp"`. The post traces independently decoded
+block geometry after coordinate rounding and limits each F word by the
+profile's joint velocities. A reduced feed is rounded down to the dialect's
+feed grid. For canned cycles the limit applies to all fed legs in the
+block. A synchronized tap that needs a lower feed requires lowering the
+spindle speed while retaining the specified thread pitch. XYZ output uses
+the existing feed behavior.
+
+Set `feed_limit: "warn"` to retain the original feed words and collect
+`Posted::joint_velocity_warnings`, with a line, joint, requested velocity,
+and limit. G95 uses feed per revolution and an active spindle speed.
+Dialects without G95 convert to G94 and warn once per operation with the
+number of converted blocks. On a pure-angular G94 block, the feed is the
+Euclidean rotary delta in degrees divided by the velocity-only duration
+in minutes. Readback verifies the resulting nominal duration. Achievable
+duration also accounts for exact-stop acceleration.
+[LinuxCNC feed-rate semantics](https://linuxcnc.org/docs/devel/html/en/gcode/machining-center.html).
 
 A stationary-rotary arc becomes G17, G18 or G19 with G2/G3 when the
 transformed normal is within 10⁻⁷ radians of a supported principal
@@ -91,12 +101,19 @@ use G81, G82, G83, G73, G85 or G89 along a supported positive plane normal
 if the rounded cycle expands to the planned legs and return levels.
 The peck and chip-break strategies must match the interpreter's reentry
 and lift. If rounding changes the peck count, the post uses the
-expanded moves. ISO G84 requires declared rigid tapping and matching
-pitch, spindle speed and feed. It returns synchronously to R, then a
-separate rapid executes any remaining lowered clearance travel. A cycle without a matching
-canned form uses its expanded feed and rapid legs with the planned
+expanded moves. ISO G84 and LinuxCNC G33.1 require declared rigid tapping
+and matching pitch, spindle speed and feed. LinuxCNC G33.1 uses explicit
+positioning for vertical tapping with TCP inactive. Both return
+synchronously to R, then a separate rapid executes any remaining
+clearance travel. Readback models nominal synchronized travel and reports
+the controller-dependent reversal overtravel for G33.1. A cycle without a
+matching canned form uses its expanded feed and rapid legs with the planned
 dwells. Synchronization and oriented spindle features require a dialect
-that can express them. [LinuxCNC canned-cycle semantics](https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g80-g89).
+that can express them. [LinuxCNC cycle semantics](https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g80-g89).
+
+A machine profile can set `canned_cycles: false` to use expanded moves
+where the controller lacks canned cycles. LinuxCNC G33.1 remains available
+for compatible profiles that declare `rigid_tapping: true`.
 
 Every post runs independent G-code readback against the lowered intent.
 The default 0.001 mm finishing share is split equally between rounding
@@ -153,11 +170,10 @@ snapshot in `tests/fixtures/tcp/xyz-facing.ngc` pins the replacement's
 3-axis LinuxCNC output. The following legacy behavior remains absent or
 differs in `linuxcnc-tcp`.
 
-- **Tapping.** The old post supported synchronized G33.1 and floating-holder
-  G84, checked feed and pitch against the rounded spindle speed, and
-  temporarily selected exact path control for reversal. The LinuxCNC TCP
-  dialect currently rejects synchronized tapping. G84 in the generic ISO
-  dialect has its own rigid-tapping contract.
+- **Floating-holder tapping.** The old post supported floating-holder G84.
+  The LinuxCNC TCP dialect supports synchronized G33.1 on vertical cycles
+  with TCP inactive. G84 in the generic ISO dialect has its own
+  rigid-tapping contract.
 - **Drill-cycle compaction.** Canonical G81 and G83 still compact when
   readback matches their legs. The old input could declare a drill or peck
   cycle alongside already expanded moves and compact that recorded run.

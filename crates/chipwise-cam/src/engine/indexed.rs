@@ -158,6 +158,26 @@ pub(crate) fn prepare(
             .geometry
             .as_ref()
             .is_some_and(|geometry| geometry.get("template").is_none());
+    if matches!(
+        operation.kind.as_str(),
+        "spot_drill"
+            | "drilling"
+            | "reaming"
+            | "tapping"
+            | "counterbore"
+            | "bore"
+            | "spot"
+            | "holes"
+            | "tap"
+    ) && (!direct
+        || operation
+            .overrides
+            .contains_key(crate::operation_targets::WORKBENCH_TARGETS))
+    {
+        return Err(invalid(
+            "Supply authored hole geometry in the indexed chart for this selection".into(),
+        ));
+    }
     if !direct {
         match operation.kind.as_str() {
             "facing" => {
