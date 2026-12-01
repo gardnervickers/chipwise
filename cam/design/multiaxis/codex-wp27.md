@@ -99,3 +99,102 @@ Do not run workspace-wide `cargo fmt` (it rewrites `cam/vendor`); use
 `cargo fmt -p <crate>`. Iterate with focused tests and finish with
 `scripts/check.sh --fast` (not the full check). Append a `## Status`
 section here: API, test results with numbers, plan times, gaps.
+
+## Status
+
+### Implementation and API
+
+- `chipwise_geom::mesh::subdivide::subdivide` refines only over-limit edges,
+  shares midpoints across incident facets, and preserves the input surface
+  and CAD face IDs. Its triangle budget bounds growth on very fine requests.
+- `chipwise_ops_surface::scallop::Scallop::new(&mesh, cusp_mm)` implements
+  camcore's `Pattern`. `Source::OutsideIn` uses each component's boundary.
+  `Source::InsideOut` accepts projected part-frame seeds. Callers can supply
+  the operation's axis policy and optional `AxisEnv` through
+  `with_cusp_metric`, choose uniform intrinsic spacing with
+  `with_uniform_spacing`, or connect a single nested family with
+  `with_spiral`. Passes start a half-step from the source. Guides use the
+  operation's camcore projection, selection, contact, clearance and linker.
+- The weighted mode marches once for the cross-feed direction and again
+  with slowness derived from the signed surface and swept tool curvature.
+  It supports ball and bull-nose cutters. Analytic surface hints supply
+  curvature when available. Freeform meshes use a local fit to the
+  tessellated normals. The mesh retains connectivity across a periodic
+  chart seam. The planner checks each component for a source,
+  rejects non-manifold edges, and samples the extracted guide coverage
+  before contact. `diagnostics()` returns guide support overall and per
+  CAD face, working triangle count, seam candidates, metric limits, and
+  stage wall times.
+- The production registry exposes `scallop_finish` with the fixed setup
+  axis used by the app's other surface strategies. The adapter accepts
+  `max_cusp_height_mm` and derives the equivalent nominal cusp from
+  stepover when the cusp is omitted. Optional overrides `scallop_seeds`
+  and `scallop_spiral` select setup-local XYZ seeds and spiral connection.
+  The workbench readout includes coverage, and operation notes identify
+  affected faces when seam identity is unresolved.
+
+### Acceptance results
+
+The sphere and 45° plane requested a 0.025 mm crest. The crest oracle
+intersects independent surface-normal probes with the swept ball from
+located cutting moves. Posted replay passed the standard validation,
+lowering, gouge, collision, stock-rapid, scoped leftover and determinism
+gates on both coupons.
+
+| Control | Inter-pass crest range (mm) | Crests in ±20% | Swept coverage | Maximum penetration (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| Sphere, 96 crests | 0.025011–0.025446 | 100% | 100% | 0.000371 |
+| 45° plane, 64 crests | 0.025172–0.025298 | 100% | 99.89% | 0.000000 |
+| Sphere with uniform spacing, 64 crests | 0.033861–0.034110 | 0% | 98.91% | 0.000528 |
+
+The production registry planned an authored scallop finish in the app.
+Planar LeadLean on an oblique chart passed posted replay with zero gouge
+and 0.05143 mm scoped leftover. The Lab has fast and full baselines for
+both analytic coupons.
+
+The mold selected faces 2, 6–8 and 17–22 through 50°. A 1 mm ball with
+a 0.060 mm cusp reached 99.93% of the selected cavity within a 0.25 mm
+normal sweep window, including 99.80% of face 8. The full part was used
+for contact and collision checks. With roughed floor stock, posted replay
+passed with zero gouge and 0.10833 mm maximum floor leftover. In a separate
+frozen face 8 control with a 6 mm ball and 0.010 mm cusp, skipping
+refinement left all 34 original triangles at zero distance and reached
+0.0% guide coverage. Selective refinement raised this to 98.1% on 6,998
+triangles.
+
+### Gaps
+
+- The STEP planner mesh carries CAD face IDs and exact shared vertex
+  connectivity. Tolerance stitching needs authoritative B-rep edge
+  intervals. The mold run reported 95 exposed edges as potential seams.
+  A failed field, extraction or coverage check returns a machinist-facing
+  refusal. S1's chart fallback remains a follow-up.
+- The 6 mm ball reached about 86% of the full selected cavity in the
+  independent sweep. The cavity result above uses a cutter that fits the
+  narrower blends. The fixed-axis mold replay uses a roughed remnant on
+  face 8 and scopes the leftover check to it.
+- The blade benchmark takes a preselected airfoil mesh because the
+  shared face silhouette currently requires an orthogonal chart metric.
+  Its intact replay test is ignored with `needs WP-14e`. Contact-dependent
+  LeadLean fails to converge within four locates near
+  `[9.732851, 2.654961, 2.896012]` mm on the 5-axis table-table profile.
+
+### Plan times
+
+Optimized CI profile, serial app tests, eight Rayon threads. The mold
+timer starts after STEP import. The enforced run used
+`CHIPWISE_ENFORCE_PLAN_BUDGET=1`.
+
+| Dispatcher timing test | Field and guides (s) | Plan and link (s) | Budget (field and guides / total, s) |
+| --- | ---: | ---: | ---: |
+| `scallop_mold_preview_plan_budget` | 0.549 | 1.610 | 0.8 / 5.0 |
+| `scallop_sphere_plan_budget_and_crest` | 0.154 | 4.195 | 0.5 / 5.0 |
+
+The timings print whenever the tests run. Budget assertions apply only
+when `CHIPWISE_ENFORCE_PLAN_BUDGET=1`.
+
+### Verification
+
+The focused Nix runs passed 3 subdivision tests, 14 scallop library tests
+and 6 app tests. The blade test was the single ignored scallop app test.
+Both new Lab coupons passed their focused fast and full baseline diffs.
