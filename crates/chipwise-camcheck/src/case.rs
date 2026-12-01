@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_geom::{
-    Aabb3, FaceId, Part, Point3, PointIn, Rigid, TriMesh, Unit3, UnitIn, Vec3, VecIn,
-    tolerance::ToleranceBudget,
+    Aabb3, FaceId, Part, Point3, PointIn, RemovalCylinder, Rigid, TriMesh, Unit3, UnitIn, Vec3,
+    VecIn, tolerance::ToleranceBudget,
 };
 use chipwise_sim::{
     stock::StockShape,
@@ -39,6 +39,8 @@ pub struct Case {
     pub tools: Vec<ToolDefinition>,
     /// Operation order is the simulator's zero-based operation index.
     pub operations: Vec<Operation>,
+    /// Finite cutting permissions keyed by canonical operation ID.
+    pub permitted_removal: BTreeMap<String, Vec<RemovalCylinder>>,
     /// Nominal deviation tolerance in mm before grid error.
     pub tolerance_mm: f64,
     /// Case-specific Full replay pitch in mm. Defaults to the standard Full
@@ -285,6 +287,7 @@ impl Case {
             fixtures: Vec::new(),
             tools: Vec::new(),
             operations: Vec::new(),
+            permitted_removal: BTreeMap::new(),
             tolerance_mm: 0.05,
             full_replay_spacing_mm: None,
             validation_budget: None,
@@ -361,6 +364,13 @@ impl Case {
         for op in &mut result.operations {
             for span in &mut op.path.spans {
                 transform_span(span, rigid);
+            }
+        }
+        for cylinders in result.permitted_removal.values_mut() {
+            for cylinder in cylinders {
+                *cylinder = cylinder.transformed(rigid).ok_or_else(|| {
+                    Error::Invalid("Transformed removal cylinder exceeds coordinate range".into())
+                })?;
             }
         }
         result.expectations = self

@@ -10,7 +10,9 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Bvh, Curve3, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Bvh, Curve3, Point3, RemovalCylinder, TriMesh, Unit3, tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
@@ -87,7 +89,18 @@ pub fn with_plan_env<'scene, T>(
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&mut PlanEnv<'_>, &StandardLinker<'_>) -> T,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_plan_env_and_removal(allowance, input, &[], plan)
+}
+
+/// Build the normal operation scene with finite permissions for cutter gouge checks.
+pub fn with_plan_env_and_removal<'scene, T>(
+    allowance: f64,
+    input: PlanInput<'_, 'scene>,
+    removal: &[RemovalCylinder],
+    plan: impl FnOnce(&mut PlanEnv<'_>, &StandardLinker<'_>) -> T,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
     let mut scene = ClearanceScene::new();
+    scene.set_permitted_removal(removal);
     scene
         .add_part("target", input.part, 0.0, allowance)
         .map_err(|e| failure(Stage::Configure, e))?;

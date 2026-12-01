@@ -1307,19 +1307,19 @@ impl Simulation {
                 let y_coord = grid.coordinate(1, y);
                 let z_coord = grid.coordinate(2, z);
                 for x in 0..grid.dims[0] {
-                    let point = [grid.coordinate(0, x), y_coord, z_coord];
-                    let indices = self.grid.coord_index(point);
+                    let voxel = [grid.coordinate(0, x), y_coord, z_coord];
+                    let indices = self.grid.coord_index(voxel);
                     let cached_class = self.classes[self.grid.index(indices)];
                     let beyond = |inside: bool, fallback: u8| {
                         if let Some((part, crossings)) = exact.zip(crossings.as_ref()) {
-                            part.contains_with_vertical(point, &crossings[x + y * grid.dims[0]])
+                            part.contains_with_vertical(voxel, &crossings[x + y * grid.dims[0]])
                                 == Some(inside)
-                                && part.beyond_tolerance(point, self.finish_tolerance)
+                                && part.beyond_tolerance(voxel, self.finish_tolerance)
                         } else {
                             cached_class == fallback
                         }
                     };
-                    let (time, op, class) = match self.material(point, indices) {
+                    let (time, op, class) = match self.material(voxel, indices) {
                         Material::Air => (0u16, 255, AIR),
                         Material::Stock => (
                             65535,
@@ -1339,7 +1339,10 @@ impl Simulation {
                             let op = motion.op.filter(|&op| op < 255).map_or(255, |op| op as u8);
                             let class = if sweep.collision {
                                 COLLISION
-                            } else if beyond(true, GOUGE) {
+                            } else if exact.is_none_or(|part| {
+                                part.permitted_distance(voxel, motion.op) > self.finish_tolerance
+                            }) && beyond(true, GOUGE)
+                            {
                                 GOUGE
                             } else {
                                 AIR
@@ -1419,14 +1422,18 @@ impl Simulation {
                         }
                         Material::Removed { source, .. } => {
                             let sweep = self.sweeps[source as usize];
+                            let operation = self.moves[sweep.motion].op;
                             if sweep.collision {
                                 cell.class = COLLISION;
                             }
                             if let Some(part) = part
+                                && part.permitted_distance(point, operation) > tolerance
                                 && part.contains_with_vertical(point, &crossings[index])
                                     == Some(true)
                             {
-                                let distance = part.distance(point);
+                                let distance = part
+                                    .distance(point)
+                                    .min(part.permitted_distance(point, operation));
                                 if distance > tolerance {
                                     if !sweep.collision {
                                         cell.class = GOUGE;

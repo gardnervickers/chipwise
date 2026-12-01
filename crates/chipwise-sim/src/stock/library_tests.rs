@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, f64::consts::TAU};
 
+use chipwise_geom::{Point3, RemovalCylinder, Unit3};
 use chipwise_kinematics::{IDENTITY, Xyz};
 
 use super::*;
@@ -241,6 +242,61 @@ fn caller_supplied_poses_cut_sideways_and_restrict_metrics_by_op_and_face() {
     .unwrap();
     assert!(!continued.contains([3.4, 2.0, 2.0], 0.0));
     assert!((continued.summary.remaining_mm3 - sim.summary.remaining_mm3).abs() < 1e-9);
+}
+
+#[test]
+fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
+    let part = target_with_internal_cavity();
+    let moves = [
+        cut([0.0, 0.0, 1.0], [1.0, 2.0, 4.1], [1.0, 2.0, 2.0], 0, 0.0),
+        cut([0.0, 0.0, 1.0], [5.0, 2.0, 4.1], [5.0, 2.0, 2.0], 1, 2.0),
+    ];
+    let scoped = |simulation: &Simulation, op| {
+        simulation
+            .deviation_metrics(DeviationScope {
+                operation: Some(op),
+                faces: None,
+            })
+            .unwrap()
+    };
+    let simulate = |target: &PartMesh| {
+        simulate_poses(
+            &moves,
+            SHAPE,
+            &tools(),
+            Some(target),
+            Settings {
+                spacing: Some(0.10),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let baseline = simulate(&part);
+    let cylinder =
+        |x, depth| RemovalCylinder::new(Point3::new(x, 2., 4.), Unit3::Z, depth, 0.5).unwrap();
+    let short = simulate(
+        &part
+            .clone()
+            .with_permitted_removal(BTreeMap::from([(0, vec![cylinder(1., 1.)])])),
+    );
+    let full = simulate(&part.with_permitted_removal(BTreeMap::from([(
+        0,
+        vec![cylinder(1., 2.), cylinder(5., 2.)],
+    )])));
+    assert_eq!(full.summary.remaining_mm3, baseline.summary.remaining_mm3);
+    assert_eq!(full.collisions, baseline.collisions);
+    let original = scoped(&baseline, 0).gouge_volume_mm3;
+    let short = scoped(&short, 0).gouge_volume_mm3;
+    assert!(short > 0. && short < original, "{short}, {original}");
+    assert_eq!(scoped(&full, 0).gouge_volume_mm3, 0.);
+    assert_eq!(scoped(&full, 1), scoped(&baseline, 1));
+    assert!(
+        full.regions
+            .iter()
+            .filter(|r| r.kind == RegionKind::Gouge)
+            .all(|r| r.op == Some(1))
+    );
 }
 
 #[test]

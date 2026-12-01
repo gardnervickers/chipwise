@@ -342,7 +342,11 @@ pub(super) fn evaluate(
     for obstacle in &scene.obstacles {
         let mut summary = Summary::default();
         let source = obstacle.source.as_ref();
-        let axial = motion_margin.and_then(|_| obstacle.axial_cache.get(source, &placed));
+        let permits_cut =
+            obstacle.kind == ObstacleKind::Part && !scene.permitted_removal.is_empty();
+        let axial = (motion_margin.is_some() || permits_cut)
+            .then(|| obstacle.axial_cache.get(source, &placed))
+            .flatten();
         for (solid, is_gouge) in mode
             .solids(tool, obstacle.kind)
             .into_iter()
@@ -364,15 +368,26 @@ pub(super) fn evaluate(
                 cutoff: threshold + motion_margin.unwrap_or(0.0),
                 motion: motion_margin.is_some(),
             };
-            let distance = narrow::query_distance(
-                source,
-                &placed,
-                solid,
-                exclusion,
-                precision,
-                axial.as_ref(),
-                cartesian,
-            )?;
+            let distance = if is_gouge && exclusion.is_none() && permits_cut {
+                super::removal::distance(
+                    source,
+                    &placed,
+                    solid,
+                    precision,
+                    axial.as_ref(),
+                    &scene.permitted_removal,
+                )?
+            } else {
+                narrow::query_distance(
+                    source,
+                    &placed,
+                    solid,
+                    exclusion,
+                    precision,
+                    axial.as_ref(),
+                    cartesian,
+                )?
+            };
             let lower = distance.lower - debit;
             let sampled = distance
                 .witness

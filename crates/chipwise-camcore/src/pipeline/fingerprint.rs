@@ -283,6 +283,9 @@ fn operation_hasher(
         h.mesh(obstacle.source.fingerprint_mesh()?);
     }
     h.mesh(env.part);
+    if !env.scene.permitted_removal().is_empty() {
+        h.write_value(&env.scene.permitted_removal());
+    }
     Some(h)
 }
 

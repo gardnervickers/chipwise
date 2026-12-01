@@ -60,7 +60,7 @@ impl<'scene> ClearanceChecker<'scene> {
 
     /// Certifies collision clearance and permitted gouge at a pose.
     pub fn pose_clear(&self, tip: Point3, axis: Unit3) -> bool {
-        if !threshold::enabled() {
+        if !threshold::enabled() || !self.scene.permitted_removal().is_empty() {
             return self.pose_margin(tip, axis) >= 0.0;
         }
         threshold::pose_clear(

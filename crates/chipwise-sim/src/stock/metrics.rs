@@ -80,24 +80,27 @@ impl Simulation {
                         else {
                             continue;
                         };
-                        let (material, gouge) = match self.material(point, indices) {
-                            Material::Air => continue,
-                            Material::Stock => (true, false),
-                            Material::Removed { source, .. } => {
-                                let motion = self.sweeps[source as usize].motion;
-                                if last_move.is_some_and(|last| motion > last) {
-                                    (true, false)
-                                } else {
-                                    (
-                                        false,
-                                        scope
-                                            .operation
-                                            .is_none_or(|op| self.moves[motion].op == Some(op)),
-                                    )
+                        let (material, gouge, permitted_distance) =
+                            match self.material(point, indices) {
+                                Material::Air => continue,
+                                Material::Stock => (true, false, f64::INFINITY),
+                                Material::Removed { source, .. } => {
+                                    let motion = self.sweeps[source as usize].motion;
+                                    if last_move.is_some_and(|last| motion > last) {
+                                        (true, false, f64::INFINITY)
+                                    } else {
+                                        let operation = self.moves[motion].op;
+                                        (
+                                            false,
+                                            scope.operation.is_none_or(|op| operation == Some(op)),
+                                            part.permitted_distance(point, operation),
+                                        )
+                                    }
                                 }
-                            }
-                        };
-                        if material == inside || inside && !gouge {
+                            };
+                        if material == inside
+                            || inside && (!gouge || permitted_distance <= self.finish_tolerance)
+                        {
                             continue;
                         }
                         let distance = if let Some(faces) = scope.faces {
@@ -111,6 +114,7 @@ impl Simulation {
                         } else {
                             part.distance(point)
                         };
+                        let distance = distance.min(permitted_distance);
                         if distance <= self.finish_tolerance {
                             continue;
                         }

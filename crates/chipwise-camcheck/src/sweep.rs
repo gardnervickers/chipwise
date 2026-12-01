@@ -234,7 +234,19 @@ pub(crate) fn simulate(
         case.part.triangles().to_vec(),
         case.part.face_of().iter().map(|id| id.0 as usize).collect(),
     )
-    .map_err(Error::Oracle)?;
+    .map_err(Error::Oracle)?
+    .with_permitted_removal(
+        case.operations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, operation)| {
+                Some((
+                    index,
+                    case.permitted_removal.get(&operation.path.op.0)?.clone(),
+                ))
+            })
+            .collect(),
+    );
     simulate_poses(
         &motion.moves,
         case.stock,

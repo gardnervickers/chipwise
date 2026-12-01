@@ -376,6 +376,7 @@ pub(super) struct Obstacle<'scene> {
 #[derive(Default)]
 pub struct ClearanceScene<'scene> {
     pub(super) obstacles: Vec<Obstacle<'scene>>,
+    pub(super) permitted_removal: Vec<chipwise_geom::RemovalCylinder>,
 }
 
 /// Read-only obstacle inputs in a clearance scene.
@@ -396,6 +397,17 @@ impl<'scene> ClearanceScene<'scene> {
     /// Creates an empty scene. An empty scene has unbounded clearance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set the operation's finite permissions for cutting into the design.
+    /// Non-cutting components, fixtures and stock retain their usual rules.
+    pub fn set_permitted_removal(&mut self, removal: &[chipwise_geom::RemovalCylinder]) {
+        self.permitted_removal = removal.to_vec();
+    }
+
+    /// The operation-local finite permissions used by cutter gouge checks.
+    pub fn permitted_removal(&self) -> &[chipwise_geom::RemovalCylinder] {
+        &self.permitted_removal
     }
 
     /// Visit obstacle inputs in insertion order, including tie-breaking order

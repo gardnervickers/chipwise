@@ -6,6 +6,7 @@ description = "Joint-space replay and volumetric stock verification for Chipwise
 
 [dependencies]
 chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-tools = { path = "../chipwise-tools" }
 rayon = "1"
