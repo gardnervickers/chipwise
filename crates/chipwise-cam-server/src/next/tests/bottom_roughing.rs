@@ -1,0 +1,199 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+use chipwise_cam::{
+    Job, Planner, analyse_step,
+    engine::environment::{assembly_for_machine, fixture_meshes, part_mesh, setup_mount},
+};
+use chipwise_camcheck::{Case, Fixture, Operation, ToolDefinition, posted::PostedCase};
+use chipwise_sim::{
+    part::PartMesh,
+    stock::{RegionKind, Settings, StockShape, StockTransfer, simulate_poses_with_transfer},
+    tool::Component,
+};
+use serde_json::{Value, json};
+
+use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};
+
+#[test]
+#[ignore = "whole-stock posted replay of both manifold setups"]
+fn manifold_bottom_roughing_posted_replay() {
+    const SPACING: f64 = 0.25;
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
+    let planned = Planner::default()
+        .plan_preview(&part, Job::default())
+        .unwrap();
+    assert!(
+        planned.export.eligible,
+        "{:?}",
+        planned.export.blocking_reasons
+    );
+    let [top, bottom] = planned.programs.as_slice() else {
+        panic!("expected both manifold setups")
+    };
+    assert_eq!((&*top.setup, &*bottom.setup), ("top", "bottom"));
+    let roughing = bottom
+        .toolpaths
+        .iter()
+        .position(|path| path.op.0.starts_with("bottom-roughing-"))
+        .unwrap();
+    let box_bounds = planned.job.stock.bounds(part.bbox).unwrap();
+    let stock = StockShape::Box {
+        min: box_bounds.min,
+        max: box_bounds.max,
+    };
+    let mesh = part_mesh(&part).unwrap();
+    let mut top_stock = None;
+    let mut report = json!({"spacing_mm": SPACING});
+
+    for program in [top, bottom] {
+        let setup = geometry::display_setup(&planned, Some(&program.setup)).unwrap();
+        let ids: Vec<_> = program
+            .toolpaths
+            .iter()
+            .map(|path| path.op.0.as_str())
+            .collect();
+        let mut case = Case::from_mesh(
+            "wp22/manifold-flip",
+            "Manifold",
+            mesh.clone(),
+            stock.clone(),
+        );
+        case.tolerance_mm = planned.job.finish_tolerance_mm;
+        case.authorized_removal
+            .clone_from(&program.authorized_removal);
+        case.fixtures = fixture_meshes(setup, &ids)
+            .unwrap()
+            .into_iter()
+            .map(|fixture| Fixture {
+                name: fixture.name,
+                mesh: fixture.mesh,
+            })
+            .collect();
+        case.operations = program
+            .toolpaths
+            .iter()
+            .map(|path| Operation {
+                path: path.clone(),
+                allowance_mm: program
+                    .allowances
+                    .get(&path.op.0)
+                    .copied()
+                    .unwrap_or_default(),
+                target_faces: Vec::new(),
+            })
+            .collect();
+        let lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
+        let mut levers = BTreeMap::new();
+        for (id, definition) in &lowered.definitions {
+            levers.insert(
+                id.clone(),
+                assembly_for_machine(&lowered.library, definition, &lowered.lowering.machine)
+                    .unwrap()
+                    .reach(),
+            );
+            case.tools.push(ToolDefinition {
+                definition: definition.clone(),
+                holder: lowered.library.holder_for(definition).cloned(),
+                tool_number: lowered.assignments[id].number,
+            });
+        }
+        let dialect = output::lookup(&planned.job.postprocessor).unwrap();
+        let checked = output::post_setup(
+            &part,
+            &planned,
+            program,
+            dialect.as_ref(),
+            &Default::default(),
+            1001,
+            &DiagnosticLabels::new(None, Some(&planned)),
+            &[],
+        )
+        .unwrap();
+        let evidence = PostedCase::from_program(
+            lowered.lowering.machine,
+            setup_mount(setup).unwrap(),
+            lowered.lowering.lowered,
+            checked,
+            levers,
+        )
+        .unwrap();
+        let replay = evidence.replay(&case, SPACING).unwrap();
+        assert!(
+            replay.fidelity_gates.iter().all(|gate| gate.pass),
+            "{:?}",
+            replay.fidelity_gates
+        );
+        assert!(replay.sweep.fixture_collisions.is_empty());
+        assert!(replay.sweep.part_collisions.is_empty());
+
+        if let Some(previous) = &top_stock {
+            let part_mesh = PartMesh::new(
+                mesh.vertices().iter().map(|p| p.to_array()).collect(),
+                mesh.triangles().to_vec(),
+            )
+            .unwrap();
+            let tools = case
+                .tools
+                .iter()
+                .map(|tool| (tool.number(), tool.simulator().unwrap()))
+                .collect();
+            // Both decoders return part-frame poses. The work offset and physical
+            // flip are already applied, so transfer stock with the identity map.
+            let identity = [
+                1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            ];
+            let cut = simulate_poses_with_transfer(
+                &replay.sweep.motion.moves,
+                stock.clone(),
+                &tools,
+                Some(&part_mesh),
+                Settings {
+                    spacing: Some(SPACING),
+                    finish_tolerance: case.tolerance_mm,
+                },
+                Some(StockTransfer::new(previous, identity).unwrap()),
+            )
+            .unwrap();
+            let rapids = cut
+                .collisions
+                .iter()
+                .filter(|item| item.component == Component::Cutter)
+                .count();
+            let gouges = cut
+                .regions
+                .iter()
+                .filter(|region| region.kind == RegionKind::Gouge)
+                .count();
+            assert!(
+                replay
+                    .sweep
+                    .motion
+                    .moves
+                    .iter()
+                    .any(|motion| motion.op == Some(roughing) && !motion.rapid)
+            );
+            report["bottom"] = json!({
+                "gouges": gouges, "gouge_max_mm": cut.summary.gouge_max_mm,
+                "collisions": cut.collisions.len(), "rapids_through_stock": rapids,
+                "posted_moves": replay.sweep.motion.moves.len(),
+                "roughing_posted_moves": replay.sweep.motion.moves.iter().filter(|motion| motion.op == Some(roughing)).count(),
+                "remaining_mm3": cut.summary.remaining_mm3,
+            });
+            assert_eq!(gouges, 0, "{:?}", cut.regions);
+            assert_eq!(cut.summary.gouge_max_mm, 0.0);
+            assert!(cut.collisions.is_empty(), "{:?}", cut.collisions);
+        } else {
+            let stock = replay.sweep.simulation;
+            report["top"] =
+                json!({"summary": stock.summary, "posted_moves": replay.sweep.motion.moves.len()});
+            top_stock = Some(stock);
+        }
+    }
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp22-bottom");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(
+        target.join("posted-replay.json"),
+        serde_json::to_vec_pretty::<Value>(&report).unwrap(),
+    )
+    .unwrap();
+}
