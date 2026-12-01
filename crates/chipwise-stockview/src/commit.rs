@@ -178,6 +178,14 @@ impl DexelStock {
         self.state.sim.remaining_mm3()
     }
 
+    /// Use the current material as the initial stock of an independent replay.
+    pub fn simulation_transfer(
+        &self,
+        new_to_previous: chipwise_kinematics::Transform,
+    ) -> Option<chipwise_sim::stock::StockTransfer<'_>> {
+        self.state.sim.simulation_transfer(new_to_previous)
+    }
+
     /// Approximate resident size of the dexel grids and replay history,
     /// excluding derived query views.
     pub fn estimated_bytes(&self) -> usize {

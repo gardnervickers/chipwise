@@ -23,6 +23,105 @@ const SAMPLE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-m
 const MOLD: &[u8] = include_bytes!("../../../../cam/samples/mold.step");
 
 #[test]
+fn mold_chart_containment_outside_stock_is_refused() {
+    let part = analyse_step(MOLD).unwrap();
+    let mut planner = Planner::default();
+    let job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let coordinates =
+        crate::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
+    assert_eq!(coordinates.stock.max[..2], [114.0, 84.0]);
+
+    for kind in ["parallel_finish", "waterline_finish"] {
+        let mut job = job.clone();
+        let id = enable_mold_finish(
+            &mut job,
+            kind,
+            json!({"minX": 200.0, "maxX": 220.0, "minY": 5.0, "maxY": 10.0}),
+        );
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let finish = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        assert_eq!(finish.status.as_deref(), Some("refused"), "{kind}");
+        let reason = finish.reason.as_deref().unwrap();
+        assert!(reason.contains("Containment boundary 1"), "{reason}");
+        assert!(reason.contains("the incoming stock"), "{reason}");
+        assert!(!planned.has_toolpaths(), "{kind}");
+    }
+}
+
+#[test]
+fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
+    use chipwise_toolpath::{MoveKind, Span};
+
+    let part = analyse_step(MOLD).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let coordinates =
+        crate::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
+    let id = enable_mold_finish(
+        &mut job,
+        "parallel_finish",
+        json!({"minX": 60.0, "maxX": 68.0, "minY": -15.0, "maxY": 20.0}),
+    );
+    let finish = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+    // Sweep from beyond the front stock edge into the high flat of the Mold.
+    finish
+        .overrides
+        .insert("pass_angle_deg".into(), json!(90.0));
+    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
+
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap();
+    let origin = Point3::from_array(coordinates.origin_model);
+    assert_eq!(path.tool.0, "bull6r1");
+    // The 6 mm cutter can touch the part edge even with its center just
+    // outside the stock. Its edge cannot reach from the rest of the sweep.
+    let min_supported_y = part.bbox.min[1] - origin.y - 3.0 - planned.job.finish_tolerance_mm;
+    let mut cuts = 0;
+    for span in &path.spans {
+        if let Span::ConstantAxis { moves, .. } = span {
+            for motion in moves {
+                if motion.kind == MoveKind::Cut {
+                    assert!(motion.curve.bounds().min.y - origin.y >= min_supported_y);
+                    assert!(!motion.tag.source.is_empty(), "{motion:?}");
+                    cuts += 1;
+                }
+                if motion.kind == MoveKind::Plunge {
+                    assert!(motion.curve.end().y - origin.y >= min_supported_y);
+                }
+            }
+        }
+    }
+    assert!(cuts > 0);
+}
+
+fn enable_mold_finish(job: &mut Job, kind: &str, containment: Value) -> String {
+    let finish = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == kind)
+        .unwrap();
+    finish.overrides.insert("containment".into(), containment);
+    let id = finish.id.clone();
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+    }
+    id
+}
+
+#[test]
 fn production_registry_plans_the_mold_waterline_finish() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
@@ -53,6 +152,70 @@ fn production_registry_plans_the_mold_waterline_finish() {
         ..ValidateOptions::default()
     })
     .unwrap();
+}
+
+#[test]
+fn production_registry_plans_swarf_for_a_selected_step_wall() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "plane" && face["direction"] == json!([-1., 0., 0.]))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(
+            &part,
+            Job {
+                machine: "generic-tcp-trunnion".into(),
+                workholding: Some(crate::Workholding::None),
+                setups: vec![Setup::default()],
+                stock: Stock::Offsets {
+                    min: [0.0; 3],
+                    max: [0.0; 3],
+                },
+                ..Job::default()
+            },
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let id = job
+        .add_operation(
+            "swarf",
+            "top",
+            OperationTargets {
+                faces: vec![wall],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"tool":"em10","max_segment_mm":2.0})).unwrap(),
+        )
+        .unwrap();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap();
+    assert!(path.cutting_length() > 20.0);
+    let env = environment::ProgramGeometry::new(&part, &planned.job).unwrap();
+    assert_eq!(env.machine.rotaries().len(), 2);
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == id)
+        .unwrap();
+    let passes = operation.readouts["swarfDeviation"]["passes"]
+        .as_array()
+        .unwrap();
+    assert!(!passes.is_empty());
+    assert!(passes.iter().all(|pass| pass["face"] == wall));
 }
 
 #[test]

@@ -287,6 +287,9 @@ impl<'a> Library<'a> {
                 {
                     Some(finish_kind)
                 }
+                "swarf_finish" if matches!(shape, "end_mill" | "bull_mill" | "ball_mill") => {
+                    Some("swarf")
+                }
                 "holes" if shape == "drill" && wanted["hole_method"] != "bore" && drill(tool) => {
                     Some("drilling")
                 }
@@ -357,6 +360,7 @@ impl<'a> Library<'a> {
                     };
                     self.preferred(shapes, |_| true)
                 }
+                "swarf_finish" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "holes" => {
                     let mill = if flat_floor {
                         self.preferred(&["end_mill"], flat_bore)

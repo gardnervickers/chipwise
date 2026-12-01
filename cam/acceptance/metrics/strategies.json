@@ -9,5 +9,10 @@
   "coupon/scallop-sphere/ball2": "scallop",
   "coupon/sphere-cap/ball6": "reference",
   "coupon/stepped-block/flat0.5": "waterline",
+  "coupon/swarf-cone/flat1.5": "swarf",
+  "coupon/swarf-cylinder/flat1.5": "swarf",
+  "coupon/swarf-drafted-boss/flat1.5": "swarf",
+  "coupon/swarf-tilted-plane/flat1.5": "swarf",
+  "coupon/swarf-twisted-wall/flat1.5": "swarf",
   "coupon/turbine-blade/ball4": "reference"
 }

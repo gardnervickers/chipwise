@@ -588,7 +588,7 @@ fn calculate_cut(
         "roughing" | "adaptive" | "adaptive_pocket" => ("roughing", "adaptive_roughing"),
         "pocket" | "slot" => ("slotting", "slotting"),
         "bore" => ("boring", "slotting"),
-        "contour" => ("wall_finishing", "profile_finishing"),
+        "contour" | "swarf" => ("wall_finishing", "profile_finishing"),
         "flat" | "parallel" if floor_finish => ("floor_finishing", "pocket_finishing"),
         "parallel" | "waterline" | "scallop" => ("surface_finishing", "profile_finishing"),
         "chamfer" => ("chamfering", "profile_finishing"),
@@ -705,6 +705,12 @@ fn calculate_cut(
                 .then_some(depth.unwrap_or(reach)),
             None,
             Some(fixed_width.unwrap_or(0.3).min(diameter)),
+        ),
+        "swarf" => (
+            reach,
+            Some(reach),
+            None,
+            Some(fixed_width.unwrap_or(0.2).min(diameter)),
         ),
         "flat" | "parallel" if floor_finish => {
             let allowance = operation["engagement_doc_mm"].as_f64().unwrap_or(0.2);

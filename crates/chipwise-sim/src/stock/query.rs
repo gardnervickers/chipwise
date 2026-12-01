@@ -89,7 +89,7 @@ impl Simulation {
             check_canceled(canceled)?;
             let indices = [x, y, z];
             let point = grid.point(indices);
-            if self.classes[grid.index(indices)] != LEFTOVER
+            if self.classes.at(grid.index(indices)) != LEFTOVER
                 || (point[0] - start[0]).hypot(point[1] - start[1]) > radius
                 || !self
                     .vertical_exposure(point)
@@ -276,7 +276,7 @@ impl Simulation {
                 let start = ray
                     .intervals
                     .partition_point(|interval| interval.range.high < p0.min(p1));
-                for interval in &ray.intervals[start..] {
+                for interval in ray.intervals.from(start) {
                     if interval.range.low > p0.max(p1) {
                         break;
                     }

@@ -9,7 +9,7 @@ use crate::{
     select::Selection,
 };
 
-use super::{FingerprintHasher, OpInput, PlanError};
+use super::{FingerprintHasher, OpInput, PlanEnv, PlanError};
 
 impl<'a> OpInput<'a> {
     /// The job's geometry selection, or the whole-part default.
@@ -58,6 +58,19 @@ impl Pattern for SelectedPattern<'_> {
 
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.pattern.generate(ctx)
+    }
+
+    fn generate_scene_poses(
+        &self,
+        ctx: &PatternCtx<'_>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Option<Result<Vec<Pass>, PlanError>> {
+        self.pattern.generate_scene_poses(ctx, job, env)
+    }
+
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
     }
 
     fn generate_selected(

@@ -1317,6 +1317,7 @@ fn display_kind_id(kind: &str) -> &str {
         "flat_finish" => "flatFinish",
         "parallel_finish" => "parallel",
         "waterline_finish" => "waterline",
+        "swarf_finish" => "swarf",
         "scallop_finish" => "scallop",
         "thread" => "threadMill",
         "wall_finish" => "wallFinish",
@@ -1353,6 +1354,7 @@ pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
         "pencil" => "Pencil finishing".into(),
         "parallel" => "Parallel finish".into(),
         "waterline" => "Waterline finish".into(),
+        "swarf" => "Swarf flank finish".into(),
         "scallop" => "Scallop finish".into(),
         "contour" => "Contour: outside".into(),
         "wallFinish" => "Finish walls".into(),
@@ -1388,7 +1390,8 @@ fn unit(key: &str) -> &'static str {
         "rpm" => "rpm",
         "dwell" => "s",
         "ra" => "µm",
-        "passAngle" | "angle" | "slopeMin" | "slopeMax" | "drillPointAngle" => "°",
+        "passAngle" | "angle" | "slopeMin" | "slopeMax" | "drillPointAngle" | "maxTilt" => "°",
+        "maxFanning" => "°/mm",
         "stepoverPct" | "radialEngagementPct" => "%",
         "finishPasses" | "passes" | "springPasses" | "radialPasses" => "passes",
         "tabCount" => "tabs",
@@ -1399,7 +1402,7 @@ fn unit(key: &str) -> &'static str {
         | "leadInSize" | "leadOutSize" | "profileStart" | "holeEntryZ" | "boreEntryZ"
         | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ" | "drillTipLength"
         | "drillTipZ" | "drillDepth" | "fullDiameterDepth" | "roughingStepdown"
-        | "roughingStepover" => "mm",
+        | "roughingStepover" | "floorOffset" | "maxSegment" | "nearRuledTolerance" => "mm",
         _ => "",
     }
 }

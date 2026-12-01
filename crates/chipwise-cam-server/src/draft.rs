@@ -1148,6 +1148,7 @@ fn native_kind(kind: &str) -> &str {
         "wallFinish" => "wall_finish",
         "flatFinish" | "floor_finish" | "finish" => "flat_finish",
         "waterline" => "waterline_finish",
+        "swarf" => "swarf_finish",
         "scallop" => "scallop_finish",
         "chamfer" | "deburr" => "edge_chamfer",
         kind => kind,
@@ -1318,6 +1319,11 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("floorZ", "floor_z_mm"),
     ("slopeMin", "slope_from_deg"),
     ("slopeMax", "slope_to_deg"),
+    ("floorOffset", "floor_offset_mm"),
+    ("maxSegment", "max_segment_mm"),
+    ("maxFanning", "max_fanning_deg_per_mm"),
+    ("maxTilt", "max_tilt_deg"),
+    ("nearRuledTolerance", "near_ruled_tolerance_mm"),
     ("tapMode", "tap_mode"),
     ("pitch", "pitch_mm"),
     ("depthZ", "depth_z_mm"),
@@ -1461,6 +1467,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             | "restOverlap"
             | "minRestVolume"
             | "stockToLeave"
+            | "floorOffset"
+            | "maxTilt"
     );
     let signed = matches!(
         key,
@@ -1511,6 +1519,9 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "totalDepth"
                 | "referenceDiameter"
                 | "restTolerance"
+                | "maxSegment"
+                | "maxFanning"
+                | "nearRuledTolerance"
         );
     if !numeric {
         return None;
