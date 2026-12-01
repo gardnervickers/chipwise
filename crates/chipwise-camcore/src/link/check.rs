@@ -141,6 +141,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
     pub(super) options: &'a LinkOptions,
+    pub(super) fixture_relink: bool,
     pub(super) bands: &'a [BoundingCylinder],
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,

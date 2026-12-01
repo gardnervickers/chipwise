@@ -49,16 +49,11 @@ const PARAMS: FacingParams = FacingParams {
     finish_depth: None,
 };
 
-fn face<'a>(
-    case: &'a Case,
-    params: FacingParams,
-    fixtures: &'a [&'a chipwise_geom::TriMesh],
-) -> Facing<'a> {
+fn face(case: &Case, params: FacingParams) -> Facing<'_> {
     Facing {
         params,
         feed_mm_min: CUT_FEED,
         part: &case.part,
-        fixtures,
         blank: None,
     }
 }
@@ -279,7 +274,7 @@ fn run_box(tier: Tier, pitch: f64) {
     let mut case = fixture::plate();
     let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
     let chart = plane();
-    let pattern = face(&case, PARAMS, &[]);
+    let pattern = face(&case, PARAMS);
     let make = |pattern: &dyn Pattern, floor| {
         build(&case, &chart, pattern, &stock, Rigid::identity(), floor).unwrap()
     };
@@ -331,7 +326,6 @@ fn run_box(tier: Tier, pitch: f64) {
             floor: PARAMS.stepdown,
             ..PARAMS
         },
-        &[],
     );
     let altered = make(&high, high.params.floor);
     mutations.push(mutation("floor-one-step-high", "flatness", move |case| {
@@ -442,7 +436,7 @@ fn facing_uses_the_same_rows_after_compound_tilt() {
         let path = build(
             case,
             chart,
-            &face(case, params, &[]),
+            &face(case, params),
             &stock,
             mount,
             params.floor,
@@ -518,7 +512,7 @@ fn facing_uses_committed_stock_top_and_section() {
     let first = build(
         &case,
         &chart,
-        &face(&case, upper, &[]),
+        &face(&case, upper),
         &analytic,
         Rigid::identity(),
         upper.floor,
@@ -542,7 +536,7 @@ fn facing_uses_committed_stock_top_and_section() {
             .unwrap()
             .inside
     );
-    let mut pattern = face(&case, PARAMS, &[]);
+    let mut pattern = face(&case, PARAMS);
     pattern.blank = Some(&analytic);
     let second = build(
         &case,
@@ -576,7 +570,7 @@ fn facing_refuses_a_boss_above_the_floor() {
     let error = build(
         &case,
         &plane(),
-        &face(&case, PARAMS, &[]),
+        &face(&case, PARAMS),
         &blank,
         Rigid::identity(),
         PARAMS.floor,
@@ -600,7 +594,7 @@ fn facing_finishing_depth_and_invalid_stepover() {
     let path = build(
         &case,
         &chart,
-        &face(&case, finish, &[]),
+        &face(&case, finish),
         &blank,
         Rigid::identity(),
         0.0,
@@ -616,7 +610,7 @@ fn facing_finishing_depth_and_invalid_stepover() {
     let error = build(
         &case,
         &chart,
-        &face(&case, invalid, &[]),
+        &face(&case, invalid),
         &blank,
         Rigid::identity(),
         0.0,
@@ -627,7 +621,7 @@ fn facing_finishing_depth_and_invalid_stepover() {
 }
 
 #[test]
-fn facing_one_way_refuses_a_row_that_would_have_to_reverse() {
+fn facing_one_way_keeps_the_programmed_direction_at_a_clamp() {
     let mut case = fixture::plate();
     case.fixtures.push(
         Fixture::box_from_bounds(
@@ -638,62 +632,29 @@ fn facing_one_way_refuses_a_row_that_would_have_to_reverse() {
         .unwrap(),
     );
     let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
-    let conventional = FacingParams {
-        direction: LineDirection::OneWay,
-        cut_direction: CutDirection::Conventional,
-        ..PARAMS
-    };
-    let chart = plane();
-    let fixtures = [&case.fixtures[0].mesh];
-    let error = build(
-        &case,
-        &chart,
-        &face(&case, conventional, &fixtures),
-        &stock,
-        Rigid::identity(),
-        0.0,
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry);
-    assert!(error.location.is_some());
-    assert!(error.message.contains("Facing row 1"));
-
-    let climb = FacingParams {
-        cut_direction: CutDirection::Climb,
-        ..conventional
-    };
-    let path = build(
-        &case,
-        &chart,
-        &face(&case, climb, &fixtures),
-        &stock,
-        Rigid::identity(),
-        0.0,
-    )
-    .unwrap();
-    assert!(cuts(&path).all(|(_, _, motion, _)| motion.curve.start().x > fixture::MAX.x));
-
-    case.fixtures.push(
-        Fixture::box_from_bounds(
-            "right clamp",
-            Point3::new(2.99, -2.0, -0.3),
-            Point3::new(3.4, 2.0, 0.95),
+    for (cut_direction, sign) in [
+        (CutDirection::Conventional, 1.0),
+        (CutDirection::Climb, -1.0),
+    ] {
+        let params = FacingParams {
+            direction: LineDirection::OneWay,
+            cut_direction,
+            ..PARAMS
+        };
+        let path = build(
+            &case,
+            &plane(),
+            &face(&case, params),
+            &stock,
+            Rigid::identity(),
+            0.0,
         )
-        .unwrap(),
-    );
-    let fixtures: Vec<_> = case.fixtures.iter().map(|fixture| &fixture.mesh).collect();
-    let error = build(
-        &case,
-        &chart,
-        &face(&case, climb, &fixtures),
-        &stock,
-        Rigid::identity(),
-        0.0,
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry);
-    assert!(error.location.is_some());
-    assert!(error.message.contains("Facing row 1"));
+        .unwrap();
+        assert!(path.cutting_length() > 0.0);
+        for (_, _, motion, _) in cuts(&path) {
+            assert!(sign * (motion.curve.end().x - motion.curve.start().x) > 0.0);
+        }
+    }
 }
 
 #[test]
@@ -711,7 +672,7 @@ fn facing_bar_on_cylinder_chart() {
     .unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
     let assembly = case.tools[0].assembly().unwrap();
-    let passes = face(&case, PARAMS, &[])
+    let passes = face(&case, PARAMS)
         .generate(&PatternCtx {
             op: &OpId(OP.into()),
             chart: &chart,

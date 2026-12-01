@@ -14,7 +14,7 @@ use chipwise_kinematics::{
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
 
-use super::{ClearanceChoice, LinkOptions, stock::BorrowedDistance};
+use super::{ClearanceChoice, LinkOptions};
 use crate::{
     chart::Chart,
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
@@ -85,7 +85,7 @@ impl<'a> ContactPoseClearance<'a> {
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
         let stock = stock
-            .map(|source| stock_scene(BorrowedDistance(source), scene.backend()))
+            .map(|source| stock_scene(source, scene.backend()))
             .transpose()?;
         Self::prepare(scene, assembly, stock, options)
     }

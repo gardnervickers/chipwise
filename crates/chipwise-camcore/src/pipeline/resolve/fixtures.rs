@@ -1,0 +1,340 @@
+//! Clip fixed-axis planar passes against the setup's fixture scene.
+
+use std::collections::BTreeSet;
+
+use chipwise_contact::{
+    ClearanceChecker, ClearanceScene, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
+    swept_clearance,
+};
+use chipwise_geom::{Curve3, Unit3, tolerance::ToleranceStage};
+use chipwise_toolpath::PoseSample;
+
+use super::{
+    FixedAxisCurve, Located, PlanError, ResolveCtx, SplitReason, Stage, WorkGeometry, WorkPass,
+    chart_curve, stats,
+};
+
+#[derive(Default)]
+pub(super) struct TrimFixtures<'a>(Vec<Fixture<'a>>);
+
+struct Fixture<'a> {
+    name: &'a str,
+    scene: ClearanceScene<'a>,
+    lipschitz: bool,
+}
+
+#[derive(Default)]
+pub(super) struct TrimResult {
+    pub(super) before: Option<SplitReason>,
+    pub(super) after: Option<SplitReason>,
+    pub(super) leftovers: BTreeSet<String>,
+}
+
+type Interval = [f64; 2];
+
+impl<'a> TrimFixtures<'a> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn new(context: ResolveCtx<'a, '_, '_>) -> Result<Self, PlanError> {
+        let mut fixtures = Vec::new();
+        for body in context
+            .env
+            .scene
+            .obstacles()
+            .filter(|body| body.kind == ObstacleKind::Fixture)
+        {
+            let mut scene = ClearanceScene::with_backend(context.env.scene.backend());
+            scene
+                .add_source(
+                    body.name,
+                    body.kind,
+                    body.source,
+                    body.required_clearance,
+                    0.0,
+                )
+                .map_err(|error| {
+                    PlanError::contact(&context.job.op, Stage::Clearance, None, error)
+                })?;
+            fixtures.push(Fixture {
+                name: body.name,
+                scene,
+                lipschitz: body.source.signed_distance_is_lipschitz(),
+            });
+        }
+        Ok(Self(fixtures))
+    }
+
+    pub(super) fn clip(
+        &self,
+        context: ResolveCtx<'_, '_, '_>,
+        work: &WorkPass,
+        located: &mut Located,
+    ) -> Result<TrimResult, PlanError> {
+        let mut result = TrimResult::default();
+        if located.samples.len() < 2
+            || located
+                .samples
+                .iter()
+                .any(|sample| sample.axis != located.samples[0].axis)
+        {
+            return Ok(result);
+        }
+        let options = SweepOptions {
+            // Reserve post rounding on new boundaries. Untouched motions
+            // retain their original clearance test and coordinates.
+            required_margin: context.env.tolerance.share(ToleranceStage::Post),
+            ..context.sweep
+        };
+        let checks = self
+            .0
+            .iter()
+            .map(|fixture| {
+                ClearanceChecker::new(&fixture.scene, context.env.assembly, context.sweep).map_err(
+                    |error| PlanError::contact(&context.job.op, Stage::Clearance, None, error),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut clipped_chords = Vec::new();
+        for (index, pair) in located.samples.windows(2).enumerate() {
+            if located.splits[index].is_some() {
+                continue;
+            }
+            let curve = chord(work, located, index, pair);
+            if curve.length() <= 0.0 {
+                continue;
+            }
+            context
+                .env
+                .cancellation
+                .check(&context.job.op, Stage::Clearance)?;
+            let mut intervals = vec![[0.0, 1.0]];
+            for (fixture, checker) in self.0.iter().zip(&checks) {
+                let clip = ClipChord {
+                    context,
+                    fixture,
+                    curve,
+                    axis: pair[0].axis,
+                };
+                let mut clear = Vec::new();
+                for interval in intervals.iter().copied() {
+                    let motion = clip.motion(interval);
+                    if checker.sweep_bounds_clear(&motion, 0.0)
+                        || clip.sweep(&motion, context.sweep)? == SweepStatus::Clear
+                    {
+                        clear.push(interval);
+                    } else {
+                        clip.subdivide(interval, options, 0, &mut clear)?;
+                    }
+                }
+                if clear != intervals {
+                    result.leftovers.insert(fixture.name.to_owned());
+                }
+                intervals = clear;
+                if intervals.is_empty() {
+                    break;
+                }
+            }
+            if intervals.as_slice() != [[0.0, 1.0]] {
+                clipped_chords.push((index, curve, intervals));
+            }
+        }
+        if !clipped_chords.is_empty() {
+            rebuild(located, clipped_chords, &mut result);
+        }
+        Ok(result)
+    }
+}
+
+struct ClipChord<'a, 'job, 'env> {
+    context: ResolveCtx<'a, 'job, 'env>,
+    fixture: &'a Fixture<'a>,
+    curve: Curve3,
+    axis: Unit3,
+}
+
+impl ClipChord<'_, '_, '_> {
+    fn motion(&self, interval: Interval) -> FixedAxisCurve {
+        FixedAxisCurve::new(subcurve(self.curve, interval), self.axis)
+    }
+
+    fn sweep(
+        &self,
+        motion: &FixedAxisCurve,
+        options: SweepOptions,
+    ) -> Result<SweepStatus<chipwise_contact::ClearanceReport>, PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        let report = swept_clearance(&self.fixture.scene, env.assembly, motion, options).map_err(
+            |error| {
+                PlanError::contact(&job.op, Stage::Clearance, Some(motion.pose(0.0).tip), error)
+            },
+        )?;
+        stats::sweep_evaluations(report.evaluations);
+        Ok(report.status)
+    }
+
+    fn subdivide(
+        &self,
+        interval: Interval,
+        options: SweepOptions,
+        depth: u8,
+        clear: &mut Vec<Interval>,
+    ) -> Result<(), PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        env.cancellation.check(&job.op, Stage::Clearance)?;
+        let motion = self.motion(interval);
+        match self.sweep(&motion, options)? {
+            SweepStatus::Clear => {
+                if let Some(prior) = clear.last_mut().filter(|prior| prior[1] == interval[0]) {
+                    prior[1] = interval[1];
+                } else {
+                    clear.push(interval);
+                }
+                return Ok(());
+            }
+            // A witnessed deficient margin can improve by at most the travel
+            // of that tool point when the obstacle has signed distance.
+            SweepStatus::Violation { s, report }
+                if self.fixture.lipschitz
+                    && report.min_margin
+                        + motion
+                            .displacement_bound(0.0, s)
+                            .max(motion.displacement_bound(s, 1.0))
+                        + 1e-9
+                        < options.required_margin =>
+            {
+                return Ok(());
+            }
+            _ => {}
+        }
+        let [start, end] = interval;
+        if depth < 16 && motion.displacement_bound(0.0, 1.0) > options.tolerance {
+            let middle = start.midpoint(end);
+            self.subdivide([start, middle], options, depth + 1, clear)?;
+            self.subdivide([middle, end], options, depth + 1, clear)?;
+        }
+        Ok(())
+    }
+}
+
+fn chord(work: &WorkPass, located: &Located, index: usize, pair: &[PoseSample]) -> Curve3 {
+    let [from, to] = [&pair[0], &pair[1]];
+    if let WorkGeometry::Guide(guide) = &work.geometry
+        && guide.projection == super::Projection::CheckOnly
+        && let Some(parameters) = &located.guide_parameters
+        && let Some(curve) = chart_curve(guide, parameters[index], parameters[index + 1], from, to)
+    {
+        return curve;
+    }
+    Curve3::Line {
+        from: from.tip,
+        to: to.tip,
+    }
+}
+
+fn subcurve(curve: Curve3, interval: Interval) -> Curve3 {
+    if interval == [0.0, 1.0] {
+        return curve;
+    }
+    let length = curve.length();
+    let [from, to] = interval.map(|t| curve.point_at(t * length));
+    match curve {
+        Curve3::Line { .. } => Curve3::Line { from, to },
+        Curve3::Arc { center, normal, .. } => Curve3::Arc {
+            from,
+            to,
+            center,
+            normal,
+        },
+        Curve3::Helix { center, normal, .. } => Curve3::Helix {
+            from,
+            to,
+            center: center + normal.get() * (from - center).dot(normal.get()),
+            normal,
+            turns: 0,
+        },
+    }
+}
+
+fn rebuild(
+    located: &mut Located,
+    clipped_chords: Vec<(usize, Curve3, Vec<Interval>)>,
+    result: &mut TrimResult,
+) {
+    let mut output = Located {
+        samples: Vec::new(),
+        policy_normals: Vec::new(),
+        guide_parameters: located.guide_parameters.as_ref().map(|_| Vec::new()),
+        splits: Vec::new(),
+        tolerance: located.tolerance,
+        explicit: located.explicit,
+    };
+    let mut clipped = clipped_chords.into_iter().peekable();
+    let mut pending = None;
+    for index in 0..located.splits.len() {
+        if let Some(reason) = located.splits[index] {
+            if pending.is_none() {
+                pending = Some(reason);
+            }
+            continue;
+        }
+        let clipped = clipped.next_if(|(chord, _, _)| *chord == index);
+        let curve = clipped.as_ref().map(|(_, curve, _)| curve);
+        let intervals = clipped
+            .as_ref()
+            .map_or(&[[0.0, 1.0]][..], |(_, _, intervals)| intervals.as_slice());
+        for &[start, end] in intervals {
+            if start != 0.0 {
+                pending = Some(SplitReason::FixtureAvoid);
+            }
+            if output.samples.is_empty() {
+                result.before = pending.take();
+                push_sample(&mut output, located, index, start, curve);
+            } else if let Some(reason) = pending.take() {
+                output.splits.push(Some(reason));
+                push_sample(&mut output, located, index, start, curve);
+            }
+            output.splits.push(None);
+            push_sample(&mut output, located, index, end, curve);
+        }
+        if intervals.last().is_none_or(|interval| interval[1] != 1.0) {
+            pending = Some(SplitReason::FixtureAvoid);
+        }
+    }
+    result.after = pending;
+    *located = output;
+}
+
+fn push_sample(
+    output: &mut Located,
+    original: &Located,
+    index: usize,
+    fraction: f64,
+    curve: Option<&Curve3>,
+) {
+    let endpoint = match fraction {
+        0.0 => Some(index),
+        1.0 => Some(index + 1),
+        _ => None,
+    };
+    let mut sample = original.samples[endpoint.unwrap_or(index + 1)].clone();
+    if let Some(curve) = curve.filter(|_| endpoint.is_none()) {
+        sample.tip = curve.point_at(curve.length() * fraction);
+        sample.contact = None;
+        sample.tag.source.clear();
+    }
+    output.samples.push(sample);
+    if let (Some(target), Some(source)) = (&mut output.guide_parameters, &original.guide_parameters)
+    {
+        target.push(endpoint.map_or_else(
+            || (source[index + 1] - source[index]).mul_add(fraction, source[index]),
+            |i| source[i],
+        ));
+    }
+    if !original.policy_normals.is_empty() {
+        output
+            .policy_normals
+            .push(endpoint.and_then(|i| original.policy_normals[i]));
+    }
+}
