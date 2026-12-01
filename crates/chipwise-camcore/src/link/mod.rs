@@ -2,6 +2,7 @@
 
 mod check;
 mod clearance;
+mod cycles;
 mod entry;
 mod finish_stock;
 mod links;
@@ -42,7 +43,7 @@ use self::{
     check::{Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
-    stock::{StockScenes, corners},
+    stock::{LocalStock, StockScenes, corners},
 };
 
 const BATCH_PIECES: usize = 16;
@@ -145,6 +146,7 @@ pub struct LinkReport {
 pub struct StandardLinker<'a> {
     options: LinkOptions,
     stock: Option<&'a dyn StockView>,
+    local_stock: bool,
     #[cfg(test)]
     test_fault: TestFault,
 }
@@ -155,8 +157,22 @@ impl<'a> StandardLinker<'a> {
         Self {
             options,
             stock,
+            local_stock: false,
             #[cfg(test)]
             test_fault: TestFault::None,
+        }
+    }
+
+    /// Use local stock certificates before materializing a boundary mesh.
+    /// Intended for fixed-axis operations with short clearance queries.
+    /// Replay batches only when a subsequent batch needs their stock.
+    pub fn with_local_stock(&self) -> Self {
+        Self {
+            options: self.options.clone(),
+            stock: self.stock,
+            local_stock: true,
+            #[cfg(test)]
+            test_fault: self.test_fault,
         }
     }
 
@@ -235,7 +251,8 @@ impl<'a> StandardLinker<'a> {
             )
         };
         let local_stock = self.stock.filter(|stock| {
-            self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
+            self.local_stock
+                || self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
         });
         let initial = self
             .stock
@@ -244,12 +261,18 @@ impl<'a> StandardLinker<'a> {
             .transpose()
             .map_err(error)?;
         let stock_support: Vec<_> = match (local_stock, &initial) {
+            (Some(stock), _) if self.local_stock => stock
+                .clearance_bounds()
+                .map_err(error)?
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
             (Some(stock), _) => stock
                 .local_clearance_bounds()
                 .into_iter()
                 .flat_map(corners)
                 .collect(),
-            (_, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
+            (None, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
             (None, None) => env
                 .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
                 .collect(),
@@ -320,9 +343,11 @@ impl<'a> StandardLinker<'a> {
         };
         for chunk in schedule.chunks(batch_size) {
             let from = state.spans.len();
+            let last = chunk.last() == schedule.last();
             {
                 let updated = snapshot
                     .as_deref()
+                    .filter(|_| !self.local_stock)
                     .map(StockView::distance_source)
                     .transpose()
                     .map_err(error)?;
@@ -334,6 +359,11 @@ impl<'a> StandardLinker<'a> {
                     .map(|source| StockScenes::new(source, env.scene.backend()))
                     .transpose()
                     .map_err(|err| contact_error(job, witness, err))?;
+                let local = snapshot
+                    .as_deref()
+                    .filter(|_| self.local_stock)
+                    .or(local_stock)
+                    .map(|stock| LocalStock::new(stock, self.local_stock, env.scene.backend()));
                 let checks = Checks {
                     job,
                     env,
@@ -349,7 +379,7 @@ impl<'a> StandardLinker<'a> {
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
                     stock: stock.as_ref(),
-                    local_stock,
+                    local_stock: local,
                     incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
@@ -402,11 +432,14 @@ impl<'a> StandardLinker<'a> {
                 if probe.is_some() {
                     return Err(inconclusive());
                 }
-                if chunk.last() == schedule.last() {
+                if last {
                     state.finish(&checks, surface)?;
                 }
             }
-            if simulate {
+            // The opted-in fixed-axis path has certified each move against
+            // incoming stock and the fixed scene. Only earlier batches need
+            // to materialize their stock for the next batch's link checks.
+            if simulate && (!self.local_stock || !last) {
                 env.cancellation.check(&job.op, Stage::Linking)?;
                 let source = snapshot.as_deref().or(self.stock);
                 if let Some(source) = source {
@@ -481,12 +514,19 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
+    fn uses_local_stock(&self) -> bool {
+        self.local_stock || self.options.local_stock_clearance
+    }
+
     fn fingerprint(
         &self,
         h: &mut crate::pipeline::FingerprintHasher,
         stock: Option<crate::pipeline::StockFingerprint>,
     ) {
         h.write_str("chipwise/standard-linker");
+        if self.local_stock {
+            h.write_str("local-stock");
+        }
         if self.stock.is_some() != stock.is_some() {
             h.mark_uncacheable();
         }

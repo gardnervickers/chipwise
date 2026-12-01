@@ -4,8 +4,8 @@ mod coupons;
 use std::{path::PathBuf, time::Instant};
 
 use chipwise_camcheck::{
-    Case, CaseReport, Fixture, L4Options, NamedTransform, Operation, RunOptions, posted::post_case,
-    run_case_with_l4,
+    Case, CaseReport, Fixture, L4Options, NamedTransform, Operation, RunOptions,
+    benchmark::report_plan_budget, posted::post_case, run_case_with_l4,
 };
 use chipwise_camcore::{
     axis::{Fixed, MachineAdmissible},
@@ -343,9 +343,10 @@ fn upright_bosses_chamfer_to_width_in_posted_stock() {
             serde_json::to_vec(&path).unwrap(),
             serde_json::to_vec(&parallel).unwrap()
         );
-        eprintln!("{} cold plan {plan_time:.3} ms", case.id);
-        if !round {
-            assert!(plan_time < 100.0, "{} {plan_time:.3} ms", case.id);
+        if round {
+            eprintln!("{} cold plan {plan_time:.3} ms", case.id);
+        } else {
+            report_plan_budget(&format!("{} cold plan", case.id), plan_time, 100.0);
         }
         assert!(path.spans.iter().any(|span| match span {
             Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
@@ -757,8 +758,11 @@ fn faced_boss_has_a_cold_committed_stock_plan_under_100_ms() {
     let (path, _) =
         plan_with_authorization(&case, &pattern, Rigid::identity(), &stock, false, true).unwrap();
     let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-    eprintln!("{} cold against committed stock {elapsed:.3} ms", case.id);
-    assert!(elapsed < 100.0, "{elapsed:.3} ms");
+    report_plan_budget(
+        "faced boss cold plan against committed stock",
+        elapsed,
+        100.0,
+    );
     assign(&mut case, path);
     prepend(&mut case, prior);
     let report = evaluate(&case, XYZ, Some(elapsed));
@@ -837,8 +841,7 @@ fn native_sharp_boss_cuts_only_the_authorized_bevel() {
         serde_json::to_vec(&(&path, &removal)).unwrap(),
         serde_json::to_vec(&(&single_thread, &single_volume)).unwrap()
     );
-    eprintln!("sharp boss cold against committed stock {ms:.3} ms");
-    assert!(ms < 100.0, "{ms:.3} ms");
+    report_plan_budget("sharp boss cold plan against committed stock", ms, 100.0);
     assert!(!removal.is_empty());
     assert!(cut_moves(&path).count() >= 1);
     assign(&mut case, path);

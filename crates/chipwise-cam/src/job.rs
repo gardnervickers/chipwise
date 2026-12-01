@@ -45,6 +45,7 @@ impl<'a> Library<'a> {
                 "bull_mill" => &["flute_length", "corner_radius"],
                 "drill" | "spot_drill" => &["flute_length", "point_angle"],
                 "tap" => &["flute_length", "pitch_mm"],
+                "reamer" | "boring_bar" | "counterbore" => &["flute_length"],
                 // A single-profile thread mill: `diameter` is the tooth's, on a narrower neck.
                 "thread_mill" => &["tooth_height", "neck_diameter", "neck_length"],
                 "chamfer_mill" => &["flute_length", "angle", "tip_diameter"],
@@ -189,6 +190,11 @@ impl<'a> Library<'a> {
         let drill = |tool: &Value| {
             let gap = diameter(target) - diameter(tool);
             (-1e-9..=self.drill_tolerance).contains(&gap)
+                || kind == "drilling"
+                    && gap > 0.0
+                    && wanted["pilot_diameter_mm"]
+                        .as_f64()
+                        .is_some_and(|pilot| (pilot - diameter(tool)).abs() <= 1e-6)
         };
         let bore = |tool: &Value| diameter(tool) < diameter(target) - 0.05;
         let flat_floor = target["bottom"] == "flat";
@@ -217,7 +223,7 @@ impl<'a> Library<'a> {
             target["major"]
                 .as_f64()
                 .is_some_and(|major| (major - diameter(tool)).abs() < 1e-6)
-                && tool["pitch_mm"] == target["pitch"]
+                && (target["pitch"].is_null() || tool["pitch_mm"] == target["pitch"])
         };
         let thread = |tool: &Value| {
             let pitch = target["pitch"].as_f64().unwrap_or(0.);
@@ -286,13 +292,24 @@ impl<'a> Library<'a> {
                 "swarf_finish" if matches!(shape, "end_mill" | "bull_mill" | "ball_mill") => {
                     Some("swarf")
                 }
-                "holes" if shape == "drill" && wanted["hole_method"] != "bore" && drill(tool) => {
+                "holes" | "drilling"
+                    if shape == "drill" && wanted["hole_method"] != "bore" && drill(tool) =>
+                {
                     Some("drilling")
                 }
-                "spot" if shape == "spot_drill" => Some("drilling"),
-                "holes" | "counterbore" if shape == "end_mill" && bore(tool) => Some("bore"),
+                "reaming" if shape == "reamer" && drill(tool) => Some("reaming"),
+                "spot" | "spot_drill" if shape == "spot_drill" => Some("drilling"),
+                "holes" | "bore" | "counterbore"
+                    if shape == "end_mill" && (bore(tool) || drill(tool)) =>
+                {
+                    Some("bore")
+                }
+                "holes" | "bore" if shape == "boring_bar" && drill(tool) => Some("boring_cycle"),
+                "counterbore" if shape == "counterbore" && drill(tool) => Some("boring_cycle"),
                 "edge_chamfer" if cutting::chamfer_slope(tool).is_ok() => Some("chamfer"),
-                "tap" if shape == "tap" && tap(tool) && wanted["tap_mode"] != "threadMill" => {
+                "tap" | "tapping"
+                    if shape == "tap" && tap(tool) && wanted["tap_mode"] != "threadMill" =>
+                {
                     Some("tapping")
                 }
                 "tap"
@@ -367,13 +384,22 @@ impl<'a> Library<'a> {
                         self.preferred(&["drill"], drill).or(mill)
                     }
                 }
-                "counterbore" => self.preferred(&["end_mill"], bore),
-                "spot" => self.preferred(&["spot_drill"], |_| true),
+                "drilling" => self.preferred(&["drill"], drill),
+                "reaming" => self.preferred(&["reamer"], drill),
+                "bore" => self
+                    .preferred(&["boring_bar"], drill)
+                    .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
+                "counterbore" => self
+                    .preferred(&["counterbore"], drill)
+                    .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
+                "spot" | "spot_drill" => self.preferred(&["spot_drill"], |_| true),
                 "edge_chamfer" => self
                     .preferred(&["chamfer_mill", "spot_drill", "drill"], |tool| {
                         cutting::chamfer_slope(tool).is_ok()
                     }),
-                "tap" if wanted["tap_mode"] != "threadMill" => self.preferred(&["tap"], tap),
+                "tap" | "tapping" if wanted["tap_mode"] != "threadMill" => {
+                    self.preferred(&["tap"], tap)
+                }
                 "tap" | "thread" => self.preferred(&["thread_mill"], thread),
                 _ => None,
             }
@@ -651,7 +677,7 @@ impl CutContext<'_> {
                 .or_else(|| target["width"].as_f64())
                 .unwrap_or(0.25)
         };
-        let (depth, reference) = if operation.kind == "spot" {
+        let (depth, reference) = if matches!(operation.kind.as_str(), "spot" | "spot_drill") {
             let width = target["diameter"]
                 .as_f64()
                 .unwrap_or(diameter(tool))
@@ -661,6 +687,8 @@ impl CutContext<'_> {
         } else if kind == "drilling" {
             let (z, reference) = self.tools.drilling_depth(target, tool, stock_bottom)?;
             (Some(z), reference)
+        } else if matches!(kind, "reaming" | "boring_cycle") {
+            (floor, "tip")
         } else if kind == "chamfer" {
             let slope = cutting::chamfer_slope(tool)?;
             let offset = chamfer_tip_offset(wanted, tool)?.unwrap_or(0.05);
@@ -680,7 +708,7 @@ impl CutContext<'_> {
             "diameter_mm":diameter_mm,
             "bottom_z_mm":floor,
             "width_mm":width,
-            "pitch_mm":target["pitch"],
+            "pitch_mm":target["pitch"].as_f64().or_else(|| tool["pitch_mm"].as_f64()),
             "tap_drill_mm":target["start_diameter"],
             "selected_finish_flat":target["selected_finish_flat"],
             "authored_stepdown_mm":wanted["stepdown_mm"],

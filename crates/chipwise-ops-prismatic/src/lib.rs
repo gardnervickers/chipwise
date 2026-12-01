@@ -9,4 +9,5 @@ pub mod chamfer;
 pub mod contour;
 pub mod facing;
 pub mod floor;
+pub mod holes;
 pub mod trace;
