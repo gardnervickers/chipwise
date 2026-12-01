@@ -674,7 +674,7 @@ fn plan_inner(
         origin: job.origin,
         finish_outer,
         flip_grip,
-        tap_threads: saved_tapping.unwrap_or(rigid_tap),
+        tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
         ..plan::Options::default()
     };
     let setup_geometry = {
@@ -691,7 +691,8 @@ fn plan_inner(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let mut outcomes = normalize_operations(&mut geometry, &mut job, part)?;
+    let (mut outcomes, suggestions) = normalize_operations(&mut geometry, &mut job, part)?;
+    let production_registry = std::ptr::eq(registry, engine::NextRegistry::production());
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?;
     let shortest_stickout = job
@@ -771,8 +772,9 @@ fn plan_inner(
                 .iter()
                 .position(|op| op.id == id)
                 .ok_or("operation is missing from the job")?;
-            let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
+            let suggested = production_registry && suggestions.contains(&id);
+            let operation = &job.operations[operation_index];
             let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
                 operation.overrides.get(key)
             });
@@ -866,7 +868,7 @@ fn plan_inner(
                     None
                 }
                 Err(error) => {
-                    if operation.enabled {
+                    if operation.enabled && !suggested {
                         outcome["status"] = json!("unavailable");
                         block_unavailable(operation, &mut unavailable);
                     }
@@ -939,6 +941,13 @@ fn plan_inner(
                 }
             };
             let operation = &mut job.operations[operation_index];
+            // A suggestion becomes part of the default job only when the
+            // strategy can plan it against the selected tool and incoming stock.
+            if suggested && outcome["status"] != "planned" {
+                operation.enabled = false;
+                target["enabled"] = json!(false);
+                outcome["status"] = json!("disabled");
+            }
             if operation.orientation.is_some() && index.is_some() {
                 let frame = operation_setup.as_ref().unwrap_or(setup);
                 operation.readouts["selectionFrame"] = json!({
@@ -1195,7 +1204,7 @@ fn normalize_operations(
     plan: &mut Value,
     job: &mut Job,
     part: &Part,
-) -> Result<HashMap<String, Value>, String> {
+) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
         if operation.targets.is_some() {
@@ -1226,6 +1235,8 @@ fn normalize_operations(
         }
     }
     let mut outcomes = HashMap::new();
+    let mut suggestions = HashSet::new();
+    let rigid_tap = job.rigid_tapping();
     let setups = plan["setups"].as_array_mut().ok_or("plan has no setups")?;
     let auto = job.setups.is_empty();
     let mut used_offsets = settings::effective_setups(job)
@@ -1347,12 +1358,31 @@ fn normalize_operations(
                 .as_str()
                 .ok_or("missing operation kind")?
                 .to_owned();
-            let operation_id = operation_id(&id, &kind, &geometry);
-            if geometry["optional_thread"] == true && !authored.contains_key(&operation_id) {
+            let template_id = operation_id(&id, &kind, &geometry);
+            if geometry["optional_thread"] == true && !authored.contains_key(&template_id) {
                 continue;
             }
-            let mut operation = authored.remove(&operation_id).unwrap_or_default();
-            operation.id = operation_id;
+            let mut saved = authored.remove(&template_id);
+            if saved.is_none() && kind == "thread" && !rigid_tap {
+                let tap_id = operation_id(&id, "tap", &geometry);
+                if authored.get(&tap_id).is_some_and(|op| {
+                    op.geometry.is_none()
+                        && op.targets.is_none()
+                        && op.orientation.is_none()
+                        && op.overrides.is_empty()
+                }) {
+                    saved = authored.remove(&tap_id);
+                    if let Some(op) = &mut saved {
+                        op.name.clear();
+                    }
+                    suggestions.insert(template_id.clone());
+                }
+            }
+            if saved.is_none() {
+                suggestions.insert(template_id.clone());
+            }
+            let mut operation = saved.unwrap_or_default();
+            operation.id = template_id;
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
@@ -1425,7 +1455,12 @@ fn normalize_operations(
             } else {
                 "disabled"
             };
-            let outcome = json!({"id":operation.id, "setup":operation.setup, "kind":operation.kind, "name":operation.name, "status":status});
+            let mut outcome = json!({"id":operation.id, "setup":operation.setup, "kind":operation.kind, "name":operation.name, "status":status});
+            if !operation.enabled
+                && let Some(reason) = &operation.reason
+            {
+                outcome["reason"] = json!(reason);
+            }
             if outcomes.insert(operation.id.clone(), outcome).is_some() {
                 return Err("generated operation identities are ambiguous".into());
             }
@@ -1457,7 +1492,7 @@ fn normalize_operations(
         job.operations.push(operation);
     }
     job.setups = normalized_setups;
-    Ok(outcomes)
+    Ok((outcomes, suggestions))
 }
 
 fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {

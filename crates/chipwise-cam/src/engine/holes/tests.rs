@@ -76,6 +76,45 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
     assert_eq!(through.tip_depth, Some(10.3));
 }
 
+#[test]
+fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = JobPlanner::default();
+    let registry = NextRegistry::default();
+    let rigid = Job {
+        rigid_tap: true,
+        ..Job::default()
+    };
+    let mut job = planner
+        .plan_preview_with_registry(&part, rigid, &registry)
+        .unwrap()
+        .job;
+    assert!(
+        job.operations
+            .iter()
+            .any(|operation| operation.kind == "tap")
+    );
+    job.rigid_tap = false;
+
+    let fallback = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    assert!(
+        fallback
+            .job
+            .operations
+            .iter()
+            .all(|operation| operation.kind != "tap")
+    );
+    assert!(
+        fallback
+            .job
+            .operations
+            .iter()
+            .any(|operation| { operation.kind == "thread" && operation.name.contains("M5×0.8") })
+    );
+}
+
 fn sample_job(name: &str) -> Job {
     let mut job = Job {
         setups: vec![Setup::default()],

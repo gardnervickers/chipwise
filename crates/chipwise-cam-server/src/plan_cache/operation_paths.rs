@@ -116,8 +116,8 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // Two facings, one profile, five hole-making paths and one thread mill.
-        const EXPECTED_PATHS: usize = 9;
+        // Two facings, one profile, six hole-making paths and one thread mill.
+        const EXPECTED_PATHS: usize = 10;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {

@@ -51,6 +51,8 @@ pub struct OpEdit {
     pub tool_id: Option<String>,
     pub duplicate_of: Option<String>,
     ordered: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    enabled_edited: bool,
 }
 
 impl Draft {
@@ -210,7 +212,9 @@ impl Draft {
             op.params = Value::Null;
             op.readouts = Value::Null;
             op.status = None;
-            op.reason = None;
+            if op.enabled {
+                op.reason = None;
+            }
             op.regions.clear();
             if self.is_deleted(&op.id) {
                 op.enabled = false;
@@ -227,10 +231,9 @@ impl Draft {
                 || is_authored(op)
                 || op.orientation.is_some()
                 || !op.overrides.is_empty()
-                || self
-                    .ops
-                    .get(&op.id)
-                    .is_some_and(|edit| edit.ordered || edit.targets.is_some())
+                || self.ops.get(&op.id).is_some_and(|edit| {
+                    edit.ordered || edit.enabled_edited || edit.targets.is_some()
+                })
         });
         Ok(job)
     }
@@ -263,7 +266,9 @@ impl Draft {
                     op.geometry = before.geometry.clone();
                     op.geometry_frame = before.geometry_frame.clone();
                     op.overrides = before.overrides.clone();
-                    op.enabled = before.enabled;
+                    if self.is_deleted(&op.id) {
+                        op.enabled = before.enabled;
+                    }
                 }
                 op
             })
@@ -632,6 +637,7 @@ impl Draft {
         }
         if let Some(enabled) = body.get("enabled") {
             op.enabled = enabled.as_bool().ok_or("enabled must be boolean")?;
+            edit.enabled_edited = true;
         }
         if let Some(name) = optional_text(body, "name")? {
             if name.trim().is_empty() || name.chars().count() > 160 {

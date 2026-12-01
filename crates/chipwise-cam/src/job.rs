@@ -405,14 +405,13 @@ impl<'a> Library<'a> {
                 "counterbore" => self
                     .preferred(&["counterbore"], drill)
                     .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
-                "spot" | "spot_drill" if thread_pilot => self
+                "spot" | "spot_drill" => self
                     .preferred(&["spot_drill"], |tool| {
                         let top = target["top_z"].as_f64().unwrap_or(stock_top);
                         let point = cutting::drill_tip_length(tool).unwrap_or(f64::INFINITY);
                         tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - top + point
                     })
                     .or_else(|| self.preferred(&["spot_drill"], |_| true)),
-                "spot" | "spot_drill" => self.preferred(&["spot_drill"], |_| true),
                 "edge_chamfer" => self
                     .preferred(&["chamfer_mill", "spot_drill", "drill"], |tool| {
                         cutting::chamfer_slope(tool).is_ok()

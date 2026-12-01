@@ -257,10 +257,10 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|operation| operation["status"] == "unavailable")
+        .find(|operation| operation["kind"] == "rough3d")
         .unwrap();
     let id = operation["id"].as_str().unwrap();
-    assert_eq!(operation["status"], "unavailable");
+    assert_eq!(operation["status"], "disabled");
     let result = call(
         &app,
         "POST",

@@ -692,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn faced_mold_generates_cross_finish_and_explains_remaining_refusals() {
+    fn faced_mold_generates_cross_finish_and_explains_disabled_suggestions() {
         let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
         let mut planner = Planner::default();
         ENTRY_PROBE_REFUSALS.set(0);
@@ -721,7 +721,8 @@ mod tests {
             ),
         ] {
             let refused = operation(id);
-            assert_eq!(refused.status.as_deref(), Some("refused"));
+            assert!(!refused.enabled);
+            assert_eq!(refused.status.as_deref(), Some("disabled"));
             let reason = refused.reason.as_deref().unwrap();
             assert!(reason.contains("Rough an entry opening"), "{reason}");
             assert!(reason.contains(guidance), "{reason}");
@@ -729,7 +730,8 @@ mod tests {
             assert!(reason.contains("near setup X"), "{reason}");
         }
         let rest = operation("top-parallel_finish-be3dcc38178570ba");
-        assert_eq!(rest.status.as_deref(), Some("refused"));
+        assert!(!rest.enabled);
+        assert_eq!(rest.status.as_deref(), Some("disabled"));
         let reason = rest.reason.as_deref().unwrap();
         // The coarse stock bound lets rest finishing reach the entry probe.
         assert!(reason.contains("Rough an entry opening"), "{reason}");

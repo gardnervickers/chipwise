@@ -201,6 +201,27 @@ cache round-trip also preserved the upstream execution and hole metadata.
 cases with zero failing baseline changes, 2,072 Python tests, and the
 frozen feeds fixture check. All 38 Workbench JavaScript tests passed.
 
+### Default Workbench jobs after merging main at `80296183`
+
+Fresh STEP uploads on the default machine produced these operation statuses.
+
+| Sample | Generated | Disabled | Refused or blocked |
+| --- | ---: | ---: | ---: |
+| Bracket | 13 | 8 | 0 |
+| Manifold | 10 | 14 | 0 |
+| Mold | 3 | 8 | 0 |
+
+Bracket and Manifold use the catalog M5 and M8 thread mills on a machine
+without spindle synchronization. The Bracket spot group needed about
+21 mm of reach from incoming stock, and the plain Ø6 Manifold bore needed
+about 10 mm. Both use the catalog's 22 mm flute spot drill and keep the
+retract plane derived from stock.
+
+The CAM server build and focused tests passed, including the multipart
+upload regression for all three samples. `scripts/check.sh --fast` passed
+1,303 Rust tests, 13 CAM acceptance cases with zero failing baseline
+changes, 2,072 Python tests, and the frozen feeds fixture check.
+
 ## Upstream gaps
 
 - STEP thread presentation needs a face-linked callout or semantic data to
@@ -215,10 +236,10 @@ frozen feeds fixture check. All 38 Workbench JavaScript tests passed.
   policy would support climb milling in that direction.
 - The merged default manifold job plans its outside profile and bottom
   facing with upstream's coarse stock boundary available. The previous
-  two-million-triangle refusal did not recur, and the plan produced nine
+  two-million-triangle refusal did not recur, and the plan now produces ten
   paths including the M8 thread mill. The stock boundary code still
   imposes the triangle cap on exact contours whose native lattice fits
   its lattice budget.
-- In the same default job, the plain Ø6 bore's spot drill uses the
-  standard short tool and is refused on plunge or withdrawal clearance.
-  Default roughing and flat and wall finishing also remain unavailable.
+- Automatic suggestions that need a missing strategy or a roughing entry
+  stay visible and disabled. These include Mold's primary parallel, steep
+  waterline, and rest finishing passes.
