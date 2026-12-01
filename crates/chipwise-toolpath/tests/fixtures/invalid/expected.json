@@ -63,6 +63,9 @@
     "invalid_spindle_rpm"
   ],
   "invalid_tool_axis.json": "deserialize_error",
+  "invalid_wear.json": [
+    "invalid_wear_compensation"
+  ],
   "missing_cycle_parameter.json": [
     "missing_cycle_parameter"
   ],

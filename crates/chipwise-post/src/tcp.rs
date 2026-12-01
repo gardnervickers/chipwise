@@ -155,6 +155,8 @@ pub struct Posted {
     pub machine_config: MachineConfig,
     /// Gauge lengths by controller tool number, for simulator replay.
     pub gauge_lengths: BTreeMap<u32, f64>,
+    /// Tool-table D register numbers selected for contour wear, in ascending order.
+    pub wear_registers: Vec<u32>,
 }
 
 /// Machine-readable failure category.
@@ -167,6 +169,8 @@ pub enum ErrorKind {
     UnsupportedMachine,
     /// Profile uses wrapped rotary addressing.
     WrappedRotary,
+    /// Contour wear cannot be represented on this motion or controller.
+    WearCompensation,
     /// Emitted G-code differs from the lowered intent.
     Readback,
     /// Readback encountered a physical joint outside travel.
