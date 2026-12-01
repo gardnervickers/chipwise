@@ -319,6 +319,24 @@ impl PlanningStock {
         if time != f64::INFINITY {
             return self.stock.contains(point, time);
         }
+        self.contains_current(point)
+    }
+
+    /// Fill one material vote per point, in order, for a common query time.
+    pub fn contains_batch(&self, points: &[Point], time: f64, occupied: &mut [bool]) {
+        assert_eq!(points.len(), occupied.len());
+        if time == f64::INFINITY {
+            for (&point, present) in points.iter().zip(occupied) {
+                *present = self.contains_current(point);
+            }
+        } else {
+            for (&point, present) in points.iter().zip(occupied) {
+                *present = self.stock.contains(point, time);
+            }
+        }
+    }
+
+    fn contains_current(&self, point: Point) -> bool {
         let grid = self.stock.grid;
         if (0..3)
             .any(|i| !point[i].is_finite() || point[i] < grid.min[i] || point[i] >= grid.max[i])

@@ -13,6 +13,9 @@
 #[cfg(test)]
 extern crate self as chipwise_contact;
 
+pub mod backend;
+pub use backend::ContactBackend;
+
 // WP-12
 pub mod clearance;
 pub use clearance::{
@@ -21,7 +24,7 @@ pub use clearance::{
     GougeTool, LinearMove, MeshSource, ObstacleClearance, ObstacleKind, PolylineMove, PoseCurve,
     PoseReport, SweepOptions, SweepStatus, SweptClearance, SweptGouge, SweptReport, accessibility,
     clearance, clearance_batch, clearance_with_options, gouge, gouge_batch, hemisphere,
-    swept_clearance, swept_clearance_batch, swept_gouge,
+    swept_clearance, swept_clearance_batch, swept_gouge, swept_gouge_batch,
 };
 
 // WP-10

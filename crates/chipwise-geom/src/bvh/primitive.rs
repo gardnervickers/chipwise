@@ -176,16 +176,19 @@ impl SegmentBounds {
         })
     }
 
-    pub(super) fn overlaps(&self, bounds: &Aabb3) -> bool {
-        self.coarse.intersects(bounds)
-            && slabs(
-                bounds.min,
-                bounds.max,
-                self.a,
-                self.direction,
-                1.0,
-                self.margin,
-            )
+    pub(super) fn coarse(&self) -> &Aabb3 {
+        &self.coarse
+    }
+
+    pub(super) fn overlaps_slabs(&self, bounds: &Aabb3) -> bool {
+        slabs(
+            bounds.min,
+            bounds.max,
+            self.a,
+            self.direction,
+            1.0,
+            self.margin,
+        )
     }
 }
 

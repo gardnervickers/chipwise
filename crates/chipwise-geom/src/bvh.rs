@@ -1,6 +1,7 @@
 //! Deterministic spatial queries over an immutable triangle mesh.
 
 mod build;
+mod packet;
 mod primitive;
 mod section;
 mod winding;
@@ -11,8 +12,10 @@ use crate::mesh::{checked_range, norm};
 use crate::{Aabb3, FaceId, GeomError, Point3, TriMesh, Unit3};
 use rayon::prelude::*;
 use serde::Serialize;
+use std::sync::OnceLock;
 
 use build::{Children, Node, Primitive, build_node};
+use packet::BoundsQuery;
 use primitive::{Ray, SegmentBounds, box_distance_sq, closest_on_triangle, ray_box};
 
 /// Intersection with one triangle. The normal follows triangle winding.
@@ -87,6 +90,8 @@ pub struct Bvh<'mesh> {
     primitives: Vec<Primitive>,
     nodes: Vec<Node>,
     winding: Vec<winding::Expansion>,
+    leaf_bounds: OnceLock<packet::LeafBounds>,
+    simd_candidates: bool,
 }
 
 impl<'mesh> Bvh<'mesh> {
@@ -133,7 +138,20 @@ impl<'mesh> Bvh<'mesh> {
             primitives,
             nodes,
             winding,
+            leaf_bounds: OnceLock::new(),
+            simd_candidates: true,
         }
+    }
+
+    /// Selects whether batch candidate queries may use the detected vector ISA.
+    pub fn with_simd_candidates(mut self, enabled: bool) -> Self {
+        self.simd_candidates = enabled;
+        self
+    }
+
+    /// Whether consumers may dispatch SIMD kernels using this hierarchy.
+    pub fn simd_candidates_enabled(&self) -> bool {
+        self.simd_candidates
     }
 
     /// Returns the source mesh. Query indices refer to its triangle order.
@@ -304,14 +322,23 @@ impl<'mesh> Bvh<'mesh> {
     /// the query, including touching bounds. This is a conservative candidate
     /// query. Empty boxes return no candidates.
     pub fn triangles_in_aabb(&self, bounds: &Aabb3, out: &mut Vec<u32>) -> Result<(), GeomError> {
+        self.triangles_in_aabb_with_simd(bounds, out, false)
+    }
+
+    /// Candidate query with programmatic scalar or detected SIMD selection.
+    pub fn triangles_in_aabb_with_simd(
+        &self,
+        bounds: &Aabb3,
+        out: &mut Vec<u32>,
+        simd: bool,
+    ) -> Result<(), GeomError> {
         out.clear();
         if !bounds.min.is_finite() || !bounds.max.is_finite() {
             return Err(GeomError::NonFinite {
                 what: "BVH query box",
             });
         }
-        self.visit_candidates(|triangle| bounds.intersects(triangle), |i| out.push(i));
-        out.sort_unstable();
+        self.collect_candidates(BoundsQuery::Box(bounds), out, simd);
         Ok(())
     }
 
@@ -321,7 +348,7 @@ impl<'mesh> Bvh<'mesh> {
             .par_iter()
             .map(|bounds| {
                 let mut out = Vec::new();
-                self.triangles_in_aabb(bounds, &mut out)?;
+                self.triangles_in_aabb_with_simd(bounds, &mut out, self.simd_candidates)?;
                 Ok(out)
             })
             .collect()
@@ -341,11 +368,98 @@ impl<'mesh> Bvh<'mesh> {
         radius: f64,
         out: &mut Vec<u32>,
     ) -> Result<(), GeomError> {
+        self.triangles_near_segment_cylinder_with_simd(a, b, radius, out, false)
+    }
+
+    /// Swept candidates with programmatic scalar or detected SIMD selection.
+    pub fn triangles_near_segment_cylinder_with_simd(
+        &self,
+        a: Point3,
+        b: Point3,
+        radius: f64,
+        out: &mut Vec<u32>,
+        simd: bool,
+    ) -> Result<(), GeomError> {
         out.clear();
-        let test = SegmentBounds::new(a, b, radius)?;
-        self.visit_candidates(|bounds| test.overlaps(bounds), |i| out.push(i));
-        out.sort_unstable();
+        let segment = SegmentBounds::new(a, b, radius)?;
+        self.collect_candidates(
+            BoundsQuery::Segment {
+                test: &segment,
+                bounds: segment.coarse(),
+            },
+            out,
+            simd,
+        );
         Ok(())
+    }
+
+    /// Swept candidates restricted to triangle boxes that also intersect `bounds`.
+    ///
+    /// This equals filtering the sorted swept candidates by box intersection.
+    pub fn triangles_near_segment_in_aabb(
+        &self,
+        a: Point3,
+        b: Point3,
+        radius: f64,
+        bounds: &Aabb3,
+        out: &mut Vec<u32>,
+    ) -> Result<(), GeomError> {
+        out.clear();
+        let segment = SegmentBounds::new(a, b, radius)?;
+        if !bounds.min.is_finite() || !bounds.max.is_finite() {
+            return Err(GeomError::NonFinite {
+                what: "BVH query box",
+            });
+        }
+        // A triangle can intersect both boxes even when the boxes are
+        // disjoint. In that case use the two tests separately.
+        let coarse = segment.coarse();
+        let intersection = Aabb3 {
+            min: bounds.min.max(coarse.min),
+            max: bounds.max.min(coarse.max),
+        };
+        if intersection.is_empty() {
+            self.visit_candidates(
+                |triangle| {
+                    bounds.intersects(triangle)
+                        && coarse.intersects(triangle)
+                        && segment.overlaps_slabs(triangle)
+                },
+                |i| out.push(i),
+            );
+            out.sort_unstable();
+        } else {
+            self.collect_candidates(
+                BoundsQuery::Segment {
+                    test: &segment,
+                    bounds: &intersection,
+                },
+                out,
+                true,
+            );
+        }
+        Ok(())
+    }
+
+    fn collect_candidates(&self, query: BoundsQuery<'_>, out: &mut Vec<u32>, simd: bool) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let arch = if simd {
+            packet::arch()
+        } else {
+            pulp::Arch::Scalar
+        };
+        if matches!(arch, pulp::Arch::Scalar) {
+            self.visit_node(0, &|bounds| query.overlaps(bounds), &mut |i| out.push(i));
+        } else {
+            arch.dispatch(packet::Visit {
+                bvh: self,
+                query,
+                out,
+            });
+        }
+        out.sort_unstable();
     }
 
     /// Returns swept-segment candidates per (a, b, radius) in input order.
@@ -357,7 +471,13 @@ impl<'mesh> Bvh<'mesh> {
             .par_iter()
             .map(|&(a, b, radius)| {
                 let mut out = Vec::new();
-                self.triangles_near_segment_cylinder(a, b, radius, &mut out)?;
+                self.triangles_near_segment_cylinder_with_simd(
+                    a,
+                    b,
+                    radius,
+                    &mut out,
+                    self.simd_candidates,
+                )?;
                 Ok(out)
             })
             .collect()

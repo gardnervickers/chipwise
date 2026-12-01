@@ -385,10 +385,44 @@ pub fn swept_gouge(
 ) -> Result<SweptGouge, ContactError> {
     let profile = tool.cutting_profile();
     let solids = prepare_cutting(profile)?;
-    sweep(curve, options, radius(profile), |pose, cartesian| {
+    sweep_cutting(scene, &solids, radius(profile), curve, options)
+}
+
+/// Certifies cutting clearance for several moves in input order, using one prepared tool.
+pub fn swept_gouge_batch<C: PoseCurve>(
+    scene: &ClearanceScene<'_>,
+    tool: &dyn GougeTool,
+    curves: &[C],
+    options: SweepOptions,
+) -> Vec<Result<SweptGouge, ContactError>> {
+    let profile = tool.cutting_profile();
+    let solids = prepare_cutting(profile);
+    let radius = radius(profile);
+    curves
+        .par_iter()
+        .map(|curve| {
+            sweep_cutting(
+                scene,
+                solids.as_ref().map_err(Clone::clone)?,
+                radius,
+                curve,
+                options,
+            )
+        })
+        .collect()
+}
+
+fn sweep_cutting(
+    scene: &ClearanceScene<'_>,
+    solids: &Prepared,
+    radius: f64,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+) -> Result<SweptGouge, ContactError> {
+    sweep(curve, options, radius, |pose, cartesian| {
         let evaluated = evaluate(
             scene,
-            &solids,
+            solids,
             pose,
             options.tolerance,
             Query::Gouge,

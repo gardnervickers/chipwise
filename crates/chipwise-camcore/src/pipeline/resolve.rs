@@ -31,11 +31,13 @@ use super::{
     CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
     PlanStats, PlanTimings, PlanWork, Projection, SmoothingOptions, Stage,
     collision::{Previous, Recovery, collision, validate_responses},
+    linker::KnownMotion,
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
     policy_normal::ContactNormals,
     precedence::{GuideCast, cast, displacement, request, select},
     stats,
+    sweeps::scene_sweeps,
 };
 
 mod curves;
@@ -298,7 +300,7 @@ fn resolve_inner(
             measure_stage(
                 &mut stats,
                 |times| &mut times.selection_ms,
-                || meshes.scenes(job, Stage::Clearance),
+                || meshes.scenes(job, Stage::Clearance, env.scene.backend()),
             )
         })
         .transpose()?;
@@ -368,6 +370,7 @@ fn resolve_inner(
                         job.allowance,
                         &env.tolerance,
                     )
+                    .map(|locator| locator.with_backend(env.scene.backend()))
                 })
                 .transpose()
         },
@@ -394,8 +397,13 @@ fn resolve_inner(
         |times| &mut times.contact_ms,
         |pass| context.locate(pass, locator.as_ref()),
     );
-    let located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
     env.progress(0.65, Stage::Clearance);
+    measure_stage(
+        &mut stats,
+        |times| &mut times.clearance_ms,
+        || context.prefetch_explicit_poses(&mut located),
+    );
     let checked = collect_stage(
         located,
         &mut stats,
@@ -728,6 +736,7 @@ impl WorkGuide {
 
 struct Located {
     samples: Vec<PoseSample>,
+    prefetched: Vec<PrefetchedChecks>,
     policy_normals: Vec<Option<Unit3>>,
     guide_parameters: Option<Vec<f64>>,
     splits: Vec<Option<SplitReason>>,
@@ -857,6 +866,7 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
+                    prefetched: Vec::new(),
                     policy_normals: Vec::new(),
                     guide_parameters: None,
                     tolerance: ToleranceUse::default(),
@@ -877,6 +887,7 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
+                    prefetched: Vec::new(),
                     policy_normals: Vec::new(),
                     guide_parameters: Some(guide_parameters),
                     tolerance,
@@ -1079,6 +1090,7 @@ impl PassResolver<'_, '_, '_> {
                     .collect();
                 Located {
                     samples,
+                    prefetched: Vec::new(),
                     policy_normals,
                     splits,
                     guide_parameters,
@@ -1156,7 +1168,7 @@ impl PassResolver<'_, '_, '_> {
                     && rayon::current_num_threads() > 1
             })
             .map(|guide| self.prefetch_checks(&located, guide))
-            .unwrap_or_default()
+            .unwrap_or(located.prefetched)
             .into_iter();
         let mut previous_index = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
@@ -1489,22 +1501,80 @@ impl PassResolver<'_, '_, '_> {
         })
     }
 
+    fn prefetch_explicit_poses(&self, located: &mut [(WorkPass, Located)]) {
+        let ResolveCtx { job, env, .. } = self.context;
+        if !matches!(job.collision_response, CollisionResponse::Fail)
+            || env.cancellation.check(&job.op, Stage::Clearance).is_err()
+        {
+            return;
+        }
+        // Facing produces two samples per row. Batch across rows so each
+        // row's endpoints can share the same prepared checker call. Longer
+        // passes use the ordinary margin reuse loop.
+        const PASSES_PER_BATCH: usize = 64;
+        let endpoints = |pass: &Located| pass.explicit && pass.samples.len() == 2;
+        for passes in located.chunks_mut(PASSES_PER_BATCH) {
+            let poses: Vec<_> = passes
+                .iter()
+                .filter(|(_, pass)| endpoints(pass))
+                .flat_map(|(_, pass)| pass.samples.iter().map(pose))
+                .collect();
+            let mut reports = self.checker.pose_report_batch(&poses).into_iter();
+            for (_, pass) in passes.iter_mut().filter(|(_, pass)| endpoints(pass)) {
+                pass.prefetched = pass
+                    .samples
+                    .iter()
+                    .zip(reports.by_ref().take(pass.samples.len()))
+                    .map(|(sample, report)| PrefetchedChecks {
+                        pose: self.prefetched_pose(sample, report),
+                        sweep: None,
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    fn prefetched_pose(
+        &self,
+        sample: &PoseSample,
+        report: Result<PoseReport, chipwise_contact::ContactError>,
+    ) -> (Result<PoseReport, PlanError>, PlanWork) {
+        (
+            report.map_err(|error| {
+                PlanError::contact(
+                    &self.context.job.op,
+                    Stage::Clearance,
+                    Some(sample.tip),
+                    error,
+                )
+            }),
+            PlanWork {
+                pose_clearance_checks: 1,
+                pose_gouge_checks: 1,
+                ..PlanWork::default()
+            },
+        )
+    }
+
     // Fail-only check passes keep the input poses. Selection and avoid predicates
     // still run at their original sites. Only merge work for the queries the
     // ordered loop consumes, and check any changed adjacency there.
     fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
-        let ResolveCtx { job, env, .. } = self.context;
+        let ResolveCtx { job, env, sweep } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();
-        let enabled = stats::enabled();
-        located
-            .samples
-            .par_iter()
+        if env.cancellation.check(&job.op, Stage::Clearance).is_err() {
+            return Vec::new();
+        }
+        let poses: Vec<_> = located.samples.iter().map(pose).collect();
+        let mut pending = Vec::new();
+        let mut results: Vec<_> = self
+            .checker
+            .pose_report_batch(&poses)
+            .into_iter()
+            .zip(&located.samples)
             .enumerate()
-            .map(|(i, to)| {
-                let pose_check = stats::measure(enabled, || {
-                    env.cancellation.check(&job.op, Stage::Clearance)?;
-                    self.pose_report(to, Stage::Clearance)
-                });
+            .map(|(i, (report, to))| {
+                let pose_check = self.prefetched_pose(to, report);
                 let sweep = i.checked_sub(1).and_then(|prior| {
                     if located.splits[prior].is_some()
                         || !pose_check
@@ -1522,23 +1592,60 @@ impl PassResolver<'_, '_, '_> {
                     if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
                         return None;
                     }
-                    Some(stats::measure(enabled, || {
-                        if let Some(curve) = curve {
-                            let motion = FixedAxisCurve::new(curve, to.axis);
-                            self.check_sweep(&motion, from, to, false, true, false)
-                        } else {
-                            let motion =
-                                linear_move(job, env, Stage::Clearance, pose(from), pose(to))?;
-                            self.check_sweep(&motion, from, to, false, true, false)
-                        }
-                    }))
+                    let motion = match curve {
+                        Some(curve) => KnownMotion::Fixed(FixedAxisCurve::new(curve, to.axis)),
+                        None => match linear_move(job, env, Stage::Clearance, pose(from), pose(to))
+                        {
+                            Ok(motion) => KnownMotion::Linear(motion),
+                            Err(error) => return Some((Err(error), PlanWork::default())),
+                        },
+                    };
+                    if self
+                        .checker
+                        .sweep_bounds_clear(motion.curve(), env.tolerance.total())
+                    {
+                        return Some((
+                            Ok(None),
+                            PlanWork {
+                                bounded_path_checks: 1,
+                                ..PlanWork::default()
+                            },
+                        ));
+                    }
+                    pending.push((i, motion));
+                    None
                 });
                 PrefetchedChecks {
                     pose: pose_check,
                     sweep,
                 }
             })
-            .collect()
+            .collect();
+        let curves: Vec<_> = pending.iter().map(|(_, motion)| motion.curve()).collect();
+        let checked = scene_sweeps(
+            env.scene,
+            env.assembly,
+            &curves,
+            sweep,
+            env.tolerance.total(),
+        );
+        for ((i, _), (result, work)) in pending.into_iter().zip(checked) {
+            let error = |error| {
+                PlanError::contact(
+                    &job.op,
+                    Stage::Clearance,
+                    Some(located.samples[i].tip),
+                    error,
+                )
+            };
+            results[i].sweep = Some((
+                result
+                    .map(|block| block.map(|b| b.parameter()))
+                    .map_err(error),
+                work,
+            ));
+        }
+        results
     }
 
     fn check_sweep(

@@ -56,6 +56,8 @@ pub struct NextPlanInput<'a> {
     pub machine: &'a MachineProfile,
     /// The catalog machine, including its travel and rotary configuration.
     pub machine_definition: &'a chipwise_tools::Machine,
+    /// Backend selected by the planning caller.
+    pub contact_backend: chipwise_contact::ContactBackend,
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +240,7 @@ pub(crate) struct JobInputs<'a> {
     pub chain_geometry: &'a ChainGeometry,
     pub cache_scope: Option<operation_cache::Key>,
     pub persist_paths: bool,
+    pub contact_backend: chipwise_contact::ContactBackend,
 }
 
 pub(crate) fn run(
@@ -310,6 +313,7 @@ pub(crate) fn run(
         tool: tool.as_ref(),
         machine,
         machine_definition,
+        contact_backend: inputs.contact_backend,
     };
     let invalid = |message| input_error(operation, message);
     let chain_environment = || {
@@ -335,7 +339,7 @@ pub(crate) fn run(
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-        let planned = chain::plan_and_link(
+        let planned = chain::plan_and_link_with_backend(
             op,
             chain::PlanInput {
                 part: &env.part,
@@ -349,6 +353,7 @@ pub(crate) fn run(
                     .map_or(&env.stock as &dyn StockView, |stock| stock),
                 link_options,
             },
+            inputs.contact_backend,
         )?;
         Ok(PlannedOperation {
             path: planned.path,

@@ -452,11 +452,18 @@ pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
 /// Caches STEP target recognition and committed operation results during job edits.
 #[derive(Default)]
 pub struct Planner {
+    contact_backend: chipwise_contact::ContactBackend,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
 }
 
 impl Planner {
+    /// Selects the contact backend for operations planned by this instance.
+    pub fn with_contact_backend(mut self, backend: chipwise_contact::ContactBackend) -> Self {
+        self.contact_backend = backend;
+        self
+    }
+
     /// Use a persistent cache for the production registry's canonical paths.
     pub fn with_operation_paths(store: Arc<dyn engine::OperationPathStore>) -> Self {
         Self {
@@ -709,6 +716,7 @@ fn plan_inner(
                             chain_geometry: &chain_geometry,
                             cache_scope,
                             persist_paths: registry.revision == 0,
+                            contact_backend: cache.contact_backend,
                         },
                         &mut job_stock,
                     );

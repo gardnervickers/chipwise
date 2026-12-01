@@ -5,10 +5,11 @@ use chipwise_geom::glam::DQuat;
 use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, Unit3, Vec3, VecIn};
 use serde::{Deserialize, Serialize};
 
-use crate::ContactError;
+use crate::{ContactBackend, ContactError};
 
 /// A programmed tip and its axis, both expressed in the part frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct ToolPose {
     /// The programmed point in millimetres.
     pub tip: Point3,
@@ -63,11 +64,19 @@ pub(crate) struct ToolTriangle {
 #[derive(Default)]
 pub(crate) struct CandidateScratch {
     indices: Vec<u32>,
+    simd: bool,
     union: Vec<u32>,
     pub(crate) triangles: Vec<ToolTriangle>,
 }
 
 impl CandidateScratch {
+    pub(crate) fn batch(backend: ContactBackend) -> Self {
+        Self {
+            simd: backend == ContactBackend::Simd,
+            ..Self::default()
+        }
+    }
+
     /// Gather the caller's closed axial bands. The sweep range shifts each
     /// band along the pose axis. Use [0, 0] for stationary clearance.
     /// The transformed triangles retain source indices and winding.
@@ -90,8 +99,14 @@ impl CandidateScratch {
         for band in bands {
             let a = pose.tip + axis * (sweep[0] + band.z_low);
             let b = pose.tip + axis * (sweep[1] + band.z_high);
-            bvh.triangles_near_segment_cylinder(a, b, band.r_max + padding, &mut self.indices)
-                .map_err(|_| invalid())?;
+            bvh.triangles_near_segment_cylinder_with_simd(
+                a,
+                b,
+                band.r_max + padding,
+                &mut self.indices,
+                self.simd,
+            )
+            .map_err(|_| invalid())?;
             if bands.len() > 1 {
                 self.union.extend_from_slice(&self.indices);
             }

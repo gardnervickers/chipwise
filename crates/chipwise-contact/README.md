@@ -59,6 +59,52 @@ The reduction compares the travel parameter, triangle index, feature, then band 
 Vertex precedes edge, then facet, for equal heights on one triangle.
 The returned witness is deterministic at any Rayon thread count.
 
+## Batch execution
+
+`Locator::with_backend` and `ClearanceScene::with_backend` select
+`ContactBackend::Scalar` or `ContactBackend::Simd`. `Planner::with_contact_backend`
+passes the same choice through app planning. The default uses pulp runtime
+dispatch on x86-64 and AArch64. Pulp's stable x86 dispatch uses the AVX2
+x86-64-v3 feature set, including detection of FMA support. The filter
+kernels use plain add, subtract, multiply, and comparisons, with no fused
+operations. AArch64 uses baseline NEON. Scalar traversal handles other
+targets and machines without the dispatched instruction set.
+
+Candidate packets store triangle bounds as separate coordinate columns in
+BVH leaf order. Axial grid blocks also share planar bounds. Box and radial
+reach filters consume those columns and emit ordered candidate IDs.
+Tilted clearance applies the clipped axial band box during the segment
+traversal. Segment slabs, contact witnesses, and pruning against an
+evolving best hit use the exact scalar predicates. For GPU integration and
+the conservative mask contract, see [the backend module](src/backend.rs).
+
+The mold fixture was profiled on the scalar source before SIMD changes.
+macOS `sample` could not attach in the sandbox, so the profile used
+instrumented elapsed counters and the existing clearance and planning
+stage timings. In a one-worker axial run, the first 131,072 queries spent
+about 1.02 s of 2.10 s gathering candidates, with 0.39 s in the separate
+grid filter. For the 45° directional workload, the first 131,072 queries
+took 21.57 s, and the first 32,768 candidate projections took 2.18 s.
+Moving-axis clearance replay averaged 8,453 candidate triangles per
+sweep. That scan included about 1.28 ms of narrow work and 1.26 ms of
+candidate overhead per sweep under instrumentation. The mold STEP
+parallel planning run spent 1.12 s in Contact and 1.14 s in Clearance.
+Waterline spent 0.83 s in Pattern, 3.37 s in Clearance, and 1.74 s in
+Linking. These counters guided the choice of filters. Sweep subdivision,
+witness solving, and connector searches retain their scalar evaluation order.
+
+Reproduce alternating scalar and SIMD release medians with the same
+Rayon worker count for each backend:
+
+```sh
+RAYON_NUM_THREADS=4 cargo test --locked --release -p chipwise-contact --test locate_mold mold_contact_backend_timing -- --ignored --nocapture
+RAYON_NUM_THREADS=4 cargo test --locked --release -p chipwise-stockview --lib stock_batch_timing -- --ignored --nocapture
+RAYON_NUM_THREADS=4 cargo test --locked --release -p chipwise-cam --lib sample_contact_backend_timing -- --ignored --nocapture
+```
+
+The sample plan benchmark prints the operation outcomes alongside
+timings, including entry refusals on the default stock and fixture.
+
 ## Axial solver
 
 A swept cylinder from the offset profile bounds supplies conservative

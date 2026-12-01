@@ -19,8 +19,8 @@ use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
-    resolved_curve, stats,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, ResolvedPass, Stage,
+    resolved_curve, stats, sweeps::scene_sweeps,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
@@ -676,11 +676,67 @@ impl<'a> Checks<'a, '_, '_> {
         if curves.len() < 2 {
             return curves.iter().try_for_each(check);
         }
-        let enabled = stats::enabled();
-        let results: Vec<_> = curves
-            .par_iter()
-            .map(|curve| stats::measure(enabled, || check(curve)))
+        let mut results: Vec<_> = curves
+            .iter()
+            .map(|_| {
+                (
+                    self.env.cancellation.check(&self.job.op, Stage::Linking),
+                    PlanWork::default(),
+                )
+            })
             .collect();
+        let mut pending: Vec<_> = curves
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| results[*i].0.is_ok())
+            .collect();
+        if let Some(avoid) = &self.avoid {
+            let motions: Vec<_> = pending.iter().map(|&(_, curve)| curve).collect();
+            let hits = avoid
+                .scenes
+                .sweep_hits(self.env.assembly, &motions, self.sweep());
+            for (&(i, curve), (hit, work)) in pending.iter().zip(hits) {
+                results[i].1.merge(work);
+                results[i].0 = match hit {
+                    Err(error) => Err(self.contact(curve.pose(0.0).tip, error)),
+                    Ok(Some(hit)) => Err(hit.error(self.job, Stage::Linking, Some(pass.info.id))),
+                    Ok(None) => Ok(()),
+                };
+            }
+        }
+        let tolerance = self.env.tolerance.total();
+        pending.retain(|&(i, curve)| {
+            if results[i].0.is_err() {
+                return false;
+            }
+            let bounded = self.fixed.sweep_bounds_clear(curve, tolerance);
+            results[i].1.bounded_path_checks += usize::from(bounded);
+            !bounded
+        });
+        let motions: Vec<_> = pending.iter().map(|&(_, curve)| curve).collect();
+        let checked = scene_sweeps(
+            self.env.scene,
+            self.env.assembly,
+            &motions,
+            self.sweep(),
+            tolerance,
+        );
+        for ((i, curve), (outcome, work)) in pending.into_iter().zip(checked) {
+            self.count.fetch_add(
+                work.swept_checks + usize::from(outcome.is_err()),
+                Ordering::Relaxed,
+            );
+            results[i].1.merge(work);
+            results[i].0 = match outcome {
+                Err(error) => Err(self.contact(curve.pose(0.0).tip, error)),
+                Ok(Some(block)) => Err(self.error(
+                    curve.pose(block.parameter()).tip,
+                    PlanErrorKind::CollisionUnresolved,
+                    "A curved cutting move cannot clear the part and fixed obstacles.",
+                )),
+                Ok(None) => Ok(()),
+            };
+        }
         for (result, work) in results {
             stats::record(|total| total.merge(work));
             result?;

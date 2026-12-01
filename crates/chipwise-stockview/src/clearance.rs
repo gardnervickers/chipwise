@@ -16,12 +16,17 @@ pub struct StockDistance<'a> {
 // Keep the adapter object safe without exposing the internal model trait.
 trait Occupied: Sync {
     fn material(&self, point: Point3) -> bool;
+    fn material_batch(&self, points: &[Point3], inside: &mut [bool]);
     fn radius(&self, point: Point3, limit: f64) -> f64;
 }
 
 impl<M: Model> Occupied for M {
     fn material(&self, point: Point3) -> bool {
         point.is_finite() && self.contains(point)
+    }
+
+    fn material_batch(&self, points: &[Point3], inside: &mut [bool]) {
+        self.contains_batch(points, inside);
     }
 
     fn radius(&self, point: Point3, limit: f64) -> f64 {
@@ -60,6 +65,22 @@ impl DistanceSource for StockDistance<'_> {
             })
     }
 
+    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
+        let Some(bvh) = &self.mesh else {
+            return vec![None; points.len()];
+        };
+        let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
+        bvh.closest_point_batch(&queries)
+            .into_iter()
+            .map(|hit| {
+                hit.map(|hit| BoundaryPoint {
+                    point: hit.point,
+                    face_id: None,
+                })
+            })
+            .collect()
+    }
+
     fn boundary_candidates(
         &self,
         bounds: &Aabb3,
@@ -87,6 +108,12 @@ impl DistanceSource for StockDistance<'_> {
 
     fn contains(&self, point: Point3) -> bool {
         self.model.material(point)
+    }
+
+    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
+        let mut inside = vec![false; points.len()];
+        self.model.material_batch(points, &mut inside);
+        inside
     }
 
     fn outside_radius(&self, point: Point3, distance: f64) -> f64 {

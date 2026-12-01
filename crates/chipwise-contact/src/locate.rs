@@ -4,13 +4,14 @@ mod adaptive;
 mod arc;
 mod directional;
 mod edge;
+mod grid_filter;
 mod polynomial;
 mod surface;
 mod triangle;
 
 use chipwise_cutter::{BoundingCylinder, Cutter, Profile, ProfileSegment, SegmentRole};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
-use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, TriMesh, Unit3, Vec2, Vec3, VecIn};
+use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, TriMesh, Unit3, Vec3, VecIn};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +22,11 @@ pub use self::adaptive::{
 use self::surface::{Hit, Piece, roundoff};
 use self::triangle::Triangle;
 use crate::pose::{CandidateScratch, checked_direction};
-use crate::{ContactError, ToolPose};
+use crate::{ContactBackend, ContactError, ToolPose};
 
 /// A locate line in the part frame, searched from `t_max` toward `t_min`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct LocateQuery {
     /// Point at parameter zero.
     pub guide: Point3,
@@ -178,6 +180,7 @@ pub struct Locator<'m> {
     axial_ball: Option<(f64, f64)>,
     directional_bands: Vec<directional::Band>,
     tolerance: f64,
+    backend: ContactBackend,
 }
 
 impl<'m> Locator<'m> {
@@ -261,7 +264,14 @@ impl<'m> Locator<'m> {
             pieces,
             implicit_top_radius,
             tolerance: budget.share(ToleranceStage::Contact).min(1e-6),
+            backend: ContactBackend::from_bvh(bvh),
         })
+    }
+
+    /// Selects the scalar reference or detected SIMD backend for batches.
+    pub fn with_backend(mut self, backend: ContactBackend) -> Self {
+        self.backend = backend;
+        self
     }
 
     /// Upper bound in millimetres on numerical refinement error in contact
@@ -281,15 +291,33 @@ impl<'m> Locator<'m> {
 
     /// Locates each query in order, in the active Rayon pool.
     pub fn locate_batch(&self, queries: &[LocateQuery]) -> Vec<Result<Contact, ContactError>> {
+        self.locate_queries(queries, true)
+    }
+
+    pub(super) fn locate_batch_unshared(
+        &self,
+        queries: &[LocateQuery],
+    ) -> Vec<Result<Contact, ContactError>> {
+        self.locate_queries(queries, false)
+    }
+
+    fn locate_queries(
+        &self,
+        queries: &[LocateQuery],
+        reuse: bool,
+    ) -> Vec<Result<Contact, ContactError>> {
         queries
             .par_chunks(64)
-            .map_init(Scratch::batch, |scratch, packet| {
-                scratch.directional.begin_packet();
-                packet
-                    .iter()
-                    .map(|query| self.locate_with(query, scratch))
-                    .collect::<Vec<_>>()
-            })
+            .map_init(
+                || Scratch::batch(self.backend, reuse),
+                |scratch, packet| {
+                    scratch.directional.begin_packet();
+                    packet
+                        .iter()
+                        .map(|query| self.locate_with(query, scratch))
+                        .collect::<Vec<_>>()
+                },
+            )
             .flat_map_iter(|packet| packet)
             .collect()
     }
@@ -319,28 +347,33 @@ impl<'m> Locator<'m> {
             checked_direction(-direction.get(), "Push direction", Point3::ZERO)?;
         Ok(guides
             .par_chunks(64)
-            .map_init(Scratch::batch, |scratch, packet| {
-                scratch.directional.begin_packet();
-                packet
-                    .iter()
-                    .map(|&guide| {
-                        let query = LocateQuery { guide, ..base };
-                        let reverse = LocateQuery {
-                            direction: reverse_direction,
-                            t_min: -t_max,
-                            t_max: -t_min,
-                            ..query
-                        };
-                        PushFibre {
-                            from_max: self.locate_with(&query, scratch),
-                            from_min: self.locate_with(&reverse, scratch).map(|contact| Contact {
-                                t: -contact.t,
-                                ..contact
-                            }),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map_init(
+                || Scratch::batch(self.backend, true),
+                |scratch, packet| {
+                    scratch.directional.begin_packet();
+                    packet
+                        .iter()
+                        .map(|&guide| {
+                            let query = LocateQuery { guide, ..base };
+                            let reverse = LocateQuery {
+                                direction: reverse_direction,
+                                t_min: -t_max,
+                                t_max: -t_min,
+                                ..query
+                            };
+                            PushFibre {
+                                from_max: self.locate_with(&query, scratch),
+                                from_min: self.locate_with(&reverse, scratch).map(|contact| {
+                                    Contact {
+                                        t: -contact.t,
+                                        ..contact
+                                    }
+                                }),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
             .flat_map_iter(|packet| packet)
             .collect())
     }
@@ -381,44 +414,47 @@ impl<'m> Locator<'m> {
         let block_width = ((self.swept_bound.r_max / grid.step) as usize).clamp(1, 8);
         (0..count)
             .into_par_iter()
-            .map_init(GridScratch::default, |scratch, i| {
-                let column = i % grid.nx;
-                let row = i / grid.nx;
-                let xx = column as f64 * grid.step;
-                let yy = row as f64 * grid.step;
-                let guide = grid.origin + x * xx + y * yy;
-                let query = LocateQuery { guide, ..base };
-                query.validate()?;
-                if block_width == 1 {
-                    return self.locate_axial_with(&query, &mut scratch.axial);
-                }
-                let block = column / block_width * block_width;
-                let key = [row, block];
-                if scratch.key != Some(key) {
-                    let last = (block.saturating_add(block_width - 1)).min(grid.nx - 1);
-                    let center = (block as f64).midpoint(last as f64) * grid.step;
-                    let anchor = grid.origin + x * center + y * yy;
-                    let reach = grid.step * (last - block) as f64 * 0.5;
-                    scratch.prepare(
-                        self,
-                        &LocateQuery {
-                            guide: anchor,
-                            ..base
-                        },
-                        reach,
-                        key,
-                    );
-                }
-                scratch.filter(guide, self.swept_bound.r_max);
-                self.locate_axial_candidates(
-                    &query,
-                    &mut scratch.axial,
-                    scratch
-                        .frame
-                        .is_some()
-                        .then_some(scratch.filtered.as_slice()),
-                )
-            })
+            .map_init(
+                || GridScratch::new(self.backend),
+                |scratch, i| {
+                    let column = i % grid.nx;
+                    let row = i / grid.nx;
+                    let xx = column as f64 * grid.step;
+                    let yy = row as f64 * grid.step;
+                    let guide = grid.origin + x * xx + y * yy;
+                    let query = LocateQuery { guide, ..base };
+                    query.validate()?;
+                    if block_width == 1 {
+                        return self.locate_axial_with(&query, &mut scratch.axial);
+                    }
+                    let block = column / block_width * block_width;
+                    let key = [row, block];
+                    if scratch.key != Some(key) {
+                        let last = (block.saturating_add(block_width - 1)).min(grid.nx - 1);
+                        let center = (block as f64).midpoint(last as f64) * grid.step;
+                        let anchor = grid.origin + x * center + y * yy;
+                        let reach = grid.step * (last - block) as f64 * 0.5;
+                        scratch.prepare(
+                            self,
+                            &LocateQuery {
+                                guide: anchor,
+                                ..base
+                            },
+                            reach,
+                            key,
+                        );
+                    }
+                    scratch.filter(guide);
+                    self.locate_axial_candidates(
+                        &query,
+                        &mut scratch.axial,
+                        scratch
+                            .frame
+                            .is_some()
+                            .then_some(scratch.filtered.as_slice()),
+                    )
+                },
+            )
             .collect_into_vec(&mut results);
         Ok(results)
     }
@@ -718,12 +754,21 @@ struct GridScratch {
     key: Option<[usize; 2]>,
     anchor: Point3,
     frame: Option<Rigid<Part, Tool>>,
-    bounds: Vec<(u32, Vec2, Vec2, f64)>,
+    bounds: grid_filter::GridBounds,
+    arch: pulp::Arch,
     filtered: Vec<u32>,
     padding: f64,
 }
 
 impl GridScratch {
+    fn new(backend: ContactBackend) -> Self {
+        Self {
+            axial: CandidateScratch::batch(backend),
+            arch: backend.arch(),
+            ..Self::default()
+        }
+    }
+
     fn prepare(&mut self, locator: &Locator<'_>, query: &LocateQuery, reach: f64, key: [usize; 2]) {
         let bound = locator.swept_bound;
         let pose = ToolPose {
@@ -754,17 +799,23 @@ impl GridScratch {
             )
             .ok();
         if self.frame.is_some() {
-            self.bounds
-                .extend(self.axial.triangles.iter().map(|triangle| {
-                    let [a, b, c] = triangle.points.map(surface::radial);
-                    let [p, q, r] = triangle.points;
-                    let error = 8.0 * roundoff(p.abs().max(q.abs()).max(r.abs()).max_element());
-                    (triangle.index, a.min(b).min(c), a.max(b).max(c), error)
-                }));
+            for triangle in &self.axial.triangles {
+                let [a, b, c] = triangle.points.map(surface::radial);
+                let [p, q, r] = triangle.points;
+                let error = 8.0 * roundoff(p.abs().max(q.abs()).max(r.abs()).max_element());
+                // Include cancellation error from the block-local transform,
+                // including triangles with vertices far from the grid.
+                self.bounds.push(
+                    triangle.index,
+                    a.min(b).min(c),
+                    a.max(b).max(c),
+                    bound.r_max + self.padding + error,
+                );
+            }
         }
     }
 
-    fn filter(&mut self, guide: Point3, radius: f64) {
+    fn filter(&mut self, guide: Point3) {
         self.filtered.clear();
         let Some(frame) = self.frame else {
             return;
@@ -774,15 +825,7 @@ impl GridScratch {
                 .apply_vec(VecIn::new(guide - self.anchor))
                 .into_inner(),
         );
-        for &(index, min, max, error) in &self.bounds {
-            let delta = center - center.clamp(min, max);
-            // Include cancellation error from the block-local transform,
-            // including triangles with vertices far from the grid.
-            let r = radius + self.padding + error;
-            if delta.length_squared() <= r * r {
-                self.filtered.push(index);
-            }
-        }
+        self.bounds.filter(center, self.arch, &mut self.filtered);
     }
 }
 
@@ -794,10 +837,11 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn batch() -> Self {
+    fn batch(backend: ContactBackend, reuse: bool) -> Self {
         Self {
-            reuse: true,
-            ..Self::default()
+            reuse,
+            axial: CandidateScratch::batch(backend),
+            directional: directional::Scratch::batch(backend),
         }
     }
 }

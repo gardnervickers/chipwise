@@ -193,7 +193,9 @@ impl NextPlanner for FinishingPlanner {
             submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
         } else {
             let mesh = part_mesh(input.part).map_err(error)?;
-            let part = Bvh::new(&mesh);
+            let part = Bvh::new(&mesh).with_simd_candidates(
+                input.contact_backend == chipwise_contact::ContactBackend::Simd,
+            );
             let pattern = Waterline {
                 part: &part,
                 allowance,

@@ -8,7 +8,7 @@ use chipwise_camcore::{
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
     pipeline::{self, OpInput, PlanEnv, Stage as PlanStage},
 };
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Bvh, Curve3, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
@@ -64,7 +64,16 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, Failure> {
-    let mut scene = ClearanceScene::new();
+    plan_and_link_with_backend(operation, input, ContactBackend::default())
+}
+
+/// Plan and link using the caller's contact backend.
+pub fn plan_and_link_with_backend<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+) -> Result<Planned<'scene>, Failure> {
+    let mut scene = ClearanceScene::with_backend(backend);
     scene
         .add_part("target", input.part, 0.0, operation.allowance)
         .map_err(|e| failure(Stage::Configure, e))?;
@@ -82,7 +91,7 @@ pub fn plan_and_link<'scene>(
     let part_bvh = if let Some(bvh) = scene.part_bvh(input.part) {
         bvh
     } else {
-        fallback = Bvh::new(input.part);
+        fallback = Bvh::new(input.part).with_simd_candidates(backend == ContactBackend::Simd);
         &fallback
     };
     let mut env = PlanEnv {

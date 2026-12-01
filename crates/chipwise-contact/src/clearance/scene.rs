@@ -55,6 +55,14 @@ pub trait DistanceSource: Send + Sync {
     /// A nearest boundary point, or None for an empty obstacle.
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint>;
 
+    /// Nearest boundary points in input order.
+    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
+        points
+            .iter()
+            .map(|&point| self.nearest_boundary(point))
+            .collect()
+    }
+
     /// Visits all boundary triangles intersecting the box, allowing false positives.
     fn boundary_candidates(
         &self,
@@ -80,6 +88,11 @@ pub trait DistanceSource: Send + Sync {
 
     /// Whether the point is in modeled material.
     fn contains(&self, point: Point3) -> bool;
+
+    /// Material occupancy in input order.
+    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
+        points.iter().map(|&point| self.contains(point)).collect()
+    }
 
     /// Whether signed boundary distance is globally 1-Lipschitz.
     ///
@@ -432,6 +445,7 @@ pub(super) struct Obstacle<'scene> {
 /// Ordered collection of fixed obstacles for a planning query.
 #[derive(Default)]
 pub struct ClearanceScene<'scene> {
+    backend: crate::ContactBackend,
     pub(super) obstacles: Vec<Obstacle<'scene>>,
 }
 
@@ -453,6 +467,25 @@ impl<'scene> ClearanceScene<'scene> {
     /// Creates an empty scene. An empty scene has unbounded clearance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates an empty scene with the specified contact backend.
+    pub fn with_backend(backend: crate::ContactBackend) -> Self {
+        Self {
+            backend,
+            ..Self::default()
+        }
+    }
+
+    /// Backend used by the scene's mesh candidate queries.
+    pub fn backend(&self) -> crate::ContactBackend {
+        self.backend
+    }
+
+    fn mesh_source(&self, mesh: &'scene TriMesh) -> MeshSource<'scene> {
+        MeshSource::from_bvh(
+            Bvh::new(mesh).with_simd_candidates(self.backend == crate::ContactBackend::Simd),
+        )
     }
 
     /// Returns the boundary index for the supplied part mesh, if registered.
@@ -484,7 +517,7 @@ impl<'scene> ClearanceScene<'scene> {
         mesh: &'scene TriMesh,
         required_clearance: f64,
     ) -> Result<(), ContactError> {
-        self.add_source(name, kind, MeshSource::new(mesh), required_clearance, 0.0)
+        self.add_source(name, kind, self.mesh_source(mesh), required_clearance, 0.0)
     }
 
     /// Adds a part mesh with a separate cutting allowance.
@@ -498,7 +531,7 @@ impl<'scene> ClearanceScene<'scene> {
         self.add_source(
             name,
             ObstacleKind::Part,
-            MeshSource::new(mesh),
+            self.mesh_source(mesh),
             required_clearance,
             allowance,
         )

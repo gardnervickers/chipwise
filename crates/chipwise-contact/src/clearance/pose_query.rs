@@ -372,6 +372,7 @@ pub(super) fn evaluate(
                 precision,
                 axial.as_ref(),
                 cartesian,
+                scene.backend() == crate::ContactBackend::Simd,
             )?;
             let lower = distance.lower - debit;
             let sampled = distance

@@ -129,3 +129,74 @@ fn time_samples(registry: &NextRegistry) {
         eprintln!("{name} plan SHA-256 {:x}", Sha256::digest(cold_bytes));
     }
 }
+
+#[test]
+#[ignore = "alternating optimized scalar and SIMD sample planning timings"]
+fn sample_contact_backend_timing() {
+    use chipwise_contact::ContactBackend;
+
+    for (name, step) in [
+        (
+            "bracket",
+            &include_bytes!("../../../../../cam/samples/bracket.step")[..],
+        ),
+        (
+            "manifold",
+            &include_bytes!("../../../../../cam/samples/manifold.step")[..],
+        ),
+        (
+            "mold",
+            &include_bytes!("../../../../../cam/samples/mold.step")[..],
+        ),
+    ] {
+        let part = analyse_step(step).unwrap();
+        let mut job = Planner::default()
+            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled &= matches!(
+                operation.kind.as_str(),
+                "parallel_finish" | "waterline_finish" | "outside_profile" | "facing"
+            );
+        }
+        let run = |backend| {
+            Planner::default()
+                .with_contact_backend(backend)
+                .plan_preview(&part, job.clone())
+                .unwrap()
+        };
+        let [scalar, simd] = [ContactBackend::Scalar, ContactBackend::Simd];
+        let reference = run(scalar);
+        let expected = serde_json::to_vec(&reference).unwrap();
+        assert!(
+            expected == serde_json::to_vec(&run(simd)).unwrap(),
+            "{name}"
+        );
+        let mut durations = [[0.0; 5]; 2];
+        for trial in 0..5 {
+            for index in [trial % 2, 1 - trial % 2] {
+                let start = Instant::now();
+                let plan = run([scalar, simd][index]);
+                durations[index][trial] = start.elapsed().as_secs_f64() * 1000.0;
+                assert!(expected == serde_json::to_vec(&plan).unwrap(), "{name}");
+            }
+        }
+        for trials in &mut durations {
+            trials.sort_by(f64::total_cmp);
+        }
+        let [scalar, simd] = durations.map(|trials| trials[2]);
+        let attempts: Vec<_> = reference
+            .job
+            .operations
+            .iter()
+            .filter(|op| op.enabled)
+            .map(|op| (op.kind.as_str(), op.status.as_deref()))
+            .collect();
+        println!(
+            "{name}: scalar {scalar:.3} ms, SIMD {simd:.3} ms, {:.3}x, {attempts:?}",
+            scalar / simd
+        );
+        println!("{name} plan SHA-256 {:x}", Sha256::digest(expected));
+    }
+}

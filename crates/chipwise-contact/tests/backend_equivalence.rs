@@ -1,0 +1,362 @@
+use chipwise_contact::{
+    ClearanceScene, ContactBackend, ContactError, LocateContact, LocateGrid, LocateQuery, Locator,
+    ObstacleKind, ToolPose, clearance_batch, gouge_batch,
+};
+use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_geom::{
+    Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
+    tolerance::ToleranceBudget,
+};
+use rayon::ThreadPoolBuilder;
+
+fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> TriMesh {
+    TriMesh::new(
+        vertices,
+        triangles.clone(),
+        vec![FaceId(0); triangles.len()],
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions {
+            drop_degenerate: false,
+            weld_tolerance_mm: None,
+        },
+    )
+    .unwrap()
+}
+
+struct Random(u64);
+impl Random {
+    fn signed(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) as f64 / (1_u64 << 53) as f64) * 2.0 - 1.0
+    }
+
+    fn vector(&mut self) -> Vec3 {
+        Vec3::new(self.signed(), self.signed(), self.signed())
+    }
+}
+
+fn same_bits(
+    expected: &Result<LocateContact, ContactError>,
+    actual: &Result<LocateContact, ContactError>,
+) {
+    match (expected, actual) {
+        (Ok(a), Ok(b)) => {
+            assert_eq!(a, b);
+            let bits = |c: &LocateContact| {
+                [c.t.to_bits()]
+                    .into_iter()
+                    .chain(c.tip.to_array().map(f64::to_bits))
+                    .chain(c.cc_point.to_array().map(f64::to_bits))
+                    .chain(
+                        c.cc_normal
+                            .into_iter()
+                            .chain(c.tool_normal)
+                            .flat_map(|n| n.get().to_array().map(f64::to_bits)),
+                    )
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(bits(a), bits(b));
+        }
+        (Err(_), Err(_)) => same_bytes(expected, actual),
+        _ => panic!("{expected:?} != {actual:?}"),
+    }
+}
+
+fn same_bytes<T: serde::Serialize>(expected: &T, actual: &T) {
+    assert_eq!(
+        serde_json::to_vec(expected).unwrap(),
+        serde_json::to_vec(actual).unwrap()
+    );
+}
+
+fn sizes() -> [usize; 9] {
+    let width = ContactBackend::Simd.lanes();
+    [0, 1, width - 1, width, width + 1, 63, 64, 65, 1000]
+}
+
+#[test]
+fn axial_directional_grid_and_push_keep_order_errors_and_witness_bits() {
+    let mut random = Random(0xa192_b814_daf3_9ad7);
+    let mut vertices = vec![
+        Vec3::new(-10.0, -10.0, -0.0),
+        Vec3::new(10.0, -10.0, 0.0),
+        Vec3::new(0.0, 10.0, -0.0),
+        Vec3::new(1e-140, 0.0, 0.0),
+        Vec3::new(0.0, 1e-140, 0.0),
+        Vec3::ZERO,
+        Vec3::new(2e140, 1e140, -5.0),
+        Vec3::new(1e140, 2e140, -5.0),
+        Vec3::new(1e140, 1e140, -5.0),
+    ];
+    let mut triangles = vec![[0, 1, 2], [0, 1, 2], [3, 4, 5], [5, 5, 5], [6, 7, 8]];
+    for _ in 0..80 {
+        let start = vertices.len() as u32;
+        let center = random.vector() * 9.0;
+        vertices.extend((0..3).map(|_| center + random.vector() * 0.8));
+        triangles.push([start, start + 1, start + 2]);
+    }
+    let mesh = mesh(vertices, triangles);
+    let bvh = Bvh::with_leaf_size(&mesh, 8).unwrap();
+    let direction = Unit3::new(Vec3::new(0.7, 0.1, 1.0)).unwrap();
+    let axis = Unit3::new(Vec3::new(0.0, -0.3, 1.0)).unwrap();
+    let mut guides: Vec<_> = (0..1000).map(|_| random.vector() * 16.0).collect();
+    guides[..6].copy_from_slice(&[
+        Vec3::new(-0.0, 0.0, -0.0),
+        Vec3::new(0.0, 13.0, 0.0),
+        Vec3::new(40.0, 0.0, 3.0),
+        Vec3::new(f64::NAN, 0.0, 0.0),
+        Vec3::splat(f64::MAX),
+        Vec3::new(0.0, 0.0, -0.5),
+    ]);
+    let queries: Vec<_> = guides
+        .iter()
+        .enumerate()
+        .map(|(i, &guide)| {
+            let axis = if i % 3 != 0 { Unit3::Z } else { axis };
+            let mut query = LocateQuery::axial(guide, axis, -20.0, 20.0);
+            if i % 4 >= 2 {
+                query.direction = direction;
+            }
+            if i == 5 {
+                query.axis = Unit3::Z;
+                query.direction = Unit3::Z;
+                query.t_max = -0.0;
+            }
+            if i == 6 {
+                query.t_max = f64::INFINITY;
+            }
+            if i == 7 {
+                query.t_max = -21.0;
+            }
+            if i == 8 {
+                query.guide = Vec3::new(1e140, 1e140, 0.0);
+            }
+            query
+        })
+        .collect();
+    let pools = [1, 2, 8].map(|n| ThreadPoolBuilder::new().num_threads(n).build().unwrap());
+    for shape in [
+        CutterShape::Flat { diameter: 6.0 },
+        CutterShape::Ball { diameter: 6.0 },
+        CutterShape::Bull {
+            diameter: 6.0,
+            corner_radius: 1.0,
+        },
+        CutterShape::TaperedBall {
+            ball_diameter: 6.0,
+            half_angle: 0.2,
+            length: 10.0,
+        },
+        CutterShape::Lollipop {
+            diameter: 6.0,
+            neck_diameter: 2.0,
+        },
+    ] {
+        let cutter = Cutter::new(shape, 9.0).unwrap();
+        let make = |backend| {
+            Locator::new(&bvh, &cutter, 0.0, &ToleranceBudget::finishing())
+                .unwrap()
+                .with_backend(backend)
+        };
+        let scalar = make(ContactBackend::Scalar);
+        let simd = make(ContactBackend::Simd);
+        let grid = LocateGrid {
+            origin: Vec3::new(-15.0, -9.0, -0.0),
+            axis,
+            x_dir: Unit3::X,
+            nx: 27,
+            ny: 19,
+            step: 0.9,
+            t_min: -20.0,
+            t_max: 20.0,
+        };
+        let expected_grid = pools[0].install(|| scalar.locate_grid(&grid).unwrap());
+        for pool in &pools {
+            pool.install(|| {
+                let actual_grid = simd.locate_grid(&grid).unwrap();
+                for (a, b) in expected_grid.iter().zip(&actual_grid) {
+                    same_bits(a, b);
+                }
+            });
+        }
+        for n in sizes() {
+            let expected = pools[0].install(|| scalar.locate_batch(&queries[..n]));
+            let push = |locator: &Locator<'_>| {
+                locator
+                    .locate_push_fibres(&guides[..n], axis, Unit3::X, [-20.0, 20.0])
+                    .unwrap()
+            };
+            let expected_push = pools[0].install(|| push(&scalar));
+            for pool in &pools {
+                pool.install(|| {
+                    let actual = simd.locate_batch(&queries[..n]);
+                    assert_eq!(actual.len(), n);
+                    for (a, b) in expected.iter().zip(&actual) {
+                        same_bits(a, b);
+                    }
+                    let actual_push = push(&simd);
+                    assert_eq!(actual_push.len(), n);
+                    for (a, b) in expected_push.iter().zip(&actual_push) {
+                        same_bits(&a.from_max, &b.from_max);
+                        same_bits(&a.from_min, &b.from_min);
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn clearance_gouge_and_bounds_batches_match_scalar() {
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for x in -4..4 {
+        for y in -4..4 {
+            let i = vertices.len() as u32;
+            let p = Vec3::new(f64::from(x), f64::from(y), 0.0);
+            vertices.extend([p, p + Vec3::X, p + Vec3::Y, p + Vec3::X + Vec3::Y]);
+            triangles.extend([[i, i + 1, i + 2], [i + 1, i + 3, i + 2]]);
+        }
+    }
+    let mesh = mesh(vertices, triangles);
+    let [scalar, simd] = [ContactBackend::Scalar, ContactBackend::Simd].map(|backend| {
+        let mut scene = ClearanceScene::with_backend(backend);
+        scene.add_part("floor", &mesh, 0.0, 0.0).unwrap();
+        scene
+            .add_mesh("fixture", ObstacleKind::Fixture, &mesh, 0.001)
+            .unwrap();
+        scene
+    });
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 2.0 }, 4.0).unwrap();
+    let tool = Assembly::new(
+        cutter,
+        AssemblyGeometry {
+            stickout: 8.0,
+            shank_diameter: 2.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let tilted = Unit3::new(Vec3::new(0.25, 0.75, 1.0)).unwrap();
+    let mut random = Random(0xa880_f94b_996d_36ea);
+    let mut poses: Vec<_> = (0..1000)
+        .map(|i| ToolPose {
+            tip: random.vector() * Vec3::new(6.0, 6.0, 0.025) + Vec3::Z * 0.2,
+            axis: if i % 2 == 0 { Unit3::Z } else { tilted },
+        })
+        .collect();
+    poses[0].tip = Vec3::new(-0.0, 0.0, -0.25);
+    poses[1].tip = Vec3::new(f64::NEG_INFINITY, f64::NAN, -0.0);
+    poses[2].tip = Vec3::new(0.0, -0.0, 0.0);
+    let pools = [1, 2, 8].map(|n| ThreadPoolBuilder::new().num_threads(n).build().unwrap());
+    for n in sizes() {
+        let run = |scene: &ClearanceScene<'_>| {
+            (
+                clearance_batch(scene, &tool, &poses[..n], 0.025),
+                gouge_batch(scene, &tool, &poses[..n], 0.025),
+            )
+        };
+        let expected = pools[0].install(|| run(&scalar));
+        for pool in &pools {
+            same_bytes(&expected, &pool.install(|| run(&simd)));
+        }
+    }
+
+    let bvh = Bvh::new(&mesh);
+    let bounds = [
+        Aabb3 {
+            min: Vec3::new(-0.0, 0.0, 0.0),
+            max: Vec3::new(1.0, 2.0, -0.0),
+        },
+        Aabb3 {
+            min: Vec3::ONE,
+            max: Vec3::ZERO,
+        },
+        Aabb3 {
+            min: Vec3::splat(f64::NAN),
+            max: Vec3::ONE,
+        },
+        Aabb3 {
+            min: Vec3::splat(-f64::MAX),
+            max: Vec3::splat(f64::MAX),
+        },
+    ];
+    for bounds in bounds {
+        let [mut a, mut b] = [Vec::new(), Vec::new()];
+        assert_eq!(
+            bvh.triangles_in_aabb_with_simd(&bounds, &mut a, false),
+            bvh.triangles_in_aabb_with_simd(&bounds, &mut b, true),
+        );
+        assert_eq!(a, b);
+    }
+    for (from, to, radius) in [
+        (Vec3::ZERO, Vec3::new(3.0, 3.0, 0.0), 0.0),
+        (Vec3::ZERO, Vec3::new(0.0, 0.0, 0.0), -0.0),
+        (Vec3::splat(f64::MAX), Vec3::splat(-f64::MAX), 1.0),
+        (Vec3::splat(f64::NAN), Vec3::ZERO, 1.0),
+        (Vec3::ZERO, Vec3::ONE, f64::INFINITY),
+    ] {
+        let [mut a, mut b] = [Vec::new(), Vec::new()];
+        assert_eq!(
+            bvh.triangles_near_segment_cylinder_with_simd(from, to, radius, &mut a, false),
+            bvh.triangles_near_segment_cylinder_with_simd(from, to, radius, &mut b, true),
+        );
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn exact_grazing_tie_and_start_error_match_reference() {
+    let mesh = mesh(
+        vec![
+            Vec3::new(0.0, -5.0, 1.0),
+            Vec3::new(0.0, 5.0, 1.0),
+            Vec3::new(0.0, 0.0, 6.0),
+        ],
+        vec![[0, 1, 2]; 8],
+    );
+    let bvh = Bvh::with_leaf_size(&mesh, 8).unwrap();
+    let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 7.0).unwrap();
+    let make = |backend| {
+        Locator::new(&bvh, &cutter, 0.0, &ToleranceBudget::finishing())
+            .unwrap()
+            .with_backend(backend)
+    };
+    let query = |t_min, t_max| LocateQuery {
+        guide: Point3::ZERO,
+        axis: Unit3::Z,
+        direction: Unit3::X,
+        t_min,
+        t_max,
+    };
+    let queries = [
+        query(-10.0, 2.0),
+        query(-10.0, 1.9),
+        query(2.1, 10.0),
+        query(2.0, 2.0),
+    ];
+    let scalar = make(ContactBackend::Scalar).locate_batch(&queries);
+    let hit = scalar[0].as_ref().unwrap();
+    assert_eq!(hit.triangle, Some(0));
+    assert_eq!(hit.t.to_bits(), 2.0_f64.to_bits());
+    assert!(matches!(
+        scalar[1],
+        Err(ContactError::StartInCollision { triangle: 0, .. })
+    ));
+    assert!(!scalar[2].as_ref().unwrap().touched);
+    assert!(scalar[3].as_ref().unwrap().touched);
+    for (a, b) in scalar
+        .iter()
+        .zip(make(ContactBackend::Simd).locate_batch(&queries))
+    {
+        same_bits(a, &b);
+    }
+}
