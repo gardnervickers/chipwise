@@ -56,7 +56,9 @@ function arcGeometry({arc,tcp_from,tcp_to}) {
 // zero-angle gauge (head). Each side lists its innermost stage first.
 export function machineKinematics(profile) {
   const mount = new Matrix4().set(...profile.work_from_part);
-  const workOrigin = new Matrix4().makeTranslation(...profile.work_offset);
+  const origin = new Vector3(...profile.work_offset);
+  const workOrigin = new Matrix4().makeTranslation(origin.x,origin.y,origin.z);
+  const tableAxes = profile.table_linear ?? [false,false,false];
   const stages = profile.rotaries.map((rotary) => ({
     ...rotary, index:jointNames.indexOf(rotary.name), axis:new Vector3(...rotary.axis).normalize(),
     pivot:new Vector3(...rotary.pivot), frame:new Matrix4(),
@@ -66,11 +68,16 @@ export function machineKinematics(profile) {
   const result = {
     joints:new Float64Array(6), tip:new Vector3(), axis:new Vector3(),
     part:new Matrix4(), spindle:new Matrix4(),
-    stages:Object.fromEntries(stages.map(({name,frame}) => [name,frame])),
+    stages:Object.fromEntries([
+      ...jointNames.slice(0,3).map((name) => [name,new Matrix4()]),
+      ...stages.map(({name,frame}) => [name,frame]),
+    ]),
   };
   const table = new Matrix4(), head = new Matrix4(), rotation = new Matrix4();
   const offset = new Vector3(), zeroTip = new Vector3(), tcp = new Vector3();
   const carriage = new Vector3(), carriageMatrix = new Matrix4();
+  const tableSlide = new Vector3(), headSlide = new Vector3();
+  const tableMatrix = new Matrix4();
   return ({index,fraction:f}) => {
     const move = profile.moves[index];
     const {joints,tip,axis,part,spindle} = result;
@@ -103,10 +110,25 @@ export function machineKinematics(profile) {
       carriage.copy(tcp).applyMatrix4(part).sub(offset.copy(zeroTip).applyMatrix4(head));
     }
     carriage.toArray(joints);
-    carriageMatrix.makeTranslation(carriage.x,carriage.y,carriage.z);
+    // The TCP inverse solves relative head-to-table carriage travel. Assign
+    // each component to its profile side, preserving relative motion.
+    tableSlide.set(0,0,0);
+    headSlide.copy(origin);
+    for (let j = 0; j < 3; j++) {
+      const tableSide = tableAxes[j];
+      const slide = tableSide ? tableSlide : headSlide;
+      const delta = joints[j]-origin.getComponent(j);
+      slide.setComponent(j,slide.getComponent(j)+(tableSide ? -delta : delta));
+      const frame = result.stages[jointNames[j]];
+      if (tableSide) frame.makeTranslation(origin.x+slide.x,origin.y+slide.y,origin.z+slide.z);
+      else frame.makeTranslation(slide.x,slide.y,slide.z);
+    }
+    tableMatrix.makeTranslation(tableSlide.x,tableSlide.y,tableSlide.z);
+    part.premultiply(tableMatrix);
+    carriageMatrix.makeTranslation(headSlide.x,headSlide.y,headSlide.z);
     spindle.multiplyMatrices(carriageMatrix,head);
     for (const stage of stages) {
-      if (stage.side === 'head') stage.frame.premultiply(carriageMatrix);
+      stage.frame.premultiply(stage.side === 'head' ? carriageMatrix : tableMatrix);
     }
     tip.copy(zeroTip).applyMatrix4(spindle);
     axis.copy(z).transformDirection(spindle);
