@@ -121,9 +121,17 @@ pub fn plan_with_fixture_leftovers(
     linker: &dyn Linker,
     options: &PlanOptions,
 ) -> Result<(Toolpath, Vec<String>), PlanError> {
-    let resolved = resolve::resolve_inner(job, env, options, linker.uses_local_stock(), None)?;
-    let path = finish_plan(job, env, linker, options, &resolved, None)?;
-    Ok((path, resolved.fixture_leftovers))
+    stats::log_timings(&job.op, "pipeline", |mut stats| {
+        let resolved = resolve::resolve_inner(
+            job,
+            env,
+            options,
+            linker.uses_local_stock(),
+            stats.as_deref_mut(),
+        )?;
+        let path = finish_plan(job, env, linker, options, &resolved, stats)?;
+        Ok((path, resolved.fixture_leftovers))
+    })
 }
 
 /// Run the standard pipeline and linker with optional smoothing.
@@ -171,7 +179,9 @@ pub fn link_resolved(
     linker: &dyn Linker,
     resolved: &ResolvedOperation,
 ) -> Result<Toolpath, PlanError> {
-    finish_plan(job, env, linker, &PlanOptions::default(), resolved, None)
+    stats::log_timings(&job.op, "link", |stats| {
+        finish_plan(job, env, linker, &PlanOptions::default(), resolved, stats)
+    })
 }
 
 fn finish_plan(

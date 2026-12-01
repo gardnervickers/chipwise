@@ -749,7 +749,7 @@ fn prepare_boss_stock(case: &mut Case) -> (DexelStock, Toolpath) {
 }
 
 #[test]
-fn faced_boss_has_a_cold_committed_stock_plan_under_100_ms() {
+fn faced_boss_replays_a_cold_committed_stock_plan() {
     let (mut case, edges) = coupons::boss(false);
     case.id = "chamfer/faced-boss".into();
     let (stock, prior) = prepare_boss_stock(&mut case);

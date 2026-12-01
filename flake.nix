@@ -27,6 +27,12 @@
         rust = pkgs.rust-bin.stable."1.98.1".default;
         shell = extra: pkgs.mkShell {
           packages = [ (environment pkgs extra) pkgs.nodejs pkgs.lsof rust ];
+          # Several lanes share each host, so every shell caps Cargo build and
+          # Rust test parallelism. Set either variable to override it.
+          shellHook = ''
+            export CARGO_BUILD_JOBS="''${CARGO_BUILD_JOBS:-8}"
+            export RUST_TEST_THREADS="''${RUST_TEST_THREADS:-8}"
+          '';
         };
       in {
         default = shell (_: [ ]);

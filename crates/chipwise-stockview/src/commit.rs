@@ -445,6 +445,10 @@ impl Model for DexelStock {
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
     }
+
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        (!self.is_empty() && self.state.sim.boundary_within_grid()).then_some(self.bounds())
+    }
     fn pitch(&self) -> f64 {
         self.spacing().into_iter().fold(0.0, f64::max)
     }
@@ -488,6 +492,13 @@ impl Model for DexelStock {
         self.state
             .sim
             .height(point.to_array(), axis.get().to_array())
+            .map_err(StockError::Simulation)
+    }
+
+    fn has_material_above(&self, point: Point3, axis: Unit3) -> Result<bool> {
+        self.state
+            .sim
+            .has_material_above(point.to_array(), axis.get().to_array())
             .map_err(StockError::Simulation)
     }
 

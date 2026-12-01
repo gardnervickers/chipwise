@@ -121,6 +121,25 @@ pub struct Sweep {
     /// Non-cutting assembly intersections with the finished part, or
     /// uncertified part clearance, when the case enables benchmark checks.
     pub part_collisions: Vec<PartCollision>,
+    /// First blocking machine-body finding from independently decoded posted motion, if any.
+    pub machine_collision: Option<MachineBodyCollision>,
+}
+
+/// Named machine-body clearance finding on a posted move.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineBodyCollision {
+    /// Replay line, resolved through [Motion::origin].
+    pub line: usize,
+    /// Time of the witness in seconds.
+    pub time_s: f64,
+    /// Part-frame tool tip at the witness in millimetres.
+    pub point_mm: Point3,
+    /// First body in the failed pair.
+    pub first: String,
+    /// Second body, tool component or workpiece obstacle in the pair.
+    pub second: String,
+    /// True if the sweep reached its refinement limit without a certificate.
+    pub unresolved: bool,
 }
 
 /// Compiles case operations into replay motion. Every operation has its own
@@ -248,6 +267,7 @@ pub(crate) fn sweep_motion(
         simulation,
         fixture_collisions,
         part_collisions,
+        machine_collision: None,
     })
 }
 

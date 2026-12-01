@@ -219,7 +219,12 @@ fn probe_slot(key: [u64; 3]) -> usize {
 impl<'mesh> MeshSource<'mesh> {
     /// Builds a BVH over a borrowed mesh.
     pub fn new(mesh: &'mesh TriMesh) -> Self {
-        Self::from_bvh(Bvh::new(mesh))
+        Self::with_backend(mesh, crate::ContactBackend::default())
+    }
+
+    /// Builds a BVH with the selected triangle-candidate backend.
+    pub fn with_backend(mesh: &'mesh TriMesh, backend: crate::ContactBackend) -> Self {
+        Self::from_bvh(Bvh::new(mesh).with_simd_candidates(backend == crate::ContactBackend::Simd))
     }
 
     /// Reuses an existing BVH.
@@ -553,9 +558,7 @@ impl<'scene> ClearanceScene<'scene> {
     }
 
     fn mesh_source(&self, mesh: &'scene TriMesh) -> MeshSource<'scene> {
-        MeshSource::from_bvh(
-            Bvh::new(mesh).with_simd_candidates(self.backend == crate::ContactBackend::Simd),
-        )
+        MeshSource::with_backend(mesh, self.backend)
     }
 
     /// Set the closed volumes where cutting surfaces may enter the part.

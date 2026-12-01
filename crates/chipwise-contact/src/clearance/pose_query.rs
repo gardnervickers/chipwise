@@ -366,6 +366,7 @@ pub(super) fn evaluate(
             .then(|| obstacle.axial_cache.get(source, &placed))
             .flatten();
         let separation = Separation {
+            threshold_only: false,
             axial: axial.as_ref(),
             cartesian,
             simd,

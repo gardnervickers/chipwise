@@ -30,6 +30,41 @@ fn options() -> SweepOptions {
 }
 
 #[test]
+fn sampled_stock_violation_obeys_cutting_roles() {
+    let tool = assembly(
+        Cutter::new(CutterShape::Flat { diameter: 1.0 }, 2.0).unwrap(),
+        3.0,
+        1.0,
+    );
+    let pose = at(0.0, 0.0, 0.0);
+    let path = LinearMove::new(pose, pose, &tool).unwrap();
+    // The cutter overlaps stock even though the full assembly's axial
+    // midpoint lies above it.
+    let stock = box_mesh(Point3::new(-0.1, -0.1, 0.9), Point3::new(0.1, 0.1, 1.1));
+    let air_scene = fixture(&stock);
+    let checker = ClearanceChecker::new(&air_scene, &tool, options()).unwrap();
+    let source = MeshSource::new(&stock);
+    assert!(checker.sampled_stock_violation(pose, false, 0.0, |point| source.contains(point)));
+    assert!(!checker.sampled_stock_violation(pose, true, 0.0, |point| source.contains(point)));
+    assert!(matches!(
+        swept_clearance(&air_scene, &tool, &path, options())
+            .unwrap()
+            .status,
+        SweepStatus::Violation { .. }
+    ));
+    let mut cutting_scene = ClearanceScene::new();
+    cutting_scene
+        .add_mesh("cuttable stock", ObstacleKind::Stock, &stock, 0.0)
+        .unwrap();
+    assert!(matches!(
+        swept_clearance(&cutting_scene, &tool, &path, options())
+            .unwrap()
+            .status,
+        SweepStatus::Clear
+    ));
+}
+
+#[test]
 fn endpoints_clear_but_interior_hits_peak() {
     let peak = peak();
     assert!(peak.is_closed());
@@ -62,6 +97,12 @@ fn endpoints_clear_but_interior_hits_peak() {
     );
 
     let facade = ClearanceChecker::new(&fixture, &tool, options()).unwrap();
+    assert_eq!(facade.swept_clearance(&path, options()).unwrap(), result);
+    let cutting_facade = ClearanceChecker::new(&workpiece, &tool, options()).unwrap();
+    assert_eq!(
+        cutting_facade.swept_gouge(&path, options()).unwrap(),
+        cutting
+    );
     assert!(facade.move_margin(&path) < 0.0);
     assert_eq!(
         facade.path_clear(

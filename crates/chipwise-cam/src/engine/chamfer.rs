@@ -308,14 +308,7 @@ fn plan(
             local_stock_bounds: true,
             ..pipeline::PlanOptions::for_setup()
         };
-        if crate::timing::enabled() {
-            pipeline::resolve_with_stats(job, env, &options).map(|(resolved, stats)| {
-                eprintln!("chipwise-cam timing: {} chamfer {stats:?}", job.op.0);
-                resolved
-            })
-        } else {
-            pipeline::resolve_with_options(job, env, &options)
-        }
+        pipeline::resolve_with_options(job, env, &options)
     };
     let mut resolved = match result {
         Ok(resolved) => resolved,
