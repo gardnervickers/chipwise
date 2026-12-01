@@ -5,8 +5,8 @@ use std::ops::Range;
 use rayon::prelude::*;
 
 use super::{
-    AIR, Grid, MAX_VOXELS, Material, NEVER_CANCELED, Ray, STOCK, Simulation, StockMesh, UNCUT,
-    axes, mesh as contour,
+    AIR, Grid, MAX_VOXELS, NEVER_CANCELED, Ray, STOCK, Simulation, StockMesh, UNCUT, axes,
+    mesh as contour,
 };
 
 const MAX_TRIANGLES: usize = 2_000_000;
@@ -19,7 +19,7 @@ pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, Strin
         return Ok(contour_box(sim.grid, rectangle));
     }
 
-    let exact = sampled_contour(sim, sim.grid, |index| index).or_else(|error| {
+    let exact = sampled_contour(sim, sim.grid, None).or_else(|error| {
         if !box_blank {
             return Err(error);
         }
@@ -44,7 +44,7 @@ fn fits_lattice_budget(dims: [usize; 3]) -> bool {
 fn sampled_contour(
     sim: &Simulation,
     grid: Grid,
-    native_index: impl Fn([usize; 3]) -> [usize; 3] + Sync,
+    retained: Option<&[Vec<usize>; 3]>,
 ) -> Result<StockMesh, String> {
     // The general contour needs one dense byte per retained lattice point.
     // Cutting sweeps themselves only use the three ray grids.
@@ -53,21 +53,99 @@ fn sampled_contour(
             "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_VOXELS} lattice points"
         ));
     }
-    let classes = (0..grid.count())
-        .into_par_iter()
-        .map(|index| {
-            let indices = native_index(grid.xyz(index));
-            match sim.material(sim.grid.point(indices), indices) {
-                Material::Stock => STOCK,
-                Material::Air | Material::Removed { .. } => AIR,
-            }
-        })
-        .collect::<Vec<_>>();
+    let classes = sampled_classes(sim, grid.dims, retained);
     contour::contour_bounded(grid, &classes, &NEVER_CANCELED, MAX_TRIANGLES).ok_or_else(|| {
         format!(
             "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles"
         )
     })
+}
+
+// Store two bits per centre on each ray: 0 outside the blank, 1 uncut,
+// 2 removed. Plan clearance only needs the final majority vote, so rasterize
+// each archived interval once and keep the original contour traversal.
+const VOTES_PER_WORD: usize = u64::BITS as usize / 2;
+
+fn sampled_classes(
+    sim: &Simulation,
+    dims: [usize; 3],
+    retained: Option<&[Vec<usize>; 3]>,
+) -> Vec<u8> {
+    let native = |axis: usize, index: usize| retained.map_or(index, |map| map[axis][index]);
+    let strides = dims.map(|len| len.div_ceil(VOTES_PER_WORD));
+    let mut votes: [Vec<u64>; 3] = std::array::from_fn(|axis| {
+        let (u, v) = axes(axis);
+        vec![0; dims[u] * dims[v] * strides[axis]]
+    });
+    for (axis, votes) in votes.iter_mut().enumerate() {
+        let (u, v) = axes(axis);
+        let centres: Vec<_> = (0..dims[axis])
+            .map(|index| sim.grid.coordinate(axis, native(axis, index)))
+            .collect();
+        votes
+            .par_chunks_mut(strides[axis])
+            .enumerate()
+            .for_each(|(index, words)| {
+                let ray =
+                    native(u, index % dims[u]) + sim.grid.dims[u] * native(v, index / dims[u]);
+                fill_votes(&sim.rays[axis][ray], &centres, words);
+            });
+    }
+    let vote = |axis: usize, ray: usize, cell: usize| {
+        let word = votes[axis][ray * strides[axis] + cell / VOTES_PER_WORD];
+        (word >> (2 * (cell % VOTES_PER_WORD))) & 3
+    };
+    let [nx, ny, nz] = dims;
+    let mut classes = vec![AIR; nx * ny * nz];
+    classes
+        .par_chunks_mut(nx)
+        .enumerate()
+        .for_each(|(row, classes)| {
+            let (y, z) = (row % ny, row / ny);
+            for (x, class) in classes.iter_mut().enumerate() {
+                let a = vote(0, y + ny * z, x);
+                let b = vote(1, z + nz * x, y);
+                let c = vote(2, x + nx * y, z);
+                let present = (a != 0) as u8 + (b != 0) as u8 + (c != 0) as u8;
+                let removed = (a + b + c - u64::from(present)) as u8;
+                if present >= 2 && removed < 2 {
+                    *class = STOCK;
+                }
+            }
+        });
+    classes
+}
+
+fn fill_votes(ray: &Ray, centres: &[f64], words: &mut [u64]) {
+    let mut covered = 0;
+    for interval in ray.intervals.iter() {
+        // Ray::at chooses the earlier interval at a shared endpoint.
+        let start = covered + centres[covered..].partition_point(|&p| p < interval.range.low);
+        let end = start + centres[start..].partition_point(|&p| p <= interval.range.high);
+        covered = end;
+        if start == end {
+            continue;
+        }
+        let pattern = if interval.source == UNCUT {
+            0x5555_5555_5555_5555
+        } else {
+            0xaaaa_aaaa_aaaa_aaaa
+        };
+        let first = start / VOTES_PER_WORD;
+        let last = (end - 1) / VOTES_PER_WORD;
+        let from = u64::MAX << (2 * (start % VOTES_PER_WORD));
+        let through = u64::MAX >> (2 * (VOTES_PER_WORD - 1 - (end - 1) % VOTES_PER_WORD));
+        if first == last {
+            words[first] |= pattern & from & through;
+        } else {
+            words[first] |= pattern & from;
+            words[first + 1..last].fill(pattern);
+            words[last] |= pattern & through;
+        }
+        if covered == centres.len() {
+            break;
+        }
+    }
 }
 
 /// All native centres in a box slab remain stock if no ray votes for removal
@@ -126,9 +204,7 @@ fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<St
         dims,
         pitch: [1.0; 3],
     };
-    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, |index| {
-        std::array::from_fn(|axis| retained[axis][index[axis]])
-    })?;
+    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, Some(retained))?;
 
     // A stretched cell spans identical stock slices along its changed axis.
     // Projecting its tetrahedra onto either end gives the same triangulation
@@ -379,6 +455,7 @@ fn contour_box(grid: Grid, rectangle: [Range<usize>; 3]) -> StockMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stock::{Archive, Interval, Material};
     use crate::stock::{
         PoseMove, Settings, StockShape,
         planning::{PlanningStock, ProfileSlab, SlabRadius, sweep},
@@ -386,6 +463,47 @@ mod tests {
     use crate::{part::PartMesh, tool::Component};
     use chipwise_kinematics::{Pose, cross, norm, sub};
     use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn sampled_votes_match_ray_queries_at_shared_endpoints_and_word_boundaries() {
+        let intervals = vec![
+            Interval {
+                range: super::super::Range::new(1.0, 8.0),
+                source: 0,
+            },
+            Interval {
+                range: super::super::Range::new(8.0, 32.0),
+                source: UNCUT,
+            },
+            Interval {
+                range: super::super::Range::new(32.0, 64.0),
+                source: 1,
+            },
+            Interval {
+                range: super::super::Range::new(64.0, 66.5),
+                source: UNCUT,
+            },
+        ];
+        let centres: Vec<_> = (0..69).map(f64::from).collect();
+        for compact in [false, true] {
+            let ray = Ray {
+                intervals: Arc::new(Archive::new(intervals.clone(), compact)),
+                material: None,
+            };
+            let mut words = vec![0; centres.len().div_ceil(VOTES_PER_WORD)];
+            fill_votes(&ray, &centres, &mut words);
+            for (index, &coordinate) in centres.iter().enumerate() {
+                let actual = (words[index / VOTES_PER_WORD] >> (2 * (index % VOTES_PER_WORD))) & 3;
+                let expected = match ray.at(coordinate) {
+                    None => 0,
+                    Some(UNCUT) => 1,
+                    Some(_) => 2,
+                };
+                assert_eq!(actual, expected, "sample {index}, compact {compact}");
+            }
+        }
+    }
 
     #[test]
     fn faced_box_matches_the_contour_on_the_full_native_lattice() {
@@ -476,7 +594,18 @@ mod tests {
         let sim = &stock.stock;
         let retained = retained_samples(sim);
         assert!(retained.iter().all(|indices| indices.len() < 16));
-        let full = sampled_contour(sim, sim.grid, |index| index).unwrap();
+        let reference: Vec<_> = (0..sim.grid.count())
+            .map(|index| {
+                let at = sim.grid.xyz(index);
+                if matches!(sim.material(sim.grid.point(at), at), Material::Stock) {
+                    STOCK
+                } else {
+                    AIR
+                }
+            })
+            .collect();
+        assert_eq!(sampled_classes(sim, sim.grid.dims, None), reference);
+        let full = contour::contour(sim.grid, &reference, &NEVER_CANCELED).unwrap();
         assert_eq!(stock.mesh().unwrap(), full);
         let compact = compressed_contour(sim, &retained).unwrap();
         assert!(compact.1.len() < full.1.len() / 2);
