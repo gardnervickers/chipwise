@@ -132,9 +132,9 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 4.406333,
+      "value": 2.746718,
       "limit": 3.0,
-      "pass": false,
+      "pass": true,
       "location": null
     },
     {
@@ -188,44 +188,48 @@
   ],
   "mutations": [],
   "transforms": [],
-  "passed": false,
+  "passed": true,
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 4.406333,
-    "operation_ms": 4226.796318,
+    "elapsed_s": 2.746718,
+    "operation_ms": 2529.392565,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
     "plan_sha256": "0366bd3d77aaf04e6b5511cdff6253f4b794cff4093f177e825a12a5d11bd0ac",
     "sections_per_level_ms": [
-      111.897,
-      57.48,
-      309.369,
-      192.83,
-      376.497
+      100.008,
+      76.477,
+      501.354,
+      408.509,
+      548.241
     ],
     "kernel_per_level_ms": [
-      1910.049,
-      1703.207,
-      380.637,
-      749.95,
-      1254.638
+      1216.889,
+      1131.664,
+      423.155,
+      643.609,
+      694.22
     ],
     "pipeline_wall_ms": {
-      "pattern_ms": 2350.830259,
-      "axis_ms": 12.853961,
-      "contact_ms": 0.120338,
-      "clearance_ms": 1606.875633,
+      "pattern_ms": 1845.25542,
+      "axis_ms": 8.369044,
+      "contact_ms": 0.102904,
+      "clearance_ms": 448.939004,
       "selection_ms": 0.0,
-      "smoothing_ms": 129.996112,
-      "linking_ms": 63.638604,
-      "validation_ms": 6.002648
+      "smoothing_ms": 38.143746,
+      "linking_ms": 114.639916,
+      "validation_ms": 6.866362
     },
     "pipeline_work": {
       "passes": 15,
       "guide_samples": 84487,
       "axis_policy_queries": 6630,
+      "contact_policy_iterations": 0,
+      "max_contact_policy_iterations": 0,
+      "contact_policy_damping_steps": 0,
+      "policy_splits": 0,
       "locate_calls": 0,
       "pose_gouge_checks": 0,
       "pose_clearance_checks": 0,
@@ -247,9 +251,7 @@
     "posted_motion_blocks": 83365,
     "posted_arc_blocks": 182
   },
-  "failures": [
-    "Gate { name: \"planning-time\", metric: \"plan_seconds\", value: Some(4.406332856), limit: 3.0, pass: false, location: None }"
-  ],
+  "failures": [],
   "geometry": {
     "min_radius_mm": 3.000017,
     "side_orbits": 0,

@@ -158,7 +158,7 @@
       "metric": "plan_time_s",
       "name": "plan-time",
       "pass": true,
-      "value": 0.558354
+      "value": 0.28764
     }
   ],
   "leftover_volume_mm3": 73.666747,
@@ -173,16 +173,16 @@
   "plan_stages_s": {
     "Admissibility": 0.0,
     "AxisPolicy": 1.9e-05,
-    "Chart": 0.000358,
-    "Clearance": 0.015222,
-    "Contact": 1.1e-05,
-    "Linking": 0.023493,
-    "Pattern": 0.511755,
-    "Smoothing": 3.1e-05,
-    "Validation": 0.002486
+    "Chart": 0.000357,
+    "Clearance": 0.007076,
+    "Contact": 1e-05,
+    "Linking": 0.014633,
+    "Pattern": 0.261475,
+    "Smoothing": 2.3e-05,
+    "Validation": 0.001699
   },
-  "plan_time_one_worker_s": 1.466516,
-  "plan_time_s": 0.558354,
+  "plan_time_one_worker_s": 0.62962,
+  "plan_time_s": 0.28764,
   "posted_bytes": 798060,
   "quality": [
     {
