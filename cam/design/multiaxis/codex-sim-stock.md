@@ -53,3 +53,50 @@ scripts/check.sh --fast` with `CARGO_BUILD_JOBS=8` and
 `CARGO_TARGET_DIR=$PWD/target`. Do not run the full suite; do not push.
 Finish with a `## Status` section in this brief: what passes, memory and time
 numbers, equivalence evidence, open gaps.
+
+## Status
+
+- The simulator accepts closed tessellations and borrows final material from
+  replay and planning snapshots. The existing analytic blank and transfer
+  entry points remain available.
+- The focused simulator, stockview and cusp tests passed. The requested
+  Nix `scripts/check.sh --fast` passed with zero stable acceptance changes.
+  The explicit 100 mm cube at 0.05 mm replayed a 1 mm plunge using
+  535,052 KiB peak RSS and 1.70 s wall time,
+  including the test launcher. Its native lattice has 8 billion cell centres.
+- The dense and run-encoded unit replay produced identical regions, scoped
+  metrics, native contour and playback bytes with one and four Rayon threads.
+  On the pocket-box and helical-groove Fast coupons at 0.18 mm, an isolated
+  build forced packed storage at every pitch. Its Lab reports and `volume.bin`
+  files matched the legacy dense build byte for byte with one and four threads.
+- All six Fast acceptance reports passed with identical stable fields. Two
+  local CI-profile runs with eight Rayon threads used 348.45 → 149.61 s wall
+  time and 3,295,172 → 3,193,236 KiB peak RSS. The machine was concurrently
+  building and running other checks, so these timings are advisory.
+- Blade Full passed at 0.08 mm, including both mutations and the 90° rigid
+  replay. The baseline moved from 0.10 to 0.08 mm. Gouge stayed at zero,
+  maximum leftover moved from 0.148392 to 0.149595 mm, and removed volume
+  moved from 28,566.752340 to 28,566.711266 mm³. The finer lattice changed
+  region counts and the crest samples recorded in the baseline. The cusp
+  oracle skips clipped blank edges that lack a measurable inward probe.
+  The penetration limit stayed at −0.10 mm.
+- The two local Blade Full runs used eight Rayon threads in the CI profile.
+  From 0.10 to 0.08 mm, wall time moved from 1,606.67 to 590.46 s, reference
+  simulation time from 198.02 to 132.01 s, and peak RSS from 19,331,684 to
+  13,486,556 KiB (18.44 to 12.86 GiB). Wall time includes the two mutations
+  and the rotated replay. System load varied, so timings are advisory.
+- Replay storage is based on the three ray grids and cut histories. Exact
+  classification against a target, historical metrics and region fingerprints
+  still visit voxel centres. Fine stock without a target skips that native
+  classification pass. Blade pitches below 0.08 mm remain unmeasured.
+  Remounts support signed axis permutations and translations. The optional
+  WP-30 profiling test lives off this branch.
+
+| Fast coupon | Before / after elapsed (s) | Before / after reference simulation (s) |
+| --- | ---: | ---: |
+| Cone frustum | 0.077 / 0.035 | 0.004 / 0.016 |
+| Helical groove | 18.901 / 12.638 | 0.450 / 0.394 |
+| Pocket box | 14.475 / 7.252 | 0.089 / 0.098 |
+| Sphere cap | 7.587 / 5.275 | 0.470 / 0.077 |
+| Stepped block | 0.035 / 0.004 | 0.017 / 0.001 |
+| Turbine blade | 306.640 / 122.892 | 29.765 / 21.153 |
