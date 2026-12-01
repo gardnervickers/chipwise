@@ -37,6 +37,15 @@ impl Default for Fixtures {
 }
 
 impl Fixtures {
+    pub(crate) fn automatic_vise(&self, setup: &Value) -> bool {
+        let (legacy, vise, items) = self.parts();
+        setup["workholding"]["source"] == "auto"
+            && setup["vise"].is_object()
+            && vise.is_none()
+            && legacy.is_empty()
+            && items.is_empty()
+    }
+
     pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
         let (boxes, vise, items) = self.parts();
         if vise.is_some() {
@@ -501,6 +510,69 @@ pub(crate) fn resolve(
         setup["vise_lowest_side_z"] = json!({"value":limit,"source":"calc","unit":"mm"});
     }
     setup["fixtures"] = json!(boxes);
+    Ok(())
+}
+
+/// The cutter's below-stock envelope in an axial drill's setup frame.
+pub(crate) struct DrillBreakthrough {
+    pub center: [f64; 2],
+    pub radius: f64,
+    pub tip_z: f64,
+}
+
+/// Seat the blank on clear edge parallels wherever the default jaws can do so.
+pub(crate) fn seat_automatic_vise(
+    setup: &mut Value,
+    drills: &[DrillBreakthrough],
+    tolerance: f64,
+) -> Result<(), String> {
+    let Some(deepest) = drills.iter().map(|drill| drill.tip_z).reduce(f64::min) else {
+        return Ok(());
+    };
+    let stock: Bounds = serde_json::from_value(setup["stock"].clone())
+        .map_err(|error| format!("Automatic vise stock bounds: {error}"))?;
+    let [xmin, ymin, bottom] = stock.min;
+    let [xmax, ymax, _] = stock.max;
+    let margin = 2.0 * tolerance;
+    let gap = (bottom - deepest + margin).ceil();
+    setup["vise"]["underStockClearance"] = json!(gap);
+    setup["vise"]["underStockClearanceSource"] = json!("auto");
+
+    // The default jaws run along X. Reserve the full cutter radius in Y at
+    // every exit, then fit the parallels into the two remaining edge strips.
+    let max_width = 6.0_f64.min((ymax - ymin) / 4.0);
+    let lower = drills.iter().fold(ymin + max_width, |upper, drill| {
+        upper.min(drill.center[1] - drill.radius - margin)
+    });
+    let upper = drills.iter().fold(ymax - max_width, |lower, drill| {
+        lower.max(drill.center[1] + drill.radius + margin)
+    });
+    let fits_parallels = lower - ymin > margin && ymax - upper > margin;
+    setup["parallels"] = json!(fits_parallels);
+    if !fits_parallels {
+        // The jaws can grip a blank with an open underside when no pair of
+        // continuous edge supports fits the breakthrough pattern.
+        return Ok(());
+    }
+    let center = xmin.midpoint(xmax);
+    let half_length = (xmax - xmin).min(jaw_width()) / 2.0;
+    let boxes = setup["fixtures"]
+        .as_array_mut()
+        .expect("resolved fixture boxes");
+    for (index, (lo, hi)) in [(ymin, lower), (upper, ymax)].into_iter().enumerate() {
+        let mut parallel = resolved_box(
+            &format!("auto-parallel-{index}"),
+            &format!("Vise parallel {}", index + 1),
+            FixtureKind::Box,
+            Bounds {
+                min: [center - half_length, lo, bottom - gap],
+                max: [center + half_length, hi, bottom],
+            },
+            &AppliesTo::default(),
+        );
+        parallel["source"] = json!("auto");
+        boxes.push(parallel);
+    }
     Ok(())
 }
 

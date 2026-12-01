@@ -20,6 +20,8 @@ use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 static ACTIVE_JOBS: Semaphore = Semaphore::const_new(2);
 // A sample can occupy the shared planner for much longer than a cube.
 static ACTIVE_SAMPLES: Semaphore = Semaphore::const_new(1);
@@ -465,6 +467,49 @@ fn assert_simulation_available(report: &Value) {
     );
 }
 
+fn assert_verification_passed(report: &Value) {
+    assert_simulation_available(report);
+    let blockers: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["severity"] == "error" || problem["blocksPost"] == true)
+        .collect();
+    assert!(blockers.is_empty(), "{blockers:?}");
+}
+
+fn assert_default_holes_generated(snapshot: &Value) {
+    for op in ops(snapshot).filter(|op| {
+        matches!(
+            op["kind"].as_str(),
+            Some(
+                "spot"
+                    | "drill"
+                    | "peck"
+                    | "reaming"
+                    | "bore"
+                    | "counterbore"
+                    | "tap"
+                    | "threadMill"
+            )
+        )
+    }) {
+        if op["enabled"] == false {
+            // A refused suggestion also appears disabled. Require evidence
+            // that preceding operations already machined these holes.
+            let notes = op["readouts"]["holeNotes"].as_array();
+            assert!(
+                notes.is_some_and(|notes| !notes.is_empty()
+                    && notes.iter().all(|note| note["kind"] == "already_cleared")),
+                "{op}"
+            );
+            assert_eq!(op["status"], "disabled", "{op}");
+        } else {
+            assert_eq!(op["status"], "generated", "{op}");
+        }
+    }
+}
+
 fn op_by_id<'a>(job: &'a Value, id: &str) -> &'a Value {
     ops(job)
         .find(|op| op["id"] == id)
@@ -550,6 +595,7 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         let job = Job::sample(name).await;
         let snapshot = job.plan(1).await;
         assert_eq!(snapshot["programEmpty"], false, "{name}");
+        assert_default_holes_generated(&snapshot);
         let enabled: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == true).collect();
         assert!(!enabled.is_empty(), "{name}");
         for op in &enabled {
@@ -582,6 +628,12 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
         if name == "bracket" {
             assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+            for tool in ["drill6", "drill9"] {
+                assert!(
+                    enabled.iter().any(|op| op["toolId"] == tool),
+                    "{name}: {tool}"
+                );
+            }
             let drill = enabled
                 .iter()
                 .find(|op| op["toolId"] == "drill4.2")
@@ -610,7 +662,98 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         } else {
             assert!(threads.is_empty(), "{name}: {threads:?}");
         }
-        assert_simulation_available(&job.verify(1).await);
+        let verification = job.verify(1).await;
+        if expected_thread.is_some() {
+            assert_verification_passed(&verification);
+        } else {
+            assert_simulation_available(&verification);
+        }
+    }
+}
+
+#[tokio::test]
+async fn multipart_jobs_generate_holes_and_report_authored_breakthrough_obstructions() {
+    for (filename, bytes) in [("bracket.step", BRACKET), ("manifold.step", MANIFOLD)] {
+        let job = Job::upload_step(filename, bytes).await;
+        let snapshot = job.plan(1).await;
+        assert_default_holes_generated(&snapshot);
+        assert_verification_passed(&job.verify(1).await);
+        if filename != "bracket.step" {
+            continue;
+        }
+
+        let setup = &snapshot["setups"][0];
+        assert_eq!(setup["parallels"], true);
+        let stock_bottom = setup["stockBounds"]["min"][2].as_f64().unwrap();
+        let gap = setup["fixtures"]["vise"]["underStockClearance"]
+            .as_f64()
+            .unwrap();
+        let parallels = setup["fixtures"]["items"].as_array().unwrap();
+        assert_eq!(parallels.len(), 2, "{parallels:?}");
+        for parallel in parallels {
+            assert_eq!(parallel["zMax"], stock_bottom, "{parallel}");
+            assert_eq!(parallel["zMin"], stock_bottom - gap, "{parallel}");
+        }
+        let drills: Vec<_> = ["drill6", "drill9"]
+            .into_iter()
+            .map(|tool| {
+                let op = ops(&snapshot).find(|op| op["toolId"] == tool).expect(tool);
+                assert_eq!(op["status"], "generated", "{op}");
+                let tip = op["zMin"].as_f64().unwrap();
+                assert!(stock_bottom - gap < tip && tip < stock_bottom, "{op}");
+                op["id"].as_str().unwrap()
+            })
+            .collect();
+
+        let edit = job
+            .edit(
+                "PUT",
+                "/fixtures",
+                json!({
+                    "vise":{"underStockClearance":0.0}, "items":[]
+                }),
+                rev(&snapshot),
+            )
+            .await;
+        let blocked = job.plan(rev(&edit)).await;
+        let fixtures = &blocked["setups"][0]["fixtures"];
+        assert_eq!(fixtures["vise"]["underStockClearance"], 0.0);
+        assert_eq!(fixtures["items"], json!([]));
+        for id in &drills {
+            let op = op_by_id(&blocked, id);
+            assert_eq!(op["status"], "refused", "{op}");
+            assert_eq!(op["refusal"]["code"], "breakthrough_fixture", "{op}");
+            let actions = op["refusal"]["actions"].as_array().unwrap();
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| action["field"] == "underStockClearance"
+                        && action["label"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("Raise on parallels by ")),
+                "{actions:?}"
+            );
+        }
+        let limit = op_by_id(&blocked, drills[0])["refusal"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|action| action.get("patch"))
+            .expect("depth limit action");
+        let edit = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{}", drills[0]),
+                limit.clone(),
+                rev(&blocked),
+            )
+            .await;
+        let limited = job.plan(rev(&edit)).await;
+        let drill = op_by_id(&limited, drills[0]);
+        assert_eq!(drill["status"], "generated", "{drill}");
+        assert!(drill["zMin"].as_f64().unwrap() > stock_bottom, "{drill}");
+        assert_eq!(op_by_id(&limited, drills[1])["status"], "refused");
     }
 }
 
