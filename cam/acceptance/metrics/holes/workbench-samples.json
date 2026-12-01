@@ -1,115 +1,131 @@
 {
   "schema_version": 2,
   "job_tolerance_mm": 0.1,
-  "spacing_mm": 0.5,
+  "spacing_mm": 0.25,
   "samples": [
     {
       "sample": "bracket",
-      "cold_job_ms": 2367.668421,
+      "cold_job_ms": 4449.093344,
       "operations": [
         {
           "id": "top-spot-f0fad318c0566cea",
           "kind": "spot",
-          "cold_plan_ms": 275.48955800000005
+          "cold_plan_ms": 255.156546
+        },
+        {
+          "id": "top-spot-c09dec7209e14905",
+          "kind": "spot",
+          "cold_plan_ms": 153.814583
         },
         {
           "id": "top-spot-33937eacb67c3637",
           "kind": "spot",
-          "cold_plan_ms": 39.821489
+          "cold_plan_ms": 45.493598000000006
         },
         {
           "id": "top-spot-25b144d8ea8f5041",
           "kind": "spot",
-          "cold_plan_ms": 3.609958
+          "cold_plan_ms": 6.837333999999999
         },
         {
           "id": "top-holes-f0fad318c0566cea",
           "kind": "holes",
-          "cold_plan_ms": 196.51817999999997
+          "cold_plan_ms": 172.492265
+        },
+        {
+          "id": "top-holes-c09dec7209e14905",
+          "kind": "holes",
+          "cold_plan_ms": 713.723332
         },
         {
           "id": "top-holes-33937eacb67c3637",
           "kind": "holes",
-          "cold_plan_ms": 321.054571
+          "cold_plan_ms": 738.153144
         },
         {
           "id": "top-holes-25b144d8ea8f5041",
           "kind": "holes",
-          "cold_plan_ms": 352.63311000000004
+          "cold_plan_ms": 385.640675
         },
         {
           "id": "top-counterbore-8f954bb3fcbebfb7",
           "kind": "counterbore",
-          "cold_plan_ms": 261.994303
+          "cold_plan_ms": 498.173587
         },
         {
-          "id": "00000000-0000-0000-0000-0000000059d9",
-          "kind": "drilling",
-          "cold_plan_ms": 89.13457199999999
-        },
-        {
-          "id": "00000000-0000-0000-0000-0000000059da",
+          "id": "top-tap-c0128579c13ab368",
           "kind": "tap",
-          "cold_plan_ms": 47.897695
+          "cold_plan_ms": 36.786196
         }
       ],
       "replay": {
-        "selected_holes": 10,
-        "posted_bytes": 3538,
+        "selected_holes": 13,
+        "posted_bytes": 3880,
         "cycle_words": {
-          "G33.1": 2,
-          "G73": 2,
-          "G80": 15,
-          "G81": 8,
+          "G33.1": 3,
+          "G80": 18,
+          "G81": 12,
           "G82": 1,
           "G83": 2
         },
+        "posted_helical_blocks": 0,
         "max_diameter_error_mm": 0.19999999999998863,
         "max_depth_error_mm": 0.0,
-        "gouge_max_mm": 0.014829803606278023,
+        "thread_holes": 3,
+        "max_thread_diameter_error_mm": 0.0,
+        "max_thread_depth_error_mm": 0.0,
+        "gouge_max_mm": 0.02452353872173161,
         "collisions": 0,
-        "removed_volume_mm3": 9605.540751187189
+        "removed_volume_mm3": 9752.37245825809
       }
     },
     {
       "sample": "manifold",
-      "cold_job_ms": 1300.705911,
+      "cold_job_ms": 1409.823289,
       "operations": [
+        {
+          "id": "top-spot-07efe86e1bec07ec",
+          "kind": "spot",
+          "cold_plan_ms": 93.568162
+        },
         {
           "id": "top-spot-d1a0092190b0e66c",
           "kind": "spot",
-          "cold_plan_ms": 58.197448
+          "cold_plan_ms": 173.226641
+        },
+        {
+          "id": "top-holes-07efe86e1bec07ec",
+          "kind": "holes",
+          "cold_plan_ms": 49.458004
         },
         {
           "id": "top-holes-d1a0092190b0e66c",
           "kind": "holes",
-          "cold_plan_ms": 436.175298
+          "cold_plan_ms": 317.954655
         },
         {
-          "id": "00000000-0000-0000-0000-0000000059d9",
-          "kind": "drilling",
-          "cold_plan_ms": 16.146760999999998
-        },
-        {
-          "id": "00000000-0000-0000-0000-0000000059da",
+          "id": "top-tap-cb6c76a1863773bc",
           "kind": "tap",
-          "cold_plan_ms": 18.188373000000002
+          "cold_plan_ms": 286.353409
         }
       ],
       "replay": {
-        "selected_holes": 5,
-        "posted_bytes": 6585,
+        "selected_holes": 9,
+        "posted_bytes": 1376,
         "cycle_words": {
-          "G33.1": 1,
-          "G73": 1,
-          "G80": 6,
-          "G81": 4
+          "G33.1": 4,
+          "G80": 14,
+          "G81": 10
         },
+        "posted_helical_blocks": 0,
         "max_diameter_error_mm": 0.20000000000000284,
-        "max_depth_error_mm": 0.24784845243109999,
-        "gouge_max_mm": 0.0,
+        "max_depth_error_mm": 0.0,
+        "thread_holes": 4,
+        "max_thread_diameter_error_mm": 0.0,
+        "max_thread_depth_error_mm": 0.0,
+        "gouge_max_mm": 0.0064187324682702515,
         "collisions": 0,
-        "removed_volume_mm3": 3527.4820861886838
+        "removed_volume_mm3": 4201.695602592721
       }
     },
     {
