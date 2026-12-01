@@ -122,6 +122,7 @@ pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
         return serde_json::from_value(file).map_err(|error| error.to_string());
     }
     let draft: draft::Draft = serde_json::from_value(file).map_err(|error| error.to_string())?;
+    draft.validate_finish_selections()?;
     let limitations = draft.limitations_details();
     if !limitations.is_empty() {
         return Err(limitations

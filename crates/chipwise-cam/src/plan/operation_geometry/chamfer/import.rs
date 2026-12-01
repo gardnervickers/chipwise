@@ -1,3 +1,4 @@
+use serde_json::json;
 use std::collections::BTreeMap;
 
 use haecceity::{
@@ -35,17 +36,20 @@ pub(super) struct SharpSide {
 
 /// Preserve display edge IDs while capturing the actual B-rep curve and its
 /// incident faces, before any setup transforms or mesh-based recognition.
-pub(crate) fn edge_data(
-    loaded: &LoadedPart,
-    polylines: &Value,
-) -> (Vec<Vec<usize>>, Vec<Option<EdgeGeometry>>) {
-    let key = |point: V3| point.map(|v| (10_000.0 * v).round() as i64);
+pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
     let part = &loaded.part;
     let incidence = part.edge_faces();
+    // Use the display writer's decimal rounding, including ties. Rounding
+    // after scaling by 10^4 alone can resolve an exact half to the other ID.
+    let key = |point: V3| {
+        point.map(|v| {
+            let decimal = specify_core::pyfmt::round_half_even(v, specify_core::mesh::DECIMALS);
+            (10_000. * decimal).round() as i64
+        })
+    };
     let mut by_endpoints = BTreeMap::<_, Vec<usize>>::new();
     for (i, edge) in part.edges.iter().enumerate() {
-        if incidence.get(i).is_none_or(|faces| faces.len() != 2)
-            || loaded.unresolved_edges.contains(&i)
+        if loaded.unresolved_edges.contains(&i)
             || part.unresolved_edges().contains(&i)
             || incidence[i].iter().any(|&face| {
                 part.faces[face]
@@ -66,35 +70,103 @@ pub(crate) fn edge_data(
                 .push(i);
         }
     }
-    polylines
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|polyline| {
-            let lookup = || {
-                let coords = polyline.as_array()?;
-                let point = |p: &[Value]| -> Option<_> {
-                    let [a, b, c] = p else {
-                        return None;
-                    };
-                    Some(key([a.as_f64()?, b.as_f64()?, c.as_f64()?]))
+    let mut face_ids = Vec::new();
+    let mut vertices = Vec::new();
+    let mut chamfers = Vec::new();
+    let mut adjacent = vec![BTreeMap::<usize, Option<f64>>::new(); part.faces.len()];
+    for polyline in mesh["edges"].as_array().into_iter().flatten() {
+        let lookup = || {
+            let coords = polyline.as_array()?;
+            let point = |p: &[Value]| -> Option<_> {
+                let [a, b, c] = p else {
+                    return None;
                 };
-                let ends = (
-                    point(coords.first_chunk::<3>()?)?,
-                    point(coords.last_chunk::<3>()?)?,
-                );
-                let candidates = by_endpoints.get(&ends)?;
-                let &i = candidates.iter().find(|&&i| {
-                    let mut samples = part.edges[i].samples.iter().copied().map(key);
-                    coords
-                        .chunks_exact(3)
-                        .all(|p| point(p).is_some_and(|p| samples.any(|q| q == p)))
-                })?;
-                Some((incidence[i].clone(), geometry(part, i, &incidence[i])))
+                Some(key([a.as_f64()?, b.as_f64()?, c.as_f64()?]))
             };
-            lookup().unwrap_or_default()
-        })
-        .unzip()
+            let ends = (
+                point(coords.first_chunk::<3>()?)?,
+                point(coords.last_chunk::<3>()?)?,
+            );
+            let candidates = by_endpoints.get(&ends)?;
+            let mut matches = candidates.iter().copied().filter(|&i| {
+                let mut samples = part.edges[i].samples.iter().copied().map(key);
+                coords
+                    .chunks_exact(3)
+                    .all(|p| point(p).is_some_and(|p| samples.any(|q| q == p)))
+            });
+            let i = matches.next()?;
+            // Coincident curves on different solids cannot be distinguished by their samples.
+            matches.next().is_none().then_some(i)
+        };
+        let id = lookup();
+        vertices.push(id.map(|i| part.edges[i].vertices));
+        face_ids.push(id.map(|i| incidence[i].as_slice()).unwrap_or_default());
+        chamfers.push(id.and_then(|i| geometry(part, i, &incidence[i])));
+    }
+    // Consult native shared edges directly: display geometry omits seam and unresolved curves.
+    for (i, faces) in incidence.iter().enumerate() {
+        if let &[a, b] = faces.as_slice()
+            && a != b
+        {
+            let angle =
+                if loaded.unresolved_edges.contains(&i) || part.unresolved_edges().contains(&i) {
+                    None
+                } else {
+                    shared_angle(part, i, a, b)
+                };
+            for (from, to) in [(a, b), (b, a)] {
+                adjacent[from]
+                    .entry(to)
+                    .and_modify(|previous| {
+                        *previous = previous.zip(angle).map(|(x, y)| x.max(y));
+                    })
+                    .or_insert(angle);
+            }
+        }
+    }
+    mesh["edge_face_ids"] = json!(face_ids);
+    mesh["edge_vertices"] = json!(vertices);
+    mesh["chamfer_edges"] = json!(chamfers);
+    mesh["face_adjacency"] = json!(
+        adjacent
+            .into_iter()
+            .map(|neighbors| {
+                neighbors
+                    .into_iter()
+                    .filter_map(|(face, angle)| {
+                        Some(json!({
+                            "face": format!("face-{face}"), "angleDeg": angle?
+                        }))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    );
+}
+
+// A face's principal axis is not its normal on a curved edge. Evaluate both
+// outward surface normals at the same locations, with no orientation folding.
+fn shared_angle(part: &Part, id: usize, a: usize, b: usize) -> Option<f64> {
+    let edge = &part.edges[id];
+    let (first, last) = edge_interval(
+        &edge.curve,
+        edge.start,
+        edge.end,
+        edge.same_sense,
+        edge.is_closed(),
+    );
+    (0..=8).try_fold(0.0_f64, |maximum, sample| {
+        let point = edge
+            .curve
+            .value(first + (last - first) * (sample as f64 / 8.));
+        let cosine = dot(
+            part.normal_at_point(a, point)?,
+            part.normal_at_point(b, point)?,
+        );
+        cosine
+            .is_finite()
+            .then(|| maximum.max(cosine.clamp(-1., 1.).acos().to_degrees()))
+    })
 }
 
 fn geometry(part: &Part, id: usize, incident: &[usize]) -> Option<EdgeGeometry> {

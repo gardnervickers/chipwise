@@ -2,6 +2,68 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { withWorkbench } from './browser.mjs';
 
+export async function checkFinishLimits(page,jobUrl,opId,face) {
+  await page.locator(`[id="tree-${opId}"]`).click();
+  const inspector = page.locator('#inspector');
+  const row = (key) => inspector.locator(`[data-action="open-panel"][data-value="${key}"]`);
+  const edit = async (id,value) => {
+    const input = inspector.locator('#'+id);
+    await input.fill(String(value));
+    await input.press('Tab');
+  };
+  const path = jobUrl.pathname + '/ops/' + encodeURIComponent(opId);
+  const apply = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse((res) => res.request().method() === 'PATCH' && new URL(res.url()).pathname === path),
+      inspector.getByRole('button',{name:'Apply and plan',exact:true}).click(),
+    ]);
+    assert.ok(response.ok(),await response.text());
+    return response.request().postDataJSON().params;
+  };
+
+  await row('boundary').click();
+  const source = inspector.locator('#boundary-mode');
+  assert.deepEqual(new Set(await source.locator('option').allTextContents()),
+    new Set(['Whole part','Edge loop','Silhouette','Rectangle']));
+  await source.selectOption('rectangle');
+  const mode = inspector.locator('#boundary-cutter');
+  assert.deepEqual(new Set(await mode.locator('option').allTextContents()),
+    new Set(['Cutter inside','Centre inside','Follow line','Cutter outside']));
+  await mode.selectOption('inside');
+  const rectangle = {minX:12,maxX:48,minY:12,maxY:42};
+  for (const [key,value] of Object.entries(rectangle)) await edit(key,value);
+  await edit('boundary-offset',2);
+  assert.deepEqual((await apply()).boundary,{source:{kind:'rectangle',...rectangle},mode:'inside',offset:2});
+  await row('boundary').click();
+  assert.equal(await source.inputValue(),'rectangle');
+  assert.equal(await mode.inputValue(),'inside');
+  assert.equal(Number(await inspector.locator('#boundary-offset').inputValue()),2);
+  await inspector.getByRole('button',{name:'Cancel',exact:true}).click();
+
+  await row('limits').click();
+  await inspector.getByText(/preview from the mesh/i).waitFor();
+  await edit('height-top',-1);
+  await edit('height-bottom',-12);
+  await edit('param-slopeMax',65);
+  await inspector.locator('[data-action="add-zone"]').click();
+  await inspector.locator('#zone-face-choices > summary').click();
+  await inspector.locator(`[data-action="zone-face"][data-value="${face}"]`).click();
+  const clearance = inspector.locator('[data-bind="zone-field:0:clearance"]');
+  await clearance.fill('1.5');
+  await clearance.press('Tab');
+  const params = await apply();
+  assert.deepEqual(params.height,{top:-1,bottom:-12});
+  assert.equal(params.slopeMax,65);
+  assert.equal(params.avoid.length,1);
+  assert.deepEqual(params.avoid[0].faces,[face]);
+  assert.equal(params.avoid[0].clearance,1.5);
+  const job = await (await page.request.get(jobUrl.href)).json();
+  const saved = job.setups.flatMap(({ops}) => ops).find(({id}) => id === opId);
+  assert.deepEqual(saved.params.height.value,params.height);
+  assert.deepEqual(saved.params.avoid.value,params.avoid);
+  assert.equal(saved.params.boundary.value.offset,2);
+}
+
 async function checkFacesPanel(page) {
   await page.getByRole('button',{name:'Try a sample: Mold',exact:true}).click();
   await page.locator('#step-paths[aria-current="step"]').waitFor({timeout:90_000});
@@ -69,6 +131,7 @@ async function checkFacesPanel(page) {
     assert.equal(restored.rev,before.rev+2);
     assert.deepEqual(readOp(restored).planFaces,[]);
     assert.deepEqual(readOp(restored).targets,finish.targets);
+    await checkFinishLimits(page,url,finish.id,'face-17');
   } finally {
     page.off('request',record);
   }
@@ -121,6 +184,8 @@ export async function checkH2Authoring(page) {
   await targets.getByRole('button',{name:'Cancel',exact:true}).click();
 
   const mold = await page.context().newPage();
+  // A surface edit waits for the native planner to finish the affected setup.
+  mold.setDefaultTimeout(90_000);
   try {
     await mold.goto(page.url());
     await checkFacesPanel(mold);

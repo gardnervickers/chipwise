@@ -481,3 +481,71 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
         Some(&Value::Null)
     );
 }
+
+#[test]
+fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
+    let legacy = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+    let mut draft = Draft::new("cube.step", "test-part");
+    for kind in [
+        "parallel_finish",
+        "waterline_finish",
+        "scallop_finish",
+        "facing",
+    ] {
+        draft.engine.operations.push(Operation {
+            id: kind.into(),
+            kind: kind.into(),
+            setup: "top".into(),
+            ..Operation::default()
+        });
+    }
+    let sources = [
+        json!({"kind":"rectangle","minX":1,"maxX":6,"minY":2,"maxY":8}),
+        json!({"kind":"edgeLoop","edges":["edge-0","edge-2"]}),
+        json!({"kind":"silhouette"}),
+    ];
+    for kind in ["parallel_finish", "waterline_finish", "scallop_finish"] {
+        for source in &sources {
+            for mode in ["inside", "center", "on", "outside"] {
+                draft
+                    .edit_op(kind, &json!({"params":{"containment":legacy}}))
+                    .unwrap();
+                let boundary = json!({"source":source,"mode":mode,"offset":-0.25});
+                let limits =
+                    json!({"boundary":boundary,"avoid":[],"height":{"bottom":-1},"slopeMax":90});
+                draft.edit_op(kind, &json!({"params":limits})).unwrap();
+                let edit = &draft.ops[kind];
+                assert!(!edit.params.contains_key("containment"));
+                assert_eq!(edit.params["boundary"], boundary);
+                draft.validate_finish_selections().unwrap();
+            }
+        }
+        for invalid in [
+            json!({"boundary":[]}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":[]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":["edge-01"]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":["edge-0","edge-0"]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"rectangle","minX":2,"maxX":1,"minY":1,"maxY":2}}}),
+            json!({"boundary":{"mode":"bogus","source":{"kind":"silhouette"}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"silhouette","edges":["edge-0"]}}}),
+            json!({"boundary":{"mode":"center","source":{"kind":"silhouette"},"unknown":true}}),
+            json!({"boundary":{"mode":"center","source":{"kind":"silhouette"}},"containment":legacy}),
+            json!({"height":{"bottom":10,"top":-1}}),
+            json!({"height":{}}),
+            json!({"height":{"top":3,"advice":"ignore"}}),
+            json!({"avoid":{"name":"zone"}}),
+            json!({"avoid":[{"name":"zone","faces":[],"unknown":true}]}),
+        ] {
+            assert!(
+                draft.edit_op(kind, &json!({"params":invalid})).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+    for key in ["boundary", "containment", "avoid", "height", "slopeMax"] {
+        assert!(
+            draft.edit_op("facing", &json!({"params":{key:0}})).is_err(),
+            "{key}"
+        );
+    }
+}

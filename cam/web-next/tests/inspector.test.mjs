@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
 import { opPanel, panelPatch, selectionRows, startPanel } from '../operations.js';
-import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary } from '../geometry-panels.js';
+import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary, geometryPickMode, updateZone } from '../geometry-panels.js';
 import { setupPanel } from '../setup.js';
 import { makeOp, machines, materials, posts, tools } from './fixtures.mjs';
 
@@ -72,7 +72,7 @@ test('a saved unsupported rectangle can only be cleared, in the Boundary panel',
     assert.match(markup,/data-value="boundary"/);
     assert.doesNotMatch(markup,/Edit geometry…|Edit region…|Limit to region…|data-action="clear-containment"/);
     state.panel = startPanel(state,op,selectionRows(state,op).find(({key}) => key === 'boundary'));
-    if (kind !== 'parallel') {
+    if (!['scallop','parallel'].includes(kind)) {
       assert.match(opPanel(state),/Saved rectangle \(unsupported\)/);
       assert.match(opPanel(state),/Remove saved rectangle/);
       assert.doesNotMatch(opPanel(state),/panel-field:minX/);
@@ -83,7 +83,7 @@ test('a saved unsupported rectangle can only be cleared, in the Boundary panel',
     assert.deepEqual(panelPatch(state,op,state.panel),{reset:['containment']});
     state.panel = null;
     delete op.params.containment;
-    assert.equal(opPanel(state).includes('data-value="boundary"'),kind === 'parallel');
+    assert.equal(opPanel(state).includes('data-value="boundary"'),['scallop','parallel'].includes(kind));
   }
 });
 
@@ -181,7 +181,7 @@ test('the boundary stages all rectangle bounds and clears an existing rectangle 
   const draft = geometryDraft(state,op,'boundary',[[-5,-3,-10],[14,9,0]]);
   assert.equal(geometryPatch(state,op,'boundary',draft),null);
   draft.mode = 'rectangle';
-  assert.deepEqual(geometryPatch(state,op,'boundary',draft),{params:{containment:rectangle}});
+  assert.deepEqual(geometryPatch(state,op,'boundary',draft),{params:{boundary:{source:{kind:'rectangle',...rectangle},mode:'center',offset:0}}});
   assert.equal(geometryPatch(state,op,'boundary',{...draft,minX:'14'}),null);
   assert.equal(geometryPatch(state,op,'boundary',{...draft,maxY:''}),null);
   op.params.containment = {value:rectangle,source:'override'};
@@ -218,14 +218,14 @@ test('indexed rectangles use operation coordinates and never default to nominal 
   assert.match(geometryControls(state,op,'boundary',draft),/operation XY/);
   const rectangle = {minX:-60,maxX:0,minY:-4,maxY:0};
   op.params.containment = {source:'override',value:rectangle};
-  assert.deepEqual(geometryDraft(state,op,'boundary',bounds),{mode:'rectangle',...rectangle});
+  assert.deepEqual(geometryDraft(state,op,'boundary',bounds),{mode:'rectangle',...rectangle,edges:[],offset:0,cutter:'center'});
 });
 
 test('unsupported saved slopes and orientations can be removed without authoring unsupported values', () => {
-  const op = makeOp(1,'scallop',{}, {floorZ:-5,slopeMin:60,slopeMax:40});
+  const op = makeOp(1,'finish3d',{}, {floorZ:-5,slopeMin:60,slopeMax:40});
   op.orientation = {kind:'rotary',a:90};
   const state = jobState(op);
-  state.operationKinds = [{id:'scallop',editableParams:['floorZ']}];
+  state.operationKinds = [{id:'finish3d',editableParams:['floorZ']}];
   state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
   const draft = geometryDraft(state,op,'limits');
   const summary = geometrySummary(state,op,'limits',draft);
@@ -240,4 +240,68 @@ test('unsupported saved slopes and orientations can be removed without authoring
   assert.doesNotMatch(geometryControls(state,op,'axis',axis),/id="index-A"/);
   assert.equal(geometryPatch(state,op,'axis',{...axis,A:45}),null);
   assert.deepEqual(geometryPatch(state,op,'axis',{...axis,mode:'setup'}),{orientation:null});
+});
+
+test('all three finishing strategies stage one boundary, with signed outward offsets', () => {
+  for (const kind of ['parallel','scallop','waterline']) {
+    const op = makeOp(1,kind), state = jobState(op);
+    op.planFaces = ['face-1','face-2'];
+    state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
+    const rows = selectionRows(state,op);
+    assert.deepEqual(rows.map(({key}) => key),['faces','boundary','limits','axis']);
+    assert.equal(rows[0].value,'2 faces');
+    assert.equal(rows[3].editable,true);
+    const draft = geometryDraft(state,op,'boundary',[[0,0,0],[10,8,4]]);
+    for (const source of [
+      {kind:'edgeLoop',edges:['edge-7','edge-2']},{kind:'silhouette'},
+      {kind:'rectangle',minX:0,maxX:10,minY:0,maxY:8},
+    ]) {
+      Object.assign(draft,{mode:source.kind,edges:source.edges || []});
+      const html = geometryControls(state,op,'boundary',draft);
+      assert.match(html,/Offset \(\+ outward\)/);
+      assert.match(html,/Entries and links may start outside/);
+      for (const cutter of ['inside','center','on','outside']) {
+        for (const offset of [-2,2]) {
+          Object.assign(draft,{cutter,offset:String(offset)});
+          assert.deepEqual(geometryPatch(state,op,'boundary',draft),{params:{boundary:{source,mode:cutter,offset}}});
+        }
+      }
+    }
+    assert.equal(geometryPickMode({key:'boundary',draft:{mode:'edgeLoop'}}),'Edges');
+  }
+});
+
+test('Limits keeps job fixtures read-only and stages operation zones and height in one edit', () => {
+  const op = makeOp(1,'scallop'), state = jobState(op);
+  state.features = [{kind:'face',id:'face-7',name:'Step wall'}];
+  state.job.setups[0].workholding = {value:'vise'};
+  state.job.setups[0].fixtures = {items:[
+    {name:'Fixture A',appliesTo:'all'},{name:'Fixture B',appliesTo:['other-op']},
+  ]};
+  const draft = geometryDraft(state,op,'limits');
+  updateZone(draft,'add-zone');
+  assert.equal(geometryPickMode({key:'limits',draft}),'Faces');
+  assert.equal(geometryPatch(state,op,'limits',draft),null);
+  updateZone(draft,'zone-face','face-7');
+  draft.avoid[0].name = 'Avoid wall';
+  draft.avoid[0].clearance = '2';
+  Object.assign(draft,{top:'0',bottom:'-3.4567',slopeMax:'40'});
+  const html = geometryControls(state,op,'limits',draft);
+  assert.match(html,/Vise<\/span><small>Job fixture/);
+  assert.match(html,/Fixture A<\/span><small>Job fixture/);
+  assert.doesNotMatch(html,/Fixture B/);
+  state.job.setups[0].fixtures.vise = {gripDepth:0};
+  assert.doesNotMatch(geometryControls(state,op,'limits',draft),/Vise/);
+  assert.match(html,/Slope from horizontal/);
+  assert.match(html,/preview from the mesh/);
+  const expected = {height:{top:0,bottom:-3.4567},slopeMax:40,avoid:[{name:'Avoid wall',clearance:2,faces:['face-7']}]};
+  assert.deepEqual(geometryPatch(state,op,'limits',draft),{params:expected});
+  assert.equal(geometryPatch(state,op,'limits',{...draft,top:-4}),null);
+  for (const [key,value] of Object.entries(expected)) op.params[key] = {value,source:'override'};
+  const restored = geometryDraft(state,op,'limits');
+  assert.equal(geometryPatch(state,op,'limits',restored),null);
+  updateZone(restored,'remove-zone',0);
+  restored.top = '';
+  assert.deepEqual(geometryPatch(state,op,'limits',restored),{reset:['avoid'],params:{height:{bottom:-3.4567}}});
+  assert.equal(op.params.avoid.value.length,1);
 });

@@ -93,7 +93,7 @@ export function startPanel(s, op, row, bounds) {
   const mode = draft.features?.length ? 'Features' : draft.edges?.length || op.kind === 'chamfer' ||
     key === 'walls' && !draft.faces?.length ? 'Edges' : 'Faces';
   return {...row,opId:op.id,rev:s.job.rev,draft,initial:structuredClone(draft),mode,
-    filter:mode.toLowerCase(),query:''};
+    filter:mode.toLowerCase(),query:'',tangent:false,angle:5};
 }
 
 export function panelPatch(s, op, panel) {

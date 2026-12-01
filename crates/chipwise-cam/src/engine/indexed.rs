@@ -129,7 +129,7 @@ pub(crate) fn prepare(
                 target["top_z"] = json!(top);
                 target["full_depth_z"] = setup["stock"]["min"][2].clone();
             }
-            "parallel_finish" | "waterline_finish" => {
+            "parallel_finish" | "waterline_finish" | "scallop_finish" => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
             }

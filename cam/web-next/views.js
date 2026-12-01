@@ -1,3 +1,4 @@
+import { geometryPickMode } from './geometry-panels.js';
 import { isTargetPanel } from './target-panel.js';
 import { api } from './api.js';
 import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase, treeTime } from './ui.js';
@@ -288,6 +289,7 @@ export function viewportControls(s) {
   const popover = (id,label,content) => `<details id="view-${id}" class="popover"><summary>${h(label)}</summary><div class="menu-list">${content}</div></details>`;
   const geometry = segmented('Geometry selection mode',choices('Faces','Edges','Features'),s.selectionMode,'selection-mode') +
     button('Choose geometry…','choose-targets');
+  const panelMode = isTargetPanel(s.panel?.key) ? s.panel.mode : geometryPickMode(s.panel);
   const display = (s.panel ? '' : geometry) + (paths && !unavailable ? stockDisplay(s) : '');
   const reference = paths && !unavailable ? [['machine','Machine view'],['part','Part view']].map(([value,label]) =>
     button(label,'sim-view',{name:label,value,pressed:s.simulation.view === value})).join('') : '';
@@ -298,8 +300,8 @@ export function viewportControls(s) {
     ${paths ? popover('display',picking ? `Display · ${s.selectionMode}` : 'Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
     ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${popover('camera',`View · ${s.camera}`,cameras+reference)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
-    ${s.panel ? (isTargetPanel(s.panel.key) ? `<div class="ctxbar"><div class="t" role="status">
-      <b>Pick ${h(s.panel.mode.toLowerCase())}</b> · Click to add or remove · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
+    ${s.panel ? (panelMode ? `<div class="ctxbar"><div class="t" role="status">
+      <b>Pick ${h(panelMode.toLowerCase())}</b> · Click to add or remove · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
       <div class="t" role="status"><b>${picking ? `Pick ${s.selectionMode.toLowerCase()} · ` : ''}${count} selected</b>
       ${h(count ? names.join(' · ') + (count > names.length ? ' …' : '') : picking ? 'Click geometry to toggle it.' : 'Vertex')}
       ${count || (!s.geometryPick && picking) ? link(picking && !s.geometryPick ? 'Exit picking' : 'Clear','clear-selection') : ''}</div>

@@ -428,3 +428,142 @@ async fn workspace_reopens_portable_draft_and_reuses_step_analysis_and_mesh_afte
     assert!(cache["analysis"].is_object());
     assert!(cache["mesh"].is_object());
 }
+
+#[tokio::test]
+async fn finishing_selection_survives_duplicate_undo_and_saved_job_reopen() {
+    let workspace = tempfile::tempdir().unwrap();
+    let app = router(Some(workspace.path().to_owned())).unwrap();
+    let created = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+    let job = route(&created);
+    let initial = wait_for_plan(&app, &job).await;
+    let ops = initial["setups"][0]["ops"].as_array().unwrap();
+    let flat = ops.iter().find(|op| op["kind"] == "flatFinish").unwrap();
+    let top = &flat["targets"]["faces"][0];
+    let faces = json_request(
+        &app,
+        "GET",
+        &format!("{job}/features"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let features = faces.as_array().unwrap();
+    let edges: Vec<_> = features
+        .iter()
+        .filter(|row| row["kind"] == "edge" && row["faces"].as_array().unwrap().contains(top))
+        .map(|row| &row["id"])
+        .collect();
+    assert_eq!(edges.len(), 4);
+    let avoid_face = features
+        .iter()
+        .find(|row| row["kind"] == "face" && row["id"] != *top)
+        .unwrap()["id"]
+        .clone();
+    let params = json!({
+        "boundary":{"source":{"kind":"edgeLoop","edges":edges},"mode":"inside","offset":0.1},
+        "height":{"top":5,"bottom":-20},
+        "avoid":[{"name":"Side","faces":[avoid_face],"clearance":0.1}]
+    });
+    let added = json_request(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "setup":initial["setups"][0]["id"], "kind":"parallel",
+            "targets":{"faces":[top]}, "toolId":"em6","params":params
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let id = added["op"]["id"].as_str().unwrap();
+    let check = |op: &Value| {
+        for key in ["boundary", "height", "avoid"] {
+            assert_eq!(op["params"][key]["source"], "override");
+            assert_eq!(op["params"][key]["value"], params[key]);
+        }
+        assert_eq!(op["planFaces"], json!([top]));
+    };
+    check(&added["op"]);
+    let copy = json_request(
+        &app,
+        "POST",
+        &format!("{job}/ops/{id}/duplicate"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    check(&copy["op"]);
+    let path = format!("{job}/ops/{id}");
+    for invalid in [
+        json!({"boundary":[]}),
+        json!({"height":{"bottom":5,"top":1}}),
+    ] {
+        json_request(
+            &app,
+            "PATCH",
+            &path,
+            json!({"params":invalid}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let cleared = json_request(
+        &app,
+        "PATCH",
+        &path,
+        json!({"reset":["boundary","avoid","height"]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(cleared["op"]["params"]["boundary"]["value"].is_null());
+    let undo = json_request(
+        &app,
+        "POST",
+        "/api/undo",
+        json!({"jobId":created["jobId"]}),
+        StatusCode::OK,
+    )
+    .await;
+    let original = undo["job"]["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    check(original);
+    let mut file = json_request(
+        &app,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    // A portable job may carry these values only on the native operation.
+    // Reopen one copy in that form and the other with its workbench edit.
+    let native = file["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    for (key, value) in params.as_object().unwrap() {
+        native["overrides"][key] = value.clone();
+    }
+    file["ops"][id]["params"] = json!({});
+    let reopened = json_request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"saved":file}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let route = route(&reopened);
+    let restored = wait_for_plan(&app, &route).await;
+    let ops = restored["setups"][0]["ops"].as_array().unwrap();
+    for id in [&added["op"]["id"], &copy["op"]["id"]] {
+        check(ops.iter().find(|op| op["id"] == *id).unwrap());
+    }
+    wait_for_verification(&app, &route).await;
+}

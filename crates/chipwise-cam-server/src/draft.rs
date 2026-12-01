@@ -92,6 +92,32 @@ impl Draft {
         self.deleted.contains(id)
     }
 
+    /// Check both persisted layers, including standalone native overrides, before
+    /// accepting a saved job. Older contour rectangles reach the planner for
+    /// their existing per-operation refusal until the user clears them.
+    pub fn validate_finish_selections(&self) -> Result<(), String> {
+        for op in &self.engine.operations {
+            let authored = self.ops.get(&op.id).map(|edit| &edit.params);
+            let effective = |key| {
+                authored
+                    .and_then(|params| params.get(key))
+                    .or_else(|| op.overrides.get(key))
+                    .filter(|v| !v.is_null())
+            };
+            if effective("boundary").is_some() && effective("containment").is_some() {
+                return Err("An operation can have only one boundary.".into());
+            }
+            for (key, value) in op.overrides.iter().chain(authored.into_iter().flatten()) {
+                let key = client_param(key);
+                if value.is_null() || op.kind == "outside_profile" && key == "containment" {
+                    continue;
+                }
+                validate_finish_setting(&op.kind, key, value)?;
+            }
+        }
+        Ok(())
+    }
+
     fn validate_contour_boundary(&self, op: &Operation) -> Result<(), String> {
         let authored = self
             .ops
@@ -581,6 +607,11 @@ impl Draft {
     }
 
     fn edit_op(&mut self, id: &str, body: &Value) -> Result<(), String> {
+        for key in ["boundary", "avoid", "height", "containment"] {
+            if body.get(key).is_some() {
+                return Err(format!("Operation {key} belongs in params."));
+            }
+        }
         let orientation = body
             .get("orientation")
             .map(|value| serde_json::from_value(value.clone()))
@@ -602,19 +633,33 @@ impl Draft {
             }
         }
         if let Some(params) = body.get("params") {
-            for (key, value) in object(params, "params")? {
+            let params = object(params, "params")?;
+            if params.contains_key("boundary") && params.contains_key("containment") {
+                return Err(
+                    "Supply only one boundary. Use reset to clear a previous setting.".into(),
+                );
+            }
+            for (key, value) in params {
                 let key = client_param(key);
                 if key.len() > 80 {
                     return Err("parameter key is too long".into());
                 }
                 let setting = value.get("value").unwrap_or(value);
                 if value["source"] == "calc" && value.get("value").is_none()
-                    || op.kind == "outside_profile" && key == "containment" && setting.is_null()
+                    || is_finish_setting(key) && setting.is_null()
                 {
                     reset_op_param(op, edit, key);
                 } else {
                     if op.kind == "outside_profile" && key == "containment" {
                         return Err(CONTOUR_CONTAINMENT.into());
+                    }
+                    validate_finish_setting(&op.kind, key, setting)?;
+                    // Both spellings address the same boundary. Replacing either
+                    // must also remove the native copy saved by the last plan.
+                    match key {
+                        "boundary" => reset_op_param(op, edit, "containment"),
+                        "containment" => reset_op_param(op, edit, "boundary"),
+                        _ => {}
                     }
                     edit.params.insert(key.into(), setting.clone());
                 }
@@ -1180,6 +1225,40 @@ fn native_kind(kind: &str) -> &str {
 const CONTOUR_CONTAINMENT: &str =
     "Contour follows the selected walls and does not support a containment boundary.";
 
+fn is_finish_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "boundary" | "containment" | "avoid" | "height" | "slopeMin" | "slopeMax"
+    )
+}
+
+fn validate_finish_setting(kind: &str, key: &str, value: &Value) -> Result<(), String> {
+    use chipwise_cam::finish_selection::{AvoidSpec, BoundarySpec, HeightSpec};
+    if !is_finish_setting(key) {
+        return Ok(());
+    }
+    if native_param(kind, key).is_none() {
+        return Err(format!("{kind} does not support {key}."));
+    }
+    if matches!(key, "boundary" | "height") && !value.is_object() {
+        return Err(format!("Supply one {key} object."));
+    }
+    let invalid = |err| format!("Invalid {key}: {err}");
+    match key {
+        "boundary" => BoundarySpec::deserialize(value)
+            .map_err(invalid)?
+            .validate(),
+        "height" => HeightSpec::deserialize(value)
+            .map_err(invalid)?
+            .range()
+            .map(|_| ()),
+        "avoid" => Vec::<AvoidSpec>::deserialize(value)
+            .map_err(invalid)
+            .map(|_| ()),
+        _ => param_error(key, value, &Value::Null).map_or(Ok(()), Err),
+    }
+}
+
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     edit.params.retain(|stored, _| client_param(stored) != key);
     if matches!(key, "toolId" | "tool") {
@@ -1366,6 +1445,9 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("leadOutSize", "lead_out_mm"),
     ("profileStart", "start_point"),
     ("containment", "containment"),
+    ("boundary", "boundary"),
+    ("avoid", "avoid"),
+    ("height", "height"),
 ];
 
 pub fn client_param(key: &str) -> &str {

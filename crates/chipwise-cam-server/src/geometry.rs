@@ -263,6 +263,7 @@ pub(crate) fn features(
         let name = face_name(face);
         result.push(json!({
             "id":id, "kind":"face", "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
+            "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags": if is_top {vec!["top"]} else {vec![]}
         }));
     }
@@ -341,6 +342,8 @@ pub(crate) fn features(
         result.push(json!({
             "id":edge_id(index), "kind":"edge", "name":name, "z":z, "size":length,
             "dia":hole_edge_diameters[&native_id], "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(),
+            "vertices":part.mesh["edge_vertices"][index],
+            "points":polyline.into_iter().map(|p| frame.work(p)).collect::<Vec<_>>(),
             "tags":tags,
         }));
     }

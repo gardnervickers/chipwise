@@ -834,6 +834,9 @@ fn operation_view(
         }
         values
     };
+    if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
+        readouts["selectionFrame"] = frame.clone();
+    }
     if kind == "tap"
         && params
             .get("tapMode")
@@ -923,7 +926,7 @@ fn operation_view(
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
-    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish")
+    if chipwise_cam::finish_selection::supports_kind(&op.kind)
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
@@ -1048,7 +1051,7 @@ fn calculated_params(
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
-    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish") && geometry.is_object() {
+    if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
         for (key, native, fallback) in [
             ("slopeMin", "slope_from_deg", 0.),
             ("slopeMax", "slope_to_deg", 90.),
@@ -1632,6 +1635,40 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    #[test]
+    fn invalid_feeds_preserve_the_resolved_index_frame_for_selection() {
+        let mut draft = Draft::new("part.step", "");
+        let frame = json!({"originModel":[1,2,3],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let op = Operation {
+            id: "finish".into(),
+            kind: "scallop_finish".into(),
+            readouts: json!({"selectionFrame":frame}),
+            ..Default::default()
+        };
+        draft
+            .ops
+            .entry(op.id.clone())
+            .or_default()
+            .params
+            .insert("rpm".into(), json!(-1));
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({}),
+            &json!({"status":"refused"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        assert_eq!(view["params"]["rpm"]["valid"], false);
+        assert_eq!(view["readouts"]["selectionFrame"], frame);
+        assert_eq!(view["planFaces"], json!([]));
     }
 
     #[test]

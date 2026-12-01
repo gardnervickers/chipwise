@@ -23,6 +23,15 @@ async function openFixture(page,url,jobId,noVolume) {
       {...ops[0],id:'disabled',n:3,name:'Skipped cut',enabled:false,time:0});
     await route.fulfill({response,json:job});
   });
+  await page.route('**/features?*',async (route) => {
+    const response = await route.fetch();
+    const features = await response.json();
+    const adjacent = {
+      F1:[{face:'F2',angleDeg:3}],F2:[{face:'F1',angleDeg:3},{face:'F3',angleDeg:30}],
+      F3:[{face:'F2',angleDeg:30}],
+    };
+    await route.fulfill({response,json:features.map((f) => ({...f,adjacent:adjacent[f.id] || []}))});
+  });
   await page.addInitScript(({jobId,noVolume}) => {
     sessionStorage.setItem('chipwise.cam.open-job.v1',JSON.stringify({jobId,step:'paths'}));
     if (noVolume) {
@@ -161,7 +170,32 @@ async function checkPicking(page,noVolume) {
       const {s} = window.workbench;
       return [s.playing,s.playhead.time,s.pickingStock];
     }),[false,0,true]);
+    if (key === 'boundary') {
+      await page.locator('#boundary-mode').selectOption('rectangle');
+      for (const offset of [2,-2]) {
+        await page.locator('#boundary-offset').fill(String(offset));
+        await page.locator('#boundary-offset').press('Tab');
+        const outward = await page.evaluate(() => {
+          const {Preview} = window.workbench.viewport.layers;
+          const [outline,arrow] = Preview.children[0].children;
+          const points = outline.geometry.getAttribute('position');
+          const cx = (points.getX(0)+points.getX(2))/2, cy = (points.getY(0)+points.getY(2))/2;
+          const end = arrow.geometry.getAttribute('position');
+          return Math.hypot(end.getX(1)-cx,end.getY(1)-cy) > Math.hypot(end.getX(0)-cx,end.getY(0)-cy);
+        });
+        assert.equal(outward,offset > 0);
+      }
+    } else {
+      await page.locator('[data-action="add-zone"]').click();
+      await page.locator('#zone-face-choices > summary').click();
+      await page.locator('[data-action="zone-face"][data-value="F1"]').click();
+      assert.equal(await page.evaluate(() => {
+        const {Preview} = window.workbench.viewport.layers;
+        return Preview.children[0].children.some((mesh) => mesh.isMesh && mesh.material.color.getHex() === 0xcd4833);
+      }),true);
+    }
     await cancel.click();
+    assert.equal(await page.evaluate(() => window.workbench.viewport.layers.Preview.children.length),0);
   }
   await page.locator('#play').click();
   const faces = page.locator('[data-action="open-panel"][data-value="faces"]');
@@ -174,11 +208,26 @@ async function checkPicking(page,noVolume) {
   }),[false,0,true,false]);
   const editing = await sample();
   if (!noVolume) assert.notDeepEqual(editing.pixel,solid.pixel);
+  await page.locator('[data-bind="panel-tangent"]').check();
+  const angle = page.locator('[data-bind="panel-angle"]');
+  await angle.fill('3');
+  await angle.press('Tab');
   await page.locator('#view').press('1');
   await page.mouse.move(editing.x,editing.y);
-  await page.waitForFunction(() => window.workbench.viewport.hoverKey === 'F1');
+  await page.waitForFunction(() => window.workbench.viewport.layers.Hover.children.length === 2);
+  const preview = await page.evaluate(() => window.workbench.viewport.hoverKey.split(',').sort());
+  assert.deepEqual(preview,['F1','F2']);
   await page.mouse.click(editing.x,editing.y);
-  await page.locator('#inspector [data-action="remove-pick"][data-value="F1"]').waitFor();
+  const picks = page.locator('#inspector [data-action="remove-pick"]');
+  assert.deepEqual(await picks.evaluateAll((nodes) => nodes.map((node) => node.dataset.value).sort()),preview);
+  await page.mouse.click(editing.x,editing.y);
+  assert.equal(await picks.count(),0);
+  await angle.fill('2');
+  await angle.press('Tab');
+  await page.mouse.move(editing.x,editing.y);
+  await page.waitForFunction(() => window.workbench.viewport.layers.Hover.children.length === 1);
+  await page.mouse.click(editing.x,editing.y);
+  assert.deepEqual(await picks.evaluateAll((nodes) => nodes.map((node) => node.dataset.value)),['F1']);
   await cancel.click();
   await faces.getByText('Whole part (auto)',{exact:true}).waitFor();
   assert.deepEqual((await sample()).pixel,solid.pixel);

@@ -10,7 +10,7 @@ import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from 
 import { checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
 import { checkCycleTime } from './g2-timing.mjs';
 import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
-import { checkH2Authoring } from './h2-authoring.mjs';
+import { checkFinishLimits, checkH2Authoring } from './h2-authoring.mjs';
 
 const output = process.env.CHIPWISE_SCREENSHOTS;
 const extended = process.env.CHIPWISE_MOCK_EXTENDED === '1';
@@ -341,7 +341,7 @@ async function run() {
       {params:{linking:'oneWay'}});
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-passAngle',0)),
       {params:{passAngle:0}});
-    await page.getByText('Every pass runs in +X, with retracts between passes.',{exact:true}).waitFor();
+    await page.getByText('Every pass runs in the same direction, with retracts between passes.',{exact:true}).waitFor();
 
     await control('Change roughing allowance…').click();
     const settingsPath = /\/settings$/;
@@ -554,6 +554,12 @@ async function run() {
     await ready();
     assert.match(await summary(),/Ti-6Al-4V.*K1 keep-out/s);
     await closeDialog();
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    const jobUrl = new URL(`/api/jobs/${jobId}`,page.url());
+    const job = await (await page.request.get(jobUrl.href)).json();
+    const added = await page.request.post(jobUrl.href+'/ops',{data:{rev:job.rev,kind:'scallop',setup:job.setups[0].id}});
+    assert.ok(added.ok(),await added.text());
+    await checkFinishLimits(page,jobUrl,(await added.json()).op.id,'F1');
   }
   if (native) {
     await checkPostedPathCache();

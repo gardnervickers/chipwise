@@ -29,7 +29,8 @@ pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
 pub use resolve::{
-    ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options, resolve_with_stats,
+    ResolvedOperation, ResolvedPass, SelectionTrim, SplitReason, resolve, resolve_with_options,
+    resolve_with_stats,
 };
 pub use selection::SelectedOpInput;
 pub use smoothing::SmoothingOptions;
