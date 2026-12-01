@@ -272,14 +272,173 @@ fn verify_coupon(
 #[test]
 #[ignore = "mold STEP planning, posting, and full stock replay"]
 fn mold_rest_finish_posts_replays_and_builds_setup_sheet() {
-    use super::super::environment;
-
     let part = crate::analyse_step(super::MOLD).unwrap();
     let (mut job, prior) = mold_rest_prefix(&part);
     let finish = add_mold_rest(&mut job, &prior, "rest", "bm3");
-    let planned = crate::Planner::default()
+    let planned = Planner::default()
         .plan_with_final_stock(&part, job)
         .unwrap();
+    replay_mold_rest(&part, &planned, &[&prior, &finish]);
+}
+
+#[test]
+#[ignore = "complete draft-well stock chain, LinuxCNC posting, and independent replay"]
+fn mold_rest_chain_posts_replays_and_builds_setup_sheet() {
+    let part = crate::analyse_step(super::MOLD).unwrap();
+    let (mut job, ids) = mold_draft_well_chain(&part);
+    // This centre band is too close to the drafted wall for the 8 mm
+    // cutter below the top face. Its incoming residue still has volume.
+    let blocked = job
+        .add_operation(
+            "rest_rough",
+            "top",
+            Default::default(),
+            Some(&ids[3]),
+            serde_json::from_value(json!({
+                "tool":"em8", "floor_z_mm":-11.75, "stepdown_mm":0.75, "stepover_mm":1.0,
+                "minimum_rest_volume_mm3":0.05,
+                "containment":{"minX":27.0,"maxX":33.0,"minY":-30.0,"maxY":-29.2},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let start = Instant::now();
+    let planned = Planner::default()
+        .plan_with_final_stock(&part, job)
+        .unwrap();
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    eprintln!(
+        "Mold draft-well plan {:.3}s, load {}",
+        start.elapsed().as_secs_f64(),
+        load.trim()
+    );
+    for id in &ids {
+        let op = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == *id)
+            .unwrap();
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == *id)
+            .unwrap();
+        eprintln!(
+            "  {} {:?}, {:?}, rest notes {}, load {}",
+            op.kind,
+            outcome.planning,
+            op.reason,
+            op.readouts["restNotes"],
+            load.trim()
+        );
+    }
+    let blocked = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == blocked)
+        .unwrap();
+    assert_eq!(blocked.status.as_deref(), Some("skipped"), "{blocked:?}");
+    let unreachable = blocked.readouts["restNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["kind"] == "unreachable")
+        .expect("unreachable mold residue note");
+    let location: [f64; 3] = serde_json::from_value(unreachable["location"].clone()).unwrap();
+    assert!(location.iter().all(|v| v.is_finite()));
+    let volume = unreachable["volumeMm3"].as_f64().unwrap();
+    assert!(volume.is_finite() && volume > 0.0);
+    eprintln!("Mold unreachable centre band {volume:.3} mm³ at {location:?} mm");
+    let ids = ids.each_ref().map(String::as_str);
+    let (case, post) = replay_mold_rest(&part, &planned, &ids);
+    check_mold_pencil_residue(case, &post);
+}
+
+pub(super) fn mold_draft_well_chain(part: &crate::Part) -> (Job, [String; 4]) {
+    let (mut job, _) = mold_rest_prefix(part);
+    job.origin = Some(crate::Origin {
+        custom: Some([0.0, 0.0, part.bbox.max[2]]),
+        ..Default::default()
+    });
+    job.stock = crate::Stock::Offsets {
+        min: [0.0; 3],
+        max: [0.0, 0.0, 0.5],
+    };
+    // The built-in 3 mm ball has a 4 mm shank starting 10 mm from the tip.
+    // Use a long-reach cutter whose shank stays above this 12 mm well.
+    job.tool_library.tools.push(json!({
+        "id":"mold-ball3-long", "name":"3 mm long-reach ball end mill", "number":64,
+        "type":"ball_mill", "diameter":3.0, "flute_length":15.0, "shank_diameter":3.0,
+        "overall_length":55.0, "stickout":22.0, "flutes":2, "tool_material":"carbide",
+        "holder_length":35.0, "holder_diameter":16.0,
+    }));
+    job.prefs.keep_operation_order = true;
+    for op in &mut job.operations {
+        op.enabled = false;
+    }
+    // Open the top of the well with the 8 mm flat. The 6 mm flat reaches
+    // the floor in the straight-sided band and reserves stock for the
+    // ball finish. The 6 mm ball leaves a ridge in the R2 floor blend.
+    let well = json!({"minX":15.0,"maxX":45.0,"minY":-30.0,"maxY":-14.0});
+    let steps = [
+        (
+            "rest_rough",
+            json!({
+                "tool":"em8", "floor_z_mm":-4.5, "stepdown_mm":1.0, "stepover_mm":1.1,
+                "stock_to_leave_mm":0.55, "minimum_rest_volume_mm3":0.05, "containment":well,
+            }),
+        ),
+        (
+            "rest_rough",
+            json!({
+                "tool":"em6", "floor_z_mm":-11.75, "stepdown_mm":0.6, "stepover_mm":0.7,
+                "stock_to_leave_mm":0.25, "minimum_rest_volume_mm3":0.05,
+                "containment":{"minX":22.0,"maxX":38.0,"minY":-27.0,"maxY":-17.0},
+            }),
+        ),
+        (
+            "rest",
+            json!({
+                "tool":"bm6", "floor_z_mm":-12.1, "stepdown_mm":0.35, "stepover_mm":0.65,
+                "minimum_rest_volume_mm3":0.05, "rest_overlap_mm":0.2,
+                "containment":{"minX":22.0,"maxX":38.0,"minY":-28.0,"maxY":-17.0},
+            }),
+        ),
+        (
+            "pencil",
+            json!({
+                "tool":"mold-ball3-long", "floor_z_mm":-12.1, "stepover_mm":0.25,
+                "minimum_rest_volume_mm3":0.05,
+                "containment":{"minX":24.0,"maxX":36.0,"minY":-28.5,"maxY":-24.5},
+            }),
+        ),
+    ];
+    let mut previous = None;
+    let ids = steps.map(|(kind, overrides)| {
+        let id = job
+            .add_operation(
+                kind,
+                "top",
+                Default::default(),
+                previous.as_deref(),
+                serde_json::from_value(overrides).unwrap(),
+            )
+            .unwrap();
+        previous = Some(id.clone());
+        id
+    });
+    (job, ids)
+}
+
+fn replay_mold_rest(
+    part: &crate::Part,
+    planned: &crate::Planned,
+    ids: &[&str],
+) -> (Case, chipwise_camcheck::posted::PostedCase) {
+    use super::super::environment;
+
     let program = planned
         .programs
         .iter()
@@ -291,15 +450,22 @@ fn mold_rest_finish_posts_replays_and_builds_setup_sheet() {
             .iter()
             .map(|path| path.op.0.as_str())
             .collect::<Vec<_>>(),
-        [prior.as_str(), finish.as_str()],
+        ids,
         "{:?}",
         planned.export.blocking_reasons
+    );
+    assert!(planned.committed_stock().is_some());
+    assert!(
+        program
+            .toolpaths
+            .iter()
+            .all(|path| path.cutting_length() > 0.0)
     );
     let stock = planned.job.stock.bounds(part.bbox).unwrap();
     let step_mesh = environment::part_mesh(&part).unwrap();
     let mut case = Case::from_mesh(
-        "wp28/mold-rest-finishing",
-        "Mold rest finishing",
+        "wp28/mold-rest-stock-chain",
+        "Mold rest stock chain",
         step_mesh,
         StockShape::Box {
             min: stock.min,
@@ -372,6 +538,11 @@ fn mold_rest_finish_posts_replays_and_builds_setup_sheet() {
         post.program.text.len()
     );
     assert!(gates.iter().all(|gate| gate.pass), "{gates:?}");
+    assert!(
+        replay.fidelity_gates.iter().all(|gate| gate.pass),
+        "{:?}",
+        replay.fidelity_gates
+    );
     assert_eq!(metrics.gouge_max_mm, 0.0);
 
     let file = "mold-rest.ngc";
@@ -402,11 +573,54 @@ fn mold_rest_finish_posts_replays_and_builds_setup_sheet() {
         "programs":{(file):post.program.text},
     });
     let sheet = chipwise_report::build_model(&serde_json::from_value(report).unwrap());
-    assert_eq!(sheet.total_ops, 2);
-    assert_eq!(
-        sheet.setups[0].ops[1].name,
-        operations[1]["name"].as_str().unwrap()
-    );
+    assert_eq!(sheet.total_ops, ids.len());
+    for (row, operation) in sheet.setups[0].ops.iter().zip(operations) {
+        assert_eq!(row.name, operation["name"].as_str().unwrap());
+    }
+    (case, post)
+}
+
+fn check_mold_pencil_residue(mut case: Case, post: &chipwise_camcheck::posted::PostedCase) {
+    use chipwise_camcheck::gate::signed_thickness;
+
+    // The whole-blank replay above covers collisions. A finer independent
+    // replay on the same material in this window resolves the straight R2
+    // floor blend at the job's 0.1 mm finishing tolerance.
+    case.stock = StockShape::Box {
+        min: [24.0, -29.0, 22.0],
+        max: [36.0, -25.0, 26.0],
+    };
+    let spacing = 0.04;
+    let finished = post.replay(&case, spacing).unwrap();
+    case.operations.pop().unwrap();
+    let prefix = post_case(
+        &case,
+        L4Options {
+            machine: "xyz",
+            dialect: "linuxcnc-tcp",
+            setup: Some("workbench"),
+        },
+    )
+    .unwrap()
+    .replay(&case, spacing)
+    .unwrap();
+    let part = Bvh::new(&case.part);
+    for x in [26.0, 30.0, 34.0] {
+        let hit = part
+            .closest_point(Point3::new(x, -27.9, 23.5), 0.2)
+            .unwrap();
+        assert_eq!(hit.face.0, 6);
+        let thickness = |replay: &chipwise_camcheck::posted::PostedReplay| {
+            signed_thickness(&replay.sweep.simulation, hit.point, hit.normal)
+                .unwrap()
+                .unwrap()
+        };
+        let before = thickness(&prefix);
+        let after = thickness(&finished);
+        eprintln!("Mold R2 blend at x={x} mm, before pencil {before:.3} mm, after {after:.3} mm");
+        assert!(before > case.tolerance_mm);
+        assert!(after.abs() <= case.tolerance_mm);
+    }
 }
 pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     let mut job = Planner::default()

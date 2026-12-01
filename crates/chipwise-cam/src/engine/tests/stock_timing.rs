@@ -9,7 +9,7 @@ use chipwise_camcore::{
 use crate::{Job, OperationPlanningSource, Planned, Planner, analyse_step};
 
 use super::super::{NextPlanError, NextRegistry, PlannedOperation, facing};
-use super::rest::{add_mold_rest, mold_rest_prefix};
+use super::rest::{add_mold_rest, mold_draft_well_chain, mold_rest_prefix};
 use crate::chain;
 use chipwise_toolpath::Toolpath;
 use serde_json::json;
@@ -141,52 +141,49 @@ fn time_samples(registry: &NextRegistry) {
 #[test]
 #[ignore = "cold mold rest planning budget"]
 fn mold_rest_rough_plan_timings() {
-    mold_rest_plan_timing("rest_rough", "em3", 3.0);
+    mold_shallow_rest_plan_timing("rest_rough", "em3", 3.0);
 }
 
 #[test]
 #[ignore = "cold mold rest planning budget"]
 fn mold_rest_finish_plan_timings() {
-    mold_rest_plan_timing("rest", "bm3", 3.0);
+    mold_shallow_rest_plan_timing("rest", "bm3", 3.0);
 }
 
 #[test]
 #[ignore = "cold mold rest planning budget"]
 fn mold_rest_pencil_plan_timings() {
-    mold_rest_plan_timing("pencil", "bm3", 2.0);
+    let part = analyse_step(super::MOLD).unwrap();
+    let (job, [upper, rough, finish, pencil]) = mold_draft_well_chain(&part);
+    mold_rest_plan_timing(&part, job, [upper, rough, finish], pencil, 2.0);
 }
 
-fn mold_rest_plan_timing(kind: &str, tool: &str, budget: f64) {
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
+fn mold_shallow_rest_plan_timing(kind: &str, tool: &str, budget: f64) {
+    let part = analyse_step(super::MOLD).unwrap();
+    let (mut job, first) = mold_rest_prefix(&part);
+    let id = add_mold_rest(&mut job, &first, kind, tool);
+    mold_rest_plan_timing(&part, job, [first], id, budget);
+}
+
+fn mold_rest_plan_timing(
+    part: &crate::Part,
+    job: Job,
+    prefix: impl IntoIterator<Item = String>,
+    id: String,
+    budget: f64,
+) {
     let registry = NextRegistry::production();
     MEASURE_REST.set(true);
-    let (job, first) = mold_rest_prefix(&part);
-    let (mut job, first) = if kind == "pencil" {
-        mold_pencil_prefix(&job)
-    } else {
-        (job, first)
-    };
-    let id = add_mold_rest(&mut job, &first, kind, tool);
-    if kind == "pencil" {
-        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
-        op.overrides.extend([
-            ("floor_z_mm".into(), json!(-11.005)),
-            (
-                "containment".into(),
-                json!({"minX":50.0,"maxX":58.0,"minY":65.0,"maxY":80.0}),
-            ),
-        ]);
-    }
     let start = Instant::now();
-    let plan = Planner::default().plan_preview(&part, job).unwrap();
+    let plan = Planner::default().plan_preview(part, job).unwrap();
     let elapsed = start.elapsed().as_secs_f64();
-    let first_op = plan
-        .job
-        .operations
-        .iter()
-        .find(|op| op.id == first)
-        .unwrap();
+    let prefix: Vec<_> = prefix
+        .into_iter()
+        .map(|id| plan.job.operations.iter().find(|op| op.id == id).unwrap())
+        .map(|op| (op.kind.as_str(), op.status.as_deref(), op.reason.as_deref()))
+        .collect();
     let rest_op = plan.job.operations.iter().find(|op| op.id == id).unwrap();
+    let kind = &rest_op.kind;
     let timing = plan
         .operation_outcomes
         .iter()
@@ -195,8 +192,7 @@ fn mold_rest_plan_timing(kind: &str, tool: &str, budget: f64) {
         .planning;
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!(
-        "mold {kind}: cold {elapsed:.3}s, operation {timing:?}, first {:?}, rest {:?} {:?}, load {}",
-        first_op.status,
+        "mold {kind}: cold {elapsed:.3}s, operation {timing:?}, prefix {prefix:?}, rest {:?} {:?}, load {}",
         rest_op.status,
         rest_op.reason,
         load.trim()
@@ -212,46 +208,15 @@ fn mold_rest_plan_timing(kind: &str, tool: &str, budget: f64) {
         let length = registry
             .plan_operation(&plan, &id)
             .map(|path| path.cutting_length());
-        assert_eq!(
-            first_op.status.as_deref(),
-            Some("planned"),
-            "{kind}: the large-tool predecessor did not plan"
-        );
+        for (predecessor, status, reason) in prefix {
+            assert_eq!(status, Some("planned"), "{kind}: {predecessor}: {reason:?}");
+        }
         assert!(
             operation_s <= budget,
             "{kind}: {operation_s:.3}s exceeds {budget:.3}s"
         );
         assert!(matches!(length, Ok(mm) if mm > 0.0), "{kind}: {length:?}");
     }
-}
-
-// Use the mold's open ledge for pencil. The draft well's 2 mm
-// floor fillet is larger than the 1.5 mm pencil ball in the bundled catalog.
-fn mold_pencil_prefix(job: &Job) -> (Job, String) {
-    let mut job = job.clone();
-    let first = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == "parallel_finish")
-        .unwrap();
-    first.overrides.extend([
-        ("tool".into(), json!("bm6")),
-        ("floor_z_mm".into(), json!(-11.0)),
-        ("stepover_mm".into(), json!(0.5)),
-        ("slope_from_deg".into(), json!(0.0)),
-        ("slope_to_deg".into(), json!(5.0)),
-        ("cut_direction".into(), json!("conventional")),
-        ("pass_angle_deg".into(), json!(0.0)),
-        (
-            "containment".into(),
-            json!({"minX":2.0,"maxX":54.0,"minY":65.0,"maxY":80.0}),
-        ),
-    ]);
-    let id = first.id.clone();
-    for operation in &mut job.operations {
-        operation.enabled = operation.id == id;
-    }
-    (job, id)
 }
 
 thread_local! {
