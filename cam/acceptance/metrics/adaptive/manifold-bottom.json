@@ -1,0 +1,21 @@
+{
+  "spacing_mm": 0.25,
+  "top": {
+    "summary": {
+      "remainingMm3": 242571.35317596336,
+      "leftoverMaxMm": 8.875,
+      "gougeMaxMm": 0.006418732460588217,
+      "collisions": 0
+    },
+    "posted_moves": 136451
+  },
+  "bottom": {
+    "gouges": 0,
+    "gouge_max_mm": 0.0,
+    "collisions": 0,
+    "rapids_through_stock": 0,
+    "posted_moves": 30408,
+    "roughing_posted_moves": 27392,
+    "remaining_mm3": 221051.49649069074
+  }
+}

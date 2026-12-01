@@ -544,6 +544,7 @@ mod tests {
             let ray = Ray {
                 intervals: Arc::new(Archive::new(intervals.clone(), compact)),
                 material: None,
+                single_live: false,
             };
             let mut words = vec![0; centres.len().div_ceil(VOTES_PER_WORD)];
             fill_votes(&ray, &centres, &mut words);

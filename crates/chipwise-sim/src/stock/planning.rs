@@ -1,6 +1,7 @@
 //! Part-frame sweeps for planning, with exact continuation on the same lattice.
 use super::*;
 use crate::tool::{CircularRadius, Component};
+use sha2::{Digest, Sha256};
 
 // Planning has no dense part-classification lattice. Bound its three ray
 // grids instead, including a thin blank that would pass a voxel-only limit.
@@ -373,6 +374,60 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Fingerprint the native material votes, independent of replay time,
+    /// the tool that removed material, and first-removal provenance.
+    pub fn material_fingerprint(&self) -> [u8; 32] {
+        let sim = &self.stock;
+        let grid = sim.grid;
+        let mut hash = Sha256::new();
+        for coord in grid.min.into_iter().chain(grid.max).chain(grid.pitch) {
+            hash.update(coord.to_le_bytes());
+        }
+        for dim in grid.dims {
+            hash.update((dim as u64).to_le_bytes());
+        }
+        hash.update([
+            u8::from(self.box_blank),
+            u8::from(self.uncut_box),
+            u8::from(self.remaining_mm3() == 0.0),
+        ]);
+        for ray in sim.rays.iter().flatten() {
+            if let Some(material) = ray.material {
+                hash.update([1]);
+                hash.update(material.low.to_le_bytes());
+                hash.update(material.high.to_le_bytes());
+            } else {
+                hash.update([0]);
+            }
+            let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
+                hash.update([if live { 1 } else { 2 }]);
+                hash.update(range.low.to_le_bytes());
+                hash.update(range.high.to_le_bytes());
+            };
+            let mut run: Option<(Range, bool)> = None;
+            for interval in ray.intervals.iter() {
+                let live = interval.source == UNCUT;
+                match &mut run {
+                    Some((range, was_live))
+                        if *was_live == live && range.high == interval.range.low =>
+                    {
+                        range.high = interval.range.high;
+                    }
+                    _ => {
+                        if let Some(previous) = run.replace((interval.range, live)) {
+                            write_run(&mut hash, previous);
+                        }
+                    }
+                }
+            }
+            if let Some(last) = run {
+                write_run(&mut hash, last);
+            }
+            hash.update([0]);
+        }
+        hash.finalize().into()
+    }
+
     /// Use this snapshot's final material to start an independent replay.
     pub fn simulation_transfer(&self, new_to_previous: Transform) -> Option<StockTransfer<'_>> {
         StockTransfer::new(&self.stock, new_to_previous)
@@ -638,6 +693,56 @@ fn cartesian_axis(direction: Point) -> Option<usize> {
 #[cfg(test)]
 mod contains_tests {
     use super::*;
+
+    #[test]
+    fn material_fingerprint_tracks_cut_location_independently_of_replay_timing() {
+        let shape = StockShape::Box {
+            min: [-2.; 3],
+            max: [2.; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0., 2.],
+                radius: SlabRadius::Linear {
+                    low: 0.75,
+                    high: 0.75,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let cut = |y, time| PoseMove {
+            from: Pose {
+                tip: [-1., y, -1.],
+                axis: [0., 0., 1.],
+            },
+            to: Pose {
+                tip: [1., y, -1.],
+                axis: [0., 0., 1.],
+            },
+            rapid: false,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0: 0.,
+            t1: time,
+        };
+        let run = |motion| {
+            sweep(&[motion], shape, &slabs, settings, None)
+                .unwrap()
+                .stock
+        };
+        let left = run(cut(-1., 1.));
+        let slower = run(cut(-1., 3.));
+        let right = run(cut(1., 1.));
+        assert_eq!(left.material_fingerprint(), slower.material_fingerprint());
+        assert_eq!(left.remaining_mm3(), right.remaining_mm3());
+        assert_ne!(left.material_fingerprint(), right.material_fingerprint());
+    }
 
     fn shapes() -> [StockShape; 2] {
         [
