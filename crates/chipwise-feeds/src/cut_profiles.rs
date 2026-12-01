@@ -4,7 +4,7 @@ use crate::calculator::{
     machine_limited_surface_speed, resolve_adjusted_surface_speed, resolve_defaults,
     resolve_surface_speed, CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
 };
-use crate::coolant::{coolant_for_cut, CoolantMode};
+use crate::coolant::{coolant_for_cut, is_plastics, CoolantMode};
 use crate::cutting_speed::{resolve_adjusted_automatic_surface_speed, AutomaticSpeedOptions};
 use crate::engine::{engaged_geometry, recommend_profile_cut, stress_limit};
 use crate::explain::explain_outcome;
@@ -18,6 +18,14 @@ use std::sync::OnceLock;
 
 pub const PROFILE_POLICY_VERSION: &str = "cut-profile-policy-v1";
 pub const LOAD_CURVE_VERSION: &str = "profile-force-budget-v1";
+
+/// Whether a material and resolved cut profile use plastics finish defaults.
+pub fn plastic_finish_profile(material: &str, profile: &str) -> bool {
+    matches!(
+        profile,
+        "wall_finishing" | "floor_finishing" | "surface_finishing" | "chamfering"
+    ) && is_plastics(material)
+}
 
 /// This one catalogue is also returned to headless adapters for UI rendering.
 pub fn cut_profile_catalog() -> Value {
@@ -333,6 +341,12 @@ pub fn calculate_profiled_with_coolant(
     })
 }
 
+fn feasible_profile_cut(
+    attempt: &Result<(CutResult, Result<CutResult, FeedsError>), FeedsError>,
+) -> bool {
+    attempt.as_ref().is_ok_and(|(_, selected)| selected.is_ok())
+}
+
 fn calculate_profiled_adjusted(
     profiles: &ProfileSnapshot,
     options: &ProfiledOptions,
@@ -551,6 +565,12 @@ fn calculate_profiled_adjusted(
         .max_deflection_mm
         .unwrap_or(profile_deflection)
         .min(profile_deflection);
+    let enforce_min_chip_thickness =
+        plastic_finish_profile(&profiles.material.name, profile["id"].as_str().unwrap())
+            && options.radial_chip_thinning != Some(false);
+    let radial_chip_thinning = options
+        .radial_chip_thinning
+        .unwrap_or(strategy.resolved_radial_chip_thinning());
     let mut request = RecommendationRequest {
         constraints: CutConstraints {
             doc_mm: doc,
@@ -560,11 +580,8 @@ fn calculate_profiled_adjusted(
             adaptive: strategy.adaptive,
             plunge_rate_scale: strategy.plunge_rate_scale,
             max_deflection_mm: Some(deflection),
-            radial_chip_thinning: Some(
-                options
-                    .radial_chip_thinning
-                    .unwrap_or(strategy.resolved_radial_chip_thinning()),
-            ),
+            radial_chip_thinning: Some(enforce_min_chip_thickness || radial_chip_thinning),
+            enforce_min_chip_thickness,
             max_cutting_force_n: None,
             max_cusp_height_mm: options.max_cusp_height_mm,
             min_relative_tool_life: options.min_relative_tool_life,
@@ -587,7 +604,7 @@ fn calculate_profiled_adjusted(
             (None, hard) if deflection_policy != profile_deflection_policy => hard,
             _ => None,
         };
-    let bounds = json!({
+    let mut bounds = json!({
         "doc_mm":doc,"woc_mm":woc,"doc_role":doc_role,"woc_role":woc_role,
         "surface_speed_m_min":surface,"chipload_mm":chip,
         "max_deflection_mm":deflection,"deflection_policy":deflection_policy,
@@ -602,14 +619,6 @@ fn calculate_profiled_adjusted(
     let depth_boundary_tolerance = profile["depth_boundary_utility_tolerance_fraction"]
         .as_f64()
         .unwrap_or(0.0);
-    let mut calculation = CalculationOutcome {
-        result: None,
-        error: None,
-        defaults,
-        request,
-        best_attempt: None,
-        warnings,
-    };
     let mut load = json!({
         "version":LOAD_CURVE_VERSION,"cut_load_percent":options.cut_load_percent,
         "budget_fraction":options.shared_force_budget_n.is_none().then_some(fraction),
@@ -623,21 +632,83 @@ fn calculate_profiled_adjusted(
         "objective":profile["objective"],"depth_preference_weight":depth_weight,
         "depth_boundary_utility_tolerance_fraction":depth_boundary_tolerance
     });
-    let reference =
-        match recommend_profile_cut(&calculation.request, depth_weight, depth_boundary_tolerance) {
-            Ok(result) => result,
-            Err(error) => {
-                calculation.error = Some(error.message);
-                calculation.best_attempt = error.best_attempt.as_deref().cloned();
-                load["status"] = json!("reference_infeasible");
-                return Ok(ProfiledOutcome {
-                    calculation,
-                    profile_resolution: resolution,
-                    resolved_bounds: bounds,
-                    load_diagnostics: load,
-                });
-            }
+    let solve = |request: &mut RecommendationRequest| {
+        request.constraints.max_cutting_force_n = None;
+        let reference = recommend_profile_cut(request, depth_weight, depth_boundary_tolerance)?;
+        let budget = options
+            .shared_force_budget_n
+            .unwrap_or(reference.cutting_force_n * fraction);
+        request.constraints.max_cutting_force_n = Some(budget);
+        // A phase inherits a shared operation budget without applying the slider again.
+        let selected = if reference.cutting_force_n <= budget {
+            Ok(reference.clone())
+        } else {
+            recommend_profile_cut(request, depth_weight, depth_boundary_tolerance)
         };
+        Ok::<_, FeedsError>((reference, selected))
+    };
+    let mut attempt = solve(&mut request);
+    if enforce_min_chip_thickness && !feasible_profile_cut(&attempt) {
+        if options.surface_speed.is_none() {
+            let min_diameter = engaged_geometry(
+                &request.profiles.tool,
+                &request.profiles.family.geometry,
+                doc.minimum,
+            )
+            .0;
+            let spindle_floor =
+                std::f64::consts::PI * min_diameter * request.profiles.machine.min_rpm / 1000.0;
+            if spindle_floor < surface.minimum {
+                let mut slower = request.clone();
+                slower.constraints.surface_speed_m_min.minimum = spindle_floor;
+                let slowed = solve(&mut slower);
+                if feasible_profile_cut(&slowed) {
+                    warnings.push(format!(
+                        "The plastics finish allows cutting speed below the {:.1} m/min starting range to maintain minimum chip thickness at this radial engagement.",
+                        surface.minimum,
+                    ));
+                    request = slower;
+                    attempt = slowed;
+                }
+            }
+        }
+        if !feasible_profile_cut(&attempt) {
+            // Preserve the original cutting envelope for a best-effort result
+            // and the modeled rubbing diagnostic when compensation cannot fit.
+            let mut fallback = request.clone();
+            fallback.constraints.enforce_min_chip_thickness = false;
+            fallback.constraints.radial_chip_thinning =
+                Some(options.radial_chip_thinning == Some(true));
+            let fallback_attempt = solve(&mut fallback);
+            if feasible_profile_cut(&fallback_attempt) {
+                request = fallback;
+                attempt = fallback_attempt;
+            }
+        }
+    }
+    bounds["surface_speed_m_min"] = json!(request.constraints.surface_speed_m_min);
+    let mut calculation = CalculationOutcome {
+        result: None,
+        error: None,
+        defaults,
+        request,
+        best_attempt: None,
+        warnings,
+    };
+    let (reference, selected) = match attempt {
+        Ok(results) => results,
+        Err(error) => {
+            calculation.error = Some(error.message);
+            calculation.best_attempt = error.best_attempt.as_deref().cloned();
+            load["status"] = json!("reference_infeasible");
+            return Ok(ProfiledOutcome {
+                calculation,
+                profile_resolution: resolution,
+                resolved_bounds: bounds,
+                load_diagnostics: load,
+            });
+        }
+    };
     let budget = options
         .shared_force_budget_n
         .unwrap_or(reference.cutting_force_n * fraction);
@@ -647,14 +718,6 @@ fn calculate_profiled_adjusted(
     load["reference_doc_mm"] = json!(reference.doc_mm);
     load["reference_woc_mm"] = json!(reference.woc_mm);
     load["force_budget_n"] = json!(budget);
-    // A phase inherits the already selected operation budget. Do not reduce
-    // the phase's much smaller standalone reference by the slider again.
-    // Reuse only when the actual reference force fits the selected budget.
-    let selected = if reference.cutting_force_n <= budget {
-        Ok(reference)
-    } else {
-        recommend_profile_cut(&calculation.request, depth_weight, depth_boundary_tolerance)
-    };
     match selected {
         Ok(mut result) => {
             load["status"] = json!("applied");

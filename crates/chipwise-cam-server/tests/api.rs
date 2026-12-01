@@ -1070,6 +1070,109 @@ async fn contour_containment_is_rejected_before_changing_the_job() {
 }
 
 #[tokio::test]
+async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip() {
+    for (name, depth, step) in [
+        (
+            "manifold.step",
+            34.7,
+            include_bytes!("../../../cam/samples/manifold.step").as_slice(),
+        ),
+        (
+            "mold.step",
+            30.0,
+            include_bytes!("../../../cam/samples/mold.step").as_slice(),
+        ),
+    ] {
+        // Keep the material change out of the other sample tests' shared
+        // operation cache by importing the same geometry with its own digest.
+        let _sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
+        let mut step = step.to_vec();
+        step.push(b'\n');
+        let job = Job::upload_step(name, &step).await;
+        job.plan(1).await;
+        let plan = job.settings(json!({"material":"acetal"}), 1).await;
+        assert_eq!(plan["settings"]["prefs"]["plasticFinish"], true, "{name}");
+        let profile = ops(&plan)
+            .find(|op| op["name"] == "Mill outside profile")
+            .unwrap();
+        assert_eq!(profile["status"], "generated", "{name}: {profile}");
+        assert_eq!(profile["params"]["springPasses"]["value"], 0, "{name}");
+        let finish = &profile["readouts"]["contourPasses"]["finishing"];
+        let stepdown = finish["stepdownMm"].as_f64().unwrap();
+        assert!((stepdown - depth).abs() < 1e-6, "{name}: {finish}");
+        let finish_feed = finish["feedMmMin"].as_f64().unwrap();
+        let radial_stock = profile["params"]["stepover"]["value"].as_f64().unwrap();
+        assert_eq!(radial_stock, 0.3, "{name}");
+        assert!(
+            !profile["calculationNotes"].to_string().contains("may rub"),
+            "{name}"
+        );
+
+        let posted =
+            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        let section = posted["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["op"] == profile["id"])
+            .unwrap();
+        let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
+        assert_eq!(speeds.len(), 1, "{name}: {section}");
+        let rpm = speeds[0].as_f64().unwrap();
+        let tool = plan["toolLibrary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == profile["toolId"])
+            .unwrap();
+        let diameter = tool["diameter"].as_f64().unwrap();
+        let flutes = tool["flutes"].as_f64().unwrap();
+        let file = posted["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["name"] == section["file"])
+            .unwrap();
+        let bytes = response_bytes(
+            request(
+                "GET",
+                file["url"].as_str().unwrap(),
+                "",
+                Body::empty(),
+                None,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let start = section["startLine"].as_u64().unwrap() as usize;
+        let end = section["endLine"].as_u64().unwrap() as usize;
+        let mut finish_moves = 0;
+        for line in std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .skip(start - 1)
+            .take(end - start + 1)
+        {
+            let word = |prefix| {
+                line.split_whitespace()
+                    .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
+            };
+            if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
+                assert!((word('Z').unwrap() + depth).abs() < 1e-6, "{name}: {line}");
+                let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+                let max_chip = feed / (rpm * flutes) * factor;
+                // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
+                assert!(max_chip >= 0.0044 * diameter, "{name}: {max_chip:.8} mm");
+                finish_moves += 1;
+            }
+        }
+        // Each rectangular sample has four straight sides and four corner arcs.
+        assert_eq!(finish_moves, 8, "{name}: expected one finish loop");
+    }
+}
+
+#[tokio::test]
 async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     let job = Job::sample("mold").await;
     let plan = job.plan(1).await;
