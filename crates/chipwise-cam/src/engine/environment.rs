@@ -23,7 +23,7 @@ pub struct ProgramGeometry {
 
 impl ProgramGeometry {
     pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
-        Self::with_mesh(part, job, || part_mesh(part))
+        Self::with_mesh(part, job, || mesh_from_step(part, super::uses_swarf(job)))
     }
 
     pub(super) fn with_mesh(
@@ -237,6 +237,10 @@ fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
 }
 
 pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
+    mesh_from_step(part, false)
+}
+
+pub(super) fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
     let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
     let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
     let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
@@ -245,10 +249,11 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
     if !trailing_positions.is_empty() || !trailing_indices.is_empty() {
         return Err("Invalid STEP mesh".into());
     }
-    let vertices = positions.iter().copied().map(Point3::from_array).collect();
+    let vertices: Vec<_> = positions.iter().copied().map(Point3::from_array).collect();
     let triangles = triangles.to_vec();
     let mut face_of = vec![None; triangles.len()];
     let mut info = Vec::new();
+    let step_faces = part.analysis["faces"].as_array();
     for (index, [start, count]) in faces.into_iter().enumerate() {
         let id = FaceId(u32::try_from(index).map_err(|_| "Too many STEP mesh faces")?);
         let range = start
@@ -258,10 +263,22 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
             .get_mut(start..range)
             .ok_or("STEP mesh face range is out of bounds")?
             .fill(Some(id));
-        info.push(FaceInfo {
-            id,
-            hint: SurfaceHint::Freeform,
-        });
+        let hint = if swarf {
+            step_faces
+                .and_then(|faces| faces.get(index))
+                .filter(|face| face["id"].as_u64() == Some(u64::from(id.0)))
+                .and_then(|face| {
+                    let points = triangles[start..range]
+                        .iter()
+                        .flatten()
+                        .filter_map(|&i| vertices.get(i as usize).copied());
+                    ruled_hint(face, points)
+                })
+                .unwrap_or(SurfaceHint::Freeform)
+        } else {
+            SurfaceHint::Freeform
+        };
+        info.push(FaceInfo { id, hint });
     }
     let face_of = face_of
         .into_iter()
@@ -278,4 +295,62 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
         },
     )
     .map_err(|error| error.to_string())
+}
+
+fn ruled_hint(face: &Value, points: impl Iterator<Item = Point3>) -> Option<SurfaceHint> {
+    let point = |key| {
+        read::<[f64; 3]>(&face[key], key)
+            .ok()
+            .map(Point3::from_array)
+            .filter(|point| point.is_finite())
+    };
+    let axis = Unit3::new(point("direction")?)?;
+    match face["kind"].as_str()? {
+        "plane" => Some(SurfaceHint::Plane {
+            normal: axis,
+            offset_mm: point("centroid")?.dot(axis.get()),
+        }),
+        "cylinder" => Some(SurfaceHint::Cylinder {
+            axis_point: point("origin")?,
+            axis,
+            radius_mm: face["radius"].as_f64().filter(|&radius| radius > 0.0)?,
+        }),
+        "cone" => cone_hint(point("origin")?, axis, points),
+        _ => None,
+    }
+}
+
+fn cone_hint(
+    axis_point: Point3,
+    axis: Unit3,
+    points: impl Iterator<Item = Point3>,
+) -> Option<SurfaceHint> {
+    // STEP analysis retains the cone axis. Its mesh vertices lie on the
+    // source cone, so two separated axial stations recover its opening.
+    let (mut low, mut high) = ([f64::INFINITY, 0.0], [f64::NEG_INFINITY, 0.0]);
+    for point in points {
+        let relative = point - axis_point;
+        let axial = relative.dot(axis.get());
+        let radial = (relative - axial * axis.get()).length();
+        if axial < low[0] {
+            low = [axial, radial];
+        }
+        if axial > high[0] {
+            high = [axial, radial];
+        }
+    }
+    if high[0] - low[0] < 1e-6 {
+        return None;
+    }
+    let slope = (high[1] - low[1]) / (high[0] - low[0]);
+    if slope.abs() < 1e-8 || !slope.is_finite() {
+        return None;
+    }
+    let apex = axis_point + (low[0] - low[1] / slope) * axis.get();
+    let half_angle = slope.abs().atan();
+    (apex.is_finite() && half_angle < std::f64::consts::FRAC_PI_2).then_some(SurfaceHint::Cone {
+        apex,
+        axis: if slope > 0.0 { axis } else { -axis },
+        half_angle,
+    })
 }

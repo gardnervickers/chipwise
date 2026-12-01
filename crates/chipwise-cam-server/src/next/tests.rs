@@ -200,6 +200,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "outside_profile",
             "parallel_finish",
             "scallop_finish",
+            "swarf_finish",
             "trace",
             "waterline_finish"
         ])

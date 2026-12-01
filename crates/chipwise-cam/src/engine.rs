@@ -28,6 +28,7 @@ pub mod environment;
 mod facing;
 pub(crate) mod indexed;
 mod next_surface;
+mod next_swarf;
 pub(crate) mod operation_cache;
 pub(crate) mod stock;
 mod trace;
@@ -193,6 +194,7 @@ impl NextRegistry {
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("scallop_finish", next_surface::FinishingPlanner);
+            registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
@@ -263,6 +265,12 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
     }
 }
 
+fn uses_swarf(job: &Job) -> bool {
+    job.operations
+        .iter()
+        .any(|operation| operation.enabled && operation.kind == "swarf_finish")
+}
+
 #[derive(Default)]
 pub(crate) struct ChainGeometry {
     mesh: OnceCell<Result<chipwise_geom::TriMesh, String>>,
@@ -286,7 +294,15 @@ impl ChainGeometry {
         self.env
             .get_or_init(|| {
                 Ok((
-                    ProgramGeometry::with_mesh(part, job, || self.mesh(part).cloned())?,
+                    ProgramGeometry::with_mesh(part, job, || {
+                        // Surface planners use freeform faces. Swarf jobs need
+                        // their ruled surface hints in the planning environment.
+                        if uses_swarf(job) {
+                            environment::mesh_from_step(part, true)
+                        } else {
+                            self.mesh(part).cloned()
+                        }
+                    })?,
                     import_library(library)?,
                 ))
             })
