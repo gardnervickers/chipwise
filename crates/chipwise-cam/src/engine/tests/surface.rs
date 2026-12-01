@@ -14,7 +14,7 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx, TraceCurve},
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, PlanStats, Projection,
-        ResolvedOperation, resolve_with_stats,
+        ResolvedOperation, SplitReason, resolve_with_stats,
     },
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
@@ -1423,6 +1423,13 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
     let mut pattern = waterline(&bvh, 0.25);
     pattern.max_scallop = Some(0.041);
     let (_, lead_lean, policy) = compare_dome_lead_lean(&case, &chart, &pattern, 0.68);
+    assert!(
+        lead_lean
+            .passes
+            .iter()
+            .all(|pass| pass.split_after != Some(SplitReason::AxisCorner)),
+        "waterline loops should follow LeadLean without axis-corner splits"
+    );
     let cuts = || {
         lead_lean
             .passes
@@ -1430,10 +1437,8 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
             .flat_map(|pass| &pass.samples)
             .filter(|sample| sample.kind == MoveKind::Cut)
     };
-    // Waterline generates inset polylines with one-sided tangents at sharp
-    // corners. The combined tilt is independent of that tangent and can be
-    // checked against the analytic normal without substituting a circle's
-    // tangent for the emitted guide's tangent.
+    // The combined tilt is independent of the smoothed guide's tangent, so
+    // this comparison only needs the analytic normal.
     let expected = (policy.lead.cos() * policy.lean.cos()).acos();
     for sample in cuts() {
         let contact = sample
