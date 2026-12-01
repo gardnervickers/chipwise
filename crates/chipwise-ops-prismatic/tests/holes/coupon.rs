@@ -112,6 +112,7 @@ pub fn settings(center: Point3, kind: HoleKind, diameter: f64, depth: f64) -> Ho
         tap_lead_mm: None,
         tap_pilot_diameter_mm: None,
         helix_pitch_mm: Some(0.6),
+        bore_finish_allowance_mm: None,
         thread_mill: None,
         breakthrough_mm: 0.12,
         axial_stock_mm: 0.0,

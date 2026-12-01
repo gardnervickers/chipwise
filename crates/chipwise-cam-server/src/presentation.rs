@@ -1571,6 +1571,7 @@ fn unit(key: &str) -> &'static str {
         "stepoverPct" | "radialEngagementPct" => "%",
         "finishPasses" | "passes" | "springPasses" | "radialPasses" => "passes",
         "tabCount" => "tabs",
+        "boreFinishAllowance" => "mm",
         "stickout" | "clearance" | "retract" | "lead" | "stepdown" | "stepover" | "peck"
         | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
         | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"

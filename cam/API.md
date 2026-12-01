@@ -182,6 +182,12 @@ Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces
 
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
 
+Helical bore and counterbore operations accept `params.boreFinishAllowance` in
+millimetres. The roughing helix reserves this much material for a full-depth
+wall pass with tangent arc leads. The default is 0.15 mm, capped at half the
+tool-center orbit radius. Set it to zero to omit the separate finish pass.
+`leaveWalls` and `leaveFloors` set stock remaining after machining.
+
 Operations report `targetsAuthored` when their target selection contains saved
 picks or filters. Parallel, waterline and scallop finishes with resolved geometry include `planFaces`.
 An empty array means whole-part contact selection. Otherwise its face IDs restrict

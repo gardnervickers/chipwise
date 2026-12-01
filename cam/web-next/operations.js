@@ -46,7 +46,8 @@ const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('p
 const threadMill = [...threads, select('threadDirection','Milling direction',choices(['bottom_up','Bottom-up'],['top_down','Top-down'])),
   select('threadHand','Thread hand',choices(['right','Right-hand'],['left','Left-hand'])),
   num('radialPasses','Radial passes','passes',1),num('springPasses','Spring passes','passes',0)];
-const bore = [num('depth','Depth','mm'),stepdown,stepover];
+const bore = [num('depth','Depth','mm'),stepdown,stepover,
+  num('boreFinishAllowance','Radial finish allowance','mm',0),walls,floors];
 
 const strategies = {
   facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),floorZ,pattern,passAngle,linking,direction],

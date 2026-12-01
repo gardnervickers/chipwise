@@ -231,6 +231,7 @@ impl NextPlanner for Planner {
             tap_lead_mm: number("tap_lead_mm")?,
             thread_mill,
             helix_pitch_mm: helix_pitch,
+            bore_finish_allowance_mm: number("bore_finish_allowance_mm")?,
             breakthrough_mm: breakthrough,
             axial_stock_mm: axial_stock,
             radial_stock_mm: radial_stock,

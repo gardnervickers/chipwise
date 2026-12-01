@@ -1428,6 +1428,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("roughingStepover", "roughing_stepover_mm"),
     ("roughingFeed", "roughing_feed_mm_min"),
     ("peck", "peck_mm"),
+    ("boreFinishAllowance", "bore_finish_allowance_mm"),
     ("leaveWalls", "radial_allowance_mm"),
     ("leaveFloors", "bottom_allowance_mm"),
     ("strategy", "strategy"),
@@ -1589,6 +1590,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             | "passAngle"
             | "springPasses"
             | "spring_passes"
+            | "boreFinishAllowance"
             | "leaveWalls"
             | "leaveFloors"
             | "radial_allowance_mm"

@@ -438,6 +438,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "bore_finish_allowance_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
             ],
         ),
         (
@@ -448,6 +451,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "bore_finish_allowance_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
                 "dwell_s",
                 "floor_z_mm",
             ],
@@ -921,6 +927,7 @@ fn plan_with_assemblies(
                 shortest_stickout,
                 setup_stickouts,
                 preferences: &job.prefs,
+                finish_tolerance_mm: job.finish_tolerance_mm,
                 // A later wall finish needs exterior clearance to the full
                 // floor unless a profile will remove the lower stock.
                 roughing_full_depth: wall_finish.is_some_and(|finish| finish > target_index)
