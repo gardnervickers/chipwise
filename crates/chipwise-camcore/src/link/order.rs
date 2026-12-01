@@ -162,7 +162,11 @@ pub(super) fn order(
         }
         Ok(schedule)
     };
-    let depth_ordered = pieces.windows(2).all(|pair| pair[0].depth >= pair[1].depth);
+    // A pattern may revisit shallower levels in a separate named section.
+    // AsGiven preserves such a section after the preceding cuts.
+    let depth_ordered = passes.windows(2).all(|pair| {
+        pair[0].info.section != pair[1].info.section || pair[0].info.depth >= pair[1].info.depth
+    });
     let mode = if options.ordering == OrderingMode::AsPrepared {
         if passes.iter().any(|pass| pass.info.prepared_entry) {
             return Ok(given());

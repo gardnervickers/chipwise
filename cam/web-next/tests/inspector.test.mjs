@@ -46,6 +46,21 @@ test('wall finishing shows the planned levels and stock limit', () => {
   assert.match(html,/Finishing radial stock limit.*0\.3 mm/);
 });
 
+test('one-way parallel floor finishing offers an optional boundary cleanup pass', () => {
+  const op = makeOp(1,'flatFinish',{}, {pattern:'parallel',linking:'oneWay'});
+  const state = jobState(op);
+  state.operationKinds = [{id:'flatFinish',editableParams:['pattern','linking','boundaryCleanup']}];
+  const input = /id="param-boundaryCleanup"[^>]+data-bind="param:op-1:boundaryCleanup"[^>]*/;
+  assert.doesNotMatch(opPanel(state).match(input)[0],/ checked/);
+  op.params.boundaryCleanup = {value:true,source:'override'};
+  assert.match(opPanel(state).match(input)[0],/ checked/);
+  op.params.linking.value = 'zigzag';
+  assert.doesNotMatch(opPanel(state),input);
+  op.params.linking.value = 'oneWay';
+  op.params.pattern.value = 'offset';
+  assert.doesNotMatch(opPanel(state),input);
+});
+
 test('refusals show the supplied cause with the original planner message folded', () => {
   const cases = [
     ['entry_blocked','Stock in the way at entry','floorZ'],

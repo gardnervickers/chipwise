@@ -1198,6 +1198,7 @@ impl CutContext<'_> {
                     .unwrap_or(cutting::DEFAULT_FLOOR_SKIN_MM);
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
             }
+            settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(false));
         }
         if !matches!(kind, "drilling" | "thread_mill" | "tapping" | "bore") {
             settings.resolve(

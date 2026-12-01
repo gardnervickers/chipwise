@@ -10,16 +10,21 @@ use chipwise_camcore::{
     select::{Selection, Target},
 };
 use chipwise_contact::ClearanceScene;
+use chipwise_gcode::contract::SegmentKind;
 use chipwise_geom::{Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
-use chipwise_sim::stock::{Settings, StockShape};
+use chipwise_sim::{
+    motion::interpret_with_kinematics,
+    stock::{Settings, StockShape},
+};
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Feed, MoveKind, Span};
 
 use chipwise_camcheck::{
     Case, CaseReport, Error, L4Options, Operation, RunOptions, Tier,
     coupon::floor::{Coupon, coupon},
+    posted::post_case,
     run_case, run_case_with_l4,
 };
 
@@ -133,6 +138,72 @@ fn floor_fixtures_replay_canonical_and_linuxcnc() {
 }
 
 #[test]
+fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup() {
+    for boundary_cleanup in [false, true] {
+        let mut case = coupon(Coupon::FilletedIsland).unwrap();
+        let options = FloorOptions {
+            stepover_mm: 1.0,
+            floor_allowance_mm: 0.0,
+            wall_allowance_mm: 0.0,
+            direction: FloorDirection::Climb,
+            detect_z: None,
+            pattern: FloorPattern::Parallel {
+                angle_rad: 0.0,
+                zigzag: false,
+            },
+            boundary_cleanup,
+        };
+        case.operations[1] = replan_with_options(&case, options).unwrap().0;
+        let posted = post_case(
+            &case,
+            L4Options {
+                dialect: "linuxcnc-tcp",
+                ..L4Options::new("xyz")
+            },
+        )
+        .unwrap();
+        let program = &posted.program;
+        let line_number = |comment| {
+            program
+                .text
+                .lines()
+                .position(|line| line == comment)
+                .map(|i| i + 1)
+        };
+        let finish = line_number("(OP 2: finish-floor)").unwrap();
+        let cleanup = line_number("(PASS: Boundary cleanup)");
+        assert_eq!(cleanup.is_some(), boundary_cleanup);
+        let machine = posted.machine.kinematics(&posted.setup).unwrap();
+        let decoded = interpret_with_kinematics(
+            &program.text,
+            &program.machine_config,
+            machine.as_ref(),
+            &program.gauge_lengths,
+        );
+        let mut straight_strokes = 0;
+        let mut cleanup_moves = 0;
+        for segment in decoded.segments.iter().filter(|segment| {
+            segment.line > finish
+                && (segment.start_work[2] + 1.5).abs() < 1e-6
+                && (segment.end_work[2] + 1.5).abs() < 1e-6
+        }) {
+            let dx = segment.end_work[0] - segment.start_work[0];
+            let dy = segment.end_work[1] - segment.start_work[1];
+            if cleanup.is_some_and(|line| segment.line > line) {
+                cleanup_moves += usize::from(dy.abs() > 1e-6 || segment.arc.is_some());
+                continue;
+            }
+            assert_eq!(segment.kind, SegmentKind::Feed, "line {}", segment.line);
+            assert!(segment.spline.is_none(), "line {}", segment.line);
+            assert!(dx < 0.0 && dy.abs() < 1e-6, "line {}", segment.line);
+            straight_strokes += 1;
+        }
+        assert!(straight_strokes > 1);
+        assert_eq!(cleanup_moves > 0, boundary_cleanup);
+    }
+}
+
+#[test]
 #[ignore = "Full tier fine-grid replay"]
 fn floor_fixtures_replay_full() {
     for kind in Coupon::ALL {
@@ -186,6 +257,27 @@ fn accepted(report: &CaseReport) {
 }
 
 fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
+    replan_with_options(
+        case,
+        FloorOptions {
+            stepover_mm: 0.9,
+            floor_allowance_mm: 0.0,
+            wall_allowance_mm: 0.0,
+            direction: FloorDirection::Climb,
+            detect_z: None,
+            pattern: match kind {
+                Coupon::FilletedIsland => FloorPattern::Parallel {
+                    angle_rad: 0.0,
+                    zigzag: true,
+                },
+                Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
+            },
+            boundary_cleanup: false,
+        },
+    )
+}
+
+fn replan_with_options(case: &Case, options: FloorOptions) -> Result<(Operation, f64), Error> {
     let error = |err: &dyn std::fmt::Display| Error::Invalid(format!("{}: {err}", case.id));
     let finish = &case.operations[1];
     let tool = &finish.path.tool;
@@ -269,20 +361,7 @@ fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
         cancellation: Default::default(),
         progress: None,
     };
-    let pattern = FloorFinish::new(FloorOptions {
-        stepover_mm: 0.9,
-        floor_allowance_mm: 0.0,
-        wall_allowance_mm: 0.0,
-        direction: FloorDirection::Climb,
-        detect_z: None,
-        pattern: match kind {
-            Coupon::FilletedIsland => FloorPattern::Parallel {
-                angle_rad: 0.0,
-                zigzag: true,
-            },
-            Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
-        },
-    });
+    let pattern = FloorFinish::new(options);
     let job = OpInput {
         op: finish.path.op.clone(),
         tool: tool.clone(),

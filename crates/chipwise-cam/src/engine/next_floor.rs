@@ -142,11 +142,17 @@ impl NextPlanner for Planner {
                 "Floor finishing requires a slope range that includes horizontal faces.".into(),
             ));
         }
+        let boundary_cleanup = parameter("boundary_cleanup").map_or(Ok(false), |value| {
+            value
+                .as_bool()
+                .ok_or_else(|| error("Choose whether to include a boundary cleanup pass.".into()))
+        })?;
         let pattern = FloorFinish::new(FloorOptions {
             stepover_mm: step,
             wall_allowance_mm: wall,
             floor_allowance_mm: floor,
             pattern,
+            boundary_cleanup,
             direction,
             detect_z,
         });

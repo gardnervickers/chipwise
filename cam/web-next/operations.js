@@ -299,7 +299,7 @@ export function opPanel(s) {
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative','boundaryCleanup'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
@@ -334,7 +334,12 @@ export function opPanel(s) {
   const ranked = [...new Set([...preferred.filter((key) => available.includes(key)),...available])];
   const keyFields = new Set(ranked.slice(0,3));
   const strategyFields = (primary) => visibleStrategy.filter(([key]) => keyFields.has(key) === primary).map(param).join('');
+  const floorFill = op.params?.pattern?.value ?? 'parallel';
+  const floorLinking = op.params?.linking?.value ?? (floorFill === 'zigzag' ? 'zigzag' : 'oneWay');
+  const showCleanup = kind === 'flatFinish' && ['parallel','zigzag'].includes(floorFill) &&
+    ['oneWay','one-way'].includes(floorLinking) && canEdit('boundaryCleanup');
   const advancedStrategy = strategyFields(false) +
+    (showCleanup ? booleanParameter(op,'boundaryCleanup','Boundary cleanup pass') : '') +
     extra.map(([key,p]) => typeof p.value === 'boolean' && canEdit(key) ?
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');

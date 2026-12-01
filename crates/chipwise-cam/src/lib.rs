@@ -374,6 +374,7 @@ pub fn operation_catalog() -> Value {
                 "pattern",
                 "pass_angle_deg",
                 "linking",
+                "boundary_cleanup",
                 "cut_direction",
                 "containment",
             ],

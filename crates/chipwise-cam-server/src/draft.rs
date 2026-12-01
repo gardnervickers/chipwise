@@ -1466,6 +1466,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("radialEngagementPct", "max_engagement_pct"),
     ("passAngle", "pass_angle_deg"),
     ("linking", "linking"),
+    ("boundaryCleanup", "boundary_cleanup"),
     ("cutDirection", "cut_direction"),
     ("clearance", "clearance_z_mm"),
     ("pattern", "pattern"),
@@ -1553,6 +1554,10 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     }
     if key == "holdingTabs" {
         return (!value.is_boolean()).then(|| "Choose whether to leave holding tabs.".into());
+    }
+    if key == "boundaryCleanup" {
+        return (!value.is_boolean())
+            .then(|| "Choose whether to include a boundary cleanup pass.".into());
     }
     let choices: Option<&[&str]> = match key {
         "tapMode" => Some(&[

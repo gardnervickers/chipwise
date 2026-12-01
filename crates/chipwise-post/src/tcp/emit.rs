@@ -930,6 +930,7 @@ impl<'a> Writer<'a> {
                     .events
                     .push(ModalEvent::new(line, EventKind::ProgramStop, code));
             }
+            MachineEvent::Comment(text) => self.comment("PASS:", text)?,
         }
         Ok(())
     }
