@@ -33,7 +33,7 @@ The only theme in `cam/web-next` is dark, with a light viewport field. No light 
 | Slope | Yes | `slopeMin/Max` | Number fields | Row and preview |
 | Height | Z range | `floorZ` only | Depth limit | Server for top |
 | What was trimmed | `SplitReason` per sample | None | None | Server (report) |
-| Indexed tool axis | `project_for_machine` exists; WP-30 not on main at `e6c341a` (a `wp30` branch has since appeared on origin, not reviewed here) | None | None | Engine and server |
+| Indexed tool axis | Branch `wp30` (not yet on main): fixed rotary angles or a tool-axis vector, for facing, contour, trace, parallel and waterline | Branch `wp30`: `PATCH orientation`, `readouts.rotaryIndex`, machine `rotaryAxes` | Branch `wp30`: plain A/C angle fields | Face pick to axis; reach preview before Apply |
 | Wear | Yes | `compensation`, leads | Select under More | Row and panel |
 | Wear registers in Post | Yes | `cutterWear` in response | Not shown | UI |
 | Refusal cause | Typed kind, stage, location | Flattened to text | Red paragraph, generic "Review tools" | Server (structured) |
@@ -70,7 +70,7 @@ Assumptions: one user edits one job; the server plans every revision, and the pl
 2. **Several boundaries:** the engine intersects them, so two separate loops cut nothing. Keep one loop per operation for now (as mocked), or add union in the engine? Recommend one loop first.
 3. **Wear guard:** reminder only, or also a range check in the posted LinuxCNC program? Recommend both, guard in its own slice.
 4. **Empty field = calculated** for all fields, or only overrides in these panels? Recommend all, separate slice.
-5. **Tool axis:** hold the row until WP-30, or ship it disabled? Recommend hiding it until the engine plans it.
+5. **Tool axis:** replace the plain angle fields that branch `wp30` adds with the panel in 05 (angles stay editable inside it), or keep the fields and add face picking later? Recommend the panel.
 
 ## Implementation slices
 
@@ -87,15 +87,15 @@ Sizes: S under a day, M one to two days, L three or more. Each is one Codex task
 | 6 | Boundary and avoid over HTTP | `cam-server/src/draft.rs`, `geometry.rs`, `next_surface.rs` | Edge-loop ids to part polyline; schemas for `boundary{source,mode,offset}`, `avoid[]`, `height`; `trimmed` report | Round-trip; mode and offset per source; intersection of two boundaries; unsupported refuses, never ignores | L |
 | 7 | Boundary and Limits panels | `operations.js`, `viewport.js` | Uses 6 | Offset sign; slope preview labelled as a preview | M |
 | 8 | Tangent picking | `cam-server/src/geometry.rs`, `viewport.js` | `/features` adjacency with a tangency angle | Chain preview equals click result; angle threshold | M |
-| 9 | Tool-axis endpoint | `cam-server/src/api.rs`, `sessions.rs`; needs WP-30 engine work | `POST /ops/{id}/axis-preview {face,flip}` returns `{angles, errorDeg, inTravel, codes}` | Reachable, unreachable, wrapped A, flipped | L |
+| 9 | Tool-axis endpoint | `cam-server/src/api.rs`, `sessions.rs`; builds on branch `wp30` | `POST /ops/{id}/axis-preview {face,flip}` returns `{angles, errorDeg, inTravel, codes}` | Reachable, unreachable, wrapped A, flipped | L |
 | 10 | Tool-axis panel | `operations.js`, `viewport.js` | Uses 9 | Apply disabled when unreachable; nothing hard-coded for one machine | M |
 | 11 | Empty = calculated fields | `operations.js`, `inspector.css` | None | Clear restores; Reset still works | M |
 
-Order: 0, 1, 2, 3, 4, 5, then 6 and 7 together, then 8, then 11. Slices 9 and 10 wait for WP-30. Slices 0 and 1 are the most valuable; 2 depends on 1.
+Order: 0, 1, 2, 3, 4, 5, then 6 and 7 together, then 8, then 11. Slices 9 and 10 wait for `wp30` to reach main. Slices 0 and 1 are the most valuable; 2 depends on 1.
 
 ## Not verified
 
 - F2's cause, and why `face-17` with `face-28` plans while `face-26` alone does not.
 - `-90°` for A in screen 05 is a sign example for a table rotation about +X, not a machine fact. The real sign comes from the machine profile.
-- Behaviour of indexed orientation: nothing in the app runs it, so screens 05 and 05b are layout proposals.
+- Behaviour of indexed orientation: branch `wp30` was read only in its UI and server diff, not run, so screens 05 and 05b remain layout proposals.
 - Whether the D register must also be cleared for other operations using the same tool with computer compensation.

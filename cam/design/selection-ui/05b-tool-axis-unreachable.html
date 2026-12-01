@@ -4,12 +4,12 @@
 <script src="mock.js"></script></head><body><script>
 shell({sel:5, vp:'vp-axis-bad', ops:{5:{name:'Finish pocket wall',g:'–',why:'Not planned yet',quiet:true,time:'0:00'}}, total:'5:02',
  scene: lab(540,432,'Face normal','red')+lab(330,134,'Nearest machine axis','blue'),
- review:'not built: needs WP-30 + API · 4-axis profile assumed',
+ review:'wp30 adds angles · face pick + reach preview are new',
  inspector: taskHead('Finish pocket wall','Tool axis')+`<div class="pbody task">
  <section class="sect"><div class="seg full"><button>Setup Z</button><button aria-checked="true">Face normal</button></div>
   <div class="pick" style="margin-top:9px"><i class="red"></i><span>Pocket wall<small>normal 0.99, 0, 0.14</small></span><button class="rm">Flip</button></div></section>
  <div class="refusal" style="margin-top:4px"><h3>This machine cannot point there</h3><p>It rotates about A only. The nearest axis it can reach is 82.3° away.</p>
   <div class="actions"><button class="btn small">Pick another face</button><button class="btn small">Use setup Z</button></div></div>
- <section class="sect"><h3>Machine position ${need('engine')}</h3><dl class="kv"><dt>Nearest rotary A</dt><dd>0.0°</dd><dt>Axis error</dt><dd style="color:var(--bad)">82.3°</dd></dl></section></div>`
+ <section class="sect"><h3>Machine position ${need('server')}</h3><dl class="kv"><dt>Nearest rotary A</dt><dd>0.0°</dd><dt>Axis error</dt><dd style="color:var(--bad)">82.3°</dd></dl></section></div>`
  +taskFoot('Not applied. The operation keeps <em>Setup Z</em>.','Apply and plan',true)});
 </script></body></html>
