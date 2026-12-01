@@ -1,5 +1,7 @@
 //! Exercise generated rest paths against real stock and independent posted replay.
 
+mod selection;
+
 use std::{sync::Mutex, time::Instant};
 
 use chipwise_camcheck::{
@@ -23,7 +25,7 @@ use chipwise_ops_surface::{
 };
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
-use chipwise_toolpath::Span;
+use chipwise_toolpath::{Span, Toolpath};
 
 use super::super::NextRegistry;
 use crate::{Job, Planner};
@@ -35,19 +37,13 @@ fn generated_pencil_passes_posted_channel_gates() {
     verify_coupon(
         "coupon/pencil-channel/ball1.4",
         "pencil",
-        0.0,
         RestSource::InProcess,
     );
 }
 
 #[test]
 fn generated_rest_finishing_passes_posted_channel_gates() {
-    verify_coupon(
-        "coupon/rest-channel/ball0.5",
-        "rest",
-        0.0,
-        RestSource::InProcess,
-    );
+    verify_coupon("coupon/rest-channel/ball0.5", "rest", RestSource::InProcess);
 }
 
 #[test]
@@ -55,13 +51,11 @@ fn generated_rest_roughing_passes_posted_pocket_gates() {
     let in_process = verify_coupon(
         "coupon/rest-pocket/flat0.4",
         "rest_rough",
-        0.20,
         RestSource::InProcess,
     );
     let reference = verify_coupon(
         "coupon/rest-pocket/flat0.4",
         "rest_rough",
-        0.20,
         RestSource::Reference(ReferenceTool {
             diameter_mm: 3.0,
             corner_radius_mm: 0.0,
@@ -74,13 +68,24 @@ fn generated_rest_roughing_passes_posted_pocket_gates() {
     assert!((thickness(&in_process) - thickness(&reference)).abs() <= 0.05);
 }
 
-fn verify_coupon(
-    id: &str,
-    kind: &str,
-    allowance: f64,
-    source: RestSource,
-) -> chipwise_camcheck::metrics::Metrics {
+fn verify_coupon(id: &str, kind: &str, source: RestSource) -> chipwise_camcheck::metrics::Metrics {
     let mut case = cases().into_iter().find(|case| case.id == id).expect(id);
+    case.operations[1].path = plan_coupon(&case, kind, source, &coupon_selection(kind));
+    checked_replay(&case, L4Options::new("xyz"))
+}
+
+fn coupon_selection(kind: &str) -> Selection {
+    Selection {
+        target: if kind == "rest" {
+            Target::Faces(vec![chipwise_geom::FaceId(4)])
+        } else {
+            Target::WholePart
+        },
+        ..Selection::default()
+    }
+}
+
+fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection) -> Toolpath {
     let StockShape::Box { min, max } = case.stock else {
         panic!("expected a box blank");
     };
@@ -104,6 +109,7 @@ fn verify_coupon(
     .unwrap();
     let prior = &case.operations[0].path;
     let target = &case.operations[1].path;
+    let allowance = case.operations[1].allowance_mm;
     stock = stock
         .commit(prior, &tools, CommitOptions::default())
         .unwrap();
@@ -193,52 +199,48 @@ fn verify_coupon(
         parameters: Default::default(),
     };
     let ramp_angle = 8.0_f64.to_radians();
-    let linker = StandardLinker::new(
-        LinkOptions {
-            ordering: OrderingMode::ByRegion,
-            stock_linking: if kind == "rest_rough" {
-                StockLinking::Rolling
-            } else {
-                StockLinking::Incoming
-            },
-            entry: vec![
-                EntryStyle::RampAlongPass { ramp_angle },
-                EntryStyle::RampZigzag { ramp_angle },
-                EntryStyle::Helix {
-                    radius_fraction: 0.2,
-                    ramp_angle,
-                },
-            ],
-            ..Default::default()
-        },
-        Some(&stock),
-    );
-    let start = Instant::now();
-    let selected = Selection {
-        target: if kind == "rest" {
-            Target::Faces(vec![chipwise_geom::FaceId(4)])
+    let links = LinkOptions {
+        ordering: OrderingMode::ByRegion,
+        local_stock_clearance: true,
+        stock_linking: if kind == "rest_rough" {
+            StockLinking::Rolling
         } else {
-            Target::WholePart
+            StockLinking::Incoming
         },
-        ..Selection::default()
+        entry: vec![
+            EntryStyle::RampAlongPass { ramp_angle },
+            EntryStyle::RampZigzag { ramp_angle },
+            EntryStyle::Helix {
+                radius_fraction: 0.2,
+                ramp_angle,
+            },
+        ],
+        ..Default::default()
     };
+    let linker = StandardLinker::new(links, Some(&stock));
+    let start = Instant::now();
     let (path, stats) = pipeline::plan_with_stats(
-        &job.with_selection(&selected).as_input(),
+        &job.with_selection(selected).as_input(),
         &mut env,
         &linker,
-        &PlanOptions::default(),
+        &PlanOptions {
+            local_stock_bounds: true,
+            ..PlanOptions::default()
+        },
     )
     .unwrap();
     let elapsed = start.elapsed().as_secs_f64();
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!(
-        "{id} {elapsed:.3}s {:?} SHA-256 {:x}, load {}",
+        "{} ({kind}, {} avoid zones) {elapsed:.3}s {:?} SHA-256 {:x}, load {}",
+        case.id,
+        selected.avoid.len(),
         stats.timings,
         Sha256::digest(serde_json::to_vec(&path).unwrap()),
         load.trim()
     );
     if std::env::var("CHIPWISE_ENFORCE_PLAN_BUDGET").as_deref() == Ok("1") {
-        assert!(elapsed <= 1.0, "{id} took {elapsed:.3}s");
+        assert!(elapsed <= 1.0, "{} took {elapsed:.3}s", case.id);
     }
     assert!(path.cutting_length() > 0.0);
     assert!(
@@ -246,20 +248,27 @@ fn verify_coupon(
             .iter()
             .any(|span| matches!(span, Span::ConstantAxis { .. }))
     );
-    case.operations[1].path = path;
-    let report = run_case_with_l4(
-        &case,
+    path
+}
+
+fn coupon_replay(case: &Case, options: L4Options<'_>) -> chipwise_camcheck::CaseReport {
+    run_case_with_l4(
+        case,
         &RunOptions {
             run_mutations: false,
             ..Default::default()
         },
-        L4Options::new("xyz"),
+        options,
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn checked_replay(case: &Case, options: L4Options<'_>) -> chipwise_camcheck::metrics::Metrics {
+    let report = coupon_replay(case, options);
     assert!(
         report.passed,
         "{} failed: {:?}",
-        id,
+        case.id,
         report
             .gates
             .iter()
