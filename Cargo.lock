@@ -261,6 +261,7 @@ dependencies = [
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-ops-prismatic",
+ "chipwise-ops-rotary",
  "chipwise-ops-surface",
  "chipwise-post",
  "chipwise-report",
@@ -268,6 +269,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "rayon",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -486,7 +488,11 @@ name = "chipwise-ops-rotary"
 version = "0.1.0"
 dependencies = [
  "chipwise-camcheck",
- "chipwise-camcore",
+ "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-toolpath",
+ "chipwise-tools",
+ "serde",
 ]
 
 [[package]]

@@ -1,0 +1,341 @@
+//! Resolve fixed-axis indexes and connect independently planned part-frame paths.
+
+use std::fmt;
+
+use chipwise_geom::{Aabb3, Chart, Part, Point3, Rigid, Unit3, Vec3};
+use chipwise_kinematics::{Admissible, Joints, MachineModel, Setup};
+use chipwise_toolpath::{Clearance, RepositionReason, Span, Toolpath};
+use serde::{Deserialize, Serialize};
+
+const ANGULAR_EPS: f64 = 1e-9;
+const RETRACT_MARGIN_MM: f64 = 2.0;
+
+/// Operation orientation. Rotary words describe a direction through forward
+/// kinematics. Equivalent joint solutions are chosen from the current index.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Orientation {
+    /// Rotary angles in degrees. Omitted installed axes are zero.
+    Rotary {
+        /// Angle about A.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        a: Option<f64>,
+        /// Angle about B.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        b: Option<f64>,
+        /// Angle about C.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        c: Option<f64>,
+    },
+    /// Direction from the tooltip to the spindle in part coordinates.
+    ToolAxis {
+        /// Finite nonzero vector, normalized during resolution.
+        axis: [f64; 3],
+    },
+}
+
+/// One resolved operation frame and its physical rotary solution.
+#[derive(Clone, Copy, Debug)]
+pub struct Index {
+    /// Fixed tool axis in the part frame.
+    pub axis: Unit3,
+    /// Selected unwrapped rotary joints in degrees. XYZ entries are unused.
+    pub joints: Joints,
+    /// Chart at the setup origin. Its positive Z follows the tool axis.
+    pub frame: Rigid<Chart, Part>,
+}
+
+/// An indexed setup input could not be resolved.
+#[derive(Debug)]
+pub enum IndexError {
+    /// The request referenced a rotary letter that is absent on the machine.
+    UnknownRotary(char),
+    /// The request did not specify a finite direction and reference.
+    InvalidDirection,
+    /// The setup transform could not define a part-frame chart.
+    InvalidMount,
+    /// No exact direction is reachable within rotary travel.
+    Unreachable {
+        /// Requested direction in the part frame.
+        axis: Unit3,
+        /// Angular distance to the closest admissible axis, in radians.
+        error_rad: f64,
+    },
+    /// The underlying kinematics could not evaluate the setup.
+    Kinematics(chipwise_kinematics::Error),
+}
+
+impl fmt::Display for IndexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownRotary(letter) => write!(f, "The machine has no {letter} rotary axis"),
+            Self::InvalidDirection => write!(
+                f,
+                "The index requires a finite, nonzero tool direction and finite rotary angles"
+            ),
+            Self::InvalidMount => write!(f, "The setup cannot define an indexed operation frame"),
+            Self::Unreachable { axis, error_rad } => write!(
+                f,
+                "Tool axis {:?} is outside rotary travel. Nearest admissible direction is {:.6}° away",
+                axis.get().to_array(),
+                error_rad.to_degrees()
+            ),
+            Self::Kinematics(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for IndexError {}
+
+/// Resolve a requested direction and choose the legal branch and winding
+/// with the least total angular travel from the previous physical index.
+/// Absent orientation means the setup's zero-angle tool direction.
+pub fn resolve(
+    machine: &MachineModel,
+    setup: &Setup,
+    orientation: Option<Orientation>,
+    near: Joints,
+) -> Result<Index, IndexError> {
+    let kinematics = machine.kinematics(setup).map_err(IndexError::Kinematics)?;
+    if !near.iter().all(|value| value.is_finite()) {
+        return Err(IndexError::InvalidDirection);
+    }
+    let desired = match orientation {
+        Some(Orientation::ToolAxis { axis }) => axis,
+        Some(Orientation::Rotary { a, b, c }) => {
+            let mut angles = [0.0; 6];
+            for (offset, value) in [a, b, c].into_iter().enumerate() {
+                if let Some(value) = value {
+                    let slot = offset + 3;
+                    if !machine
+                        .rotaries()
+                        .iter()
+                        .any(|axis| axis.name.index() == slot)
+                    {
+                        return Err(IndexError::UnknownRotary(['A', 'B', 'C'][offset]));
+                    }
+                    if !value.is_finite() {
+                        return Err(IndexError::InvalidDirection);
+                    }
+                    angles[slot] = value.rem_euclid(360.0);
+                }
+            }
+            kinematics.forward(angles).axis
+        }
+        None => kinematics.forward([0.0; 6]).axis,
+    };
+    let vector = Vec3::from_array(desired);
+    let desired = unit(vector).ok_or(IndexError::InvalidDirection)?;
+    let projection = Admissible::project_for_machine(machine, setup, desired);
+    let unreachable = || IndexError::Unreachable {
+        axis: desired,
+        error_rad: projection.error_rad,
+    };
+    if projection.error_rad > ANGULAR_EPS {
+        return Err(unreachable());
+    }
+    let travel = |joints: Joints| {
+        machine
+            .rotaries()
+            .iter()
+            .map(|axis| {
+                let slot = axis.name.index();
+                (joints[slot] - near[slot]).abs()
+            })
+            .sum::<f64>()
+    };
+    let pose = chipwise_kinematics::Pose {
+        tip: [0.0; 3],
+        axis: projection.axis.get().to_array(),
+    };
+    let solution = machine
+        .inverse(setup, pose, near, 0.0)
+        .map_err(|error| match error {
+            chipwise_kinematics::Error::UnreachableOrientation
+            | chipwise_kinematics::Error::UnreachablePosition => unreachable(),
+            other => IndexError::Kinematics(other),
+        })?
+        .into_iter()
+        .min_by(|a, b| travel(a.joints).total_cmp(&travel(b.joints)))
+        .ok_or_else(unreachable)?;
+    let mut joints = solution.joints;
+    joints[..3].fill(0.0);
+    let axis = projection.axis;
+    let (origin, mount) = mounting(setup);
+    let [x, y, _] = mount;
+    // Keep the setup X direction whenever it projects stably. A head aimed
+    // along that direction instead retains the setup Y direction.
+    let across = x - axis.get() * axis.get().dot(x);
+    let x = if across.length_squared() > 1e-12 {
+        across
+    } else {
+        y.cross(axis.get())
+    };
+    let x = unit(x).ok_or(IndexError::InvalidMount)?;
+    let y = unit(axis.get().cross(x.get())).ok_or(IndexError::InvalidMount)?;
+    let frame =
+        Rigid::from_axes(origin, x, y, ANGULAR_EPS).map_err(|_| IndexError::InvalidMount)?;
+    Ok(Index {
+        axis,
+        joints,
+        frame,
+    })
+}
+
+/// Add a boundary between operations at different tool orientations in the
+/// same mounting. Existing within-operation repositions remain in the path.
+pub fn connect(
+    previous: &Toolpath,
+    next: &mut Toolpath,
+    machine: &MachineModel,
+    setup: &Setup,
+    bounds: Aabb3,
+) -> Result<(), IndexError> {
+    let Some((from, to)) = previous.end_pose().zip(next.start_pose()) else {
+        return Ok(());
+    };
+    if from.axis.angle_to(&to.axis) > ANGULAR_EPS {
+        next.spans.insert(
+            0,
+            Span::Reposition {
+                from,
+                to,
+                via: clearance_for(machine, setup, bounds)?,
+                reason: RepositionReason::OrientationChange,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Default index clearance around the supplied part-frame envelope. The
+/// single table uses its physical axis and pivot. Other rotary layouts use
+/// a sphere, which also permits transitions between opposite tool axes.
+/// Lowering can raise either surface if the swept assembly needs more room.
+pub fn clearance_for(
+    machine: &MachineModel,
+    setup: &Setup,
+    bounds: Aabb3,
+) -> Result<Clearance, IndexError> {
+    let corners = [bounds.min.x, bounds.max.x].into_iter().flat_map(|x| {
+        [bounds.min.y, bounds.max.y].into_iter().flat_map(move |y| {
+            [bounds.min.z, bounds.max.z]
+                .into_iter()
+                .map(move |z| Point3::new(x, y, z))
+        })
+    });
+    let (origin, [x, y, z]) = mounting(setup);
+    let to_part = |v: Vec3| x * v.x + y * v.y + z * v.z;
+    if let [rotary] = machine.rotaries()
+        && rotary.side == chipwise_tools::RotarySide::Table
+    {
+        let axis = unit(to_part(rotary.direction.get())).ok_or(IndexError::InvalidMount)?;
+        let point = origin + to_part(Point3::from_array(rotary.pivot));
+        let radius = corners
+            .map(|p| (p - point).cross(axis.get()).length())
+            .fold(0., f64::max);
+        Ok(Clearance::Cylinder {
+            point,
+            axis,
+            radius: radius + RETRACT_MARGIN_MM,
+        })
+    } else {
+        let center = bounds.min.midpoint(bounds.max);
+        let radius = center.distance(bounds.max) + RETRACT_MARGIN_MM;
+        Ok(Clearance::Sphere { center, radius })
+    }
+}
+
+fn mounting(setup: &Setup) -> (Point3, [Vec3; 3]) {
+    let [xx, xy, xz, tx, yx, yy, yz, ty, zx, zy, zz, tz, ..] = setup.work_from_part;
+    let [x, y, z] = [
+        Vec3::new(xx, xy, xz),
+        Vec3::new(yx, yy, yz),
+        Vec3::new(zx, zy, zz),
+    ];
+    (-(x * tx + y * ty + z * tz), [x, y, z])
+}
+
+fn unit(vector: Vec3) -> Option<Unit3> {
+    let scale = vector.abs().max_element();
+    (scale.is_finite() && scale > 0.0)
+        .then(|| Unit3::new(vector / scale))
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chipwise_kinematics::profiles;
+
+    #[test]
+    fn positive_a_rotates_part_y_into_the_spindle_and_uses_nearest_winding() {
+        let machine = profiles::named("xyza-table").unwrap();
+        let near = [0.0, 0.0, 0.0, 340.0, 0.0, 0.0];
+        let index = resolve(
+            &machine,
+            &Setup::default(),
+            Some(Orientation::Rotary {
+                a: Some(90.0),
+                b: None,
+                c: None,
+            }),
+            near,
+        )
+        .unwrap();
+        assert!(index.axis.angle_to(&Unit3::Y) < 1e-10);
+        assert!((index.joints[3] - 450.0).abs() < 1e-9);
+        assert!(index.frame.to_matrix().z_axis.truncate().distance(Vec3::Y) < 1e-10);
+        assert!(
+            (resolve(&machine, &Setup::default(), None, index.joints)
+                .unwrap()
+                .joints[3]
+                - 360.0)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn rotary_travel_and_direction_are_refused_explicitly() {
+        for (machine, axis) in [
+            ("xyz", Vec3::Y),
+            ("xyza-table", Vec3::X),
+            ("xyzac-tight", -Vec3::Z),
+        ] {
+            let machine = profiles::named(machine).unwrap();
+            let result = resolve(
+                &machine,
+                &Setup::default(),
+                Some(Orientation::ToolAxis {
+                    axis: axis.to_array(),
+                }),
+                [0.0; 6],
+            );
+            assert!(
+                matches!(result, Err(IndexError::Unreachable { .. })),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compound_direction_chooses_the_nearer_of_two_branches() {
+        let machine = profiles::named("xyzac-table-table").unwrap();
+        let setup = Setup::default();
+        let orientation = Some(Orientation::Rotary {
+            a: Some(35.0),
+            b: None,
+            c: Some(45.0),
+        });
+        let near_positive = [0.0, 0.0, 0.0, 30.0, 0.0, 40.0];
+        let near_negative = [0.0, 0.0, 0.0, -30.0, 0.0, 230.0];
+        let positive = resolve(&machine, &setup, orientation, near_positive).unwrap();
+        let negative = resolve(&machine, &setup, orientation, near_negative).unwrap();
+        assert!(positive.axis.angle_to(&negative.axis) < 1e-10);
+        assert!((positive.joints[3] - 35.0).abs() < 1e-9);
+        assert!((positive.joints[5] - 45.0).abs() < 1e-9);
+        assert!((negative.joints[3] + 35.0).abs() < 1e-9);
+        assert!((negative.joints[5] - 225.0).abs() < 1e-9);
+    }
+}

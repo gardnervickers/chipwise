@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "level": "l4",
+  "dialect": "iso-tcp",
+  "spacing_mm": 0.075,
+  "tolerance_mm": 0.075,
+  "scoped_leftover_limit_mm": 0.225,
+  "planning_profile": "ci",
+  "timing_scope": "Pattern, contact and linking per operation. Total job plan includes stock commits and excludes lowering, post and replay. Tests ran serially with eight global Rayon threads except where noted.",
+  "four_flat": {
+    "machine": "xyza-table",
+    "index_sequence_deg": [0, 90, 180, 270, 360],
+    "work_offset_mm": [12, -6, 5],
+    "verified_turns": 4,
+    "plan_ms": {
+      "face_a0": 0.574,
+      "contour_a0": 6.800,
+      "face_a90": 265.716,
+      "contour_a90": 247.985,
+      "face_a180": 202.258,
+      "contour_a180": 276.984,
+      "face_a270": 338.001,
+      "contour_a270": 277.568,
+      "return_a0": 295.754
+    },
+    "total_plan_ms": 1975.256,
+    "removed_volume_mm3": 14.710,
+    "max_gouge_mm": 0,
+    "max_scoped_leftover_mm": 0,
+    "collisions": 0,
+    "rapids_through_stock": 0,
+    "canonical_arcs": 148,
+    "posted_arcs": 148
+  },
+  "compound_housing": {
+    "machine": "xyzac-table-table",
+    "part_tool_axis_vector": [0.22, -0.31, 1],
+    "threads": [1, 4],
+    "identical_posted_bytes": true,
+    "plan_ms_four_threads": {
+      "facing": 3.279,
+      "contour": 226.672,
+      "parallel": 119.665
+    },
+    "total_plan_ms_one_thread": 408.511,
+    "total_plan_ms_four_threads": 364.811,
+    "removed_volume_mm3": 2.033,
+    "max_gouge_mm": 0.0166,
+    "max_scoped_leftover_mm": 0.134937,
+    "parallel_scoped_leftover_mm": 0.017713,
+    "collisions": 0,
+    "rapids_through_stock": 0,
+    "posted_arcs": 0
+  },
+  "isolated_strategy_matrix": {
+    "machine_order": [
+      "xyza-table",
+      "xyzac-table-table",
+      "xyzbc-head-table",
+      "xyzbc-head-head",
+      "xyzac-tight"
+    ],
+    "four_axis_index_deg": {
+      "facing": 45,
+      "trace": 45,
+      "contour": 45,
+      "parallel": 45,
+      "waterline": 17
+    },
+    "five_axis_part_tool_axis_vector": [0.22, -0.31, 1],
+    "plan_ms": {
+      "facing": [2.180, 3.726, 3.653, 3.670, 4.177],
+      "trace": [6.527, 6.251, 6.553, 12.821, 4.422],
+      "contour": [45.251, 22.046, 20.314, 13.737, 15.942],
+      "parallel": [43.260, 34.288, 32.927, 30.495, 46.194],
+      "waterline": [193.253, 174.654, 183.157, 214.737, 178.988]
+    },
+    "max_gouge_mm": 0.0168,
+    "max_scoped_leftover_mm": 0.120015,
+    "collisions": 0,
+    "rapids_through_stock": 0
+  },
+  "metamorphic": {
+    "a37_and_prerotated_xyz": {
+      "compared_thickness_probes": 3,
+      "max_accepted_difference_mm": 0.075,
+      "removed_volume_mm3_indexed": 1.015,
+      "removed_volume_mm3_xyz": 0.983
+    },
+    "xyz_and_five_axis_fixed_z": {
+      "identical_cutting_blocks": true,
+      "rotary_machine_emits_tcp_prologue": true
+    }
+  },
+  "mutations": {
+    "wrong_rotary_sign": {
+      "finding": "leftover/wrong-sign/a90",
+      "leftover_mm": 0.308221,
+      "limit_mm": 0.225
+    },
+    "dropped_reposition": {
+      "operation": "a90",
+      "line": 40,
+      "rotary_readback_error_deg": 90
+    },
+    "reset_incoming_stock": {
+      "operation": "face-a90",
+      "cut_length_with_handoff_mm": 51.355,
+      "cut_length_on_reset_blank_mm": 57.855
+    },
+    "projecting_vise_jaw": {
+      "operation": "a90",
+      "span": 0,
+      "blocked_tip_mm": [-2.55, 17.996419, 35.422551],
+      "rewind_lift_increment_mm": 0.001,
+      "default_policy_retracts_over_jaw": true
+    }
+  }
+}
