@@ -579,47 +579,7 @@ fn fixture_ramp(route: &[Curve3], run: f64, rise: f64, legs: u32, axis: Unit3) -
             break;
         }
     }
-    let length: f64 = runway.iter().map(Curve3::length).sum();
-    if length <= CURVE_EPS {
-        return None;
-    }
-    let mut moves = Vec::new();
-    let step = rise / f64::from(legs);
-    // Assemble from the cut up to air, then reverse the moves.
-    for leg in 0..legs {
-        let mut height = f64::from(leg) * step;
-        for index in 0..runway.len() {
-            let source = if leg % 2 == 0 {
-                runway[index]
-            } else {
-                runway[runway.len() - 1 - index].reversed()
-            };
-            let start_shift = axis.get() * height;
-            height += step * source.length() / length;
-            let from = source.start() + start_shift;
-            let to = source.end() + axis.get() * height;
-            let curve = match source {
-                Curve3::Line { .. } => Curve3::Line { from, to },
-                Curve3::Arc { center, normal, .. } => Curve3::Helix {
-                    from,
-                    to,
-                    center: center + start_shift,
-                    normal,
-                    turns: 0,
-                },
-                Curve3::Helix { .. } => return None,
-            };
-            if curve.validate(CURVE_EPS).is_err() {
-                return None;
-            }
-            moves.push(Motion {
-                axis,
-                curve: curve.reversed(),
-                kind: MoveKind::Ramp,
-            });
-        }
-    }
-    moves.reverse();
+    let moves = ramp_on_runway(&runway, rise, legs as usize, axis)?;
     Some(Access {
         start: moves.first()?.start(),
         moves,
@@ -686,7 +646,21 @@ fn ramp_following_pass(
     if !traversals.is_finite() || traversals * runway.len() as f64 > MAX_RAMP_MOVES as f64 {
         return None;
     }
-    let traversals = traversals as usize;
+    ramp_on_runway(&runway, rise, traversals as usize, axis)
+}
+
+/// Descend along alternating traversals, finishing at the start of the runway.
+fn ramp_on_runway(
+    runway: &[Curve3],
+    rise: f64,
+    traversals: usize,
+    axis: Unit3,
+) -> Option<Vec<Motion>> {
+    let length: f64 = runway.iter().map(Curve3::length).sum();
+    if length <= CURVE_EPS {
+        return None;
+    }
+    let direction = axis.get();
     let run = length * traversals as f64;
     let mut travelled = 0.0;
     let mut current_rise = rise;
