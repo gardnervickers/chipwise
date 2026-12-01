@@ -145,8 +145,12 @@ impl Settings {
     }
 
     pub fn resolve(&mut self, key: &str, wanted: &Value, job: &Value, fallback: Value) {
+        let default = if job.is_null() { &fallback } else { job };
         if let Some(value) = wanted.get(key) {
             self.set(key, value.clone(), "override");
+            if value.is_number() {
+                self.tags[key]["calc"] = default.clone();
+            }
         } else if !job.is_null() {
             self.set(key, job.clone(), "job");
         } else {
@@ -218,6 +222,7 @@ pub(crate) const REST_FIELDS: &[&str] = &[
     "stock_to_leave_mm",
     "containment",
     "avoid",
+    "height",
 ];
 
 pub(crate) fn resolve_rest(settings: &mut Settings, wanted: &Value, kind: &str) {

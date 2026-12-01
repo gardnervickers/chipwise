@@ -42,16 +42,16 @@ fn rotary_orientation_can_be_authored_restored_and_cleared() {
 
     let axis = json!({"kind":"tool_axis","axis":[0.0,0.6,0.8]});
     restored
-        .edit_op("generated", &json!({"orientation":axis}))
+        .edit_op(None, "generated", &json!({"orientation":axis}))
         .unwrap();
     let malformed = json!({"orientation":{"kind":"tool_axis","axis":[0,1]}});
-    assert!(restored.edit_op("generated", &malformed).is_err());
+    assert!(restored.edit_op(None, "generated", &malformed).is_err());
     assert_eq!(
         serde_json::to_value(&restored.engine.operations[0].orientation).unwrap(),
         axis
     );
     restored
-        .edit_op("generated", &json!({"orientation":null}))
+        .edit_op(None, "generated", &json!({"orientation":null}))
         .unwrap();
     assert!(restored.prepare(&part).unwrap().operations.is_empty());
 
@@ -425,14 +425,14 @@ fn legacy_contour_containment_reaches_the_planner_until_cleared() {
         draft.prepare(&part).unwrap().operations[0].overrides["containment"],
         boundary
     );
-    assert_eq!(
+    assert!(
         draft
             .edit("duplicate", Some("profile"), &json!({}), None, &part)
-            .unwrap_err(),
-        CONTOUR_CONTAINMENT
+            .unwrap_err()
+            .contains("Contour containment")
     );
     draft
-        .edit_op("profile", &json!({"reset":["containment"]}))
+        .edit_op(None, "profile", &json!({"reset":["containment"]}))
         .unwrap();
     assert!(draft.prepare(&part).unwrap().operations.is_empty());
 }
@@ -480,4 +480,139 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
         native.operations[0].overrides.get("tabs"),
         Some(&Value::Null)
     );
+}
+
+#[test]
+fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
+    let legacy = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+    let mut draft = Draft::new("cube.step", "test-part");
+    let finish_kinds = ["parallel_finish", "waterline_finish", "scallop_finish"];
+    let rest_kinds = ["rest_rough", "rest", "pencil"];
+    for kind in finish_kinds.into_iter().chain(rest_kinds).chain(["facing"]) {
+        draft.engine.operations.push(Operation {
+            id: kind.into(),
+            kind: kind.into(),
+            setup: "top".into(),
+            ..Operation::default()
+        });
+    }
+    let sources = [
+        json!({"kind":"rectangle","minX":1,"maxX":6,"minY":2,"maxY":8}),
+        json!({"kind":"edgeLoop","edges":["edge-0","edge-2"]}),
+        json!({"kind":"silhouette"}),
+    ];
+    for kind in finish_kinds {
+        for source in &sources {
+            for mode in ["inside", "center", "on", "outside"] {
+                draft
+                    .edit_op(None, kind, &json!({"params":{"containment":legacy}}))
+                    .unwrap();
+                let boundary = json!({"source":source,"mode":mode,"offset":-0.25});
+                let limits =
+                    json!({"boundary":boundary,"avoid":[],"height":{"bottom":-1},"slopeMax":90});
+                draft
+                    .edit_op(None, kind, &json!({"params":limits}))
+                    .unwrap();
+                let edit = &draft.ops[kind];
+                assert!(!edit.params.contains_key("containment"));
+                assert_eq!(edit.params["boundary"], boundary);
+            }
+        }
+        for invalid in [
+            json!({"boundary":[]}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":[]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":["edge-01"]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"edgeLoop","edges":["edge-0","edge-0"]}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"rectangle","minX":2,"maxX":1,"minY":1,"maxY":2}}}),
+            json!({"boundary":{"mode":"bogus","source":{"kind":"silhouette"}}}),
+            json!({"boundary":{"mode":"inside","source":{"kind":"silhouette","edges":["edge-0"]}}}),
+            json!({"boundary":{"mode":"center","source":{"kind":"silhouette"},"unknown":true}}),
+            json!({"boundary":{"mode":"center","source":{"kind":"silhouette"}},"containment":legacy}),
+            json!({"height":{"bottom":10,"top":-1}}),
+            json!({"height":{}}),
+            json!({"slopeMax":"steep", "slope_to_deg":75}),
+            json!({"height":{"top":3,"advice":"ignore"}}),
+            json!({"avoid":{"name":"zone"}}),
+            json!({"avoid":[{"name":"zone","faces":[],"unknown":true}]}),
+            json!({"avoid":[{"name":"zone","faces":[]}]}),
+            json!({"avoid":[{"name":"zone","faces":["face-01"]}]}),
+            json!({"avoid":[{"name":"","faces":["face-0"]}]}),
+            json!({"avoid":[{"name":"zone","faces":["face-0"],"clearance":-1}]}),
+            json!({"avoid":[{"name":"native","geometry":{"faces":[]}}]}),
+        ] {
+            let mut candidate = draft.clone();
+            assert!(
+                candidate
+                    .edit_op(None, kind, &json!({"params":invalid}))
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+    }
+    for kind in rest_kinds {
+        let limits = json!({
+            "containment":legacy,
+            "avoid":[{"name":"Keep clear","faces":["face-0"]}],
+            "height":{"bottom":-1,"top":3},
+            "slopeMax":85,
+        });
+        draft
+            .edit_op(None, kind, &json!({"params":limits}))
+            .unwrap();
+        assert_eq!(draft.ops[kind].params, *limits.as_object().unwrap());
+        let mut candidate = draft.clone();
+        assert!(
+            candidate
+                .edit_op(
+                    None,
+                    kind,
+                    &json!({"params":{"boundary":{"mode":"on","source":{"kind":"silhouette"}}}}),
+                )
+                .is_err()
+        );
+    }
+    for key in ["boundary", "containment", "avoid", "height", "slopeMax"] {
+        assert!(
+            draft
+                .edit_op(None, "facing", &json!({"params":{key:0}}))
+                .is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
+    let part = example_part();
+    for native_only in [false, true] {
+        let mut draft = Draft::new("part.step", &part.sha256);
+        let fields = json!({"slopeMax":"steep","slope_to_deg":null});
+        let mut op = Operation {
+            id: "finish".into(),
+            kind: "parallel_finish".into(),
+            ..Operation::default()
+        };
+        if native_only {
+            op.overrides = fields.as_object().unwrap().clone();
+        } else {
+            draft.ops.entry(op.id.clone()).or_default().params =
+                fields.as_object().unwrap().clone();
+        }
+        draft.engine.operations.push(op);
+        let native = draft.prepare(&part).unwrap();
+        let projected = &native.operations[0];
+        let issues = selection_issues(projected, None, Some(&part));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].0, "slope_to_deg");
+        assert!(issues[0].1.contains("Conflicting"));
+        assert!(
+            draft
+                .edit("duplicate", Some("finish"), &json!({}), None, &part)
+                .is_err()
+        );
+        draft
+            .edit_op(Some(&part), "finish", &json!({"reset":["slopeMax"]}))
+            .unwrap();
+        assert!(draft.prepare(&part).unwrap().operations.is_empty());
+    }
 }

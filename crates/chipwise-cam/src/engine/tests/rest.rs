@@ -389,6 +389,8 @@ fn mold_rest_chain_posts_replays_and_builds_setup_sheet() {
             .iter()
             .find(|op| op["id"] == *id)
             .unwrap();
+        assert!(op.readouts["trimmed"]["boundary"].is_u64(), "{op:?}");
+        assert!(op.readouts["restNotes"].is_array(), "{op:?}");
         eprintln!(
             "  {} {:?}, {:?}, rest notes {}, load {}",
             op.kind,

@@ -272,10 +272,11 @@ impl NextPlanner for RestPlanner {
             });
         }
         let mut planned = result?;
-        planned.execution = Some(OperationExecution {
-            readouts,
+        let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+            readouts: json!({}),
             notes: Vec::new(),
         });
+        execution.readouts["restNotes"] = readouts["restNotes"].clone();
         Ok(planned)
     }
 }

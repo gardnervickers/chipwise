@@ -740,8 +740,32 @@ fn operation_view(
     {
         ra["overriddenBy"] = json!(ra_control);
     }
+    // Native-only saved restrictions may have no entry in the operation's
+    // editable catalog. Keep their original values visible and resettable.
+    let selection_issues = outcome["diagnostic"]["settings"]
+        .as_object()
+        .map(|settings| {
+            settings
+                .iter()
+                .filter_map(|(key, msg)| Some((key.as_str(), msg.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_else(|| crate::draft::selection_issues(op, edit, None));
+    for (native, reason) in &selection_issues {
+        let key = client_param(native);
+        let Some(value) = crate::draft::saved_selection(op, edit, native) else {
+            continue;
+        };
+        let param = params
+            .entry(key.to_owned())
+            .or_insert_with(|| parameter(value.clone(), "override", unit(key)));
+        param["value"] = value.clone();
+        param["source"] = json!("override");
+        param["valid"] = json!(false);
+        param["message"] = json!(reason);
+    }
     let invalid = params.values().any(|value| value["valid"] == false);
-    if op.enabled && !working {
+    if op.enabled && !working && selection_issues.is_empty() {
         for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
             let message = param["message"]
                 .as_str()
@@ -768,6 +792,8 @@ fn operation_view(
         "planning"
     } else if outcome["status"] == "unavailable" {
         "unavailable"
+    } else if outcome["diagnostic"]["code"] == "invalid_selection" {
+        "refused"
     } else if invalid {
         "blocked"
     } else {
@@ -785,7 +811,10 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
-    if op.enabled && matches!(status, "noTool" | "refused" | "uncertain" | "blocked") && !invalid {
+    if op.enabled
+        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (!invalid || !selection_issues.is_empty())
+    {
         let mut blocker = issue(
             match status {
                 "noTool" => "tool",
@@ -834,6 +863,9 @@ fn operation_view(
         }
         values
     };
+    if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
+        readouts["selectionFrame"] = frame.clone();
+    }
     if kind == "tap"
         && params
             .get("tapMode")
@@ -923,14 +955,15 @@ fn operation_view(
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
-    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish")
+    let rest = matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil");
+    if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
-        // next_surface::selection uses the resolved floor marker to distinguish
-        // an authored contact mask from automatic target_faces used for display.
+        // Rest target_faces are already authored contact masks. Other finish
+        // templates also use target_faces for automatic display geometry.
         let faces: Vec<_> = rows(&geometry["target_faces"])
-            .filter(|_| geometry["selected_floor_z"].is_number())
+            .filter(|_| rest || geometry["selected_floor_z"].is_number())
             .filter_map(Value::as_u64)
             .map(|id| format!("face-{id}"))
             .collect();
@@ -1048,7 +1081,7 @@ fn calculated_params(
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
-    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish") && geometry.is_object() {
+    if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
         for (key, native, fallback) in [
             ("slopeMin", "slope_from_deg", 0.),
             ("slopeMax", "slope_to_deg", 90.),
@@ -1638,6 +1671,64 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    #[test]
+    fn rest_limits_preview_uses_resolved_contact_faces() {
+        let draft = Draft::new("part.step", "");
+        for kind in ["rest_rough", "rest", "pencil"] {
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &Operation {
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+                &Value::Null,
+                &json!({"target_faces":[7]}),
+                &Value::Null,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            );
+            assert_eq!(view["planFaces"], json!(["face-7"]), "{kind}");
+        }
+    }
+
+    #[test]
+    fn invalid_feeds_preserve_the_resolved_index_frame_for_selection() {
+        let mut draft = Draft::new("part.step", "");
+        let frame = json!({"originModel":[1,2,3],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let op = Operation {
+            id: "finish".into(),
+            kind: "scallop_finish".into(),
+            readouts: json!({"selectionFrame":frame}),
+            ..Default::default()
+        };
+        draft
+            .ops
+            .entry(op.id.clone())
+            .or_default()
+            .params
+            .insert("rpm".into(), json!(-1));
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({}),
+            &json!({"status":"refused"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        assert_eq!(view["params"]["rpm"]["valid"], false);
+        assert_eq!(view["readouts"]["selectionFrame"], frame);
+        assert_eq!(view["planFaces"], json!([]));
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from 
 import { checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
 import { checkCycleTime } from './g2-timing.mjs';
 import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
-import { checkH2Authoring } from './h2-authoring.mjs';
+import { checkFinishLimits, checkH2Authoring } from './h2-authoring.mjs';
 
 const output = process.env.CHIPWISE_SCREENSHOTS;
 const extended = process.env.CHIPWISE_MOCK_EXTENDED === '1';
@@ -129,22 +129,30 @@ async function checkPostedPathCache() {
     page.waitForResponse(isPaths),
     page.reload(),
   ]);
-  assert.ok((await postedPaths.json()).ops.some(({lineMap}) => lineMap.some((line) => line != null)));
+  // Display paths come from the canonical toolpath, so they carry no posted line numbers, even after posting.
+  const unattributed = ({ops}) => ops.every(({kinds,lineMap}) => lineMap.length === kinds.length && lineMap.every((line) => line === null));
+  const posted = await postedPaths.json();
+  assert.ok(posted.ops.some(({kinds}) => kinds.length));
+  assert.ok(unattributed(posted));
   // Let the viewport apply the posted paths before making a display-only edit.
   await page.locator('#program-position:enabled').waitFor();
   const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
   const path = new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url()).href;
   const job = await (await page.request.get(path)).json();
   const op = job.setups[0].ops[0];
-  const [freshPaths, edited] = await Promise.all([
-    page.waitForResponse(isPaths),
-    page.request.patch(`${path}/ops/${encodeURIComponent(op.id)}`,{
-      data:{rev:job.rev,name:op.name + ' reviewed'},
-    }),
-  ]);
+  // A display-only edit keeps the plan, and without line numbers to expire the cached paths stay current.
+  let refetched = false;
+  const onResponse = (response) => { if (isPaths(response)) refetched = true; };
+  page.on('response',onResponse);
+  const edited = await page.request.patch(`${path}/ops/${encodeURIComponent(op.id)}`,{
+    data:{rev:job.rev,name:op.name + ' reviewed'},
+  });
   assert.equal(edited.status(),200);
   assert.equal((await edited.json()).job.planRevision,job.planRevision);
-  assert.ok((await freshPaths.json()).ops.every(({lineMap}) => lineMap.every((line) => line == null)));
+  await page.locator('#tree').getByText(op.name + ' reviewed').first().waitFor();
+  await page.locator('#program-position:enabled').waitFor();
+  page.off('response',onResponse);
+  assert.equal(refetched,false);
 }
 
 async function checkSpindlePower() {
@@ -197,9 +205,9 @@ async function run() {
     assert(response.ok, `Job snapshot returned HTTP ${response.status}`);
     const snapshot = await response.json();
     if (snapshot.programEmpty) return checkEmptyProgram();
-    // Bracket also suggests operations whose strategies are not implemented yet.
+    // Bracket also suggests operations without a strategy, and holes that need roughing or rigid tapping first.
     let rev = snapshot.rev;
-    for (const op of snapshot.setups.flatMap(({ops}) => ops).filter((op) => op.status === 'unavailable' && op.enabled)) {
+    for (const op of snapshot.setups.flatMap(({ops}) => ops).filter((op) => ['unavailable','refused'].includes(op.status) && op.enabled)) {
       const edit = await page.request.patch(new URL(`/api/jobs/${jobId}/ops/${op.id}`,page.url()).href,{data:{rev,enabled:false}});
       assert.ok(edit.ok(),await edit.text());
       rev = (await edit.json()).rev;
@@ -257,7 +265,27 @@ async function run() {
   await corner.getByRole('spinbutton',{name:'Size Y (mm)'}).fill('16');
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
-  await page.locator('#readiness:is([data-state=ready], [data-state=blocked])').waitFor();
+  await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
+  if (native) {
+    // The K1 corner covers part of the profile. Planning refuses those paths instead of cutting into it.
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    const job = await (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
+    const refused = job.setups.flatMap(({ops}) => ops).filter(({status}) => status === 'refused');
+    assert.ok(['facing','contour'].every((kind) => refused.some((op) => op.kind === kind)));
+    assert.ok(refused.every(({refusal}) => refusal.stage === 'Clearance'),JSON.stringify(refused.map(({refusal}) => refusal)));
+    await page.locator('#step-post').click();
+    await page.locator('#download:disabled').waitFor();
+    assert.equal(await page.locator('#post-anyway').count(),0);
+    await setupSection('fixtures');
+    // Move K1 clear of the part, keeping its size for the checks below.
+    const {corner,depth,...moved} = job.fixtures.items.find(({id}) => id === 'K1');
+    const items = job.fixtures.items.map((item) => item.id === 'K1' ? {...moved,center:[-200,-200]} : item);
+    const put = await page.request.put(new URL(`/api/jobs/${jobId}/fixtures`,page.url()).href,
+      {data:{...job.fixtures,items,rev:job.rev}});
+    assert.ok(put.ok(),await put.text());
+    await ready();
+    await setupSection('fixtures');
+  }
   if (await page.locator('#readiness').getAttribute('data-state') === 'blocked') {
     // The native bracket leaves checked stock after adding the corner exclusion.
     await page.locator('#step-post').click();
@@ -327,21 +355,28 @@ async function run() {
     await page.getByRole('spinbutton',{name:'Surface finish Ra (µm)'}).waitFor();
     await pressNumber('#param-ra',.9);
     await ready();
+    const feed = page.locator('#param-feed');
+    const calculatedFeed = await feed.getAttribute('placeholder');
+    assert.equal(await feed.inputValue(),'');
+    assert.ok(Number(calculatedFeed) > 0);
     await pressNumber('#param-feed',900000);
     await page.locator('#readiness[data-state=blocked]').waitFor();
     await page.locator('#param-feed[aria-invalid=true]').waitFor();
     assert.equal(await page.locator('#param-feed').inputValue(),'900000');
     await screenshot('02-inspector');
-    await page.getByRole('button',{name:'Reset Feed to calculated'}).click();
-    await ready();
-
-    await disclosure('#inspector .op-more');
     const opPath = /\/ops\/[^/]+$/;
+    assert.equal(await feed.getAttribute('placeholder'),calculatedFeed);
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-feed','')),{reset:['feed']});
+    assert.equal(await feed.inputValue(),'');
+    assert.equal(await feed.getAttribute('placeholder'),calculatedFeed);
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-feed',525)),{params:{feed:525}});
+    assert.deepEqual(await patchBody(opPath,() => page.getByRole('button',{name:'Reset Feed to calculated'}).click()),{reset:['feed']});
+    await disclosure('#inspector .op-more');
     assert.deepEqual(await patchBody(opPath,() => page.locator('#param-linking').selectOption('oneWay')),
       {params:{linking:'oneWay'}});
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-passAngle',0)),
       {params:{passAngle:0}});
-    await page.getByText('Every pass runs in +X, with retracts between passes.',{exact:true}).waitFor();
+    await page.getByText('Every pass runs in the same direction, with retracts between passes.',{exact:true}).waitFor();
 
     await control('Change roughing allowance…').click();
     const settingsPath = /\/settings$/;
@@ -554,6 +589,12 @@ async function run() {
     await ready();
     assert.match(await summary(),/Ti-6Al-4V.*K1 keep-out/s);
     await closeDialog();
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    const jobUrl = new URL(`/api/jobs/${jobId}`,page.url());
+    const job = await (await page.request.get(jobUrl.href)).json();
+    const added = await page.request.post(jobUrl.href+'/ops',{data:{rev:job.rev,kind:'scallop',setup:job.setups[0].id}});
+    assert.ok(added.ok(),await added.text());
+    await checkFinishLimits(page,jobUrl,(await added.json()).op.id,'F1');
   }
   if (native) {
     await checkPostedPathCache();
