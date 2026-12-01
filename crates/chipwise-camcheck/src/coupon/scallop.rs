@@ -1,15 +1,19 @@
 //! Analytic circular patches and reference rings for constant-cusp finishing.
 
-use std::f64::consts::{FRAC_PI_4, TAU};
+use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use chipwise_geom::{
-    FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
+    Curve3, FaceId, FaceInfo, MeshBuildOptions, Point3, PointIn, SurfaceHint, TriMesh, Unit3,
+    UnitIn, Vec3, glam::DQuat,
 };
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, MoveKind, OpId, Span, ToolId, Toolpath};
 use chipwise_tools::ToolKind;
 
 use super::{MeshBuilder, line, tool};
+use crate::cusp::ball_envelope_height;
+use crate::gate::{Comparison, Expected, Location, Measurement, Threshold};
+use crate::mutation::{ExpectedFailure, LocationWindow, Mutation, MutationKind};
 use crate::{Case, Error, Operation, case::geom_error};
 
 /// Requested inter-pass crest height in millimetres.
@@ -25,7 +29,11 @@ const SPHERE_RADIUS_MM: f64 = 3.0;
 const BASE_MM: f64 = -0.48;
 const SIDES: usize = 120;
 const MESH_RINGS: usize = 24;
+const OP: &str = "scallop";
 const TOOL: &str = "ball2";
+const GOUGE_GATE: &str = "gouge/scallop";
+const CREST_GATE: &str = "scallop/inter-pass-crest";
+const DROPPED_RING: usize = 1;
 
 /// Analytic controls for scallop finishing.
 #[derive(Clone, Copy)]
@@ -113,6 +121,7 @@ impl Surface {
 }
 
 /// Build a closed coupon with analytic CAD hints and independent reference cuts.
+/// The registry adds checks specific to the authored rings to this geometry.
 pub fn build(surface: Surface) -> Result<Case, Error> {
     let angle = |index: usize| TAU * (index % SIDES) as f64 / SIDES as f64;
     let top = |ring: usize, i| {
@@ -192,6 +201,29 @@ pub fn build(surface: Surface) -> Result<Case, Error> {
     Ok(case)
 }
 
+pub(super) fn acceptance_case(surface: Surface) -> Result<Case, Error> {
+    let mut case = build(surface)?;
+    let ring_count = case.operations[0].path.spans.len();
+    // The coarse default gouge budget exceeds the distance to the nearest
+    // boundary even when the cutter penetrates this thin coupon completely.
+    case.expectations.push(Expected::custom(
+        GOUGE_GATE,
+        None,
+        0.0,
+        Comparison::EqualsWithin(Threshold::with_spacing(case.tolerance_mm, 0.5)),
+        |_, metrics, _, _| {
+            Ok(Measurement {
+                value: metrics.gouge_max_mm,
+                location: metrics.gouge_location.clone(),
+            })
+        },
+    ));
+    case.expectations
+        .push(crest_expectation(surface, ring_count));
+    case.mutations = mutations(surface, ring_count - 1);
+    Ok(case)
+}
+
 fn reference(surface: Surface) -> Result<Operation, Error> {
     let feed = Feed::PerMinute(180.0);
     let step = surface.reference_step();
@@ -230,7 +262,7 @@ fn reference(surface: Surface) -> Result<Operation, Error> {
     }
     Ok(Operation {
         path: Toolpath {
-            op: OpId("scallop".into()),
+            op: OpId(OP.into()),
             tool: ToolId(TOOL.into()),
             tolerance: Default::default(),
             spans,
@@ -238,4 +270,187 @@ fn reference(surface: Surface) -> Result<Operation, Error> {
         allowance_mm: 0.0,
         target_faces: vec![FACE.into()],
     })
+}
+
+fn crest_expectation(surface: Surface, ring_count: usize) -> Expected {
+    let step = surface.reference_step();
+    // Probe midway between rings and at interior rings along the meridian
+    // opposite the leads. An omitted ring puts the doubled interval's crest
+    // at the former contact station. The dexel pitch cannot resolve this cusp.
+    let probes: Vec<_> = (1..2 * (ring_count - 1))
+        .map(|i| {
+            let station = surface.rim_distance() - (i + 1) as f64 * step / 2.0;
+            surface.point_normal(surface.radius_at_distance(station), PI)
+        })
+        .collect();
+    Expected::custom_optional(
+        CREST_GATE,
+        Some(FACE.into()),
+        CUSP_MM,
+        Comparison::WithinPct {
+            fraction: 0.20,
+            threshold: Threshold::with_spacing(0.0, 0.0),
+        },
+        move |_, _, sweep, frame| {
+            let centers: Vec<_> = sweep
+                .motion
+                .origins
+                .iter()
+                .filter(|source| source.op_id == OP && source.kind == MoveKind::Cut)
+                .map(|source| {
+                    [source.from, source.to]
+                        .map(|pose| pose.tip + BALL_RADIUS_MM * pose.axis.get())
+                        .to_vec()
+                })
+                .collect();
+            let mut highest: Option<Measurement> = None;
+            for &(point, normal) in &probes {
+                let point = frame.apply_point(PointIn::new(point)).into_inner();
+                let normal = frame.apply_unit(UnitIn::new(normal)).into_inner();
+                let Some(value) = ball_envelope_height(point, normal, BALL_RADIUS_MM, &centers)
+                else {
+                    return Ok(None);
+                };
+                if highest.as_ref().is_none_or(|prior| value > prior.value) {
+                    highest = Some(Measurement {
+                        value,
+                        location: Some(Location::at(point).with_operation(OP)),
+                    });
+                }
+            }
+            Ok(highest)
+        },
+    )
+}
+
+fn mutations(surface: Surface, inner_ring: usize) -> Vec<Mutation> {
+    // The innermost cut gouges the cap interior. On the inclined plane its
+    // sweep is biased downslope by the axial shift. Allow the deepest voxel
+    // to move around the ring as the replay grid changes.
+    let (gouge_min, gouge_max) = match surface {
+        Surface::Plane => (Point3::new(-1.0, -1.2, -1.25), Point3::new(1.0, 0.1, 0.0)),
+        Surface::Sphere => (
+            Point3::new(-0.85, -0.85, -0.42),
+            Point3::new(0.85, 0.85, -0.08),
+        ),
+    };
+    let radius = Mutation::new(
+        MutationKind::CutterRadiusIgnored,
+        "omit-ball-radius",
+        vec![ExpectedFailure {
+            gate: GOUGE_GATE.into(),
+            window: LocationWindow {
+                op_id: Some(OP.into()),
+                spans: Some(inner_ring..=inner_ring),
+                items: Some(1..=SIDES + 2),
+                min_mm: Some(gouge_min),
+                max_mm: Some(gouge_max),
+            },
+        }],
+        move |case| {
+            let Some(Span::ConstantAxis { axis, moves }) = spans(case)?.get_mut(inner_ring) else {
+                return Err(Error::Invalid(
+                    "Scallop radius mutation needs the inner ring".into(),
+                ));
+            };
+            let [_, entry, cuts @ .., exit] = moves.as_mut_slice() else {
+                return Err(Error::Invalid(
+                    "Scallop ring needs entry and exit moves".into(),
+                ));
+            };
+            // As when the radius is omitted from the axial height calculation,
+            // lower the cut by one radius and keep the safe link endpoints.
+            let offset = -BALL_RADIUS_MM * axis.get();
+            entry.curve = Curve3::line(entry.curve.start(), entry.curve.end() + offset)
+                .map_err(geom_error)?;
+            for cut in cuts {
+                cut.curve = Curve3::line(cut.curve.start() + offset, cut.curve.end() + offset)
+                    .map_err(geom_error)?;
+            }
+            exit.curve =
+                Curve3::line(exit.curve.start() + offset, exit.curve.end()).map_err(geom_error)?;
+            Ok(())
+        },
+    );
+    let station = surface.rim_distance() - (DROPPED_RING as f64 + 0.5) * surface.reference_step();
+    let crest = surface
+        .point_normal(surface.radius_at_distance(station), PI)
+        .0;
+    let pad = Vec3::splat(0.02);
+    let drop_ring = Mutation::new(
+        MutationKind::Other,
+        "drop-middle-ring",
+        vec![ExpectedFailure {
+            gate: CREST_GATE.into(),
+            window: LocationWindow {
+                op_id: Some(OP.into()),
+                min_mm: Some(crest - pad),
+                max_mm: Some(crest + pad),
+                ..Default::default()
+            },
+        }],
+        |case| {
+            let spans = spans(case)?;
+            let Some(start) = spans.get(DROPPED_RING).and_then(Span::start_pose) else {
+                return Err(Error::Invalid(
+                    "Scallop drop mutation needs the middle ring".into(),
+                ));
+            };
+            let Some(Span::ConstantAxis { moves, .. }) = spans.get_mut(DROPPED_RING + 1) else {
+                return Err(Error::Invalid(
+                    "Scallop drop mutation needs the following ring".into(),
+                ));
+            };
+            let rapid = moves
+                .first_mut()
+                .filter(|motion| motion.kind == MoveKind::Rapid)
+                .ok_or_else(|| Error::Invalid("Scallop ring needs an incoming rapid".into()))?;
+            rapid.curve = Curve3::line(start.tip, rapid.curve.end()).map_err(geom_error)?;
+            spans.remove(DROPPED_RING);
+            Ok(())
+        },
+    );
+    vec![radius, drop_ring]
+}
+
+fn spans(case: &mut Case) -> Result<&mut Vec<Span>, Error> {
+    case.operations
+        .iter_mut()
+        .find(|operation| operation.path.op.0 == OP)
+        .map(|operation| &mut operation.path.spans)
+        .ok_or_else(|| Error::Invalid("Scallop mutation needs the reference operation".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RunOptions, Tier, run_case};
+
+    #[test]
+    fn scallop_mutations_localize_gouge_and_doubled_stepover_at_full_pitch() {
+        let options = RunOptions {
+            tier: Tier::Full,
+            ..RunOptions::default()
+        };
+        for surface in [Surface::Plane, Surface::Sphere] {
+            let case = acceptance_case(surface).unwrap();
+            let report = run_case(&case, &options).unwrap();
+            assert!(report.passed, "{}: {:?}", case.id, report.mutations);
+            let dropped = report
+                .mutations
+                .iter()
+                .find(|mutation| mutation.name == "drop-middle-ring")
+                .unwrap();
+            let [crest] = dropped.failed_gates.as_slice() else {
+                panic!("{}: {:?}", case.id, dropped.failed_gates);
+            };
+            assert_eq!(crest.name, CREST_GATE);
+            // The doubled stepover leaves about four times the nominal cusp.
+            let error = crest.value.unwrap();
+            assert!(
+                (3.0 * CUSP_MM..=3.5 * CUSP_MM).contains(&error),
+                "{crest:?}"
+            );
+        }
+    }
 }

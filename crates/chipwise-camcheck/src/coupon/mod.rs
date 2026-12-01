@@ -26,8 +26,9 @@ pub fn cases() -> Vec<Case> {
         sphere::build().expect("built-in sphere cap geometry is valid"),
         stepped::build().expect("built-in stepped block geometry is valid"),
         blade::build().expect("built-in turbine blade geometry is valid"),
-        scallop::build(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
-        scallop::build(scallop::Surface::Sphere).expect("built-in scallop sphere is valid"),
+        scallop::acceptance_case(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
+        scallop::acceptance_case(scallop::Surface::Sphere)
+            .expect("built-in scallop sphere is valid"),
     ]
 }
 

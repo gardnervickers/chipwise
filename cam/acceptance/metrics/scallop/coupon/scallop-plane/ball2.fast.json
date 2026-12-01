@@ -78,7 +78,25 @@
     "sweep_move_count": 368,
     "sim_spacing_mm": 0.18,
     "validation": [],
-    "expectations": {}
+    "expectations": {
+      "gouge/scallop": {
+        "value": 0.0,
+        "location": null
+      },
+      "scallop/inter-pass-crest": {
+        "value": 0.025983,
+        "location": {
+          "op_id": "scallop",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -1.03559,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    }
   },
   "validation": [],
   "gates": [
@@ -121,9 +139,149 @@
       "limit": 0.395,
       "pass": true,
       "location": null
+    },
+    {
+      "name": "gouge/scallop",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.125,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "scallop/inter-pass-crest",
+      "metric": "absolute_error",
+      "value": 0.000983,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
     }
   ],
-  "mutations": [],
+  "mutations": [
+    {
+      "name": "omit-ball-radius",
+      "kind": "cutter_radius_ignored",
+      "failed_gates": [
+        {
+          "name": "gouge/scallop",
+          "metric": "absolute_error",
+          "value": 0.2,
+          "limit": 0.125,
+          "pass": false,
+          "location": {
+            "op_id": "scallop",
+            "span": 2,
+            "item": 38,
+            "point_mm": [
+              -0.522353,
+              -0.658619,
+              -0.941462
+            ]
+          }
+        },
+        {
+          "name": "scallop/inter-pass-crest",
+          "metric": "absolute_error",
+          "value": 0.025,
+          "limit": 0.005,
+          "pass": false,
+          "location": {
+            "op_id": "scallop",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.03559,
+              0.0,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "gouge/scallop",
+            "window": {
+              "op_id": "scallop",
+              "spans": {
+                "start": 2,
+                "end": 2
+              },
+              "items": {
+                "start": 1,
+                "end": 122
+              },
+              "min_mm": [
+                -1.0,
+                -1.2,
+                -1.25
+              ],
+              "max_mm": [
+                1.0,
+                0.1,
+                0.0
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "drop-middle-ring",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "scallop/inter-pass-crest",
+          "metric": "absolute_error",
+          "value": 0.080101,
+          "limit": 0.005,
+          "pass": false,
+          "location": {
+            "op_id": "scallop",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -0.813385,
+              0.0,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "scallop/inter-pass-crest",
+            "window": {
+              "op_id": "scallop",
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                -0.833385,
+                -0.02,
+                -0.02
+              ],
+              "max_mm": [
+                -0.793385,
+                0.02,
+                0.02
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
   "transforms": [],
   "passed": true
 }

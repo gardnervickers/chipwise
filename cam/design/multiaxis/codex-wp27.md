@@ -198,3 +198,12 @@ when `CHIPWISE_ENFORCE_PLAN_BUDGET=1`.
 The focused Nix runs passed 3 subdivision tests, 14 scallop library tests
 and 6 app tests. The blade test was the single ignored scallop app test.
 Both new Lab coupons passed their focused fast and full baseline diffs.
+
+### Mutations
+
+Both registered scallop coupons replay two edits. Omitting the ball radius
+on the innermost ring trips a coupon-level gouge limit with a witness on that
+ring. Dropping an interior ring doubles one stepover interval and raises its
+crest from about 0.026 mm to 0.105 mm on the plane and 0.108 mm on the sphere.
+The swept-ball check locates the failure within 0.02 mm per coordinate of
+the omitted ring's meridian probe in both fast and full reports.
