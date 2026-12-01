@@ -70,6 +70,7 @@ const CUSP_MM: f64 = 0.20;
 const BARREL_TOOL_ID: &str = "blade-taper-barrel";
 const BARREL_ROOT_MM: f64 = 3.15;
 const BARREL_CONTACT_FRACTION: f64 = 0.16;
+const BARREL_RING_STEPS: usize = 240;
 // The original blade reach gate certifies coverage within 0.80 mm of a
 // sampled contact line. Keep that requirement with a small sampling margin.
 const BARREL_MAX_STEP_MM: f64 = 1.55;
@@ -578,7 +579,7 @@ fn build_barrel(contact_rates: bool) -> Result<Case, Error> {
         .cutter;
     case.tools.truncate(1);
     case.tools.push(tool);
-    let operation = barrel_operation(&cutter, contact_rates)?;
+    let operation = barrel_operation(&cutter, contact_rates, BARREL_RING_STEPS)?;
     case.operations = vec![operation];
     prepend_stock_preparation(&mut case);
     Ok(case)
@@ -598,11 +599,17 @@ fn prepend_stock_preparation(case: &mut Case) {
     case.mutations.clear();
 }
 
-fn barrel_operation(cutter: &Cutter, contact_rates: bool) -> Result<Operation, Error> {
-    // The barrel tracks the spanwise direction of the twisted blade. This
-    // adds pitch along the wrap, so its interpolation needs more azimuth
-    // samples to meet the same orientation allowance at assembly reach.
-    const AZIMUTH_STEPS: usize = 576;
+fn barrel_operation(
+    cutter: &Cutter,
+    contact_rates: bool,
+    ring_steps: usize,
+) -> Result<Operation, Error> {
+    // Equal normal azimuth oversamples the rounded edges and leaves long
+    // chords across the faces. The barrel's spanwise axis changes pitch
+    // along those chords as the blade twists. Sampling at uniform steps in
+    // the mean of section angle and normal azimuth resolves both effects at
+    // the same number of samples per ring as the ball tool.
+    const STEP_PROBE_AZIMUTH_STEPS: usize = 144;
     let blade = BladeParams::default();
     let policy = CurvatureMatched::new(
         BARREL_CONTACT_FRACTION,
@@ -625,14 +632,17 @@ fn barrel_operation(cutter: &Cutter, contact_rates: bool) -> Result<Operation, E
             .sample(cutter, surface, direction, None)
             .map_err(|error| error_at(&error.to_string()))
     };
-    let angles: Vec<_> = (0..=AZIMUTH_STEPS)
-        .map(|i| theta_at_azimuth(blade, TAU * i as f64 / AZIMUTH_STEPS as f64))
+    let angles: Vec<_> = (0..=ring_steps)
+        .map(|i| theta_at_phase(blade, TAU * i as f64 / ring_steps as f64, 0.5))
+        .collect();
+    let probe_angles: Vec<_> = (0..=STEP_PROBE_AZIMUTH_STEPS)
+        .map(|i| theta_at_azimuth(blade, TAU * i as f64 / STEP_PROBE_AZIMUTH_STEPS as f64))
         .collect();
     let extent = blade.span_mm - BARREL_ROOT_MM;
     let mut step_mm: f64 = BARREL_MAX_STEP_MM;
     for band in 0..=8 {
         let s = (BARREL_ROOT_MM + extent * f64::from(band) / 8.0) / blade.span_mm;
-        for &theta in angles.iter().step_by(4) {
+        for &theta in &probe_angles {
             let matched = match_at(s, theta)?;
             let step = matched.stepover_mm(CUSP_MM).map_err(|error| {
                 Error::Invalid(format!(
@@ -696,13 +706,13 @@ fn barrel_operation(cutter: &Cutter, contact_rates: bool) -> Result<Operation, E
         if reversed {
             samples.reverse();
         }
-        let angle = |i| angles[if reversed { AZIMUTH_STEPS - i } else { i }];
+        let angle = |i| angles[if reversed { ring_steps - i } else { i }];
         for (i, sample) in samples.iter_mut().enumerate() {
             sample.tag.source = vec![face(angle(i.saturating_sub(1)).midpoint(angle(i)))];
         }
         let mut first = samples[0].clone();
         first.kind = MoveKind::Lead;
-        let mut last = samples[AZIMUTH_STEPS].clone();
+        let mut last = samples[ring_steps].clone();
         last.kind = MoveKind::Lead;
         // Retract outward from the blade near the seam before traversing
         // along its span. An axial retract would drag the flank up the skin.
@@ -743,15 +753,18 @@ fn barrel_operation(cutter: &Cutter, contact_rates: bool) -> Result<Operation, E
 }
 
 fn theta_at_azimuth(blade: BladeParams, azimuth: f64) -> f64 {
-    // The default section is strictly convex, so its unwrapped normal angle
-    // is monotone. Equal azimuth steps keep the cutter direction smooth even
-    // at the narrowly rounded trailing edge.
+    theta_at_phase(blade, azimuth, 0.0)
+}
+
+fn theta_at_phase(blade: BladeParams, phase: f64, section_weight: f64) -> f64 {
+    // The default section is strictly convex, so both the section angle
+    // and the unwrapped in-plane normal azimuth increase around the ring.
     let (mut low, mut high) = (0.0_f64, TAU);
     for _ in 0..48 {
         let mid = low.midpoint(high);
         let tangent = blade.tangent(0.0, mid);
-        let angle = (-tangent.x).atan2(tangent.y).rem_euclid(TAU);
-        if angle < azimuth {
+        let azimuth = (-tangent.x).atan2(tangent.y).rem_euclid(TAU);
+        if section_weight.mul_add(mid - azimuth, azimuth) < phase {
             low = mid;
         } else {
             high = mid;
@@ -833,6 +846,58 @@ fn simultaneous(samples: Vec<PoseSample>) -> Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
+
+    #[test]
+    fn barrel_ring_chords_fit_contact_and_orientation_budgets() {
+        const PROBE_STEPS: usize = 4;
+        let case = barrel_case().unwrap();
+        let finish = &case.operations[1];
+        let tool = case.tool(&finish.path.tool.0).unwrap();
+        let reach = tool.assembly().unwrap().reach();
+        let cutter = Cutter::from_tool(&tool.definition).unwrap().cutter;
+        let dense = barrel_operation(&cutter, false, BARREL_RING_STEPS * PROBE_STEPS).unwrap();
+        let budget = ToleranceBudget::finishing()
+            .scaled_to(case.tolerance_mm)
+            .unwrap();
+        let limits = case.benchmark.unwrap();
+        let mut max_tip_error: f64 = 0.0;
+        let mut max_axis_error: f64 = 0.0;
+        assert_eq!(finish.path.spans.len(), dense.path.spans.len());
+        for (finish_span, dense_span) in finish.path.spans.iter().zip(&dense.path.spans) {
+            let (
+                Span::Simultaneous { samples, .. },
+                Span::Simultaneous {
+                    samples: probes, ..
+                },
+            ) = (finish_span, dense_span)
+            else {
+                continue;
+            };
+            if samples[0].kind != MoveKind::Cut {
+                continue;
+            }
+            assert_eq!(probes.len(), (samples.len() - 1) * PROBE_STEPS + 1);
+            for (index, block) in samples.windows(2).enumerate() {
+                let [from, to] = [&block[0], &block[1]];
+                let axes = DQuat::from_rotation_arc(from.axis.get(), to.axis.get());
+                assert!(from.axis.angle_to(&to.axis).to_degrees() <= limits.cut_axis_step_deg);
+                let start = index * PROBE_STEPS;
+                assert_eq!(probes[start].tip, from.tip);
+                for (i, probe) in probes[start + 1..start + PROBE_STEPS].iter().enumerate() {
+                    let fraction = (i + 1) as f64 / PROBE_STEPS as f64;
+                    let tip = from.tip.lerp(to.tip, fraction);
+                    let axis = DQuat::IDENTITY.slerp(axes, fraction) * from.axis.get();
+                    max_tip_error = max_tip_error.max(tip.distance(probe.tip));
+                    max_axis_error =
+                        max_axis_error.max(axis.angle_between(probe.axis.get()) * reach);
+                }
+            }
+        }
+        eprintln!("Barrel chord probes: tip {max_tip_error:.6} mm, axis {max_axis_error:.6} mm");
+        assert!(max_tip_error <= budget.share(ToleranceStage::Contact));
+        assert!(max_axis_error <= budget.share(ToleranceStage::Orientation));
+    }
 
     #[test]
     fn barrel_contact_rates_keep_geometry_and_calibrated_chipload() {
