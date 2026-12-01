@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Operation playing</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, sel:5, vp:'vp-sim-op-play', caption:'<span>Operation 5 cutting · 2–4 not cut</span><span class="mono">T10  X 34.86  Y 47.05  Z −2.90</span>',
+ review:'same camera and layout as 09 · real stock at 7:42',
+ dock: dockBar({ total:844, bands:DOME, playing:1, at:462, time:'7:42 <small>/ 14:04</small>'}),
+ inspector: heading(5,'Dome top and dish','Generated','ok')+`<div class="pbody op-inspector">
+ <div class="sel-rows">${row('Faces','2 picked')}${row('Boundary','Whole part','def')}${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
+ <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}
+ ${field('Stepover','','mm','0.72')}${field('Stepdown','','mm','0.2')}</section>
+ <section class="sect"><h3>Feeds &amp; speeds<button class="btn link">Bulk edit…</button></h3>${field('Spindle','','rpm','24000')}${field('Feed','','mm/min','4455')}
+ <dl class="feed-readouts"><div><dt>Chip load</dt><dd>0.0371 mm/tooth</dd></div><div><dt>Surface speed</dt><dd>392.07 m/min</dd></div></dl></section>
+ <details class="op-cycle"><summary>Cycle time <span>14:12</span></summary></details>
+ <details class="op-more"><summary>More parameters</summary></details></div>`});
+</script></body></html>

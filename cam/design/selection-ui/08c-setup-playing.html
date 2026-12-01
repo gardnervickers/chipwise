@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Setup playing</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, setupSel:1, vp:'vp-sim-setup-play', ops:{6:{ph:1}}, caption:'<span>Operation 6 cutting · 2–4 not cut</span><span class="mono">T7  X 17.56  Y −4.30  Z −3.79</span>',
+ review:'same camera and layout as 08 · real stock at 16:20',
+ dock: dockBar({playing:1, at:980, time:'16:20 <small>/ 18:49</small>'}),
+ inspector: setupInsp('3 of 6 generated','',problem(2,'Rough stock','No roughing strategy yet')+problem(3,'Parallel surface finish','Stock in the way at entry','warn')+problem(4,'Waterline finish — steep walls','Stock in the way at entry','warn'))});
+</script></body></html>

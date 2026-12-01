@@ -357,7 +357,6 @@ pub fn operation_catalog() -> Value {
                 "lead_out_type",
                 "lead_out_mm",
                 "start_point",
-                "containment",
             ],
         ),
         ("spot", "Spot drill", &["tool"]),
@@ -688,6 +687,7 @@ fn plan_inner(
                 .position(|op| op.id == id)
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
+            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let operation_index_result =
                 if !operation.enabled || !registry.supports(&operation.kind) {
                     Ok(None)
@@ -717,12 +717,14 @@ fn plan_inner(
                     ) {
                         Ok(operation_setup) => (Some(index), operation_setup),
                         Err(error) => {
+                            outcome["diagnostic"] = error.diagnostic(setup);
                             target["refusal"] = json!(error.to_string());
                             (None, None)
                         }
                     }
                 }
                 Err(error) => {
+                    outcome["diagnostic"] = error.diagnostic(setup);
                     target["refusal"] = json!(error.to_string());
                     (None, None)
                 }
@@ -759,7 +761,6 @@ fn plan_inner(
             }
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
-            let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
                 Err(error) => {
@@ -822,6 +823,7 @@ fn plan_inner(
                         Err(error) => {
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.to_string());
+                            outcome["diagnostic"] = error.diagnostic(setup);
                             None
                         }
                     }
@@ -943,6 +945,7 @@ fn plan_inner(
             .expect("stock producer has an outcome");
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
+        outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {

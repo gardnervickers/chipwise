@@ -114,6 +114,53 @@ export function atTime({ count, t0, t1, total }, value) {
   return { index, fraction, time };
 }
 
+// The stock and motion clocks always stay in setup time, even when the
+// scrubber presents a single operation starting at zero.
+export function playbackRange(s) {
+  const ops = s.job?.setups.find(({id}) => id === s.simSetup)?.ops || [];
+  const selected = s.op;
+  const op = selected && ops.find(({id}) => id === selected);
+  if (s.planning) return disabledRange('Planning');
+  if (s.job?.verification?.error && !s.pending) return disabledRange('Check failed');
+  if (s.job?.planRevision === null && !s.pending) return disabledRange('Plan failed');
+  if (s.job?.programEmpty) return disabledRange(op?.enabled === false ? 'Off' : 'No path');
+  if (s.pending || !s.verified || s.verification?.rev !== s.job?.rev) return disabledRange('Checking');
+  return focusRange(s.timeline,ops,selected,s.simError ? 'Unavailable' : s.simPending ? 'Loading' : 'No path');
+}
+
+const disabledRange = (status, time = 0) => ({t0:time,t1:time,playable:false,status});
+
+export function focusRange(timeline, ops, selected, unavailable = 'No path') {
+  const index = selected ? ops.findIndex(({id}) => id === selected) : -1;
+  const op = ops[index];
+  if (!timeline?.count) {
+    if (op?.enabled === false) return disabledRange('Off');
+    if (op?.status === 'refused') return disabledRange('No path');
+    return disabledRange(unavailable);
+  }
+  if (!selected) return {t0:0,t1:timeline.total,playable:true,status:''};
+  const path = timeline.ops.find(({id,t0,t1}) => id === selected && t1 > t0);
+  if (op?.enabled !== false && op?.status !== 'refused' && path) return {t0:path.t0,t1:path.t1,op:selected,playable:true,status:''};
+  // Operations without motion meet the result of the last earlier path.
+  for (let i = index-1; i >= 0; i--) {
+    const previous = timeline.ops.find(({id,t0,t1}) => id === ops[i].id && t1 > t0);
+    if (previous) return disabledRange(op.enabled === false ? 'Off' : 'No path',previous.t1);
+  }
+  return disabledRange(op?.enabled === false ? 'Off' : 'No path');
+}
+
+export function selectionHead(timeline, range, time) {
+  const head = atTime(timeline,clamp(time,range.t0,range.t1));
+  // At a shared boundary atTime picks the next operation's first move.
+  // Keep the ending operation's tool and endpoint at that same stock time.
+  if (range.op && head.time === range.t1) {
+    let index = head.index;
+    while (index >= 0 && timeline.ops[timeline.op[index]]?.id !== range.op) index--;
+    if (index >= 0) return {index,fraction:1,time:head.time};
+  }
+  return head;
+}
+
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {
   if (index < 0) return result.fill(0);
   const { length } = timeline.joints;
@@ -255,7 +302,7 @@ function simulationWorker() {
   if (worker) return worker;
   const instance = new Worker(new URL('./simulation.js',import.meta.url),{type:'module',name:'Chipwise simulation'});
   instance.addEventListener('message',({data:{id,value,error}}) => {
-    pendingRequests.get(id)?.(value,error && Object.assign(new Error(error.message),{status:error.status}));
+    pendingRequests.get(id)?.(value,error && Object.assign(new Error(error.message),error));
   });
   const failed = (event) => {
     if (worker !== instance) return;
@@ -300,6 +347,105 @@ export function loadSimulationVolume(url, metadata, signal) {
   return requestWorker('volume',{url,metadata},signal);
 }
 
+// Motion and stock follow the plan. Requests and manifest diagnostics follow the job revision.
+export class SimulationStockCache {
+  entries = new Map();
+
+  constructor(viewport, url, changed, {
+    manifest = loadSimulationManifest, volume = loadSimulationVolume,
+    idle = () => new Promise((resolve) => globalThis.requestIdleCallback ?
+      requestIdleCallback(resolve) : setTimeout(resolve,50)),
+  } = {}) {
+    Object.assign(this,{viewport,url,changed,manifest,volume,idle});
+  }
+
+  select(plan, rev, setup) {
+    // A pending plan has no identity yet. Keep completed volumes detached until it is known.
+    const newPlan = plan !== undefined && plan !== this.plan;
+    if (!newPlan && this.rev === rev && this.setup === setup) return false;
+    for (const entry of this.entries.values()) {
+      for (const controller of entry.requests.values()) controller.abort();
+      entry.requests.clear();
+      if (this.rev !== rev) entry.errors.clear();
+    }
+    if (newPlan) {
+      this.entries.clear();
+      this.viewport.disposeVolumeCache();
+      this.plan = plan;
+    } else if (this.setup !== setup) this.viewport.discardFineVolume(this.setup);
+    this.rev = rev;
+    this.setup = setup;
+    return true;
+  }
+
+  entry(setup) {
+    if (!this.entries.has(setup)) this.entries.set(setup,{requests:new Map(),errors:new Map()});
+    return this.entries.get(setup);
+  }
+
+  warm(setups, playing) {
+    if (this.rev == null || !this.setup) return;
+    if (this.request(this.setup,192)) return;
+    if (!this.viewport.canRenderVolume) return;
+    if (playing) this.entry(this.setup).requests.get(384)?.abort();
+    else if (this.viewport.hasVolume(this.setup,192)) this.request(this.setup,384);
+    for (const {id} of setups) {
+      if (id !== this.setup && this.request(id,192)) break;
+    }
+  }
+
+  request(setup, resolution) {
+    const entry = this.entry(setup);
+    if (entry.requests.has(resolution)) return true;
+    if (entry.empty || entry.errors.has(resolution) || this.viewport.hasVolume(setup,resolution) ||
+        (entry.timeline && (!this.viewport.canRenderVolume || entry.noVolume)) ||
+        (resolution === 384 && entry.coarseOnly)) return false;
+    const controller = new AbortController();
+    entry.requests.set(resolution,controller);
+    void this.load(entry,setup,resolution,controller);
+    return true;
+  }
+
+  async load(entry, setup, resolution, controller) {
+    const {signal} = controller;
+    const rev = this.rev;
+    try {
+      if (resolution === 384) await this.idle();
+      signal.throwIfAborted();
+      const url = this.url(rev,setup,resolution);
+      const result = await this.manifest(url,{rev,setup,timeline:!entry.timeline},signal);
+      signal.throwIfAborted();
+      if (result.empty) { entry.empty = true; return; }
+      if (result.timeline) {
+        entry.timeline = result.timeline;
+        entry.timelineRev = rev;
+        if (setup === this.setup) this.changed();
+      }
+      if (!this.viewport.canRenderVolume) return;
+      if (!this.viewport.supportsVolume(result.volume.dims)) {
+        if (resolution === 384) entry.coarseOnly = true;
+        else entry.noVolume = true;
+        return;
+      }
+      const decoded = await this.volume(new URL(result.volume.url,url).href,result.volume,signal);
+      signal.throwIfAborted();
+      const uploaded = await this.viewport.uploadVolume(setup,resolution,result.volume,decoded,signal,entry.timeline.ops);
+      if (!uploaded && !signal.aborted) throw new Error('The GPU could not display the stock volume.');
+    } catch (error) {
+      if (!signal.aborted) {
+        entry.errors.set(resolution,{resolution,message:error.status === 404 ?
+          'Simulation is unavailable on this server.' : error.message});
+        if (error.status === 409) this.changed(error);
+      }
+    } finally {
+      if (entry.requests.get(resolution) === controller) {
+        entry.requests.delete(resolution);
+        this.changed();
+      }
+    }
+  }
+}
+
 async function fetchSimulation(url, format, signal) {
   let response;
   try {
@@ -311,11 +457,13 @@ async function fetchSimulation(url, format, signal) {
   if (!response.ok) {
     const text = await response.text();
     let message = text || response.statusText;
+    let details;
     try {
       const payload = JSON.parse(text);
       message = payload.message || payload.error?.message || payload.error || message;
+      details = payload.details;
     } catch { /* Keep a plain-text server error. */ }
-    throw Object.assign(new Error(message),{status:response.status});
+    throw Object.assign(new Error(message),{status:response.status,details});
   }
   if (response.status === 204) return undefined;
   if (format === 'json' && response.status === 202) {
@@ -339,6 +487,7 @@ async function fetchManifest(url, expected, signal) {
   if (manifest.rev !== expected.rev || manifest.setup !== expected.setup) {
     throw new Error('The simulation refers to a different revision or setup.');
   }
+  if (manifest.programEmpty) return {empty:true};
   return {volume:manifest.volume,timeline:expected.timeline ? prepareTimeline(manifest) : undefined};
 }
 
@@ -361,7 +510,7 @@ function listenForSimulationRequests(scope) {
       const transfer = [...new Set(arrays.filter(ArrayBuffer.isView).map((array) => array.buffer))];
       scope.postMessage({id,value},transfer);
     } catch (error) {
-      if (!signal.aborted) scope.postMessage({id,error:{message:error.message,status:error.status}});
+      if (!signal.aborted) scope.postMessage({id,error:{message:error.message,status:error.status,details:error.details}});
     } finally {
       requests.delete(id);
     }

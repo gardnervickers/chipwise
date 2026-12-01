@@ -668,9 +668,9 @@ fn write_display_operation(
         |((_, kind, _), parts)| {
             let kind = match kind {
                 MoveKind::Rapid => "rapid",
-                MoveKind::Lead | MoveKind::Link | MoveKind::Retract => "lead",
+                MoveKind::Lead | MoveKind::Ramp | MoveKind::Link | MoveKind::Retract => "lead",
                 MoveKind::Plunge => "plunge",
-                MoveKind::Ramp | MoveKind::Cut => "cut",
+                MoveKind::Cut => "cut",
             };
             std::iter::repeat_n(kind, parts)
         },

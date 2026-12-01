@@ -13,18 +13,22 @@ export async function checkReadinessStockSummary(page) {
 }
 
 export async function checkStockReview(page) {
-  const group = page.locator('#inspector-problem-group-left');
-  const selected = group.locator('.finding-location.sel');
+  const selected = page.locator('#inspector .finding-location.sel');
   await selected.getByRole('button',{name:'Zoom to region',exact:true}).click();
   await page.getByRole('figure',{name:'Finding location on the part'}).waitFor();
-  assert.match(await group.locator(':scope > summary').textContent(),/\d+ regions? · (?:Largest footprint|Footprint).* at X .*?, Y .*? · up to .*? mm thick/);
   assert.match(await selected.textContent(),/XYZ .* · .* × .* mm footprint · Up to .* mm thick/);
 
+  const details = page.getByRole('dialog',{name:'Readiness details'});
+  const openDetails = () => page.locator('#readiness').getByRole('button',{name:'Readiness details'}).click();
+  await openDetails();
+  const group = details.locator('#readiness-problem-group-left');
+  assert.match(await group.locator(':scope > summary').textContent(),/\d+ regions? · (?:Largest footprint|Footprint).* at X .*?, Y .*? · up to .*? mm thick/);
   const blocking = group.locator('.finding-location').filter({has:page.locator('.finding-status',{hasText:'Blocks posting'})});
   const count = await blocking.count();
   assert.ok(count > 0);
   for (let remaining = count; remaining > 0; remaining--) {
-    await (remaining === count ? selected : blocking.first()).getByRole('button',{name:'Accept this region…',exact:true}).click();
+    await details.getByRole('button',{name:'Jump to first material left location'}).click();
+    await selected.getByRole('button',{name:'Accept this region…',exact:true}).click();
     const review = page.getByRole('dialog',{name:/Accept remaining stock region for Top/});
     await review.getByText(/clears the posting blocker for this region/).waitFor();
     const [response] = await Promise.all([
@@ -33,7 +37,9 @@ export async function checkStockReview(page) {
     ]);
     assert.equal(response.status(),200);
     const {rev} = await response.json();
-    await page.getByText(`Verified · revision ${rev}`,{exact:true}).waitFor();
+    await openDetails();
+    await details.getByText(`Verified · revision ${rev}`,{exact:true}).waitFor();
     assert.equal(await blocking.count(),remaining-1);
   }
+  await details.getByRole('button',{name:'Close',exact:true}).click();
 }

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Boundary (alternative)</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:5, vp:'vp-contain', ops:{5:{name:'Finish dish',time:'6:55'}}, total:'11:56', 
+ scene: lab(435,292,'Boundary','blue')+lab(385,372,'Centre limit +2.00','blue')+lab(578,246,'T10 Ø6','brown'),
+ review:'ALTERNATIVE, not recommended: expand in place',
+ inspector: heading(5,'Finish dish','Generated','ok') + `<div class="pbody op-inspector task" style="overflow:hidden">
+ <div class="sel-rows">${row('Faces','1 picked')}<button class="sel-row open"><span style="color:var(--accent-ink)">Boundary</span><b>Dish rim · centre +2</b></button>
+ <div style="padding:8px 0 10px;border-block:1px solid var(--line);margin:4px 0">
+  <div class="seg full"><button>Whole part</button><button aria-checked="true">Edge loop</button><button>Rectangle</button></div>
+  <div class="pick" style="margin-top:8px"><i class="line"></i><span>Dish rim<small>Ø25.2 · Z −1.00</small></span><button class="rm">Remove</button></div>
+  <button class="btn small" style="margin:6px 0 8px">Pick another…</button>
+  <div class="modes">${modeList('centre',false)}</div>${field('Offset, + is outward','2','mm','0')}
+  <div class="actions" style="justify-content:flex-end;margin-top:8px"><button class="btn small">Cancel</button><button class="btn small primary">Apply and plan</button></div></div>
+ ${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
+ <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3></section></div>`});
+</script></body></html>

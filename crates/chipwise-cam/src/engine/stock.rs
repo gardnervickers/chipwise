@@ -136,7 +136,7 @@ impl JobStock {
             .map(|stock| stock.dexels.fresh_query_view())
     }
 
-    fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
+    pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
         let incoming = match &self.committed {
             Some(stock) => &stock.dexels,
             None => self

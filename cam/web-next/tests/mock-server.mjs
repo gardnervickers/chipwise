@@ -105,7 +105,7 @@ async function makeJob(id, data) {
     {id:'setup-2',name:'Bottom (vise)',side:'bottom',time:0,ops:[makeOp(10)]},
   ];
   const record = {
-    job:{jobId:id,rev:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
+    job:{jobId:id,rev:1,planRevision:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
     operationInputs:new Map(),clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,simFixture,
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
@@ -399,8 +399,9 @@ function remember(record,label) {
   record.redo.length = 0;
 }
 
-function changed(record) {
+function changed(record,{reusePlan = false} = {}) {
   record.job.rev++;
+  if (!reusePlan) record.job.planRevision = record.job.rev;
   calculate(record.job);
   recalculate(record);
   return record.job.rev;
@@ -703,7 +704,7 @@ export function mockServer() {
           if (!problem || problem.severity === 'error') return fail(res,400,'Only verification notes may be accepted.');
           remember(record,'Accept verification note');
           record.accepted.add(problem.id);
-          return send(res,{rev:changed(record)});
+          return send(res,{rev:changed(record,{reusePlan:true})});
         }
         if (method === 'POST') { recalculate(record); return send(res,undefined,202,'text/plain'); }
         const {problems,problemGroups = []} = record.verification;

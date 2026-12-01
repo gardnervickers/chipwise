@@ -79,7 +79,8 @@ export function makeOp(index,kind,selected,params = {}) {
     params:{ rpm:param(10000,'calc','rpm'),feed:param(2130,'calc','mm/min'),plunge:param(640,'calc','mm/min'),stickout:param(22),
       stepdown:param(4),cutDirection:param('climb','job'),clearance:param(8,'auto'),retract:param(3,'auto'),...copy(values),
       ...Object.fromEntries(Object.entries(params).map(([key,value]) => [key,param(value,'override')])) },
-    readouts:{chipLoad:.071,surfaceSpeed:314,mrr:18.6,powerKw:.9,powerPct:82},
+    readouts:{chipLoad:.071,surfaceSpeed:314,mrr:18.6,powerKw:.9,powerPct:82,
+      ...(id === 'bore' ? {arcFeed:{center:[200,250],outerEdge:[300,375]}} : {})},
   };
 }
 
