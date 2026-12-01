@@ -5,7 +5,7 @@
 
 use super::{Bvh, Children, Node, Primitive};
 use crate::glam::Vec3Swizzles;
-use crate::mesh::{checked_range, normalized};
+use crate::mesh::checked_range;
 use crate::{GeomError, Point3, TriMesh, Vec3};
 use rayon::prelude::*;
 use std::f64::consts::PI;
@@ -193,26 +193,42 @@ fn solid_angle(mesh: &TriMesh, index: u32, p: Point3) -> f64 {
     if mesh.triangle_normal(index).is_none() {
         return 0.0;
     }
-    let Some(triangle) = mesh.triangle(index) else {
+    let Some([a, b, c]) = mesh.triangle(index) else {
         return 0.0;
     };
-    let units = triangle.map(|v| {
-        let delta = v - p;
-        if delta.is_finite() {
-            normalized(delta)
-        } else {
-            let scale = v.abs().max_element().max(p.abs().max_element());
-            normalized(v / scale - p / scale)
-        }
-    });
-    if let [Some(a), Some(b), Some(c)] = units {
-        let [a, b, c] = [a.get(), b.get(), c.get()];
-        let determinant = a.dot(b.cross(c));
-        if determinant != 0.0 {
-            return 2.0 * determinant.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
-        }
+    let Some(a) = unit_direction(a, p) else {
+        return 0.0;
+    };
+    let Some(b) = unit_direction(b, p) else {
+        return 0.0;
+    };
+    let Some(c) = unit_direction(c, p) else {
+        return 0.0;
+    };
+    let determinant = a.dot(b.cross(c));
+    if determinant != 0.0 {
+        return 2.0 * determinant.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
     }
     0.0
+}
+
+#[inline]
+fn unit_direction(vertex: Point3, probe: Point3) -> Option<Vec3> {
+    let delta = vertex - probe;
+    let delta = if delta.is_finite() {
+        delta
+    } else {
+        let scale = vertex.abs().max_element().max(probe.abs().max_element());
+        vertex / scale - probe / scale
+    };
+    let scale = delta.abs().max_element();
+    if scale == 0.0 {
+        return None;
+    }
+    // Vertex and probe are finite. Scaling makes one component ±1, so
+    // neither the scaled length nor the unit direction can underflow.
+    let scaled = delta / scale;
+    Some(scaled / scaled.length())
 }
 
 #[derive(Default, Clone, Copy)]
