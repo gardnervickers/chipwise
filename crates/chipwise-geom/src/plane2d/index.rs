@@ -1,6 +1,6 @@
 //! Deterministic broad phase over planar segments and other bounded features.
 
-use super::contour::norm;
+use super::contour::{LineProjection, norm};
 use super::{Region2, Seg2};
 use crate::{Aabb2, Point2, Vec2};
 use std::ops::Range;
@@ -113,8 +113,8 @@ impl BoundsIndex {
         }
     }
 
-    fn nearest_distance(&self, p: Point2, distance: impl Fn(usize) -> f64) -> f64 {
-        let mut best = f64::INFINITY;
+    fn nearest_distance(&self, p: Point2, limit: f64, distance: impl Fn(usize) -> f64) -> f64 {
+        let mut best = limit;
         if let Some(root) = self.nodes.first() {
             self.nearest_node(root, p, &distance, &mut best);
         }
@@ -190,6 +190,7 @@ pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
 #[derive(Debug)]
 pub(super) struct ClearanceIndex {
     segments: Vec<(Seg2, usize)>,
+    lines: Vec<Option<LineProjection>>,
     rings: Vec<(Aabb2, usize)>,
     index: BoundsIndex,
     components: usize,
@@ -206,18 +207,32 @@ impl ClearanceIndex {
             }
         }
         let index = BoundsIndex::new(segments.iter().map(|&(s, _)| segment_bounds(s)));
+        // Dense polygon queries visit many of the same segments. Prepare their
+        // projection once and retain the exact nearest-point arithmetic.
+        let lines = segments
+            .iter()
+            .map(|&(segment, _)| match segment {
+                Seg2::Line { from, to } => Some(LineProjection::new(from, to)),
+                Seg2::Arc { .. } => None,
+            })
+            .collect();
         Self {
             segments,
+            lines,
             rings,
             index,
             components: region.components().len(),
         }
     }
 
-    pub(super) fn clearance_and_component(&self, p: Point2) -> (f64, Option<usize>) {
-        let distance = self
-            .index
-            .nearest_distance(p, |i| norm(self.segments[i].0.closest_point(p) - p));
+    pub(super) fn clearance_and_component(&self, p: Point2, limit: f64) -> (f64, Option<usize>) {
+        let distance = self.index.nearest_distance(p, limit, |i| {
+            let closest = self.lines[i].map_or_else(
+                || self.segments[i].0.closest_point(p),
+                |line| line.closest(p),
+            );
+            norm(closest - p)
+        });
         let mut local = [0; 8];
         let mut overflow;
         let winding = if self.components <= local.len() {

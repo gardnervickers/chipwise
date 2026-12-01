@@ -62,6 +62,8 @@ impl PassResolver<'_, '_, '_> {
                     let samples = &samples[start..=end];
                     let retraces = &retraces[start..end];
                     if let Some(level) = &level {
+                        let mut open_probes_clear =
+                            self.checker.open_probe_checker(samples[0].axis);
                         for ((clear, &retrace), pair) in
                             certified.iter_mut().zip(retraces).zip(samples.windows(2))
                         {
@@ -69,9 +71,8 @@ impl PassResolver<'_, '_, '_> {
                             *clear = !retrace
                                 && level.segment_clear(from, to)
                                 && (!level.has_open_boundary
-                                    || self.checker.open_probes_clear(
+                                    || open_probes_clear(
                                         from.midpoint(to),
-                                        pair[0].axis,
                                         from.distance(to) * 0.5,
                                     ));
                         }

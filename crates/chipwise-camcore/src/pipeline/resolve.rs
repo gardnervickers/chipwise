@@ -1,6 +1,6 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use chipwise_contact::{
@@ -1181,6 +1181,7 @@ impl PassResolver<'_, '_, '_> {
         } else {
             None
         };
+        let mut open_probes_clear = self.checker.open_probe_checker(path_axis);
         let mut unresolved_policy = None;
         let mut clearance_anchor: Option<PoseMargins> = None;
         let mut prefetched = guide
@@ -1206,7 +1207,7 @@ impl PassResolver<'_, '_, '_> {
                 .iter()
                 .skip(1)
                 .any(|sample| sample.kind == MoveKind::Link))
-        .then(BTreeSet::new);
+        .then(HashSet::new);
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             let prefetched = prefetched.next();
             env.cancellation.check(&job.op, Stage::Clearance)?;
@@ -1375,10 +1376,7 @@ impl PassResolver<'_, '_, '_> {
                     to: sample.tip,
                 });
                 level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
-                    !level.has_open_boundary
-                        || self
-                            .checker
-                            .open_probes_clear(midpoint, sample.axis, travel)
+                    !level.has_open_boundary || open_probes_clear(midpoint, travel)
                 })
             });
             let (prefetched_pose, prefetched_sweep) =

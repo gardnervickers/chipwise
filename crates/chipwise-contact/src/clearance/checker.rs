@@ -72,11 +72,42 @@ impl<'scene> ClearanceChecker<'scene> {
     /// for example on a projected tool envelope. It does not check
     /// distances from the assembly to the obstacle boundary.
     pub fn open_probes_clear(&self, tip: Point3, axis: Unit3, travel: f64) -> bool {
+        self.open_probe_radius(tip, axis, travel).is_some()
+    }
+
+    /// Check successive fixed-axis translations against this scene and
+    /// assembly. The returned check can reuse an exterior ball when it
+    /// contains all the requested travel.
+    pub fn open_probe_checker(&self, axis: Unit3) -> impl FnMut(Point3, f64) -> bool + '_ {
+        let mut anchor: Option<(Point3, f64)> = None;
+        move |tip, travel| {
+            if !tip.is_finite() || !travel.is_finite() || travel < 0.0 {
+                return false;
+            }
+            if let Some((centre, radius)) = anchor {
+                let reach = centre.distance(tip) + travel;
+                let guard =
+                    64.0 * f64::EPSILON * (1.0 + centre.abs().max(tip.abs()).max_element() + reach);
+                let extent = reach + guard;
+                if extent.is_finite() && extent <= radius {
+                    return true;
+                }
+            }
+            let Some(radius) = self.open_probe_radius(tip, axis, travel) else {
+                return false;
+            };
+            anchor = Some((tip, radius));
+            true
+        }
+    }
+
+    fn open_probe_radius(&self, tip: Point3, axis: Unit3, travel: f64) -> Option<f64> {
         if !tip.is_finite() || !travel.is_finite() || travel < 0.0 {
-            return false;
+            return None;
         }
         let placed = PlacedTool::new(ToolPose { tip, axis });
-        self.scene.obstacles.iter().all(|obstacle| {
+        let mut exterior = f64::INFINITY;
+        let clear = self.scene.obstacles.iter().all(|obstacle| {
             let source = obstacle.source.as_ref();
             if source.signed_distance_is_lipschitz() || source.bounds().is_none() {
                 return true;
@@ -93,9 +124,13 @@ impl<'scene> ClearanceChecker<'scene> {
                     let distance = centre.distance(hit.point);
                     let guard = 64.0 * f64::EPSILON * (1.0 + centre.abs().max_element() + distance);
                     let (inside, radius) = source.open_probe(centre, (distance - guard).max(0.0));
+                    // Reuse a slightly smaller ball to cover arithmetic at
+                    // the probe centre as well as the boundary distance.
+                    exterior = exterior.min((radius.min(distance) - 2.0 * guard).max(0.0));
                     !inside && radius >= travel + guard
                 })
-        })
+        });
+        clear.then_some(exterior)
     }
 
     /// Detailed gouge and collision reports at the same pose.

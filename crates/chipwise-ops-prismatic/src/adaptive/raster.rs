@@ -77,6 +77,9 @@ pub(super) trait SectionGeometry {
     fn bounds(&self) -> Aabb2;
     fn stock_clearance(&self, at: Point2) -> f64;
     fn centre_clearance(&self, at: Point2) -> f64;
+    fn centre_clearance_within(&self, at: Point2, limit: f64) -> f64 {
+        self.centre_clearance(at).clamp(-limit, limit)
+    }
     fn period(&self) -> Option<f64> {
         None
     }
@@ -103,6 +106,10 @@ impl SectionGeometry for PlanarSection<'_> {
 
     fn centre_clearance(&self, at: Point2) -> f64 {
         self.centre_domain.signed_clearance(at)
+    }
+
+    fn centre_clearance_within(&self, at: Point2, limit: f64) -> f64 {
+        self.centre_domain.signed_clearance_within(at, limit)
     }
 }
 
@@ -247,11 +254,18 @@ impl<'a> Raster<'a> {
         }
 
         let size = [counts.x as i32, counts.y as i32];
-        let bins_x = (counts.x * spacing.x * scale.x / radius).ceil() as i32;
-        let bins_y = (counts.y * spacing.y * scale.y / radius).ceil() as i32;
+        // Keep fewer unrelated sweeps in planar tiles. A stamp still visits
+        // every tile overlapped by its full capsule and the signed-field band.
+        let bin_width = if period.is_none() {
+            radius / 2.0
+        } else {
+            radius
+        };
+        let bins_x = (counts.x * spacing.x * scale.x / bin_width).ceil() as i32;
+        let bins_y = (counts.y * spacing.y * scale.y / bin_width).ceil() as i32;
         let bin_spacing = Vec2::new(
-            radius / scale.x,
-            period.map_or(radius / scale.y, |p| p / f64::from(bins_y)),
+            bin_width / scale.x,
+            period.map_or(bin_width / scale.y, |p| p / f64::from(bins_y)),
         );
         let mut bins = Vec::with_capacity(bins_x as usize * bins_y as usize);
         for y in 0..bins_y {
@@ -626,7 +640,10 @@ impl<'a> Raster<'a> {
                 }
             }
         }
-        self.section.centre_clearance(point)
+        // Callers use only the sign and distances inside these thresholds.
+        // Keep a positive search radius for queries that only need the sign.
+        let limit = low.abs().max(high.abs()).max(self.min_length);
+        self.section.centre_clearance_within(point, limit)
     }
 
     /// Reject any chord whose entire centre trajectory cannot be certified.

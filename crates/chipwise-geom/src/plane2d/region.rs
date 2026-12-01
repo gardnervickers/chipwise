@@ -325,6 +325,15 @@ impl Region2 {
         self.clearance_and_component(p).0
     }
 
+    /// Signed clearance clamped to the given positive distance in either direction.
+    /// An invalid limit selects the ordinary clearance query.
+    pub fn signed_clearance_within(&self, p: Point2, limit: f64) -> f64 {
+        if !limit.is_finite() || limit <= 0.0 {
+            return self.signed_clearance(p);
+        }
+        self.clearance_within(p, limit).0
+    }
+
     /// Returns the index of the filled component containing a point beyond
     /// the requested boundary band and the accumulated approximation.
     /// Component indices refer to [Self::components].
@@ -341,17 +350,22 @@ impl Region2 {
     }
 
     fn clearance_and_component(&self, p: Point2) -> (f64, Option<usize>) {
+        self.clearance_within(p, f64::INFINITY)
+    }
+
+    fn clearance_within(&self, p: Point2, limit: f64) -> (f64, Option<usize>) {
         if !p.is_finite() {
-            return (f64::NEG_INFINITY, None);
+            return (-limit, None);
         }
         // Keep the original closest-point arithmetic at exponent extremes.
         // The common path can safely evaluate distances at segment granularity.
         if p.abs().max_element() > 1e100 {
-            return self.brute_clearance(p);
+            let (distance, component) = self.brute_clearance(p);
+            return (distance.clamp(-limit, limit), component);
         }
         self.index
             .get_or_init(|| ClearanceIndex::new(self))
-            .clearance_and_component(p)
+            .clearance_and_component(p, limit)
     }
 
     fn brute_clearance(&self, p: Point2) -> (f64, Option<usize>) {
@@ -614,6 +628,13 @@ mod tests {
                 "distance at {point:?}"
             );
             assert_eq!(label, plain_label, "component at {point:?}");
+            for limit in [0.005_f64, 0.5, 5.0] {
+                assert_eq!(
+                    region.signed_clearance_within(point, limit).to_bits(),
+                    expected.clamp(-limit, limit).to_bits(),
+                    "clamped clearance at {point:?} within {limit}"
+                );
+            }
         };
         for contour in region.contours() {
             // Hit boundaries, tangencies and bounding-box gates exactly.
