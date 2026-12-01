@@ -565,7 +565,12 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
         }
     }
     for (i, setup) in input.job.setups.iter().enumerate() {
-        for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| op.enabled) {
+        for (j, op) in setup
+            .ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op.enabled && op.status != "skipped")
+        {
             let primary = tool_key(input, op);
             let keys = match posted_tools {
                 Some(_) => op_section(input, setup, i, op)
@@ -665,6 +670,7 @@ fn op_status(value: &str) -> &str {
         "refused" => "Operation refused",
         "uncertain" => "Operation uncertain",
         "blocked" => "Operation blocked",
+        "skipped" => "Skipped",
         _ => value,
     }
 }
@@ -823,11 +829,11 @@ fn op_row(
     let mut has_reach_note = reason.to_ascii_lowercase().contains("long reach");
     let status_note = matches!(
         op.status.as_str(),
-        "uncertain" | "noTool" | "refused" | "blocked"
+        "uncertain" | "noTool" | "refused" | "blocked" | "skipped"
     );
     if status_note {
         notes.push(Tagged::new(
-            if op.status == "uncertain" {
+            if matches!(op.status.as_str(), "uncertain" | "skipped") {
                 "Note"
             } else {
                 "Fail"
@@ -1675,6 +1681,18 @@ fn setup_page(
             disabled.push(format!("{} {}", op_number(op, j), shown(op_name(op))));
             continue;
         }
+        if op.status == "skipped" {
+            ops.push(op_row(
+                input,
+                setup,
+                index,
+                op,
+                j,
+                None,
+                cell(None, None, length),
+            ));
+            continue;
+        }
         if let Some(key) = tool_key(input, op) {
             changes += usize::from(last.as_ref() != Some(&key));
             tools.insert(key.clone());
@@ -1853,12 +1871,9 @@ fn setup_page(
         .map_or_else(String::new, |(_, n, op, z)| {
             format!("Z {z} mm (op {n}, {})", shown(first(&op.kind, op_name(op))))
         });
-    for (j, op) in setup
-        .ops
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| op.enabled && op.params.flag(P::Through) && vise.is_some())
-    {
+    for (j, op) in setup.ops.iter().enumerate().filter(|(_, op)| {
+        op.enabled && op.status != "skipped" && op.params.flag(P::Through) && vise.is_some()
+    }) {
         let range = op.params.detail::<[f64; 2]>(P::ParallelsClearX);
         if !deepest.is_empty() {
             deepest.push(' ');

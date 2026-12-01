@@ -1293,6 +1293,7 @@ fn plan_with_assemblies(
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
             let mut planning = None;
+            let mut no_material = false;
             let planned = match registry.planner(&operation.kind) {
                 _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
                     outcome["status"] = json!("skipped");
@@ -1377,6 +1378,13 @@ fn plan_with_assemblies(
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
+                                no_material = !result.hole_notes.is_empty()
+                                    && result.hole_notes.iter().all(|note| {
+                                        matches!(
+                                            note,
+                                            chipwise_ops_prismatic::holes::HoleNote::AlreadyCleared { .. }
+                                        )
+                                    });
                                 outcome["reason"] = if operation.kind == "edge_chamfer" {
                                     outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
                                         || json!("No eligible chamfer edges"),
@@ -1387,6 +1395,16 @@ fn plan_with_assemblies(
                                 };
                             }
                             Some(result)
+                        }
+                        Err(engine::NextPlanError::Pipeline { source, .. })
+                            if source.kind
+                                == chipwise_camcore::pipeline::PlanErrorKind::NoMaterialRemaining
+                                && (operation.kind != "facing"
+                                    || job_stock.query_view().is_some()) =>
+                        {
+                            no_material = true;
+                            outcome["status"] = json!("skipped");
+                            None
                         }
                         Err(engine::NextPlanError::NoRest { readouts, .. }) => {
                             outcome["status"] = json!("skipped");
@@ -1403,6 +1421,10 @@ fn plan_with_assemblies(
                     }
                 }
             };
+            if no_material {
+                outcome["reason"] = json!("No material remaining.");
+                outcome["diagnostic"] = json!({"code":"no_material_remaining","stage":"Stock"});
+            }
             let operation = &mut job.operations[operation_index];
             done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
@@ -1411,6 +1433,7 @@ fn plan_with_assemblies(
             // resolve its workholding or revise the operation.
             if suggested
                 && flip_blocker.is_none()
+                && !no_material
                 && outcome["status"] != "planned"
                 && outcome["status"] != "planning"
                 && outcome["diagnostic"]["code"] != "breakthrough_fixture"
@@ -1464,6 +1487,15 @@ fn plan_with_assemblies(
                     toolpaths.push(path);
                 }
             }
+            // A picked pocket with no stock does not prove that the
+            // generated operation's entire locating surface was machined.
+            let preparation_satisfied = cutting_operations.contains(&id)
+                || no_material
+                    && match operation.kind.as_str() {
+                        "facing" => true,
+                        "roughing" => target["roughing_region"].is_null(),
+                        _ => false,
+                    };
             if !outline && let Some(required_depth) = target["flip_preparation_z"].as_f64() {
                 let depth = operation.params["floor_z_mm"]["value"].as_f64();
                 let allowance = operation
@@ -1471,7 +1503,7 @@ fn plan_with_assemblies(
                     .get("bottom_allowance_mm")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.);
-                if !cutting_operations.contains(&id)
+                if !preparation_satisfied
                     || depth.is_none_or(|depth| {
                         depth + allowance > required_depth + job.finish_tolerance_mm
                     })
@@ -1482,7 +1514,7 @@ fn plan_with_assemblies(
             if generated_cut
                 && !outline
                 && flip_blocker.is_none()
-                && (!cutting_operations.contains(&id)
+                && (!preparation_satisfied
                     || outcome["fixture_leftovers"]
                         .as_array()
                         .is_some_and(|fixtures| !fixtures.is_empty()))
@@ -2103,6 +2135,12 @@ fn normalize_operations(
                 Err(error) => json!({"refusal": error}),
             };
             apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
+            // A user-added operation can reuse the geometry of a required
+            // flip cut, but cannot inherit that cut's workholding role.
+            if let Some(fields) = geometry.as_object_mut() {
+                fields.shift_remove("required_flip_cut");
+                fields.shift_remove("flip_preparation_z");
+            }
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
