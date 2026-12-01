@@ -158,7 +158,8 @@ impl NextPlanner for Planner {
                 "The finishing stepdown limit must be greater than zero and at most {cap:.2} mm."
             )));
         }
-        let links = pattern.link_options(max_depth, nominal_skin.min(max_depth));
+        let skin = calculated["floor_skin_mm"].as_f64().unwrap_or(nominal_skin);
+        let links = pattern.link_options(max_depth, skin.min(max_depth));
         let job = OpInput {
             op: OpId(op.id.clone()),
             tool: ToolId(tool_id.into()),

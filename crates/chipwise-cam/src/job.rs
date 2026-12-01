@@ -1,7 +1,7 @@
 //! Validation and selection from the effective tool library.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const TOOL_KEYS: [&str; 8] = [
     "id",
@@ -684,6 +684,112 @@ fn flat_level(target: &Value) -> Option<f64> {
         .or_else(|| target["floor_z"].as_f64())
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FacingHandoff {
+    facing_allowance_mm: f64,
+    pub(crate) finish_skin_mm: Option<f64>,
+}
+
+impl FacingHandoff {
+    pub(crate) fn leaves_stock_for_finish(self) -> bool {
+        self.facing_allowance_mm > 0.0
+    }
+}
+
+/// Pair a facing cut with later operations that finish its faces in this setup.
+/// Reserve stock automatically only when the entire facing target is covered.
+pub(crate) fn facing_handoffs<'a>(
+    targets: &'a [Value],
+    operation_for: impl Fn(&Value) -> &'a Operation,
+    supported: impl Fn(&str) -> bool,
+) -> Vec<FacingHandoff> {
+    let operations: Vec<_> = targets.iter().map(operation_for).collect();
+    let mut handoffs = vec![FacingHandoff::default(); targets.len()];
+    let eligible = |at: usize| {
+        operations[at].enabled
+            && supported(&operations[at].kind)
+            && !targets[at]["refusal"].is_string()
+    };
+    for (at, facing) in operations.iter().enumerate() {
+        if facing.kind != "facing" || !eligible(at) {
+            continue;
+        }
+        let Some(face_z) = targets[at]["floor_z"].as_f64() else {
+            continue;
+        };
+        let mut remaining = finish_faces(&targets[at], face_z);
+        if remaining.is_empty() {
+            continue;
+        }
+        let mut matches = Vec::new();
+        for (next, finish) in operations.iter().enumerate().skip(at + 1) {
+            if !eligible(next) || facing.orientation != finish.orientation {
+                continue;
+            }
+            let flat = finish.kind == "flat_finish";
+            let ra_facing = finish.kind == "facing"
+                && finish
+                    .overrides
+                    .get("surface_finish_ra")
+                    .is_some_and(Value::is_number);
+            if !(flat || ra_facing)
+                || finish
+                    .overrides
+                    .get("bottom_allowance_mm")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    != 0.0
+            {
+                continue;
+            }
+            let faces = finish_faces(&targets[next], face_z);
+            let before = remaining.len();
+            remaining.retain(|face| !faces.contains(face));
+            if flat && remaining.len() < before {
+                matches.push(next);
+            }
+            if remaining.is_empty() {
+                handoffs[at].facing_allowance_mm = cutting::DEFAULT_FLOOR_SKIN_MM;
+                break;
+            }
+        }
+        let skin = facing
+            .overrides
+            .get("bottom_allowance_mm")
+            .and_then(Value::as_f64)
+            .unwrap_or(handoffs[at].facing_allowance_mm);
+        if skin > 0.0 {
+            for next in matches {
+                let known_skin = &mut handoffs[next].finish_skin_mm;
+                *known_skin = Some(known_skin.map_or(skin, |known| known.max(skin)));
+            }
+        }
+    }
+    handoffs
+}
+
+fn finish_faces(target: &Value, face_z: f64) -> BTreeSet<u64> {
+    let regions = target["regions"]
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(target), Vec::as_slice);
+    regions
+        .iter()
+        .filter(|region| {
+            !region["refusal"].is_string()
+                && flat_level(region).is_some_and(|z| (z - face_z).abs() < 0.01)
+        })
+        .flat_map(|region| {
+            region
+                .get("target_faces")
+                .unwrap_or(&region["faces"])
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+        })
+        .collect()
+}
+
 fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
     let eligible = regions
         .iter()
@@ -715,6 +821,7 @@ pub(crate) struct CutContext<'a> {
     pub preferences: &'a JobPreferences,
     pub finish_tolerance_mm: f64,
     pub roughing_full_depth: bool,
+    pub facing_handoff: FacingHandoff,
 }
 
 impl CutContext<'_> {
@@ -1020,14 +1127,20 @@ impl CutContext<'_> {
         if kind == "facing" {
             let face_z = floor.ok_or("Facing requires a target face level.")?;
             let requested_floor = cut["floor_z_mm"].as_f64().unwrap_or(face_z);
+            let default_allowance = self.facing_handoff.facing_allowance_mm;
             let allowance = match wanted.get("bottom_allowance_mm") {
                 Some(value) => value
                     .as_f64()
                     .filter(|value| value.is_finite() && *value >= 0.0)
                     .ok_or("Facing bottom_allowance_mm must be finite and nonnegative.")?,
-                None => 0.0,
+                None => default_allowance,
             };
-            settings.resolve("bottom_allowance_mm", wanted, &Value::Null, json!(0.0));
+            settings.resolve(
+                "bottom_allowance_mm",
+                wanted,
+                &Value::Null,
+                json!(default_allowance),
+            );
             // Facing stops at the first limit reached from the stock top.
             let allowable_floor = if allowance > 0.0 {
                 requested_floor.max(face_z + allowance)
@@ -1077,6 +1190,13 @@ impl CutContext<'_> {
         if kind == "flat" {
             for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
                 settings.resolve(field, wanted, &Value::Null, json!(0.0));
+            }
+            if let Some(skin) = self.facing_handoff.finish_skin_mm {
+                // Use the programmed skin for feeds, up to the finish's own DOC limit.
+                let max_depth = wanted["stepdown_mm"]
+                    .as_f64()
+                    .unwrap_or(cutting::DEFAULT_FLOOR_SKIN_MM);
+                cut["engagement_doc_mm"] = json!(skin.min(max_depth));
             }
         }
         if !matches!(kind, "drilling" | "thread_mill" | "tapping" | "bore") {
@@ -1231,6 +1351,9 @@ impl CutContext<'_> {
             coolant,
         )?;
         let mut values = data.values.clone();
+        if let Some(skin) = self.facing_handoff.finish_skin_mm {
+            values["floor_skin_mm"] = json!(skin);
+        }
         if outside_profile && full_depth_finish {
             values["full_depth_finish"] = json!(true);
         }

@@ -1060,6 +1060,7 @@ fn plan_with_assemblies(
             preferences: &job.prefs,
             finish_tolerance_mm: job.finish_tolerance_mm,
             roughing_full_depth: false,
+            facing_handoff: job::FacingHandoff::default(),
         };
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
@@ -1074,6 +1075,13 @@ fn plan_with_assemblies(
         let targets = setup_operations
             .as_array_mut()
             .ok_or("setup has no operations")?;
+        let facing_handoffs = job::facing_handoffs(
+            targets,
+            |target| {
+                &job.operations[operation_indices[target["id"].as_str().expect("operation id")]]
+            },
+            |kind| registry.supports(kind),
+        );
         let last_finish = |kind: &str| {
             targets.iter().rposition(|target| {
                 target["enabled"] == true
@@ -1143,6 +1151,7 @@ fn plan_with_assemblies(
                 job::CutContext {
                     setup: chart.as_ref().unwrap_or(&setup_inputs),
                     roughing_full_depth: roughing_full_depth(at),
+                    facing_handoff: facing_handoffs[at],
                     ..cut_context
                 }
                 .update_operation(&mut operation, target);
@@ -1273,6 +1282,7 @@ fn plan_with_assemblies(
                 setup: indexed_cut_inputs.as_ref().unwrap_or(&setup_inputs),
                 setup_stickouts: Some(&setup_stickouts),
                 roughing_full_depth: roughing_full_depth(target_index),
+                facing_handoff: facing_handoffs[target_index],
                 ..cut_context
             };
             inputs.update_operation(operation, target);
@@ -1407,9 +1417,10 @@ fn plan_with_assemblies(
             done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
             // strategy can plan it against the selected tool and incoming stock.
-            // Keep a witnessed breakthrough refusal visible so the user can
-            // resolve its workholding or revise the operation.
+            // Keep witnessed breakthrough refusals and finishes taking stock
+            // from facing visible so the user can resolve them.
             if suggested
+                && facing_handoffs[target_index].finish_skin_mm.is_none()
                 && flip_blocker.is_none()
                 && outcome["status"] != "planned"
                 && outcome["status"] != "planning"
@@ -1471,10 +1482,22 @@ fn plan_with_assemblies(
                     .get("bottom_allowance_mm")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.);
-                if !cutting_operations.contains(&id)
-                    || depth.is_none_or(|depth| {
-                        depth + allowance > required_depth + job.finish_tolerance_mm
-                    })
+                // A matched flat finish takes the reserved facing skin to the
+                // locating plane. A refusal still blocks the successor setup.
+                let finish_handoff = operation.kind == "facing"
+                    && facing_handoffs[target_index].leaves_stock_for_finish()
+                    && depth.is_some_and(|depth| {
+                        let reserved = operation.params["bottom_allowance_mm"]["value"]
+                            .as_f64()
+                            .unwrap_or(0.0);
+                        reserved > 0.0
+                            && depth <= required_depth + reserved + job.finish_tolerance_mm
+                    });
+                if !finish_handoff
+                    && (!cutting_operations.contains(&id)
+                        || depth.is_none_or(|depth| {
+                            depth + allowance > required_depth + job.finish_tolerance_mm
+                        }))
                 {
                     incomplete_preparation.insert(setup_id.clone());
                 }
