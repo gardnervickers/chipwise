@@ -478,7 +478,18 @@ function openToolEditor(mode, source, initial, error, id = mode === 'edit' ? sou
   openDialog(`${titleCase(mode)} tool`,(error ? note(error,'bad') : '') + toolEditor(values),{
     kind:'tool-editor',submitText:'Save tool',submit:(data) => {
       const fields = Object.fromEntries([...data].map(([key,value]) =>
-        [key,key === 'name' || key === 'type' ? value : value === '' ? null : Number(value)]));
+        [key,['name','type','barrel_form'].includes(key) ? value : value === '' ? null : Number(value)]));
+      if (fields.type === 'barrel_mill') {
+        const {barrel_form:form,profile_radius,contact_zone_length,crown_height} = fields;
+        fields.barrel = {form,profile_radius,contact_zone_length,crown_height};
+        delete fields.barrel_form;
+        delete fields.profile_radius;
+        delete fields.contact_zone_length;
+        delete fields.crown_height;
+        fields.diameter ??= null;
+        fields.tip_diameter ??= null;
+        fields.taper_angle ??= null;
+      }
       if (mode === 'duplicate') fields.copyFrom = source;
       model.enqueue(`${titleCase(mode)} tool · ${fields.name}`,(jobId) => api.saveTool(jobId,id,fields),{
         after:() => { if (!modal) openToolLibrary(); },

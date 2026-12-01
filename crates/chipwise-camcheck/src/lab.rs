@@ -489,6 +489,64 @@ mod tests {
     }
 
     #[test]
+    fn lab_exports_the_exact_catalog_assembly_for_each_barrel_form() {
+        use serde_json::json;
+
+        for (form, diameter, tip_diameter, taper_angle, crown_height) in [
+            ("tangent", Some(6.0), None, None, Some(2.0)),
+            ("taper", None, Some(4.0), Some(5.0), None),
+            ("lens", Some(6.0), Some(0.0), None, None),
+        ] {
+            let catalog: chipwise_tools::Tool = serde_json::from_value(json!({
+                "id": form,
+                "name": "Test barrel",
+                "kind": "barrel_endmill",
+                "material": "carbide",
+                "units": "mm",
+                "stickout": 8.0,
+                "geometry": {
+                    "diameter": diameter,
+                    "tip_diameter": tip_diameter,
+                    "taper_angle": taper_angle,
+                    "flute_length": 4.0,
+                    "corner_radius": 0.25,
+                    "shank_diameter": 6.0,
+                    "neck_diameter": 4.0,
+                    "neck_length": 1.0,
+                    "barrel": {
+                        "form": form,
+                        "profile_radius": 15.0,
+                        "contact_zone_length": 2.0,
+                        "crown_height": crown_height,
+                    }
+                },
+                "source": { "format": "chipwise" }
+            }))
+            .unwrap();
+            let definition = crate::case::ToolDefinition {
+                definition: catalog,
+                holder: Some(chipwise_tools::Holder {
+                    segments: vec![chipwise_tools::HolderSegment {
+                        lower_diameter: 8.0,
+                        upper_diameter: 12.0,
+                        height: 3.0,
+                    }],
+                    ..chipwise_tools::Holder::default()
+                }),
+                tool_number: 1,
+            };
+            let assembly = definition.assembly().unwrap();
+            let tool = definition.simulator().unwrap();
+            let wire = serde_json::to_value(ToolEnvelope::from(tool)).unwrap();
+            assert_eq!(wire["kind"], "barrel");
+            let profile = &wire["revolved"]["profile"];
+            assert_eq!(profile, &serde_json::to_value(assembly.profile()).unwrap());
+            let rebuilt: Tool = serde_json::from_value(wire).unwrap();
+            assert_eq!(rebuilt.revolved.unwrap().profile(), assembly.profile());
+        }
+    }
+
+    #[test]
     fn lab_export_is_deterministic_and_keeps_canonical_sources() {
         let scratch = Scratch::new();
         let a = scratch.0.join("first");

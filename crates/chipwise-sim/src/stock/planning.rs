@@ -1,6 +1,6 @@
 //! Part-frame sweeps for planning, with exact continuation on the same lattice.
 use super::*;
-use crate::tool::Component;
+use crate::tool::{CircularRadius, Component};
 
 // Planning has no dense part-classification lattice. Bound its three ray
 // grids instead, including a thin blank that would pass a voxel-only limit.
@@ -33,6 +33,15 @@ pub enum SlabRadius {
     Linear { low: f64, high: f64 },
     /// Positive radial branch of a circle centered on the tool axis.
     Sphere { radius: f64, center_z: f64 },
+    /// Positive radial branch of an off-axis circle.
+    Circular {
+        /// Axial height of the meridian circle center.
+        center_z: f64,
+        /// Meridian circle radius.
+        radius: f64,
+        /// Actual cross-section radius at the lower cap.
+        radius_at_low: f64,
+    },
 }
 
 /// A filled axial slab in tip coordinates.
@@ -44,7 +53,7 @@ pub struct ProfileSlab {
 }
 
 impl ProfileSlab {
-    fn layer(self) -> Result<Layer, String> {
+    pub(crate) fn layer(self) -> Result<Layer, String> {
         let [low, high] = self.z;
         if !low.is_finite() || !high.is_finite() || low >= high || !(high - low).is_finite() {
             return Err("Invalid simulator slab height".into());
@@ -73,6 +82,25 @@ impl ProfileSlab {
                     },
                     radius,
                 )
+            }
+            SlabRadius::Circular {
+                center_z,
+                radius,
+                radius_at_low,
+            } if center_z.is_finite()
+                && radius.is_finite()
+                && radius > 0.0
+                && radius_at_low.is_finite()
+                && radius_at_low >= 0.0
+                && (low - center_z).abs().max((high - center_z).abs())
+                    <= radius + radius * 1e-12 =>
+            {
+                let arc = CircularRadius::new(center_z, radius, low, radius_at_low);
+                let max_radius = arc.at(center_z.clamp(low, high));
+                if !max_radius.is_finite() || arc.at(high) < -1e-9 {
+                    return Err("Invalid simulator circular slab radius".into());
+                }
+                (Radius::Circular(arc), max_radius)
             }
             _ => return Err("Invalid simulator slab radius".into()),
         };

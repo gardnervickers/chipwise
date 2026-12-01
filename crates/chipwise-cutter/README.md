@@ -10,6 +10,33 @@ For tapered flat and ball end mills, catalog mapping treats `geometry.diameter`
 as the largest cutting diameter, measured at the flute end. A mapping note
 records that assumption and the derived tip or ball nose diameter.
 
+## Circle-segment catalog tools
+
+Set the native catalog `kind` to `barrel_endmill` or the flat CAM tool
+`type` to `barrel_mill`. In a native row, put `barrel` in `geometry`. In a
+flat CAM row, put `barrel` alongside `flute_length`. In both formats the
+`barrel` object gives `form`, `profile_radius`, and `contact_zone_length`.
+The form-specific inputs are as follows.
+
+| `form` | Dimensions |
+| --- | --- |
+| `tangent` | `barrel.crown_height` is the axial distance to the widest point. Supply the maximum `diameter` or the flat-face `tip_diameter`. |
+| `taper` | Supply `tip_diameter` and the virtual cone `taper_angle` in degrees to the tool axis. The maximum diameter is derived at the end of the flutes. |
+| `lens` | Supply the cylindrical flank `diameter`. The spherical tip has zero tip diameter. |
+
+The optional `corner_radius` is the blend from the main circle to the bottom
+face for tangent and taper tools or to the side for a lens. It defaults to
+zero. Redundant diameters must agree with the profile. `flute_length`,
+`neck_diameter`, `neck_length`, `shank_diameter`, and holder dimensions use the
+usual tool-frame conventions.
+
+`contact_zone_length` is the meridian arc length centered on the main cutting
+circle segment, measured along the circle in millimetres. It must fit inside
+the segment with the specified `profile_radius`. This range governs requested
+contact points. The entire flute envelope participates in contact and stock
+removal. `Cutter::barrel_contact_zone` exposes the authoritative arc and its
+usable length.
+
 ## Types
 
 | Type | Contract |

@@ -43,6 +43,7 @@ impl<'a> Library<'a> {
             let extra: &[&str] = match kind {
                 "end_mill" | "ball_mill" | "face_mill" => &["flute_length"],
                 "bull_mill" => &["flute_length", "corner_radius"],
+                "barrel_mill" => &["flute_length", "barrel"],
                 "drill" | "spot_drill" => &["flute_length", "point_angle"],
                 "tap" => &["flute_length", "pitch_mm"],
                 // A single-profile thread mill: `diameter` is the tooth's, on a narrower neck.

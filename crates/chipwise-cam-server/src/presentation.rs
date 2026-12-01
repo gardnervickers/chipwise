@@ -93,6 +93,7 @@ fn tool_views(tools: &Value) -> Vec<Value> {
                 Some("end_mill") => "flat",
                 Some("face_mill") => "face",
                 Some("bull_mill") => "bullnose",
+                Some("barrel_mill") => "barrel",
                 Some("ball_mill") => "ball",
                 Some("chamfer_mill") => "chamfer",
                 Some("spot_drill") => "spot",

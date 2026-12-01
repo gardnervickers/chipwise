@@ -225,7 +225,7 @@ pub(crate) fn post_with_machine(
                 ToolAssignment {
                     number: tool.number(),
                     length_register: tool.number(),
-                    comment: Some(tool.id().into()),
+                    comment: Some(tool.definition.post_comment(tool.id())),
                 },
             )
         })

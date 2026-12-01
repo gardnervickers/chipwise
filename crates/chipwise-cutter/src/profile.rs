@@ -92,6 +92,11 @@ impl ProfileSegment {
         }
     }
 
+    pub(crate) fn arc_dimensions(self) -> Option<(f64, f64)> {
+        let arc = self.arc()?;
+        Some((arc.radius, arc.radius * arc.sweep.abs()))
+    }
+
     fn with_start(self, new_start: ProfilePoint) -> Self {
         match self {
             Self::Line { end, role, .. } => Self::Line {

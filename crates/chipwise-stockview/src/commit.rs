@@ -3,7 +3,7 @@ use crate::{
     AnalyticStock, Cache, EngagementDensity, EngagementSample, Model, Occupancy, Result,
     StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
 };
-use chipwise_cutter::{Assembly, BandSurface, ComponentKind, SegmentRole};
+use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, SegmentRole};
 use chipwise_geom::{
     Aabb3, Point3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage},
@@ -13,7 +13,7 @@ use chipwise_sim::{
         Collision, PoseMove, Settings, StockShape,
         planning::{self, PlanningStock, ProfileSlab, SlabRadius},
     },
-    tool::Component,
+    tool::{Component, RevolvedTool},
 };
 use chipwise_toolpath::{
     Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
@@ -788,6 +788,10 @@ fn slabs(
         {
             return Err("A tool shoulder may touch stock and the simulator cannot distinguish its cutting role from the adjacent side".into());
         }
+    }
+    if matches!(assembly.cutter().shape(), CutterShape::Barrel { .. }) {
+        let exact = RevolvedTool::from(assembly).slabs().map_err(|error| error.to_string())?;
+        return Ok((exact, 0.0));
     }
     for ((band, segment), kind) in assembly
         .profile()

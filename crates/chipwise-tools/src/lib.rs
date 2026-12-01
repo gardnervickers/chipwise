@@ -1,5 +1,6 @@
 //! Tool library exchange, validation, and feature compatibility for Chipwise CAM.
 
+mod barrel;
 mod default_library;
 mod fusion;
 mod linuxcnc;
@@ -8,6 +9,7 @@ mod model;
 mod query;
 mod validation;
 
+pub use barrel::*;
 pub use default_library::*;
 pub use fusion::*;
 pub use linuxcnc::*;

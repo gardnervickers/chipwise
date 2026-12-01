@@ -256,7 +256,7 @@ impl GateRun {
             tcp::ToolAssignment {
                 number: tool.number(),
                 length_register: tool.number(),
-                comment: Some(job.tool.0.clone()),
+                comment: Some(tool.definition.post_comment(&job.tool.0)),
             },
         )]);
         let posted = chain::post(
