@@ -89,7 +89,7 @@ impl Pattern for RestRough<'_> {
             tolerance_mm: ctx
                 .tolerance
                 .share(ToleranceStage::Contact)
-                .clamp(1e-7, 0.005),
+                .clamp(1e-7, 0.001),
         };
         let mut result = Vec::new();
         for component in &residue.components {
@@ -130,7 +130,7 @@ impl Pattern for RestRough<'_> {
                     // Trace material-offset rings without turning their clipped
                     // portions into fresh cutting chords along the part wall.
                     // The wall pass runs once the shallower radial cuts are open.
-                    for _ in 0..=count as usize {
+                    for index in 0..=count as usize {
                         if stock_front.components().is_empty() {
                             break;
                         }
@@ -152,9 +152,23 @@ impl Pattern for RestRough<'_> {
                                 )?;
                             }
                         }
-                        stock_front = stock_front
-                            .offset(-spacing, options)
-                            .map_err(|error| invalid(ctx, error.to_string()))?
+                        // Measure each offset from the original section
+                        // to avoid accumulating roundoff and short edges.
+                        stock_front = level
+                            .front
+                            .offset(-spacing * (index + 1) as f64, options)
+                            .map_err(|error| {
+                                PlanError::new(
+                                    ctx.op,
+                                    Stage::Pattern,
+                                    Some(residue.frame.point(domain.center(), height)),
+                                    PlanErrorKind::ToleranceNotAchievable,
+                                    format!(
+                                        "Could not construct rest roughing ring {}. {error}",
+                                        index + 1
+                                    ),
+                                )
+                            })?
                             .region;
                     }
                     for ring in level
@@ -286,11 +300,12 @@ pub(crate) fn level_region(
         .map(|stock| stock.section(&section_frame, Some(domain), residue.settings.tolerance_mm))
         .transpose()
         .map_err(|error| invalid(ctx, error.to_string()))?;
+    let section_weld = ctx.tolerance.share(ToleranceStage::Tessellation).min(0.005);
     let nominal = part
         .section_plane(
             frame.point(Point2::ZERO, sample_height),
             frame.axis,
-            options.tolerance_mm,
+            section_weld,
         )
         .map_err(|error| invalid(ctx, error.to_string()))?;
     if nominal.iter().any(|path| !path.closed) {
@@ -321,7 +336,15 @@ pub(crate) fn level_region(
         options.tolerance_mm,
     )
     .map_err(|error| invalid(ctx, error.to_string()))?;
-    let geometry = |error: chipwise_geom::plane2d::Plane2dError| invalid(ctx, error.to_string());
+    let geometry = |error: chipwise_geom::plane2d::Plane2dError| {
+        PlanError::new(
+            ctx.op,
+            Stage::Pattern,
+            Some(frame.point(domain.center(), height)),
+            PlanErrorKind::ToleranceNotAchievable,
+            error.to_string(),
+        )
+    };
     let blank = Region2::rectangle(domain.min, domain.max).map_err(geometry)?;
     let stock = section.as_ref().map_or(&blank, |section| &section.region);
     let mut material = stock
