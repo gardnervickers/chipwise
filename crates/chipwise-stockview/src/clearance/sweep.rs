@@ -113,6 +113,13 @@ impl<'a> LocalStockClearance<'a> {
         )
     }
 
+    /// Check for stock above a cut using the same sweep as [swept_stock_above].
+    pub fn swept_above(&self, path: &dyn PoseCurve, height: f64, radius: f64) -> StockAbove {
+        swept_above(self.stock, self.bounds, path, height, radius, |bounds| {
+            self.excludes_box(bounds)
+        })
+    }
+
     /// Return cache hit, miss and uncached query counts for profiling.
     pub fn stats(&self) -> LocalClearanceStats {
         let boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());

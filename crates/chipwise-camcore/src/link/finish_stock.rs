@@ -1,6 +1,8 @@
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3};
-use chipwise_stockview::{EngagementDensity, Pose, StockAbove, StockView, swept_stock_above};
+use chipwise_stockview::{
+    EngagementDensity, LocalStockClearance, Pose, StockAbove, StockView, swept_stock_above,
+};
 use chipwise_toolpath::{MoveKind, Span};
 
 use crate::pipeline::{
@@ -13,6 +15,7 @@ pub(super) struct Check<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock: &'a dyn StockView,
+    scoped: Option<&'a LocalStockClearance<'a>>,
     limits: FinishStockLimits,
 }
 
@@ -21,6 +24,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         job: &'a OpInput<'job>,
         env: &'a PlanEnv<'env>,
         stock: Option<&'a dyn StockView>,
+        scoped: Option<&'a LocalStockClearance<'a>>,
         limits: FinishStockLimits,
         witness: Option<Point3>,
     ) -> Result<Self, PlanError> {
@@ -37,6 +41,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             job,
             env,
             stock,
+            scoped,
             limits,
         })
     }
@@ -106,7 +111,11 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         {
             depth = skin;
         }
-        let top_bound = match swept_stock_above(self.stock, &path, depth, sweep_radius) {
+        let axial_stock = self.scoped.map_or_else(
+            || swept_stock_above(self.stock, &path, depth, sweep_radius),
+            |stock| stock.swept_above(&path, depth, sweep_radius),
+        );
+        let top_bound = match axial_stock {
             StockAbove::Clear { top_bound_mm } => top_bound_mm,
             StockAbove::Occupied { tip, point } => {
                 let offset = (point - tip.tip).dot(axis.get());

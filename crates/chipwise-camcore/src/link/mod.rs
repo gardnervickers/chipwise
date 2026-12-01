@@ -329,7 +329,16 @@ impl<'a> StandardLinker<'a> {
         let finish_stock = self
             .options
             .finish_stock
-            .map(|limits| finish_stock::Check::new(job, env, self.stock, limits, witness))
+            .map(|limits| {
+                finish_stock::Check::new(
+                    job,
+                    env,
+                    self.stock,
+                    local_incoming.as_ref(),
+                    limits,
+                    witness,
+                )
+            })
             .transpose()?;
         let initial = self
             .stock
