@@ -1865,6 +1865,16 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         }
         assert!(!fields.iter().any(|field| field == "boundary"));
     }
+    for id in ["flatFinish", "wallFinish", "slot"] {
+        let entry = kinds
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["id"] == id)
+            .unwrap();
+        assert_eq!(entry["available"], false, "{id} has no strategy");
+        assert_eq!(entry["reason"], "No strategy available yet.");
+    }
     let profile = kinds
         .as_array()
         .unwrap()

@@ -5,7 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
-use chipwise_cam::{NO_TOOLPATHS, Operation, Part, Planned, cutting};
+use chipwise_cam::{NO_TOOLPATHS, Operation, Part, Planned, cutting, engine::NextRegistry};
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde_json::{Map, Value, json};
 
@@ -163,6 +163,10 @@ fn operation_kinds() -> Vec<Value> {
                     if let Some(values) = native.get(engine) {
                         choice[key] = values.clone();
                     }
+                }
+                if !NextRegistry::production().supports(kind) {
+                    choice["available"] = json!(false);
+                    choice["reason"] = json!("No strategy available yet.");
                 }
                 choice
             })

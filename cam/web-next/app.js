@@ -5,7 +5,7 @@ import { Viewport } from './viewport.js';
 import { focusRange, jointsAt, playbackRange, scrubberTime, selectionHead, SimulationStockCache } from './simulation.js';
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
-import { bulkFeedsDialog, fillAddDialog, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
+import { bulkFeedsDialog, fillAddDialog, noStrategy, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
 import { axisResult, refreshAxis } from './axis-panel.js';
 import { geometryPickMode, updateZone } from './geometry-panels.js';
 import { tangentFaces } from './selection-preview.js';
@@ -1416,10 +1416,12 @@ const actions = {
     if (!op) return;
     const setup = setupForOp(s.job,op.id);
     const index = setup.ops.findIndex((item) => item.id === op.id);
+    const unavailable = noStrategy(s,op);
     openDialog('Operation actions',`<p class="menu-caption">${h(op.name)}</p><div class="dialog-menu">
       ${button('Move up','move-op',{value:-1,disabled:index === 0})}
       ${button('Move down','move-op',{value:1,disabled:index === setup.ops.length-1})}
-      ${button('Duplicate','duplicate')}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op')}
+      ${button('Duplicate','duplicate',{disabled:Boolean(unavailable)})}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op',{disabled:Boolean(unavailable) && op.enabled === false})}
+      ${unavailable ? `<p class="hint">${h(unavailable)}</p>` : ''}
       ${button('Delete','delete-op',{style:'danger'})}</div>`,{kind:'actions',cancel:'Close'});
   },
   'setup-actions':(id) => openDialog('Setup actions',`<div class="dialog-menu">
