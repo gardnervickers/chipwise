@@ -6,6 +6,7 @@ mod cone;
 pub mod floor;
 mod groove;
 mod pocket;
+pub mod rest;
 pub mod scallop;
 mod sphere;
 mod stepped;
@@ -26,6 +27,9 @@ pub fn cases() -> Vec<Case> {
         cone::build().expect("built-in cone frustum geometry is valid"),
         groove::build().expect("built-in helical groove geometry is valid"),
         pocket::build().expect("built-in pocket geometry is valid"),
+        rest::roughing().expect("built-in rest pocket is valid"),
+        rest::finishing().expect("built-in rest finishing channel is valid"),
+        rest::pencil().expect("built-in pencil channel is valid"),
         sphere::build().expect("built-in sphere cap geometry is valid"),
         stepped::build().expect("built-in stepped block geometry is valid"),
         floor::coupon(floor::Coupon::FilletedIsland)

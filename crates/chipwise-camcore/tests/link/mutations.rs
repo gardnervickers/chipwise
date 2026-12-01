@@ -14,7 +14,7 @@ use crate::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, resolve},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, resolve},
 };
 
 use super::{
@@ -445,14 +445,50 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     for x in [-0.30, 0.0, 0.45] {
         assert!(stock.occupied(Point3::new(x, 0.0, 0.55)).unwrap().inside);
     }
-    let (path, report) = coupon.plan(&stock, options.clone(), None);
-    audit_batch(&coupon, &stock, &path, &report).unwrap();
+    for local_stock_clearance in [false, true] {
+        let (path, report) = coupon.plan(
+            &stock,
+            LinkOptions {
+                local_stock_clearance,
+                ..options.clone()
+            },
+            None,
+        );
+        audit_batch(&coupon, &stock, &path, &report).unwrap();
+    }
 
     let (mutant, report) = coupon.plan(&stock, options, Some(TestFault::SkipStockCommits));
     assert_eq!(report.stock_commits, 0);
     assert_eq!(report.pieces[16].incoming, LinkKind::MinimumLift);
     let failure = audit_batch(&coupon, &stock, &mutant, &report).unwrap_err();
     assert!(failure.contains("batch availability"), "{failure}");
+}
+
+#[test]
+fn local_rolling_commits_an_opening_before_retrying_a_blocked_piece() {
+    let (mut coupon, mut options) = batch_window();
+    coupon.rows.0.truncate(14);
+    let mut last = row(
+        14,
+        Point3::new(-0.30, 0.0, 0.20),
+        Point3::new(0.10, 0.0, 0.20),
+    );
+    if let Pass::Poses { info, .. } = &mut last {
+        // The preceding rows supply the only approach to this cut.
+        info.prepared_entry = true;
+    }
+    coupon.rows.0.push(last);
+    options.local_stock_clearance = true;
+    let stock = coupon.stock();
+    let blocked = coupon
+        .try_plan(&stock, options.clone(), Some(TestFault::SkipStockCommits))
+        .unwrap_err();
+    assert_eq!(blocked.kind, PlanErrorKind::NoAdmissibleEntry);
+
+    let (path, report) = coupon.plan(&stock, options, None);
+    assert_eq!(report.pieces.len(), 15);
+    assert_eq!(report.stock_commits, 2);
+    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
 }
 
 #[test]

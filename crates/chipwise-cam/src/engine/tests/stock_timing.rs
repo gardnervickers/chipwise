@@ -1,8 +1,19 @@
-use std::time::Instant;
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
+
+use chipwise_camcore::{
+    axis::MachineAdmissible,
+    link::StandardLinker,
+    pipeline::{self, OpInput, PlanEnv},
+};
 
 use crate::{Job, OperationPlanningSource, Planned, Planner, analyse_step};
 
-use super::super::{NextRegistry, facing};
+use super::super::{NextPlanError, NextRegistry, PlannedOperation, facing};
+use super::rest::{add_mold_rest, mold_draft_well_chain, mold_rest_prefix};
+use crate::chain;
 use chipwise_toolpath::Toolpath;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -128,6 +139,189 @@ fn time_samples(registry: &NextRegistry) {
         );
         eprintln!("{name} plan SHA-256 {:x}", Sha256::digest(cold_bytes));
     }
+}
+
+// Known failing: 6.229 s against 3 s at load 57.76 / 65.97 / 76.96
+// (WP-28 pass 4). Roughing speed is a follow-up; keep the budget.
+#[test]
+#[ignore = "cold mold rest planning budget (known failing, see comment)"]
+fn mold_rest_rough_plan_timings() {
+    mold_shallow_rest_plan_timing("rest_rough", "em3", 3.0);
+}
+
+#[test]
+#[ignore = "cold mold rest planning budget"]
+fn mold_rest_finish_plan_timings() {
+    mold_shallow_rest_plan_timing("rest", "bm3", 3.0);
+}
+
+#[test]
+#[ignore = "cold mold rest planning budget"]
+fn mold_rest_pencil_plan_timings() {
+    let part = analyse_step(super::MOLD).unwrap();
+    let (job, [upper, rough, finish, pencil]) = mold_draft_well_chain(&part);
+    mold_rest_plan_timing(&part, job, [upper, rough, finish], pencil, 2.0);
+}
+
+fn mold_shallow_rest_plan_timing(kind: &str, tool: &str, budget: f64) {
+    let part = analyse_step(super::MOLD).unwrap();
+    let (mut job, first) = mold_rest_prefix(&part);
+    let id = add_mold_rest(&mut job, &first, kind, tool);
+    mold_rest_plan_timing(&part, job, [first], id, budget);
+}
+
+fn mold_rest_plan_timing(
+    part: &crate::Part,
+    job: Job,
+    prefix: impl IntoIterator<Item = String>,
+    id: String,
+    budget: f64,
+) {
+    let registry = NextRegistry::production();
+    MEASURE_REST.set(true);
+    let start = Instant::now();
+    let plan = Planner::default().plan_preview(part, job).unwrap();
+    let elapsed = start.elapsed().as_secs_f64();
+    let prefix: Vec<_> = prefix
+        .into_iter()
+        .map(|id| plan.job.operations.iter().find(|op| op.id == id).unwrap())
+        .map(|op| (op.kind.as_str(), op.status.as_deref(), op.reason.as_deref()))
+        .collect();
+    let rest_op = plan.job.operations.iter().find(|op| op.id == id).unwrap();
+    let kind = &rest_op.kind;
+    let timing = plan
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap()
+        .planning;
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    eprintln!(
+        "mold {kind}: cold {elapsed:.3}s, operation {timing:?}, prefix {prefix:?}, rest {:?} {:?}, load {}",
+        rest_op.status,
+        rest_op.reason,
+        load.trim()
+    );
+    if rest_op.status.as_deref() == Some("refused") {
+        eprintln!(
+            "  cutting inputs {:?}",
+            rest_op.calculated.as_ref().map(|v| &v["notes"])
+        );
+    }
+    if std::env::var("CHIPWISE_ENFORCE_PLAN_BUDGET").as_deref() == Ok("1") {
+        let operation_s = timing.map_or(f64::INFINITY, |timing| timing.time_ms / 1000.0);
+        let length = registry
+            .plan_operation(&plan, &id)
+            .map(|path| path.cutting_length());
+        for (predecessor, status, reason) in prefix {
+            assert_eq!(status, Some("planned"), "{kind}: {predecessor}: {reason:?}");
+        }
+        assert!(
+            operation_s <= budget,
+            "{kind}: {operation_s:.3}s exceeds {budget:.3}s"
+        );
+        assert!(matches!(length, Ok(mm) if mm > 0.0), "{kind}: {length:?}");
+    }
+}
+
+thread_local! {
+    static MEASURE_REST: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(in crate::engine) fn measure_rest(op: &crate::Operation) -> bool {
+    MEASURE_REST.get() && matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil")
+}
+
+pub(super) fn plan_thread_cpu() -> Option<Duration> {
+    scheduler_cpu("/proc/thread-self/schedstat")
+}
+
+fn scheduler_cpu(path: impl AsRef<std::path::Path>) -> Option<Duration> {
+    let stat = std::fs::read_to_string(path).ok()?;
+    Some(Duration::from_nanos(
+        stat.split_whitespace().next()?.parse().ok()?,
+    ))
+}
+
+// The timing tests run serially. Include the long-lived Rayon workers when
+// estimating the CPU demand that four idle workers would have to serve.
+pub(super) fn plan_process_cpu() -> Option<Duration> {
+    Some(
+        std::fs::read_dir("/proc/self/task")
+            .ok()?
+            .filter_map(|thread| scheduler_cpu(thread.ok()?.path().join("schedstat")))
+            .sum(),
+    )
+}
+
+pub(in crate::engine) fn plan_measured(
+    op: &OpInput<'_>,
+    input: chain::PlanInput<'_, '_>,
+    backend: chipwise_contact::ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let start = Instant::now();
+    let cpu_start = plan_thread_cpu();
+    let process_start = plan_process_cpu();
+    let failure = |stage, location, message| NextPlanError::Strategy {
+        operation: op.op.0.clone(),
+        stage,
+        location,
+        message,
+    };
+    let scene =
+        chain::clearance_scene_with_backend(input.part, input.fixtures, op.allowance, backend)
+            .map_err(|error| failure("Configure".into(), None, error.to_string()))?;
+    let local;
+    let part_bvh = if let Some(bvh) = scene.part_bvh(input.part) {
+        bvh
+    } else {
+        local = chipwise_geom::Bvh::new(input.part)
+            .with_simd_candidates(backend == chipwise_contact::ContactBackend::Simd);
+        &local
+    };
+    let options = chipwise_gate::chain::planning_options(&input.link_options);
+    let linker = StandardLinker::new(input.link_options, Some(input.stock));
+    let stages = super::timing::StageTiming::default();
+    let mut env = PlanEnv {
+        part: input.part,
+        part_bvh,
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: input.assembly,
+        admissible: &MachineAdmissible {
+            model: input.machine,
+            setup: input.setup,
+        },
+        tolerance: input.tolerance,
+        stock: Some(input.stock),
+        cancellation: Default::default(),
+        progress: Some(&stages),
+    };
+    let result = pipeline::plan_with_stats(op, &mut env, &linker, &options);
+    let elapsed = start.elapsed();
+    let cpu = cpu_start
+        .zip(plan_thread_cpu())
+        .map(|(a, b)| b.saturating_sub(a));
+    let process_cpu = process_start
+        .zip(plan_process_cpu())
+        .map(|(a, b)| b.saturating_sub(a));
+    stages.advance(None);
+    let (path, stats) = result.map_err(|error| {
+        failure(
+            format!("{:?}", error.stage),
+            error.location.map(|p| p.to_array()),
+            error.to_string(),
+        )
+    })?;
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    eprintln!(
+        "{} PlanTimings {:?}, wall {elapsed:.3?}, plan thread CPU {cpu:.3?}, process CPU {process_cpu:.3?}, load {}",
+        op.op.0,
+        stats.timings,
+        load.trim()
+    );
+    eprintln!("{} PlanWork {:?}", op.op.0, stats.work);
+    Ok(PlannedOperation::with_path(path, op.allowance))
 }
 
 #[test]

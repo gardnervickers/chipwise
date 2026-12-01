@@ -273,6 +273,10 @@ impl<'a> Library<'a> {
             match kind {
                 "facing" if matches!(shape, "end_mill" | "face_mill") => Some("facing"),
                 "roughing" if shape == "end_mill" => Some("roughing"),
+                "rest_rough" if matches!(shape, "ball_mill" | "bull_mill" | "end_mill") => {
+                    Some("roughing")
+                }
+                "pencil" if shape == "ball_mill" => Some("parallel"),
                 "slot" if shape == "end_mill" && slot(tool) => Some("slot"),
                 "flat_finish" if matches!(shape, "end_mill" | "bull_mill") && finish(tool) => {
                     Some("flat")
@@ -285,7 +289,7 @@ impl<'a> Library<'a> {
                 {
                     Some("contour")
                 }
-                "parallel_finish" | "waterline_finish" | "scallop_finish"
+                "parallel_finish" | "waterline_finish" | "scallop_finish" | "rest"
                     if matches!(shape, "ball_mill" | "bull_mill" | "end_mill") =>
                 {
                     Some(finish_kind)
@@ -339,6 +343,28 @@ impl<'a> Library<'a> {
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
                 "roughing" => self.preferred(&["end_mill"], |_| true),
+                "rest_rough" | "rest" | "pencil" => {
+                    let shapes: &[&str] = if kind == "pencil" {
+                        &["ball_mill"]
+                    } else if kind == "rest" {
+                        &["ball_mill", "bull_mill", "end_mill"]
+                    } else {
+                        &["end_mill", "bull_mill", "ball_mill"]
+                    };
+                    let reference = wanted["reference_diameter_mm"].as_f64();
+                    self.tools
+                        .iter()
+                        .copied()
+                        .filter(|tool| {
+                            shapes.iter().any(|shape| tool["type"] == *shape)
+                                && reference.is_none_or(|d| diameter(tool) < d)
+                        })
+                        .min_by(|a, b| {
+                            diameter(a)
+                                .total_cmp(&diameter(b))
+                                .then(a["number"].as_u64().cmp(&b["number"].as_u64()))
+                        })
+                }
                 "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "slot" => self.preferred(&["end_mill"], slot),
                 "flat_finish" => {
@@ -728,7 +754,9 @@ impl CutContext<'_> {
             "tap_drill_mm":target["start_diameter"],
             "selected_finish_flat":target["selected_finish_flat"],
             "authored_stepdown_mm":wanted["stepdown_mm"],
-            "authored_stepover_mm":wanted["stepover_mm"],
+            // Slotting feeds model the full-width rest entry. The rest ring
+            // stepover is applied by its strategy and displayed separately.
+            "authored_stepover_mm":if operation.kind == "rest_rough" { &Value::Null } else { &wanted["stepover_mm"] },
             "full_depth_finish":self.preferences.plastic_finish.unwrap_or(self.job_material == "acetal"),
         });
         let floor_key = if kind == "waterline" {
@@ -752,6 +780,9 @@ impl CutContext<'_> {
             } else {
                 settings.set("floor_z_mm", default_floor, "calc");
             }
+        }
+        if crate::operation_targets::rest_kind(&operation.kind) {
+            operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
         }
         if matches!(kind, "facing" | "flat") {
             let pattern = if kind == "facing" {

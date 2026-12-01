@@ -5,9 +5,9 @@ use chipwise_contact::{
     ObstacleKind,
 };
 use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, Rigid, TriMesh, Unit3};
-use chipwise_stockview::{Grid2, StockDistance, StockView};
+use chipwise_stockview::{Grid2, LocalStockClearance, StockDistance, StockView};
 
-/// Height of the single stock column through a point, measured along the tool axis.
+/// Measure the stock column through a reported location along the tool axis.
 pub(super) fn stock_height(stock: &dyn StockView, point: Point3, axis: Unit3) -> Option<f64> {
     let (u, v) = axis.any_orthonormal_pair();
     let frame = Rigid::from_axes(point, u, v, 1e-9).ok()?;
@@ -26,6 +26,7 @@ pub(super) fn stock_height(stock: &dyn StockView, point: Point3, axis: Unit3) ->
 /// fallback for hole making.
 pub(super) struct LocalStock<'a> {
     pub(super) view: &'a dyn StockView,
+    pub(super) scoped: Option<&'a LocalStockClearance<'a>>,
     backend: ContactBackend,
     fallback: Option<OnceLock<Result<StockScenes<'a>, String>>>,
 }
@@ -38,9 +39,15 @@ impl<'a> LocalStock<'a> {
     ) -> Self {
         Self {
             view,
+            scoped: None,
             backend,
             fallback: allow_boundary_fallback.then(OnceLock::new),
         }
+    }
+
+    pub(super) fn with_scope(mut self, scoped: Option<&'a LocalStockClearance<'a>>) -> Self {
+        self.scoped = scoped;
+        self
     }
 
     pub(super) fn allows_boundary_fallback(&self) -> bool {

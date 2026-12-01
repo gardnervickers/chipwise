@@ -296,7 +296,7 @@ pub(super) fn candidates(
 ) -> Result<Vec<Access>, PlanError> {
     let samples = &pass.samples;
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
-    let stock_top = checks.stock_top(target) + 4.0 * CURVE_EPS;
+    let stock_top = checks.entry_stock_top(target) + 4.0 * CURVE_EPS;
     let rise = (stock_top + checks.options.stock_margin).max(4.0 * CURVE_EPS);
     let ramp_rises = || {
         // Try a fed descent in local air before committing to a long ramp
@@ -462,7 +462,9 @@ pub(super) fn candidates(
                 };
                 let above = raised(
                     opening,
-                    (checks.stock_top(opening) + checks.options.stock_margin + 4.0 * CURVE_EPS)
+                    (checks.entry_stock_top(opening)
+                        + checks.options.stock_margin
+                        + 4.0 * CURVE_EPS)
                         .max(checks.options.min_lift_height),
                 );
                 if let Some(mut approach) = axial_approach(checks, above, opening)? {
@@ -498,7 +500,7 @@ pub(super) fn fixture_ramps(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass) ->
     {
         return Vec::new();
     }
-    let rise = (checks.stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
+    let rise = (checks.entry_stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
     let run = rise / 8.0_f64.to_radians().tan();
     let axis = target.axis.get();

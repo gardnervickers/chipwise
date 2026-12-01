@@ -211,8 +211,8 @@ pub struct LinkOptions {
     /// Refuse cuts that exceed the configured finishing engagement limits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_stock: Option<FinishStockLimits>,
-    /// For incoming stock, use local swept-band exclusion when supported by
-    /// the stock model. Inconclusive bounds decline the candidate.
+    /// Use local swept-band exclusion when supported by the current stock
+    /// snapshot. Inconclusive bounds decline the candidate.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub local_stock_clearance: bool,
     /// Check entries in an initial prefix without returning motion. Use with
@@ -231,6 +231,10 @@ pub struct LinkOptions {
     pub lead_in: Vec<LeadStyle>,
     /// Lead-out styles, in priority order. Default is no lateral lead.
     pub lead_out: Vec<LeadStyle>,
+    /// Prefer checked connections at cut endpoints and nearby air-entry stations.
+    /// Uncompensated passes that allow bare endpoints try those before lateral leads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_local_link: bool,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
     /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
@@ -282,6 +286,7 @@ impl Default for LinkOptions {
             winding_balance: None,
             lead_in: vec![LeadStyle::None],
             lead_out: vec![LeadStyle::None],
+            prefer_local_link: false,
             lead_side: LeadSide::Auto,
             cutting_leads: false,
             entry: vec![
@@ -314,7 +319,15 @@ impl LinkOptions {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
         let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
-        (!self.local_stock_clearance || self.stock_linking == StockLinking::Incoming)
+        [
+            self.max_stay_down_distance,
+            self.direct_link_max_length,
+            self.safe_distance,
+            self.retract_distance,
+            self.stock_margin,
+        ]
+        .into_iter()
+        .all(nonnegative)
             && self.finish_stock.is_none_or(|limit| {
                 self.stock_linking == StockLinking::Incoming
                     && nonnegative(limit.skin_mm)
@@ -322,15 +335,6 @@ impl LinkOptions {
                     && limit.skin_mm <= limit.max_depth_mm
                     && positive(limit.max_width_mm)
             })
-            && [
-                self.max_stay_down_distance,
-                self.direct_link_max_length,
-                self.safe_distance,
-                self.retract_distance,
-                self.stock_margin,
-            ]
-            .into_iter()
-            .all(nonnegative)
             && positive(self.min_lift_height)
             && nonnegative(self.reposition_axis_change)
             && self.reposition_axis_change < std::f64::consts::PI

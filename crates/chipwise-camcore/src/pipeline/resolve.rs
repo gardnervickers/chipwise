@@ -635,34 +635,39 @@ pub(super) fn resolve_inner(
     } else {
         checked
     };
+    let checked = collect_stage(
+        checked,
+        &mut stats,
+        |times| &mut times.smoothing_ms,
+        |(work, mut checked)| {
+            env.cancellation.check(&job.op, Stage::Smoothing)?;
+            if let WorkGeometry::Guide(guide) = &work.geometry
+                && guide.projection == Projection::CheckOnly
+            {
+                for piece in &mut checked.passes {
+                    context.join_chart_arcs(&mut piece.pass, guide)?;
+                }
+            }
+            Ok::<_, PlanError>((work, checked))
+        },
+    );
     let mut passes = Vec::new();
+    let min_length = context.selection_min_length();
     let mut fixture_leftovers = BTreeSet::new();
     let mut trimmed = SelectionTrim::default();
-    for (work, mut checked) in checked {
+    for item in checked {
+        let (work, mut checked) = item?;
         trimmed.boundary += checked.trimmed.boundary;
         trimmed.avoid += checked.trimmed.avoid;
         trimmed.faces += checked.trimmed.faces;
         trimmed.height += checked.trimmed.height;
         trimmed.slope += checked.trimmed.slope;
-        env.cancellation.check(&job.op, Stage::Smoothing)?;
         access_refusals.append(&mut checked.access_refusals);
         tolerance.merge(&checked.tolerance);
         fixture_leftovers.append(&mut checked.fixture_leftovers);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        if let WorkGeometry::Guide(guide) = &work.geometry
-            && guide.projection == Projection::CheckOnly
-        {
-            for piece in &mut checked.passes {
-                measure_stage(
-                    &mut stats,
-                    |times| &mut times.smoothing_ms,
-                    || context.join_chart_arcs(&mut piece.pass, guide),
-                )?;
-            }
-        }
-        let min_length = context.selection_min_length();
         let mut keep = |piece: ResolvedPass| {
             if min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length {
                 passes.push(piece);

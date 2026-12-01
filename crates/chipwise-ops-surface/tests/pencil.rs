@@ -1,0 +1,198 @@
+mod support;
+
+use std::sync::Mutex;
+
+use chipwise_camcheck::coupon::rest::{channel, drafted_channel};
+use chipwise_camcore::{
+    pattern::{Pass, Pattern, PatternCtx},
+    select::{Selection, Target},
+};
+use chipwise_cutter::{Cutter, CutterShape};
+use chipwise_geom::{Aabb3, Bvh, FaceId, Point2, Point3, plane2d::Region2};
+use chipwise_ops_surface::{
+    pencil::Pencil,
+    rest::{ReferenceTool, RestSettings, RestSource},
+};
+
+#[test]
+fn pencil_traces_the_sharp_and_small_fillet_bisectors() {
+    let stock = support::prior_ball();
+    let chart = support::chart();
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 1.4 }, 3.0).unwrap();
+    let ctx = PatternCtx {
+        stock: Some(&stock),
+        ..support::context(&chart, &cutter)
+    };
+    for fillet in [0.0, 0.3, 2.97] {
+        let part = channel(fillet).unwrap();
+        let bvh = Bvh::new(&part);
+        let notes = Mutex::new(Vec::new());
+        let pattern = Pencil {
+            part: &bvh,
+            settings: support::reference(),
+            offset_passes: 0,
+            stepover_mm: 0.2,
+            cut_feed: 100.0,
+            notes: &notes,
+        };
+        let passes = pattern.generate(&ctx).unwrap();
+        let tips: Vec<Point3> = passes
+            .into_iter()
+            .filter_map(|pass| match pass {
+                Pass::Poses { samples, .. } => Some(samples.into_iter().map(|sample| sample.tip)),
+                _ => None,
+            })
+            .flatten()
+            .filter(|tip| tip.x.abs() < 3.0)
+            .collect();
+        if fillet > 1.0 {
+            assert!(tips.is_empty(), "{tips:?}");
+        } else {
+            assert!(tips.len() >= 25, "{fillet}: {tips:?} {notes:?}");
+            assert!(
+                tips.iter()
+                    .all(|tip| (tip.y.abs() - 2.3).abs() < 0.015 && tip.z.abs() < 0.015)
+            );
+        }
+    }
+}
+
+#[test]
+fn pencil_bisector_follows_the_tilted_chart_and_face_selection() {
+    use chipwise_camcore::chart::PlaneChart;
+    use chipwise_geom::{Chart, Part, PointIn, Rigid, glam::DQuat};
+
+    let part = channel(0.3).unwrap();
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 1.4 }, 3.0).unwrap();
+    for rotation in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_z(40.0_f64.to_radians())
+            * DQuat::from_rotation_x(25.0_f64.to_radians()),
+    ] {
+        let rigid =
+            Rigid::<Part, Part>::from_rotation_translation(rotation, Point3::new(3.0, 1.0, 2.0))
+                .unwrap();
+        let part = part.transformed(&rigid).unwrap();
+        let frame =
+            Rigid::<Chart, Part>::from_rotation_translation(rotation, Point3::new(3.0, 1.0, 2.0))
+                .unwrap();
+        let chart = PlaneChart::new(frame);
+        let bvh = Bvh::new(&part);
+        let notes = Mutex::new(Vec::new());
+        let ctx = PatternCtx {
+            depth: -0.005,
+            ..support::context(&chart, &cutter)
+        };
+        let pattern = Pencil {
+            part: &bvh,
+            settings: support::reference(),
+            offset_passes: 0,
+            stepover_mm: 0.2,
+            cut_feed: 100.0,
+            notes: &notes,
+        };
+        let passes = pattern
+            .generate_selected(
+                &ctx,
+                &Selection {
+                    target: Target::Faces(vec![FaceId(2)]),
+                    ..Selection::default()
+                },
+                None,
+            )
+            .unwrap();
+        let mut count = 0;
+        for pass in passes {
+            let Pass::Poses { samples, .. } = pass else {
+                continue;
+            };
+            for sample in samples {
+                let tip = frame
+                    .inverse()
+                    .apply_point(PointIn::new(sample.tip))
+                    .into_inner();
+                if tip.x.abs() > 3.0 {
+                    continue;
+                }
+                assert_eq!(sample.tag.source, [2]);
+                assert!(
+                    (tip.y + 2.3).abs() < 0.015 && tip.z.abs() < 0.015,
+                    "{tip:?}"
+                );
+                count += 1;
+            }
+        }
+        assert!(count >= 25, "{rotation:?} {count}");
+    }
+}
+
+#[test]
+fn small_ball_cuts_the_drafted_fillet_after_an_oversized_ball() {
+    let bisector = (90.0_f64 - 8.0).to_radians() * 0.5;
+    let wall_to_centre = bisector.tan();
+    let prior_row = 5.0 - 3.0 * wall_to_centre;
+    let stock = support::prior_ball_sweeps(
+        Aabb3 {
+            min: Point3::new(-5.0, -7.5, -1.0),
+            max: Point3::new(5.0, 7.5, 3.0),
+        },
+        6.0,
+        &[-prior_row, 0.0, prior_row],
+    );
+    let part = drafted_channel().unwrap();
+    let bvh = Bvh::new(&part);
+    let notes = Mutex::new(Vec::new());
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 3.0 }, 3.0).unwrap();
+    let chart = support::chart();
+    let region = Region2::rectangle(Point2::new(-3.5, -4.0), Point2::new(3.5, -2.5)).unwrap();
+    let ctx = PatternCtx {
+        region: Some(&region),
+        stock: Some(&stock),
+        ..support::context(&chart, &cutter)
+    };
+    let expected_y = -5.0 + 2.0 * wall_to_centre - 0.5 * bisector.sin();
+    let expected_z = 0.5 * (1.0 - bisector.cos());
+    for source in [
+        RestSource::InProcess,
+        RestSource::Reference(ReferenceTool {
+            diameter_mm: 6.0,
+            corner_radius_mm: 3.0,
+            allowance_mm: 0.0,
+        }),
+    ] {
+        let pattern = Pencil {
+            part: &bvh,
+            settings: RestSettings {
+                source,
+                ..support::reference()
+            },
+            offset_passes: 0,
+            stepover_mm: 0.2,
+            cut_feed: 100.0,
+            notes: &notes,
+        };
+        let passes = pattern
+            .generate_selected(
+                &ctx,
+                &Selection {
+                    target: Target::Faces(vec![FaceId(3)]),
+                    ..Selection::default()
+                },
+                Some(&region),
+            )
+            .unwrap();
+        assert_eq!(passes.len(), 1, "{source:?} {notes:?}");
+        let Pass::Poses { samples, .. } = &passes[0] else {
+            panic!("expected a located pencil pass");
+        };
+        assert!(samples.len() >= 25, "{source:?} {samples:?}");
+        assert!(
+            samples.iter().all(|sample| {
+                sample.tag.source == [3]
+                    && (sample.tip.y - expected_y).abs() < 0.015
+                    && (sample.tip.z - expected_z).abs() < 0.015
+            }),
+            "{source:?} {samples:?}"
+        );
+    }
+}
