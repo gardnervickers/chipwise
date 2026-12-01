@@ -293,8 +293,15 @@ impl Job {
     }
 
     async fn cube_step(step: &[u8]) -> Self {
+        Self::upload_step("test-cube.step", step).await
+    }
+
+    async fn upload_step(name: &str, step: &[u8]) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
-        let mut data = b"--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test-cube.step\"\r\nContent-Type: application/step\r\n\r\n".to_vec();
+        let mut data = format!(
+            "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
+        )
+        .into_bytes();
         data.extend_from_slice(step);
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
@@ -886,6 +893,38 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     }
     assert!(entries > 0);
     assert!(kinds.iter().any(|kind| kind == "cut"));
+}
+
+#[tokio::test]
+async fn trial_challenge_plans_the_suggested_five_mm_blind_hole() {
+    // Persona round goal-r1 used generator seed 20261201, yielding this part.
+    let job = Job::upload_step(
+        "challenge-16653068502039449290.step",
+        include_bytes!("../../../cam/fixtures/challenge-16653068502039449290.step"),
+    )
+    .await;
+    let imported = job.plan(1).await;
+    let hole = ops(&imported)
+        .find(|op| op["name"] == "Machine 1 × Ø5 mm")
+        .expect("suggested Ø5 flat-bottom blind hole");
+    assert_eq!(hole["status"], "generated", "{hole}");
+    assert_eq!(hole["enabled"], true, "{hole}");
+    let id = hole["id"].as_str().unwrap();
+
+    let setup = job
+        .settings(json!({"stock": {"bottom": 7}}), rev(&imported))
+        .await;
+    let result = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled": true}),
+            rev(&setup),
+        )
+        .await;
+    assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
+    assert_eq!(result["op"]["toolId"], "em4");
+    assert_eq!(result["op"]["zMin"], -12.0);
 }
 
 #[tokio::test]
