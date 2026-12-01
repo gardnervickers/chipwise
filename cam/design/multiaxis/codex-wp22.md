@@ -658,3 +658,33 @@ and 2,072 Python tests. The log is
 Sample jobs, plots, posted programs, reports, and logs are under
 `target/wp22/`. The recorded gates and measurements are in
 `cam/acceptance/metrics/{adaptive,pocket}/`.
+
+## Round 4 (reviewer follow-up)
+
+Round 3 brought the mold under its gate. Close out the rest; keep scope
+tight. Rebase onto `origin/main` first.
+
+1. **Reachable residue (hard gate).** The spherical recess keeps 3.631 mm of
+   reachable stock near model (29.875, 13.625, 32.625) and 179 mm³ in total.
+   Find why the kernel stops short of reachable stock there (stop reason,
+   recovery reach, level schedule against the sphere) and clear it to
+   allowance plus budget. Generalise the reachability oracle from the two
+   mold masks to any part (legal-disk union per level against the replayed
+   stock) so the operation report states reachable and unreachable leftover
+   for every sample.
+2. **Manifold pattern time.** 5.55 s of pattern on nine levels. Profile per
+   level; run independent levels' kernels in parallel (all levels, not
+   batches of four, with fixed-order reduction) where their incoming stock is
+   the same, and remove whatever dominates. Gate: manifold and bracket at or
+   under 3 s.
+3. **Timing method.** Measure the coupons the same way as the samples (four
+   Rayon workers, `ci`), keep the one-worker byte-equality check, and state
+   both numbers. Gate stays 1 s.
+4. **Stock commit.** Bring the mold roughing commit under 1 s if a clear win
+   remains (for example parallel X/Y/Z ray grids, which are independent);
+   otherwise report.
+5. Coupon engagement MAE and air-cut quality: report; not a landing gate in
+   this round.
+
+Same rules. Append "Round 4 status" with the full timing table and the
+reachable/unreachable leftover per sample, and commit.
