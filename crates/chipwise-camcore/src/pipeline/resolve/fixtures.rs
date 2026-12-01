@@ -73,12 +73,7 @@ impl<'a> TrimFixtures<'a> {
         located: &mut Located,
     ) -> Result<TrimResult, PlanError> {
         let mut result = TrimResult::default();
-        if located.samples.len() < 2
-            || located
-                .samples
-                .iter()
-                .any(|sample| sample.axis != located.samples[0].axis)
-        {
+        if located.samples.len() < 2 {
             return Ok(result);
         }
         let options = SweepOptions {

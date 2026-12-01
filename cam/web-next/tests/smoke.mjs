@@ -258,6 +258,21 @@ async function run() {
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
   await page.locator('#readiness:is([data-state=ready], [data-state=blocked])').waitFor();
+  if (native) {
+    const response = await page.request.get(path);
+    assert.ok(response.ok(),await response.text());
+    const snapshot = await response.json();
+    const operations = snapshot.setups.flatMap(({ops}) => ops);
+    const leftovers = snapshot.readiness.notes
+      .filter(({kind}) => kind === 'left')
+      .flatMap(({target,targets}) => targets || [target]);
+    for (const kind of ['facing','contour']) {
+      const op = operations.find((op) => op.kind === kind && op.enabled);
+      assert.equal(op?.status,'generated',op?.reason || `Expected K1 to leave a generated ${kind} path`);
+      assert.ok(leftovers.some((target) => target?.op === op.id && target.fixture === 'K1'),
+        `Expected K1 to be named in the ${kind} leftover note`);
+    }
+  }
   if (await page.locator('#readiness').getAttribute('data-state') === 'blocked') {
     // The native bracket leaves checked stock after adding the corner exclusion.
     await page.locator('#step-post').click();

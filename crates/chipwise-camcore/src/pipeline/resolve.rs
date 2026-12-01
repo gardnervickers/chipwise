@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use chipwise_contact::{
     AdaptiveInterval, AdaptiveOptions, AdaptivePath, ClearanceChecker, Guide, GuideAxes,
-    GuideProjection, LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions,
-    SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
+    GuideProjection, LinearMove, LocateContact, Locator, ObstacleKind, PoseCurve, PoseReport,
+    SweepOptions, SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::BoundingCylinder;
 use chipwise_geom::{
@@ -1204,11 +1204,15 @@ impl PassResolver<'_, '_, '_> {
                     })
                 })
         };
-        let trim = if !self.trim_fixtures.is_empty()
+        let trim_fixtures = !self.trim_fixtures.is_empty()
+            && located
+                .samples
+                .windows(2)
+                .all(|pair| pair[0].axis == pair[1].axis)
             && (located.explicit
                 || check_only
-                || (!FILTER && !job.policy.needs_contact() && at_planar_level()))
-        {
+                || (!FILTER && !job.policy.needs_contact() && at_planar_level()));
+        let trim = if trim_fixtures {
             self.trim_fixtures.clip(self.context, work, &mut located)?
         } else {
             fixtures::TrimResult::default()
@@ -1387,6 +1391,19 @@ impl PassResolver<'_, '_, '_> {
             if let Some(report) =
                 report.filter(|report| avoid.is_some() || !self.pose_clear(report))
             {
+                // A pose between two contact gaps cannot contribute a
+                // cutting chord. Ignore setup fixture blockage there.
+                if trim_fixtures
+                    && avoid.is_none()
+                    && i.checked_sub(1).is_none_or(|j| located.splits[j].is_some())
+                    && located.splits.get(i).is_none_or(Option::is_some)
+                    && report.gouge.lower_bound >= -env.tolerance.total()
+                    && report.clearance.per_obstacle.iter().all(|body| {
+                        body.obstacle_kind == ObstacleKind::Fixture || body.lower_bound >= 0.0
+                    })
+                {
+                    continue;
+                }
                 let reason = if avoid.is_some() {
                     SplitReason::Avoid
                 } else {
