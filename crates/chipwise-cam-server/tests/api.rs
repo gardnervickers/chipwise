@@ -1,4 +1,9 @@
-use std::{fs, process::Command, sync::OnceLock, time::Duration};
+use std::{
+    fs,
+    process::Command,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Router,
@@ -8,6 +13,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chipwise_cam_server::router;
+use chipwise_camcheck::benchmark::report_plan_budget;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{sleep, timeout};
@@ -550,35 +556,165 @@ async fn manifold_verifies_with_top_roughing_enabled() {
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(spots.len(), 2, "{spots:?}");
-    let snapshot = if let Some(long) = spots
+    let long = spots
         .iter()
-        .find(|id| op_by_id(&snapshot, id)["toolId"] != "spot1")
-    {
-        let edited = job
-            .edit(
-                "PATCH",
-                &format!("/ops/{long}"),
-                json!({"toolId": "spot1"}),
-                revision,
-            )
-            .await;
-        let revision = rev(&edited);
-        let updated = job.plan(revision).await;
-        assert_simulation_available(&job.verify(revision).await);
-        updated
-    } else {
-        snapshot
-    };
+        .find(|id| op_by_id(&snapshot, id)["toolId"] == "spot-long")
+        .expect("top spot operation initially using the long cutter");
+    assert!(
+        spots
+            .iter()
+            .any(|id| op_by_id(&snapshot, id)["toolId"] == "spot1")
+    );
+    let started = Instant::now();
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{long}"),
+            json!({"toolId": "spot1"}),
+            revision,
+        )
+        .await;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+    let revision = rev(&edited);
+    let updated = job.plan(revision).await;
+    let replanned: Vec<_> = ops(&updated)
+        .filter(|op| op["planning"]["source"] == "planned")
+        .map(|op| op["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(replanned.len(), spots.len(), "replanned {replanned:?}");
+    for id in &spots {
+        assert!(
+            replanned.contains(&id.as_str()),
+            "{id}: replanned {replanned:?}"
+        );
+    }
+    for side in ["top", "bottom"] {
+        let setup = snapshot["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["side"] == side)
+            .unwrap_or_else(|| panic!("missing Manifold {side} setup"));
+        let mut reused = 0;
+        for op in setup["ops"].as_array().unwrap() {
+            let id = op["id"].as_str().unwrap();
+            if op["status"] == "generated" && !spots.iter().any(|spot| spot == id) {
+                let updated_op = op_by_id(&updated, id);
+                assert_eq!(updated_op["status"], "generated", "{updated_op}");
+                assert_eq!(updated_op["planning"]["source"], "reused", "{updated_op}");
+                reused += 1;
+            }
+        }
+        assert!(reused > 0, "Manifold {side} setup needs a reusable path");
+        eprintln!("Manifold {side} setup reused {reused} paths");
+    }
     let stickouts: Vec<_> = spots
         .iter()
         .map(|id| {
-            let spot = op_by_id(&snapshot, id);
+            let spot = op_by_id(&updated, id);
             assert_eq!(spot["status"], "generated", "{spot}");
             assert_eq!(spot["toolId"], "spot1", "{spot}");
             spot["params"]["stickout"]["value"].as_f64().unwrap()
         })
         .collect();
     assert_eq!(stickouts[0], stickouts[1], "{stickouts:?}");
+    report_plan_budget("Manifold shared spot tool edit", elapsed_ms, 25_000.);
+    assert_simulation_available(&job.verify(revision).await);
+}
+
+#[tokio::test]
+async fn manifold_bottom_pocket_targets() {
+    let job = Job::sample("manifold").await;
+    let initial = job.plan(1).await;
+    let bottom = initial["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["side"] == "bottom")
+        .expect("bottom setup");
+    let setup = bottom["id"].as_str().unwrap();
+    let seed = bottom["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "rough3d")
+        .expect("bottom roughing suggestion");
+    let mut revision = rev(&initial);
+    if seed["enabled"] == true {
+        let disabled = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{}", seed["id"].as_str().unwrap()),
+                json!({"enabled":false}),
+                revision,
+            )
+            .await;
+        revision = rev(&disabled);
+    }
+    let features = get(&job.path(&format!("/features?setup={setup}"))).await;
+    let features = features.as_array().unwrap();
+    let pocket = features
+        .iter()
+        .find(|feature| feature["kind"] == "pocket" && feature["size"] == json!([50., 30.]))
+        .expect("50 × 30 mm bottom pocket");
+    let floor_z = features
+        .iter()
+        .find(|feature| feature["id"] == "face-51")
+        .unwrap()["z"]
+        .as_f64()
+        .unwrap();
+    for (kind, targets) in [
+        ("adaptive", json!({"features":[pocket["id"]]})),
+        ("pocket", json!({"faces":["face-51"]})),
+    ] {
+        let result = job
+            .edit(
+                "POST",
+                "/ops",
+                json!({"kind":kind,"setup":setup,"targets":targets}),
+                revision,
+            )
+            .await;
+        let op = &result["op"];
+        assert_eq!(op["status"], "generated", "{op}");
+        let floor = op["params"]["floorZ"]["value"].as_f64().unwrap();
+        assert!((floor - floor_z).abs() < 0.01);
+
+        let paths = get(&job.path(&format!("/toolpaths?setup={setup}&ops={}", op["n"]))).await;
+        let path = &paths["ops"][0];
+        assert_eq!(path["id"], op["id"]);
+        let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+        let kinds = path["kinds"].as_array().unwrap();
+        assert_eq!(segments.len(), kinds.len() * 24);
+        let mut deepest = f64::INFINITY;
+        for (segment, kind) in segments.chunks_exact(24).zip(kinds) {
+            if kind == "cut" {
+                for point in segment.chunks_exact(12) {
+                    let [x, y, z] = std::array::from_fn(|i| {
+                        f64::from(f32::from_le_bytes(
+                            point[4 * i..4 * i + 4].try_into().unwrap(),
+                        ))
+                    });
+                    // The pocket is centred at (52, 37) in the flipped work frame.
+                    assert!((27.0..=77.0).contains(&x) && (22.0..=52.0).contains(&y));
+                    deepest = deepest.min(z);
+                }
+            }
+        }
+        let allowance = op["params"]["leaveFloors"]["value"].as_f64().unwrap();
+        assert!((deepest - floor_z - allowance).abs() < 0.01);
+
+        // Give the next selection the same committed stock.
+        let removed = job
+            .edit(
+                "DELETE",
+                &format!("/ops/{}", op["id"].as_str().unwrap()),
+                Value::Null,
+                rev(&result),
+            )
+            .await;
+        revision = rev(&removed);
+    }
 }
 
 #[tokio::test]

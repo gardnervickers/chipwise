@@ -285,7 +285,12 @@ fn next_ring(
     options: OffsetOptions,
 ) -> chipwise_geom::plane2d::Result<Region2> {
     let depth = spacing * (index + 1) as f64;
-    if index > 0 {
+    let front_error = front.approximation().total_error_mm();
+    // A nonempty offset retains or increases its input's approximation.
+    // Once the previous ring has spent the incremental allowance, only a
+    // direct offset can pass the original-front check.
+    if index > 0 && previous.approximation().total_error_mm() - front_error <= options.tolerance_mm
+    {
         // Erosion by a disk composes by adding radii. Eroding the previous
         // ring avoids reprocessing the stock scallops already removed from it.
         let incremental_options = OffsetOptions {
@@ -293,8 +298,7 @@ fn next_ring(
         };
         if let Ok(candidate) = previous.offset(-spacing, incremental_options) {
             let candidate = candidate.region;
-            let added_error =
-                candidate.approximation().total_error_mm() - front.approximation().total_error_mm();
+            let added_error = candidate.approximation().total_error_mm() - front_error;
             // Bound cumulative construction error, and check each boundary
             // against the original front as for a direct offset. Check possible
             // collapse by offsetting the original front as well.
@@ -626,7 +630,7 @@ fn append_ring(
         result.push(Pass::Chart {
             info,
             path: ChartPath::new(ring),
-            projection: Some(Projection::CheckOnly),
+            projection: Some(Projection::CheckOnlyAnalytic),
         });
         return Ok(());
     }
