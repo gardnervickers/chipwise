@@ -134,7 +134,8 @@ impl Region2 {
         };
         match exact() {
             Err(_) if tolerance > 0.0 => {
-                super::boolean::union_projected_triangles(&triangles, tolerance)
+                let grid = (tolerance / 128.0).max(1.0e-9);
+                super::boolean::quantized_triangle_union(&triangles, grid, tolerance * 0.5)
             }
             result => result,
         }
