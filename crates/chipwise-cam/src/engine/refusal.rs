@@ -1,4 +1,4 @@
-use chipwise_camcore::pipeline::PlanErrorKind;
+use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind};
 use chipwise_ops_rotary::indexed::IndexError;
 use serde_json::{Value, json};
 
@@ -92,6 +92,14 @@ impl NextPlanError {
             _ => ("unspecified", "Setup".into(), String::new(), None),
         };
         let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});
+        if let Self::Pipeline { source, .. } = self
+            && let Some(limit) = source.finish_stock_limit
+        {
+            diagnostic["finishStockLimit"] = json!(match limit {
+                FinishStockLimit::Depth => "depth",
+                FinishStockLimit::Width => "width",
+            });
+        }
         if matches!(
             self,
             Self::Pipeline {

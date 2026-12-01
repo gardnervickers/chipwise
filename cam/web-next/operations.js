@@ -179,6 +179,8 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const numeric = attrs.type === 'number' && !readOnly;
   return field(`param-${key}`,label,numeric && source !== 'override' ? '' : value,{
     ...attrs, type:synchronized ? 'text' : attrs.type, placeholder:numeric || value == null && attrs.type === 'number' ? placeholder : undefined,
+    min:p?.min ?? attrs.min, max:p?.max ?? attrs.max,
+    extra:p?.min === 0 && ['stepdown','stepover'].includes(key) ? 'data-positive' : attrs.extra,
     disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
   }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +

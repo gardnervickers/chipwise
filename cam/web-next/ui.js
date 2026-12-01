@@ -47,7 +47,14 @@ export function control(id, label, value, { type = 'text', options, unit = '', b
       ${options.map((item) => Array.isArray(item) ? option(item) : `<optgroup label="${h(item.label)}">${item.options.map(option).join('')}</optgroup>`).join('')}
     </select>`;
   }
-  return `<input type="${type}" ${attrs}${placeholder == null ? '' : ` placeholder="${h(quantity(placeholder,unit))}"`} value="${h(type === 'number' && !invalid ? quantity(value,unit) : value)}" class="${invalid ? 'err' : source === 'override' ? 'ovr' : ''}"
+  const display = (value) => {
+    const rounded = quantity(value,unit);
+    if (type === 'number' && Number.isFinite(value) &&
+        (max != null && rounded > max || min != null && rounded < min ||
+          extra === 'data-positive' && value > 0 && rounded === 0)) return value;
+    return rounded;
+  };
+  return `<input type="${type}" ${attrs}${placeholder == null ? '' : ` placeholder="${h(display(placeholder))}"`} value="${h(type === 'number' && !invalid ? display(value) : value)}" class="${invalid ? 'err' : source === 'override' ? 'ovr' : ''}"
     ${type === 'number' ? `step="any"${min == null ? '' : ` min="${min}"`}${max == null ? '' : ` max="${max}"`}` : ''}>`;
 }
 

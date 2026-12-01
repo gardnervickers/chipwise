@@ -955,7 +955,7 @@ fn plan_with_assemblies(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
-    let mut incomplete_preparation = HashSet::new();
+    let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
     let outline = matches!(scope, PlanScope::Outline);
     let total = job.operations.iter().filter(|op| op.enabled).count();
@@ -988,14 +988,9 @@ fn plan_with_assemblies(
             }) {
             let previous_cuts_ready = programs.last().is_some_and(|program: &SetupProgram| {
                 program.setup == predecessor && !program.toolpaths.is_empty()
-            }) && !incomplete_preparation.contains(predecessor)
-                && !operation_outcomes.iter().any(|outcome| {
-                    outcome["setup"] == predecessor
-                        && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
-                })
-                && !failed_sweeps
-                    .iter()
-                    .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor);
+            }) && !failed_sweeps
+                .iter()
+                .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor);
             let carried_stock = if previous_cuts_ready {
                 match job_stock.settle(&mut cache.operations.commits) {
                     Ok(()) => job_stock.query_view(),
@@ -1007,8 +1002,11 @@ fn plan_with_assemblies(
             } else {
                 None
             };
-            let blocker = match carried_stock {
-                Some(stock) => fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm)
+            let blocker = match (carried_stock, predecessor_setup) {
+                (Some(stock), Some(primary)) => fixtures::verify_flip_preparation(
+                    setup, primary, &cutting_operations, job.finish_tolerance_mm,
+                )
+                    .and_then(|()| fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm))
                     .err()
                     .map(|refusal| {
                         let diagnostic = json!(refusal);
@@ -1018,15 +1016,18 @@ fn plan_with_assemblies(
                         );
                         json!({
                             "kind":"flip_workholding_refused", "severity":"error", "text":text,
-                            "target":{"setup":setup_id, "fixture":diagnostic["fixture"]},
+                            "target":{"setup":setup_id, "fixture":diagnostic["fixture"], "faces":refusal.face.into_iter().collect::<Vec<_>>()},
                             "diagnostic":diagnostic,
                         })
                     }),
-                None => Some(json!({
-                    "kind":"missing_predecessor_stock", "severity":"error",
-                    "text":format!("Setup {setup_id} requires checked stock and finished locating surfaces from setup {predecessor}. Restore its facing and outside profile and resolve any previous stock replay errors."),
-                    "target":{"setup":setup_id, "predecessor":predecessor},
-                })),
+                _ => {
+                    let face = &setup["automatic_flip"]["seat_face"];
+                    Some(json!({
+                        "kind":"missing_predecessor_stock", "severity":"error",
+                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the parallels. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
+                        "target":{"setup":setup_id, "predecessor":predecessor},
+                    }))
+                }
             };
             blocker.map(|blocker| {
                 let reason = blocker["text"]
@@ -1476,33 +1477,6 @@ fn plan_with_assemblies(
                     toolpaths.push(path);
                 }
             }
-            if !outline && let Some(required_depth) = target["flip_preparation_z"].as_f64() {
-                let depth = operation.params["floor_z_mm"]["value"].as_f64();
-                let allowance = operation
-                    .overrides
-                    .get("bottom_allowance_mm")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.);
-                // A matched flat finish takes the reserved facing skin to the
-                // locating plane. A refusal still blocks the successor setup.
-                let finish_handoff = operation.kind == "facing"
-                    && facing_handoffs[target_index].leaves_stock_for_finish()
-                    && depth.is_some_and(|depth| {
-                        let reserved = operation.params["bottom_allowance_mm"]["value"]
-                            .as_f64()
-                            .unwrap_or(0.0);
-                        reserved > 0.0
-                            && depth <= required_depth + reserved + job.finish_tolerance_mm
-                    });
-                if !finish_handoff
-                    && (!cutting_operations.contains(&id)
-                        || depth.is_none_or(|depth| {
-                            depth + allowance > required_depth + job.finish_tolerance_mm
-                        }))
-                {
-                    incomplete_preparation.insert(setup_id.clone());
-                }
-            }
             if generated_cut
                 && !outline
                 && flip_blocker.is_none()
@@ -1572,6 +1546,7 @@ fn plan_with_assemblies(
             });
         }
         setup["operations"] = setup_operations;
+        predecessor_setup = Some(setup);
         programs.push(SetupProgram {
             setup: setup_id,
             work_offset: offset,

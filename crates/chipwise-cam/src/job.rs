@@ -690,12 +690,6 @@ pub(crate) struct FacingHandoff {
     pub(crate) finish_skin_mm: Option<f64>,
 }
 
-impl FacingHandoff {
-    pub(crate) fn leaves_stock_for_finish(self) -> bool {
-        self.facing_allowance_mm > 0.0
-    }
-}
-
 /// Pair a facing cut with later operations that finish its faces in this setup.
 /// Reserve stock automatically only when the entire facing target is covered.
 pub(crate) fn facing_handoffs<'a>(

@@ -84,6 +84,13 @@ impl NextPlanner for Planner {
         let plunge = positive("plunge_mm_min")?;
         let rpm = positive("spindle_rpm")?;
         let step = positive("stepover_mm")?;
+        if let Some(cap) = crate::cutting::flat_finish_max_stepover_mm(tool)
+            && step > cap
+        {
+            return Err(error(format!(
+                "The finishing stepover must be greater than zero and at most {cap} mm for the selected cutter."
+            )));
+        }
         let wall = allowance("radial_allowance_mm")?;
         let floor = allowance("bottom_allowance_mm")?;
         let direction = match parameter("cut_direction").and_then(Value::as_str) {
@@ -158,7 +165,7 @@ impl NextPlanner for Planner {
         });
         let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
         let max_depth = number("stepdown_mm", nominal_skin)?;
-        let cap = 3.0 * nominal_skin;
+        let cap = crate::cutting::FLAT_FINISH_MAX_STEPDOWN_MM;
         if max_depth <= 0.0 || max_depth > cap {
             return Err(error(format!(
                 "The finishing stepdown limit must be greater than zero and at most {cap:.2} mm."

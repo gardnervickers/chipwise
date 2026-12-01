@@ -230,6 +230,20 @@ test('facing depth and allowance are editable alongside other numeric parameters
   assert.match(html,/id="param-leaveFloors"[^>]*data-bind="param:op-1:leaveFloors"[^>]*value="0.2"/);
 });
 
+test('flat finish inputs use the server ranges and show the checked stock limit', () => {
+  const op = makeOp(1,'flatFinish');
+  op.params.stepdown = {value:.6,source:'override',min:0,max:.6,valid:false,
+    message:'Incoming stock stands 0.80 mm above the floor. The finishing depth limit is 0.70 mm.'};
+  op.params.stepover = {value:5,source:'override',min:0,max:11.88};
+  const html = opPanel(jobState(op));
+  assert.match(html,/id="param-stepdown"[^>]*min="0" max="0.6"/);
+  assert.match(html,/id="param-stepover"[^>]*min="0" max="11.88"/);
+  assert.match(html,/id="param-stepover"[^>]*data-positive/);
+  assert.match(html,/finishing depth limit is 0.70 mm/);
+  op.params.stepover = {value:7.146,source:'override',min:0,max:7.146};
+  assert.match(opPanel(jobState(op)),/id="param-stepover"[^>]*value="7.146"[^>]*max="7.146"/);
+});
+
 test('the contour inspector shows the feeds and stepdowns of the generated passes', () => {
   const op = makeOp(1,'contour');
   op.readouts.contourPasses = {
