@@ -52,3 +52,40 @@ resolve pipeline):
 
 Finish with a `## Status` section in this brief: what passes, the K1 and
 clamp results, leftover reporting, open gaps.
+
+## Status
+
+- The shared setup planner enables fixture trimming for fixed-axis planar
+  passes. The resolver uses the fixture clearance and the modeled cutter,
+  shank, and holder.
+  The linker sweeps the new approaches, retracts, and transfers. When
+  normal entry with a flat cutter fails, it can try a checked 8° ramp
+  along the surviving cut.
+  Full coverage produces a clearance refusal that names the fixture.
+  Direct resolver callers retain the default collision behavior and can
+  opt in with `PlanOptions::for_setup()`. Explicit tilt and lift policies
+  keep their recovery order.
+- In the native Bracket Workbench, the 18 × 16 mm K1 corner keep-out
+  generated facing and outside-profile paths and a checked post with 248
+  motion commands. The default G2 clamp C1 generated both paths and 177
+  posted motion commands. The same clamp at Y = −7.5 mm generated both
+  paths and 181 commands. The simulator reported zero collisions and
+  zero gouge for all three runs.
+- Readiness, setup sheets, simulator verification, and acceptance reports
+  identify the fixtures that removed cutting motion. Residual stock volume
+  remains a setup-wide replay measurement.
+- A Bracket comparison with and without a distant keep-out produced
+  identical canonical programs and no fixture leftovers.
+- The focused engine regressions cover posted replay for Bracket facing
+  and outside profiling, a touching clamp, and a planar pocket. The
+  pocket test also sweeps the posted links and cuts at 0.25 mm of
+  configured fixture clearance. The full-cover and setup-sheet
+  regressions cover named refusal and leftover reporting.
+- `nix develop ~/src/github.com/gardnervickers/chipwise -c scripts/check.sh --fast`
+  passed with four concurrent Rust tests. All 13 fast acceptance cases
+  passed, with zero failing baseline changes.
+- The Workbench uses its existing fixture geometry and clearance defaults.
+  The shared planning API accepts nonzero fixture clearance. Motion
+  with varying tool axes retains its existing collision handling.
+  Contact-projected paths still need certified cutting chords before
+  fixture trimming can retain them.
