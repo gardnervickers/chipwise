@@ -46,7 +46,8 @@ const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('p
 const threadMill = [...threads, select('threadDirection','Milling direction',choices(['bottom_up','Bottom-up'],['top_down','Top-down'])),
   select('threadHand','Thread hand',choices(['right','Right-hand'],['left','Left-hand'])),
   num('radialPasses','Radial passes','passes',1),num('springPasses','Spring passes','passes',0)];
-const bore = [num('depth','Depth','mm'),stepdown,stepover];
+const bore = [num('depth','Depth','mm'),stepdown,stepover,
+  num('boreFinishAllowance','Radial finish allowance','mm',0),walls,floors];
 
 const strategies = {
   facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),num('leaveFloors','Top allowance','mm'),floorZ,pattern,passAngle,linking,direction],
@@ -144,6 +145,12 @@ function rowMarkup(row, disabled) {
 
 function operationKind(s, kind) {
   return s.operationKinds?.find((entry) => entry.id === kind);
+}
+
+// Why no toolpath can be generated for this kind of operation. Empty when one can.
+export function noStrategy(s, op) {
+  const entry = operationKind(s,aliases[op.kind] || op.kind);
+  return entry?.available === false ? entry.reason || 'No strategy available yet.' : '';
 }
 
 function resetControl(key, label, calculated, unit) {
@@ -263,6 +270,15 @@ export function opPanel(s) {
   const [status, color, reason] = opState(op,s.planning);
   const kind = aliases[op.kind] || op.kind;
   const catalog = operationKind(s,kind);
+  const unavailable = noStrategy(s,op);
+  // Cutting values would suggest that the operation can be switched on.
+  if (unavailable) return `<header class="op-heading">
+      <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status off">Unavailable</span></div>
+      <h2>${h(op.name)}</h2>
+    </header>
+    <div class="pbody op-inspector"><div class="sect">${note(`${unavailable}${op.enabled === false ? ' This operation cannot be enabled.' : ' Disable it to post the rest of the program.'}`,'warn')}</div>
+      <section class="selection-rows" aria-label="Operation geometry">${rows.map((row) => rowMarkup(row,s.pending || s.planning)).join('')}</section>
+    </div>`;
   const canEdit = (key) => catalog ? catalog.editableParams?.includes(key) : kind !== 'tap' || !['feed','plunge'].includes(key);
   const param = (definition) => parameter(op,definition,canEdit(definition[0]));
   const selectedThreadMill = kind === 'tap' && op.params?.tapMode?.value === 'threadMill';
@@ -352,7 +368,7 @@ export function opPanel(s) {
     const reason = kind === 'below_minimum_volume' ? 'Residue below minimum volume' : 'No reachable pass found';
     return `${reason}. ${fmt(volumeMm3,' mm³')} near part coordinates (${point}) mm.`;
   });
-  const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
+  const statusText = s.planning ? s.job.outline ? 'Planning…' : 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
   const findings = s.step === 'paths' ? selectionProblems(s).filter((p) => !(op.refusal && p.source === 'operationOutcome')) : [];
   const openFindings = findings.filter((p) => !p.accepted);
   return `<header class="op-heading">
@@ -361,6 +377,7 @@ export function opPanel(s) {
     </header>
     <div class="pbody op-inspector">
       ${op.refusal && !s.planning && op.enabled !== false ? refusalPanel(s,op,color) :
+        op.enabled === false && op.switchedOff && !s.planning ? `<div class="sect">${note(`Switched off. ${op.switchedOff}`,'warn')}</div>` :
         status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
         op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}

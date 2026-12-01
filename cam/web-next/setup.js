@@ -154,7 +154,7 @@ export function setupPanel(s, stockPreview = s.job) {
   const material = setupSection('material','Material',nameFor(s.materials,settings.material),
     field('material-search','Find material',s.materialSearch,{ bind:'ui:materialSearch' }) +
     setting('material','Material',settings.material,{ options:materialGroups(s) }) +
-    (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${h(changed.opsRecalculated ?? 0)} operations recalculated.
+    (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${changed.prior ? 'Recalculating operations…' : `${h(changed.opsRecalculated ?? 0)} operations recalculated.`}
       ${changed.coolant ? `Recommended coolant: ${h(changed.coolant)}. ` : ''}
       ${changed.cycleTime ? `Cycle time ${time(changed.cycleTime.before)} → ${time(changed.cycleTime.after)}. ` : ''}
       ${link('Undo','undo')}</div>` : '') +
@@ -222,6 +222,8 @@ export function setupPanel(s, stockPreview = s.job) {
     field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
     field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
     field('vise-thickness','Jaw thickness',vise.jawThickness ?? 15,{type:'number',unit:'mm',bind:'vise:jawThickness'}) +
+    field('vise-under-stock','Clearance under stock',vise.underStockClearance ?? 0,{type:'number',unit:'mm',bind:'vise:underStockClearance'}) +
+    hint('Enter the measured clearance at the hole exits. Add parallels as fixture boxes to check their positions.') +
     (viseLimit != null ? note(`Lowest allowed cut on sides: Z ${fmt(mm(viseLimit), ' mm')}.`)
       : vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(mm(vise.gripDepth-size[2]), ' mm')} relative to stock top.`)) : '') +
     (items.length ? `<div class="table-scroll"><table class="t"><thead><tr>${['Name','Ctr X','Ctr Y','Size X','Size Y','Height','Delete'].map((cell) => `<th scope="col">${cell}</th>`).join('')}</tr></thead>

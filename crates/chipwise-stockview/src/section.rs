@@ -261,8 +261,8 @@ pub(crate) fn above(
             .into_inner();
         let failed = std::sync::OnceLock::new();
         let lattice = Lattice::sample(domain, pitch, false, |p| {
-            match model.height(lift(frame, p), up) {
-                Ok(height) => height.is_some_and(|z| z >= 0.0),
+            match model.has_material_above(lift(frame, p), up) {
+                Ok(inside) => inside,
                 Err(error) => {
                     let _ = failed.set(error);
                     true

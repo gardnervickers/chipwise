@@ -184,7 +184,8 @@ differs in `linuxcnc-tcp`.
   safe-Z check at entry, tool change and exit. Safe Z and clearance above
   stock belong in planning and lowering. TCP uses the lowered next move's
   start as the assumed M6 arrival pose.
-- **Modal handoffs and coolant.** Flood M8, mist M7 and off M9 still post.
+- **Modal handoffs and coolant.** The TCP post emits flood M8, mist M7 and
+  off M9. A LinuxCNC job with an explicit `air_via_m7` mapping uses M7 for air.
   The legacy post also applied a job coolant override, enforced the
   machine's flood and mist capabilities, mapped air to M7/M9 or to
   a configured M64/M65 pin, and verified digital-air files while preserving

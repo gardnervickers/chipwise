@@ -6,10 +6,10 @@ mod barrel;
 use std::collections::BTreeMap;
 
 use chipwise_geom::{Point3, Rigid, Unit3, Vec3};
-use chipwise_kinematics::{LoweredItem, MachineModel, Setup, profiles};
+use chipwise_kinematics::{LoweredItem, MachineModel, Setup, lower, profiles};
 use chipwise_post::tcp;
 use chipwise_toolpath::{
-    Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
+    CubicSpline, Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
 };
 
 use super::{PostedCase, post_case, post_with_machine};
@@ -25,6 +25,131 @@ fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'
         setup,
         ..L4Options::new(machine)
     }
+}
+
+#[test]
+fn clear_samples_keep_identical_tcp_paths_without_machine_bodies() {
+    let all = cases();
+    for id in [
+        "coupon/pocket-box/flat6",
+        "coupon/sphere-cap/ball6",
+        "coupon/scallop-sphere/ball2",
+    ] {
+        let case = all.iter().find(|case| case.id == id).unwrap();
+        let planned = super::lower_case(case, "xyz", chipwise_geom::Rigid::identity()).unwrap();
+        let mut profile = serde_json::to_value(planned.machine.machine()).unwrap();
+        profile.as_object_mut().unwrap().remove("bodies");
+        profile
+            .as_object_mut()
+            .unwrap()
+            .remove("body_collision_exclusions");
+        let no_bodies = MachineModel::from_json(&profile.to_string()).unwrap();
+        assert!(no_bodies.bodies().is_empty());
+        let paths = case
+            .operations
+            .iter()
+            .map(|op| op.path.clone())
+            .collect::<Vec<_>>();
+        let previous = lower(&paths, &no_bodies, &planned.setup, &planned.options, None).unwrap();
+        assert_eq!(planned.lowered, previous, "{}", case.id);
+    }
+}
+
+#[test]
+fn posted_replay_reports_housing_collision_with_the_nc_line_and_body_names() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    let mut posted = post_case(&case, L4Options::new("xyz")).unwrap();
+    let first = posted.lowered.moves().next().unwrap();
+    let gauge = posted.lowered.tools[first.tool].gauge_length.unwrap();
+    let center = [first.from[0], first.from[1], first.from[2] + gauge];
+    let nc = posted.program.text.clone();
+    let first_nc_line = posted.program.decoded_moves[0].line;
+
+    // Install different collision geometry after generating the checked NC.
+    // The decoder must find the collision without a finding from lowering.
+    let mut profile = serde_json::to_value(posted.machine.machine()).unwrap();
+    profile["table_linear"] = serde_json::json!([]);
+    profile["body_collision_exclusions"] = serde_json::json!([]);
+    profile["bodies"] = serde_json::json!([
+        {"name":"head housing", "mount":"Z", "shape":"box", "center":[0,0,0], "size":[4,4,4]},
+        {"name":"trunnion", "mount":"fixed", "shape":"box", "center":center, "size":[4,4,4]}
+    ]);
+    posted.machine = MachineModel::from_json(&profile.to_string()).unwrap();
+    let replay = posted.replay(&case, 0.5).unwrap();
+    let metrics = replay.measure(&case, 0.5).unwrap();
+    let hit = metrics
+        .collisions
+        .iter()
+        .find(|hit| {
+            hit.kind == crate::metrics::CollisionKind::MachineBody && hit.line == first_nc_line
+        })
+        .expect("posted body collision attributed to the first motion block");
+    assert_eq!(hit.component, "head housing");
+    assert_eq!(hit.fixture.as_deref(), Some("trunnion"));
+    assert!(!hit.unresolved);
+    assert!(
+        crate::gate::standard_gates(&case, &metrics)
+            .iter()
+            .any(|gate| gate.name == "collisions" && !gate.pass)
+    );
+    assert_eq!(posted.program.text, nc);
+}
+
+#[test]
+fn posted_replay_checks_native_spline_off_its_endpoint_chord() {
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    case.operations.truncate(1);
+    let curve = CubicSpline::new([
+        Point3::new(0.0, 0.0, 30.0),
+        Point3::new(10.0 / 3.0, 4.0, 30.0),
+        Point3::new(20.0 / 3.0, 4.0, 30.0),
+        Point3::new(10.0, 0.0, 30.0),
+    ])
+    .unwrap();
+    case.operations[0].path.spans = vec![Span::Spline {
+        axis: Unit3::Z,
+        curve,
+        kind: MoveKind::Link,
+        feed: Feed::PerMinute(300.0),
+        tag: Default::default(),
+    }];
+    let mut posted = post_case(
+        &case,
+        L4Options {
+            dialect: "linuxcnc-tcp",
+            native_splines: true,
+            ..L4Options::new("xyz")
+        },
+    )
+    .unwrap();
+    let physical_line = posted
+        .program
+        .decoded_moves
+        .iter()
+        .find(|entry| entry.spline)
+        .expect("expected a native spline in the NC program")
+        .line;
+
+    // Install the stop after posting. Only the curve near its quarter point
+    // moves the table into the stop. The midpoint and endpoint chord are clear.
+    let mut profile = serde_json::to_value(posted.machine.machine()).unwrap();
+    profile["body_collision_exclusions"] = serde_json::json!([]);
+    profile["bodies"] = serde_json::json!([
+        {"name": "table", "mount": "Y", "shape": "box", "center": [0, 0, -40], "size": [0.5, 0.5, 0.5]},
+        {"name": "stop", "mount": "fixed", "shape": "box", "center": [-2.5, -2.25, -40], "size": [0.5, 0.5, 0.5]}
+    ]);
+    posted.machine = MachineModel::from_json(&profile.to_string()).unwrap();
+    let replay = posted.replay(&case, 0.5).unwrap();
+    let hit = replay.sweep.machine_collision.unwrap();
+    assert_eq!(replay.physical_lines[hit.line - 1], physical_line);
+    assert_eq!((hit.first.as_str(), hit.second.as_str()), ("table", "stop"));
+    assert!(!hit.unresolved);
 }
 
 #[test]
@@ -190,15 +315,17 @@ fn blade_posted_cycle_and_winding() {
         ..tcp::Options::default()
     };
     for profile in ["xyzac-table-table", "xyzbc-head-table"] {
-        let machine = profiles::named(profile).unwrap();
-        let original = post_with_machine(
-            &one_way,
-            machine.clone(),
-            "iso-tcp",
-            &warn,
-            Rigid::identity(),
-        )
-        .unwrap();
+        // Keep the deliberate overspeed winding stress run on the original
+        // bodyless kinematics. The balanced programs below use the full
+        // machine profiles and exercise their collision geometry.
+        let mut profile_data = profiles::named(profile).unwrap().machine().clone();
+        profile_data.additional_fields.remove("bodies");
+        profile_data
+            .additional_fields
+            .remove("body_collision_exclusions");
+        let machine = MachineModel::from_machine(&profile_data).unwrap();
+        let original =
+            post_with_machine(&one_way, machine, "iso-tcp", &warn, Rigid::identity()).unwrap();
         let decoded_original = original.decode(0.18).unwrap();
         let before = &decoded_original.motion;
         assert_timing_agrees(&original, before.cycle_time_s, profile);
@@ -210,7 +337,6 @@ fn blade_posted_cycle_and_winding() {
         );
         assert!(before.max_winding_deg["C"] > 18_000.0);
 
-        let mut profile_data = machine.machine().clone();
         let continuous = profile_data
             .rotaries
             .iter_mut()
@@ -434,7 +560,18 @@ fn run_options_remain_copy_and_l4_accepts_borrowed_cli_strings() {
         dialect: &dialect,
         ..L4Options::new(&machine)
     };
-    assert!(post_case(&case, options).is_ok());
+    let bundled = post_case(&case, options).unwrap();
+    let file_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../chipwise-kinematics/profiles/xyz.json"
+    );
+    let loaded = post_case(&case, L4Options::new(file_path)).unwrap();
+    assert_eq!(
+        bundled.machine.bodies().len(),
+        loaded.machine.bodies().len()
+    );
+    assert_eq!(bundled.lowered, loaded.lowered);
+    assert_eq!(bundled.program.text, loaded.program.text);
 }
 
 #[test]

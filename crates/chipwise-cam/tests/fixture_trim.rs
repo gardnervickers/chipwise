@@ -340,6 +340,7 @@ fn planar_pocket_trims_an_edge_fixture_with_clearance() {
                 }],
                 ..LinkOptions::default()
             },
+            cancellation: Default::default(),
         },
     )
     .unwrap();

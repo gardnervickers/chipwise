@@ -103,6 +103,7 @@ impl NextPlanner for Planner {
         let stock_bottom = input.operation_setup["stock"]["min"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no bottom level.".into()))?;
+        let part_bottom = input.operation_setup["part_bounds"]["min"][2].as_f64();
         let features = hole_features(input.part);
         let mut candidates = Vec::new();
         let mut tap_pilot = None;
@@ -122,6 +123,7 @@ impl NextPlanner for Planner {
                 operation,
                 kind,
                 stock_bottom,
+                part_bottom,
                 tool_diameter,
                 point_angle,
                 breakthrough,
@@ -229,6 +231,7 @@ impl NextPlanner for Planner {
             tap_lead_mm: number("tap_lead_mm")?,
             thread_mill,
             helix_pitch_mm: helix_pitch,
+            bore_finish_allowance_mm: number("bore_finish_allowance_mm")?,
             breakthrough_mm: breakthrough,
             axial_stock_mm: axial_stock,
             radial_stock_mm: radial_stock,
@@ -395,7 +398,22 @@ impl NextPlanner for Planner {
             })
             .collect();
         let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
+        let support = if matches!(kind, HoleKind::Drilling | HoleKind::Tapping) {
+            environment::vise_support(input.resolved_setup).map_err(invalid)?
+        } else {
+            None
+        };
         let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+            let fixtures;
+            let env_input = if let Some(support) = &support {
+                fixtures = [env_input.fixtures, &[support.as_mesh()]].concat();
+                crate::chain::PlanInput {
+                    fixtures: &fixtures,
+                    ..env_input
+                }
+            } else {
+                env_input
+            };
             chipwise_gate::chain::with_permitted_removal_with_backend(
                 &op,
                 env_input,
@@ -598,6 +616,7 @@ impl Dimensions {
         operation: &Operation,
         kind: HoleKind,
         stock_bottom: f64,
+        part_bottom: Option<f64>,
         tool_diameter: f64,
         point_angle: Option<f64>,
         breakthrough: f64,
@@ -670,7 +689,16 @@ impl Dimensions {
                 tip_depth = Some((depth + tip_length).min(top - limit.max(stock_bottom)));
             }
         }
-        if tip_depth.is_none()
+        if tip_depth.is_none() && through && drill {
+            let exit = top - depth;
+            let room = crate::cutting::through_drill_room(
+                exit,
+                group["exit_clear_mm"].as_f64(),
+                stock_bottom,
+                part_bottom,
+            );
+            tip_depth = Some(depth + (tip_length + breakthrough).min(room));
+        } else if tip_depth.is_none()
             && through
             && !matches!(
                 kind,
@@ -678,11 +706,10 @@ impl Dimensions {
             )
         {
             let end = top - depth;
-            let tip = if drill { tip_length } else { 0.0 };
             if let Some(clear) = group["exit_clear_mm"].as_f64() {
                 let safe = (clear - 0.2).max(0.0);
                 let extra = (end - stock_bottom).max(breakthrough);
-                tip_depth = Some(depth + (tip + extra).min(safe));
+                tip_depth = Some(depth + extra.min(safe));
             } else if end > stock_bottom {
                 depth += end - stock_bottom;
             }

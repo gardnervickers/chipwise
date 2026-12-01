@@ -479,7 +479,11 @@ pub fn standard_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
     let deviation_limit =
         Threshold::with_spacing(case.tolerance_mm, DEFAULT_SPACING_FACTOR).limit(spacing);
     let rapid_stock = |collision: &&Collision| {
-        collision.rapid && !matches!(collision.kind, CollisionKind::Fixture | CollisionKind::Part)
+        collision.rapid
+            && matches!(
+                collision.kind,
+                CollisionKind::RapidThroughStock | CollisionKind::Holder | CollisionKind::Shank
+            )
     };
     let mut gates = vec![
         validation_gate(&metrics.validation),

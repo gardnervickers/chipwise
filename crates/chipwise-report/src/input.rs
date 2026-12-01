@@ -318,6 +318,8 @@ pub struct NoteTarget {
     pub field: String,
     #[serde(deserialize_with = "identifier")]
     pub problem: String,
+    #[serde(deserialize_with = "identifier")]
+    pub feature: String,
     pub text: String,
 }
 
@@ -456,7 +458,7 @@ impl Op {
             // bore. It does not identify a position in the work coordinates.
             let hole = matches!(
                 self.kind.as_str(),
-                "drill" | "bore" | "counterbore" | "tap" | "holes"
+                "drill" | "peck" | "spot" | "bore" | "counterbore" | "tap" | "threadMill" | "holes"
             );
             (!hole || number(depth.value()).is_none_or(|z| z <= 0.0)).then_some(depth)
         })

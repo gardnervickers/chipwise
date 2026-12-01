@@ -102,7 +102,7 @@ export const emptyProgramMessage = (job) => job?.programEmpty === true
 
 export function opState(op, pending) {
   if (op.enabled === false) return ['Disabled','off',''];
-  if (pending || op.status === 'planning') return ['New','info','re-planning…'];
+  if (pending || op.status === 'planning') return ['New','info','planning…'];
   if (op.status === 'unavailable') return ['No strategy','off',op.reason || `no strategy available yet for ${op.kind}`];
   if (Object.values(op.params || {}).some((param) => param?.valid === false)) return ['Problem','bad','Invalid field'];
   return ({

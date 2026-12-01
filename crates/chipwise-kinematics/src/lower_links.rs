@@ -19,6 +19,26 @@ const MAX_CYCLE_MOVES: usize = 65_536;
 
 type RepositionTrace = Vec<(Joints, Joints, MoveKind)>;
 
+fn reposition_movement(
+    (from, to, semantic): (Joints, Joints, MoveKind),
+    approach_feed: Feed,
+    flags: MoveFlags,
+) -> Motion<'static> {
+    Motion {
+        from,
+        to,
+        semantic,
+        feed: if semantic == MoveKind::Lead {
+            approach_feed
+        } else {
+            Feed::Rapid
+        },
+        curve: None,
+        tag: None,
+        flags,
+    }
+}
+
 impl Context<'_> {
     pub(super) fn xyz_entry(
         &mut self,
@@ -92,25 +112,7 @@ impl Context<'_> {
         };
         let expanded = chain
             .into_iter()
-            .map(|(a, b, semantic)| {
-                let feed = if semantic == MoveKind::Lead {
-                    approach_feed
-                } else {
-                    Feed::Rapid
-                };
-                self.timed(
-                    Motion {
-                        from: a,
-                        to: b,
-                        semantic,
-                        feed,
-                        curve: None,
-                        tag: None,
-                        flags,
-                    },
-                    at,
-                )
-            })
+            .map(|leg| self.timed_certified(reposition_movement(leg, approach_feed, flags), at))
             .collect::<Result<Vec<_>, _>>()?;
         self.result
             .items
@@ -128,13 +130,18 @@ impl Context<'_> {
         to: &State,
         via: Clearance,
         at: &Location,
+        machine_blocker: &mut Option<LoweringError>,
     ) -> Result<bool, LoweringError> {
-        if self.clearance.is_none() {
+        if self.clearance.is_none() && self.machine_checker.is_none() {
             return Ok(true);
         }
         match self.reposition_trace(from, to, via, RepositionReason::Rewind, Feed::Rapid, at) {
             Ok(_) => Ok(true),
             Err(LoweringError::RepositionBlocked { .. }) => Ok(false),
+            Err(error @ LoweringError::MachineCollision { .. }) => {
+                machine_blocker.get_or_insert(error);
+                Ok(false)
+            }
             Err(error) => Err(error),
         }
     }
@@ -154,7 +161,7 @@ impl Context<'_> {
         let failed = || failed_at(from.pose.tip);
         let from_axis = self.orientation(from.joints).ok_or_else(failed)?;
         let to_axis = self.orientation(to.joints).ok_or_else(failed)?;
-        let attempts = if self.clearance.is_some() {
+        let attempts = if self.clearance.is_some() || self.machine_checker.is_some() {
             MAX_CLEARANCE_ATTEMPTS
         } else {
             1
@@ -169,6 +176,7 @@ impl Context<'_> {
                 _ => false,
             };
         let mut blocked_at = from.pose.tip;
+        let mut machine_blocker = None;
         for attempt in 0..attempts {
             self.control.check()?;
             let lift = self.options.rewind_distance_mm * f64::from(2_u32.pow(attempt) - 1);
@@ -237,6 +245,24 @@ impl Context<'_> {
                 true
             });
 
+            if self.machine_checker.is_some() {
+                machine_blocker = None;
+                for leg in chain.iter().copied().chain(chain.is_empty().then_some((
+                    from.joints,
+                    from.joints,
+                    MoveKind::Rapid,
+                ))) {
+                    self.control.check()?;
+                    let movement = reposition_movement(leg, approach_feed, MoveFlags::default());
+                    if let Some(hit) = self.machine_hit(&movement) {
+                        machine_blocker = Some(hit);
+                        break;
+                    }
+                }
+                if machine_blocker.is_some() {
+                    continue;
+                }
+            }
             if let Some(provider) = self.clearance {
                 let clear = self.reposition_clear(&chain, provider, from.joints)?;
                 self.control.check()?;
@@ -250,7 +276,10 @@ impl Context<'_> {
 
             return Ok((raised, chain));
         }
-        Err(failed_at(blocked_at))
+        Err(machine_blocker.map_or_else(
+            || failed_at(blocked_at),
+            |hit| Self::machine_failure(at, hit, true),
+        ))
     }
 
     fn reposition_clear(

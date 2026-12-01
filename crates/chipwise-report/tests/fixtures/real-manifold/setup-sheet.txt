@@ -1,6 +1,9 @@
 SETUP SHEET  manifold (manifold.step, part 100.0 x 70.0 x 40.0 mm)
 Programs - | job rev 1 | model sha256 0007...5028 | generated 2026-11-27 14:02
-STATUS: READY TO RUN (Native post checked 2549 motion blocks. 2 notes and 0 accepted items below.)
+STATUS: POSTED - PART INCOMPLETE
+  - The program leaves part of the job undone: 64 places with material left. Native post checked 2549 motion
+    blocks.
+  - 2 notes and 0 accepted items below.
 
 Material    aluminum
 Machine     generic-vmc-linuxcnc
@@ -35,7 +38,7 @@ CHECKS AND NOTES
   NOTE      stock remains above the part mesh target surface by 31.25 mm at X 0.1 Y 73.9 Z -31.3, near 3D
             roughing.
 
-manifold | - | rev 1 | Page 1 of 3
+manifold | - | rev 1 | POSTED - PART INCOMPLETE | Page 1 of 3
 
 ==============================================================================================================
 SETUP 1/2 Top (vise)
@@ -53,14 +56,14 @@ HOLDING AND ORIGIN
   Clamps       None
   Keep-outs    None
   Clearance    Z 18.0 mm
-  Deepest cut  Z -40.2 mm (op 2, rough3d)
+  Deepest cut  Z -40.248 mm (op 2, rough3d)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
     1  Face stock                           T31      5093    1528   1.0 / 12.5      -1.0  25-40           0:36
          DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
          NOTE      Calculator limits: feed, rpm, torque.
-    2  3D roughing                          T7       8092    2549    4.1 / 6.0     -40.2  47-2560        13:55
+    2  3D roughing                          T7       8092    2549    4.1 / 6.0   -40.248  47-2560        13:55
          DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
          NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
                    Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
@@ -88,7 +91,7 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
                    mm short of it and a point is left.
        Setup 1 total, 4 tool changes                                                                     15:26
 
-manifold | - | rev 1 | Page 2 of 3
+manifold | - | rev 1 | POSTED - PART INCOMPLETE | Page 2 of 3
 
 ==============================================================================================================
 SETUP 2/2 Bottom (vise)
@@ -113,7 +116,7 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     5  Face stock                           T31      5093    1528   1.0 / 12.5       0.0  25-40           0:36
          DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
          NOTE      Calculator limits: feed, rpm, torque.
-    6  3D roughing                          T7       8092    2549    4.1 / 6.0      -9.7  47-355          3:19
+    6  3D roughing                          T7       8092    2549    4.1 / 6.0    -9.748  47-355          3:19
          DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
          NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
                    Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
@@ -136,4 +139,4 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________
 
-manifold | - | rev 1 | Page 3 of 3
+manifold | - | rev 1 | POSTED - PART INCOMPLETE | Page 3 of 3

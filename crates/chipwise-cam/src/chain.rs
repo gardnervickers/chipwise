@@ -13,9 +13,9 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Point2, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
-    Joints, LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
+    Joints, LowerOptions, Lowered, MachineGeometry, MachineModel, PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
@@ -76,7 +76,14 @@ pub(crate) fn plan_finishing(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
-    let options = chipwise_gate::chain::planning_options(&input.link_options);
+    let prefix = input.link_options.entry_probe.is_some()
+        && operation
+            .chart
+            .lift(Point2::ZERO, 0.0)
+            .is_ok_and(|point| point.normal == Unit3::Z)
+        && input.stock.entry_probe_bounds().is_some();
+    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    options.local_stock_bounds |= prefix;
     chipwise_gate::chain::with_planning_environment_with_backend(
         operation,
         input,
@@ -165,7 +172,7 @@ fn lower_program(
         let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
             .map_err(|e| e.to_string())?;
         radius = radius.max(clearance.clearance_radius_mm());
-        clearances.push(clearance);
+        clearances.push((id.as_str(), clearance));
         levers.insert(
             id.clone(),
             tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
@@ -197,7 +204,7 @@ fn lower_program(
         by_op,
     };
     let clearance: &dyn PoseClearance = match (indexed, clearances.as_slice()) {
-        (None, [only]) => only,
+        (None, [(_, only)]) => only,
         _ => &all,
     };
     let lowered = lower_with_control(
@@ -264,28 +271,36 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
 }
 
 struct AssemblyClearance<'a> {
-    tools: &'a [ContactPoseClearance<'a>],
+    tools: &'a [(&'a str, ContactPoseClearance<'a>)],
     by_op: BTreeMap<String, ContactPoseClearance<'a>>,
 }
 
 impl PoseClearance for AssemblyClearance<'_> {
+    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
+        self.tools
+            .iter()
+            .find(|(tool, _)| *tool == id)?
+            .1
+            .machine_geometry(id)
+    }
+
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
         self.tools
             .iter()
-            .map(|tool| tool.pose_margin(tip, axis))
+            .map(|(_, tool)| tool.pose_margin(tip, axis))
             .fold(f64::INFINITY, f64::min)
     }
 
     fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
         self.tools
             .iter()
-            .all(|tool| tool.translation_is_clear(from, to, axis))
+            .all(|(_, tool)| tool.translation_is_clear(from, to, axis))
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         self.tools
             .iter()
-            .filter_map(|tool| tool.path_clear(poses, bounds).err())
+            .filter_map(|(_, tool)| tool.path_clear(poses, bounds).err())
             .min()
             .map_or(Ok(()), Err)
     }

@@ -141,6 +141,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
             tolerance,
             stock: &stock,
             link_options: stock_entry(),
+            cancellation: Default::default(),
         },
     )
     .unwrap();

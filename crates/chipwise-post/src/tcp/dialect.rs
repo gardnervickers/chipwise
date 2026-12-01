@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use chipwise_gcode::contract::Plane;
 use chipwise_kinematics::MachineModel;
-use chipwise_toolpath::CycleKind;
+use chipwise_toolpath::{CoolantMode, CycleKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -51,6 +51,9 @@ pub struct Options {
     /// Allow native spline output where the dialect and setup support it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub native_splines: bool,
+    /// The installed LinuxCNC controller maps M7 to air blast. Set by the job configuration.
+    #[serde(skip)]
+    pub air_via_m7: bool,
     /// Optional extension settings interpreted by an external dialect.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub controller: BTreeMap<String, Value>,
@@ -158,6 +161,10 @@ pub trait Dialect: Send + Sync {
     }
     /// Capabilities and fixed blocks.
     fn descriptor(&self) -> Descriptor;
+    /// Coolant block this dialect can emit and verify as an RS274 coolant event.
+    fn coolant_code(&self, mode: CoolantMode, _options: &Options) -> Option<&'static str> {
+        rs274_coolant_code(mode, CoolantMode::Mist)
+    }
     /// Accepts LinuxCNC's guarded G41/G42 with a tool-number D register.
     fn supports_wear_compensation(&self) -> bool {
         false
@@ -168,6 +175,15 @@ pub trait Dialect: Send + Sync {
     }
     /// Select and validate the controller's TCP switches.
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String>;
+}
+
+fn rs274_coolant_code(mode: CoolantMode, m7_mode: CoolantMode) -> Option<&'static str> {
+    match mode {
+        CoolantMode::Off => Some("M9"),
+        CoolantMode::Flood => Some("M8"),
+        _ if mode == m7_mode => Some("M7"),
+        _ => None,
+    }
 }
 
 struct Iso;
@@ -259,6 +275,14 @@ impl Dialect for LinuxCnc {
     fn supports_wear_compensation(&self) -> bool {
         true
     }
+    fn coolant_code(&self, mode: CoolantMode, options: &Options) -> Option<&'static str> {
+        let m7_mode = if options.air_via_m7 {
+            CoolantMode::Air
+        } else {
+            CoolantMode::Mist
+        };
+        rs274_coolant_code(mode, m7_mode)
+    }
     fn supports_xy_cubic_splines(&self) -> bool {
         true
     }
@@ -302,5 +326,6 @@ pub fn registry() -> Vec<Box<dyn Dialect>> {
 
 /// Resolve a TCP post by stable dialect ID.
 pub fn lookup(id: &str) -> Option<Box<dyn Dialect>> {
+    let id = if id == "linuxcnc" { "linuxcnc-tcp" } else { id };
     registry().into_iter().find(|dialect| dialect.id() == id)
 }

@@ -5,7 +5,7 @@ import { Viewport } from './viewport.js';
 import { focusRange, jointsAt, playbackRange, scrubberTime, selectionHead, SimulationStockCache } from './simulation.js';
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
-import { bulkFeedsDialog, fillAddDialog, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
+import { bulkFeedsDialog, fillAddDialog, noStrategy, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
 import { axisResult, refreshAxis } from './axis-panel.js';
 import { geometryPickMode, updateZone } from './geometry-panels.js';
 import { tangentFaces } from './selection-preview.js';
@@ -97,10 +97,16 @@ function drawProgress() {
     }
     return;
   }
-  const phases = model.resumeView ? [] : [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations'],['feeds','Calculating feeds'],['verifying','Verifying']];
-  patch(progress,`<h2 id="progress-title">${model.resumeView ? 'Reopening job…' : 'Import STEP'}</h2>${phases.map(([id,label]) => `<div class="progress-phase">
-    <label for="phase-${id}">${label}</label><progress id="phase-${id}" value="${s.phase[id] ?? 0}" max="100"></progress>
-    <span>${s.phase[id] ?? 0}%</span></div>`).join('')}
+  // Analysis reports only its start and end, so a running phase shows motion instead of 0%.
+  const phases = model.resumeView ? [] : [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations']];
+  const active = phases.find(([id]) => !(s.phase[id] >= 100))?.[0];
+  patch(progress,`<h2 id="progress-title">${model.resumeView ? 'Reopening job…' : 'Import STEP'}</h2>${phases.map(([id,label]) => {
+    const pct = s.phase[id] ?? 0;
+    const busy = id === active && !pct;
+    return `<div class="progress-phase"><label for="phase-${id}">${label}</label>
+    <progress id="phase-${id}" ${busy ? '' : `value="${pct}"`} max="100"></progress>
+    <span>${busy ? 'Working…' : pct ? `${pct}%` : ''}</span></div>`;
+  }).join('')}
     ${s.offline ? note(s.offline,'bad') : ''}<div class="dialog-actions">${button('Cancel','cancel-import',{id:'cancel-import'})}</div>`);
   if (!progress.open) progress.showModal();
 }
@@ -159,7 +165,7 @@ function render(reason) {
     if (index >= 0) s.fileIndex = index;
   }
   const panel = waitingForSnapshot && s.step !== 'paths' ? hint('Loading the current job revision…') : inspectorPanel();
-  patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
+  patch(byId('inspector'),panel + (s.step === 'post' && s.message ? messageNote() : ''));
   const transport = dock(s);
   byId('dock').hidden = !transport;
   patch(byId('dock'),transport);
@@ -182,7 +188,19 @@ function inspectorPanel() {
   return postPanel(s,Boolean(codeTarget || byId('post-preview')?.open));
 }
 
+// Importing a STEP again starts from defaults, so say where its edits are.
+function earlierEdits() {
+  if (!s.earlier) return '';
+  const when = s.earlier.edited ? `, edited ${h(new Date(s.earlier.edited).toLocaleString([],{dateStyle:'medium',timeStyle:'short'}))}` : '';
+  return `<div class="view-note note warn" id="earlier-edits" role="status">This import uses default settings. Your earlier job for this STEP has edits (revision ${h(s.earlier.rev)}${when}).
+    ${button('Open earlier job','open-earlier',{style:'link'})} ${button('Keep defaults','dismiss-earlier',{style:'link'})}</div>`;
+}
+
 function workbenchMessage() {
+  return messageNote() || (s.job ? earlierEdits() : '');
+}
+
+function messageNote() {
   return s.message ? `<div class="view-note note warn" id="workbench-message" role="alert">${h(s.message)} ${button('Dismiss','dismiss-message',{style:'link'})}</div>` : '';
 }
 
@@ -465,7 +483,9 @@ function settings(path,value) {
     return patch;
   });
   const patch = objectPath(path,value);
+  let prior;
   model.enqueue(`Change ${label}`,(id,job) => {
+    prior = job;
     if (field === 'finishAllowance' && surface) {
       patch.prefs.finishAllowance = {...finishAllowances(job.settings.prefs?.finishAllowance),[surface]:value};
     }
@@ -474,7 +494,8 @@ function settings(path,value) {
     after:(result) => {
       if (path === 'material') {
         const entry = s.materials.find((material) => material.id === value);
-        s.materialChange = { ...result?.changed, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
+        // Without a plan in the response the change is counted when it arrives.
+        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
       }
       if (path === 'post') {
         s.postOptions.options = {};
@@ -1392,6 +1413,8 @@ const actions = {
   open:() => byId('open-file').click(),
   sample:openInput,
   'cancel-import':() => model.cancel(),
+  'open-earlier':() => model.resume({jobId:s.earlier.jobId}),
+  'dismiss-earlier':() => { s.earlier = null; render(); },
   'cancel-dialog':() => { if (modal?.kind === 'restore') restorePending = null; closeDialog(); },
   save:saveJob, next, 'confirm-post':confirmPost, 'go-post':() => { closeDialog(); openPost(); },
   'readiness-details':() => {
@@ -1410,10 +1433,12 @@ const actions = {
     if (!op) return;
     const setup = setupForOp(s.job,op.id);
     const index = setup.ops.findIndex((item) => item.id === op.id);
+    const unavailable = noStrategy(s,op);
     openDialog('Operation actions',`<p class="menu-caption">${h(op.name)}</p><div class="dialog-menu">
       ${button('Move up','move-op',{value:-1,disabled:index === 0})}
       ${button('Move down','move-op',{value:1,disabled:index === setup.ops.length-1})}
-      ${button('Duplicate','duplicate')}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op')}
+      ${button('Duplicate','duplicate',{disabled:Boolean(unavailable)})}${button(op.enabled === false ? 'Enable' : 'Disable','toggle-op',{disabled:Boolean(unavailable) && op.enabled === false})}
+      ${unavailable ? `<p class="hint">${h(unavailable)}</p>` : ''}
       ${button('Delete','delete-op',{style:'danger'})}</div>`,{kind:'actions',cancel:'Close'});
   },
   'setup-actions':(id) => openDialog('Setup actions',`<div class="dialog-menu">

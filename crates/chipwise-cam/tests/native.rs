@@ -1,4 +1,8 @@
-use chipwise_cam::{Job, analyse_step, engine::NextRegistry, plan};
+use std::sync::{Arc, Mutex};
+
+use chipwise_cam::{
+    CancellationToken, Job, PLAN_CANCELED, Planner, analyse_step, engine::NextRegistry, plan,
+};
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
 
@@ -57,12 +61,18 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
         (json!({}), "flood", CoolantMode::Flood, "auto"),
         (
             json!({"machine":"compact-er11-router"}),
-            "air",
-            CoolantMode::Air,
+            "off",
+            CoolantMode::Off,
             "auto",
         ),
         (
             json!({"material":"acetal"}),
+            "off",
+            CoolantMode::Off,
+            "auto",
+        ),
+        (
+            json!({"material":"acetal","post_options":{"air_via_m7":true}}),
             "air",
             CoolantMode::Air,
             "auto",
@@ -157,4 +167,51 @@ fn operations_without_a_strategy_block_export_until_disabled() {
         planned.export.blocking_reasons
     );
     assert_eq!(planned.readiness["state"], "ready");
+}
+
+/// Every operation is a possible place to stop. Each stopped plan must leave the
+/// planner with nothing but results an uninterrupted plan would also reach.
+#[test]
+fn a_canceled_plan_stops_without_changing_the_next_one() {
+    let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+    let outcomes = |planner: &mut Planner| {
+        let planned = planner.plan_preview(&part, Job::default()).unwrap();
+        planned
+            .operation_outcomes
+            .iter()
+            .map(|outcome| {
+                let mut outcome = json!(outcome);
+                outcome.as_object_mut().unwrap().remove("planning");
+                outcome
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = outcomes(&mut Planner::default());
+
+    let mut planner = Planner::default();
+    let mut stops = 0;
+    loop {
+        let token = CancellationToken::default();
+        let started = Arc::new(Mutex::new(Vec::new()));
+        planner.set_cancellation(token.clone());
+        planner.set_progress(Some(Box::new({
+            let started = started.clone();
+            move |progress| {
+                let mut started = started.lock().unwrap();
+                started.push(progress.operation.to_owned());
+                if started.len() > stops {
+                    token.cancel();
+                }
+            }
+        })));
+        let result = planner.plan_preview(&part, Job::default());
+        let Err(error) = result else { break };
+        assert_eq!(error, PLAN_CANCELED);
+        stops += 1;
+        assert_eq!(started.lock().unwrap().len(), stops, "stopped at once");
+    }
+    assert!(stops >= expected.len().min(3), "{stops}");
+    planner.set_progress(None);
+    planner.set_cancellation(CancellationToken::default());
+    assert_eq!(outcomes(&mut planner), expected);
 }

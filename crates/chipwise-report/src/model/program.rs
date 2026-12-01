@@ -5,10 +5,11 @@ use regex::Regex;
 #[derive(Default)]
 pub(super) struct SectionZ {
     pub bottom: Option<f64>,
+    pub bottom_decimals: usize,
     pub clearance: Option<f64>,
 }
 
-pub(super) struct ProgramZ(Vec<Option<(f64, bool)>>);
+pub(super) struct ProgramZ(Vec<Option<(f64, bool, usize)>>);
 
 impl ProgramZ {
     pub(super) fn scan(text: &str) -> Self {
@@ -31,11 +32,16 @@ impl ProgramZ {
                         let Some((letter, value)) = word.get(1).zip(word.get(2)) else {
                             continue;
                         };
-                        let Ok(value) = value.as_str().parse::<f64>() else {
+                        let text = value.as_str();
+                        let Ok(value) = text.parse::<f64>() else {
                             continue;
                         };
                         match letter.as_str().as_bytes()[0].to_ascii_uppercase() {
-                            b'Z' => z = Some(value),
+                            b'Z' => {
+                                let decimals =
+                                    text.split_once('.').map_or(0, |(_, digits)| digits.len());
+                                z = Some((value, decimals));
+                            }
                             b'G' => match value {
                                 90.0 => absolute = true,
                                 91.0 => absolute = false,
@@ -61,9 +67,16 @@ impl ProgramZ {
                             _ => {}
                         }
                     }
-                    z.filter(|v| v.is_finite() && absolute && motion && !skip)
-                        .map(|z| (z * mm_per_unit, rapid))
-                        .filter(|(z, _)| z.is_finite())
+                    z.filter(|(v, _)| v.is_finite() && absolute && motion && !skip)
+                        // Multiplying inch words by 25.4 can add one decimal place.
+                        .map(|(z, decimals)| {
+                            (
+                                z * mm_per_unit,
+                                rapid,
+                                decimals + usize::from(mm_per_unit != 1.0),
+                            )
+                        })
+                        .filter(|(z, _, _)| z.is_finite())
                 })
                 .collect(),
         )
@@ -78,8 +91,11 @@ impl ProgramZ {
             return SectionZ::default();
         };
         let mut limits = SectionZ::default();
-        for &(z, rapid) in lines.iter().flatten() {
-            limits.bottom = Some(limits.bottom.map_or(z, |bottom| bottom.min(z)));
+        for &(z, rapid, decimals) in lines.iter().flatten() {
+            if limits.bottom.is_none_or(|bottom| z < bottom) {
+                limits.bottom = Some(z);
+                limits.bottom_decimals = decimals;
+            }
             if rapid {
                 super::max(&mut limits.clearance, Some(z));
             }
@@ -105,6 +121,7 @@ mod tests {
         assert!(program.section(1, 1).bottom.is_none());
         let section = program.section(2, 6);
         assert_eq!(section.bottom, Some(-6.35));
+        assert_eq!(section.bottom_decimals, 3);
         assert_eq!(section.clearance, Some(12.7));
         assert!(program.section(0, 6).bottom.is_none());
         assert!(program.section(3, 7).bottom.is_none());

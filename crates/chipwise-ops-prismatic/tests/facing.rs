@@ -69,7 +69,7 @@ fn build(
     pattern: &dyn Pattern,
     stock: &dyn StockView,
     mount: Rigid<Part, Part>,
-    floor: f64,
+    params: FacingParams,
 ) -> Result<Toolpath, PlanError> {
     let assembly = case.tools[0].assembly().unwrap();
     let mut scene = ClearanceScene::new();
@@ -113,7 +113,7 @@ fn build(
         fit_located_arcs: false,
         collision_response: CollisionResponse::Fail,
         allowance: 0.0,
-        depth: floor,
+        depth: params.floor,
         feeds: MoveFeeds {
             cut: CUT_FEED,
             lead: 120.0,
@@ -129,7 +129,7 @@ fn build(
     plan_with_options(
         &op,
         &mut env,
-        &StandardLinker::new(link_options(), Some(stock)),
+        &StandardLinker::new(link_options(params.direction), Some(stock)),
         &PlanOptions::for_setup(),
     )
 }
@@ -277,21 +277,21 @@ fn run_box(tier: Tier, pitch: f64) {
     let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
     let chart = plane();
     let pattern = face(&case, PARAMS);
-    let make = |pattern: &dyn Pattern, floor| {
-        build(&case, &chart, pattern, &stock, Rigid::identity(), floor).unwrap()
+    let make = |pattern: &dyn Pattern, params| {
+        build(&case, &chart, pattern, &stock, Rigid::identity(), params).unwrap()
     };
     let now = Instant::now();
     let path = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .unwrap()
-        .install(|| make(&pattern, PARAMS.floor));
+        .install(|| make(&pattern, PARAMS));
     let seconds = now.elapsed().as_secs_f64();
     let repeat = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
         .unwrap()
-        .install(|| make(&pattern, PARAMS.floor));
+        .install(|| make(&pattern, PARAMS));
     assert_eq!(
         serde_json::to_vec(&path).unwrap(),
         serde_json::to_vec(&repeat).unwrap()
@@ -316,7 +316,7 @@ fn run_box(tier: Tier, pitch: f64) {
             pattern: &pattern,
             every_other,
         };
-        let altered = make(&skip, PARAMS.floor);
+        let altered = make(&skip, PARAMS);
         mutations.push(mutation(name, "leftover/facing/top", move |case| {
             case.operations[0].path = altered.clone();
             Ok(())
@@ -329,7 +329,7 @@ fn run_box(tier: Tier, pitch: f64) {
             ..PARAMS
         },
     );
-    let altered = make(&high, high.params.floor);
+    let altered = make(&high, high.params);
     mutations.push(mutation("floor-one-step-high", "flatness", move |case| {
         case.operations[0].path = altered.clone();
         Ok(())
@@ -435,15 +435,7 @@ fn facing_uses_the_same_rows_after_compound_tilt() {
     ] {
         let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
         let now = Instant::now();
-        let path = build(
-            case,
-            chart,
-            &face(case, params),
-            &stock,
-            mount,
-            params.floor,
-        )
-        .unwrap();
+        let path = build(case, chart, &face(case, params), &stock, mount, params).unwrap();
         eprintln!(
             "facing cylinder blank, mount {:?}, plan {:.6}s",
             mount,
@@ -517,7 +509,7 @@ fn facing_uses_committed_stock_top_and_section() {
         &face(&case, upper),
         &analytic,
         Rigid::identity(),
-        upper.floor,
+        upper,
     )
     .unwrap();
     assert_eq!(depths(&first), [upper.floor]);
@@ -546,7 +538,7 @@ fn facing_uses_committed_stock_top_and_section() {
         &pattern,
         &committed,
         Rigid::identity(),
-        PARAMS.floor,
+        PARAMS,
     )
     .unwrap();
     assert_eq!(depths(&second), [0.0]);
@@ -575,7 +567,7 @@ fn facing_refuses_a_boss_above_the_floor() {
         &face(&case, PARAMS),
         &blank,
         Rigid::identity(),
-        PARAMS.floor,
+        PARAMS,
     )
     .unwrap_err();
     assert_eq!(error.stage, Stage::Contact);
@@ -599,7 +591,7 @@ fn facing_finishing_depth_and_invalid_stepover() {
         &face(&case, finish),
         &blank,
         Rigid::identity(),
-        0.0,
+        finish,
     )
     .unwrap();
     let levels = depths(&path);
@@ -615,7 +607,7 @@ fn facing_finishing_depth_and_invalid_stepover() {
         &face(&case, invalid),
         &blank,
         Rigid::identity(),
-        0.0,
+        invalid,
     )
     .unwrap_err();
     assert_eq!(error.kind, PlanErrorKind::InvalidInput);
@@ -649,7 +641,7 @@ fn facing_one_way_keeps_the_programmed_direction_at_a_clamp() {
             &face(&case, params),
             &stock,
             Rigid::identity(),
-            0.0,
+            params,
         )
         .unwrap();
         assert!(path.cutting_length() > 0.0);

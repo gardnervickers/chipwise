@@ -1,4 +1,9 @@
-use std::{fs, process::Command, sync::OnceLock, time::Duration};
+use std::{
+    fs,
+    process::Command,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Router,
@@ -8,6 +13,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chipwise_cam_server::router;
+use chipwise_camcheck::benchmark::report_plan_budget;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{sleep, timeout};
@@ -141,7 +147,8 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     let op = facing(&initial);
     assert_eq!(op["planning"]["source"], "planned");
     assert!(op["planning"]["timeMs"].as_f64().unwrap() > 0.0);
-    let path = format!("/ops/{}", op["id"].as_str().unwrap());
+    let operation_id = op["id"].as_str().unwrap();
+    let path = format!("/ops/{operation_id}");
     let renamed = job
         .edit("PATCH", &path, json!({"name":"Face the bracket"}), 1)
         .await;
@@ -153,6 +160,21 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(renamed["op"]["name"], "Face the bracket");
     assert_eq!(renamed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(2).await["rev"], 2);
+    let playback = json_request(
+        "GET",
+        &job.path("/sim?rev=2&resolution=32"),
+        Value::Null,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let playback_op = playback["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == operation_id)
+        .unwrap();
+    assert_eq!(playback_op["name"], "Face the bracket");
     // A late display request must still match the job snapshot, even on a reused plan.
     for resource in ["mesh", "features", "toolpaths"] {
         let stale = json_request(
@@ -184,6 +206,47 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(changed["op"]["params"]["feed"]["source"], "override");
     assert_eq!(changed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(3).await["rev"], 3);
+}
+
+#[tokio::test]
+async fn edits_answered_before_their_plan_can_follow_each_other() {
+    let mut step = CUBE.to_vec();
+    step.extend_from_slice(b"\n\n\n");
+    let job = Job::cube_step(&step).await;
+    let initial = job.plan(1).await;
+    let op = facing(&initial);
+    let path = job.path(&format!("/ops/{}", op["id"].as_str().unwrap()));
+    let edit = |params: Value, rev: u64| {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(&path)
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, rev.to_string())
+            .header("Prefer", "respond-async")
+            .body(Body::from(json!({"params":params}).to_string()))
+            .unwrap();
+        async move {
+            let response = app().clone().oneshot(request).await.unwrap();
+            let bytes = response_bytes(response, StatusCode::OK).await;
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let feed = op["params"]["feed"]["value"].as_f64().unwrap() as u64 - 100;
+    let first = edit(json!({"feed":feed}), 1).await;
+    assert_eq!(first["job"]["planning"], true);
+    assert_eq!(first["job"]["planRevision"], Value::Null);
+    assert_eq!(first["changed"], Value::Null);
+    assert_eq!(first["op"]["params"]["feed"]["value"], feed);
+    // The replaced plan stays readable until the new one arrives.
+    assert_eq!(first["op"]["time"], op["time"]);
+    assert_eq!(first["op"]["planning"], Value::Null);
+    let second = edit(json!({"speed":4321}), 2).await;
+    assert_eq!(rev(&second), 3);
+    let planned = job.plan(3).await;
+    assert_eq!(planned["planRevision"], 3);
+    assert_eq!(facing(&planned)["params"]["feed"]["value"], feed);
+    assert_eq!(facing(&planned)["params"]["speed"]["value"], 4321);
 }
 
 #[tokio::test]
@@ -293,8 +356,15 @@ impl Job {
     }
 
     async fn cube_step(step: &[u8]) -> Self {
+        Self::upload_step("test-cube.step", step).await
+    }
+
+    async fn upload_step(name: &str, step: &[u8]) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
-        let mut data = b"--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test-cube.step\"\r\nContent-Type: application/step\r\n\r\n".to_vec();
+        let mut data = format!(
+            "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
+        )
+        .into_bytes();
         data.extend_from_slice(step);
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
@@ -423,6 +493,31 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
+async fn operations_the_user_disables_are_not_reported_as_switched_off() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let off = ops(&initial)
+        .find(|op| op["switchedOff"].is_string())
+        .expect("a suggestion the planner switched off");
+    let id = off["id"].as_str().unwrap();
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled": false}),
+            rev(&initial),
+        )
+        .await;
+    let after = job.plan(rev(&edit)).await;
+    assert_eq!(op_by_id(&after, id)["enabled"], false);
+    assert!(op_by_id(&after, id)["switchedOff"].is_null());
+    for op in ops(&initial).filter(|op| op["id"] != id) {
+        let id = op["id"].as_str().unwrap();
+        assert_eq!(op_by_id(&after, id)["switchedOff"], op["switchedOff"]);
+    }
+}
+
+#[tokio::test]
 async fn default_sample_jobs_generate_every_enabled_operation() {
     for (name, expected_thread) in [
         ("bracket", Some(("M5×0.8", 0.8))),
@@ -440,10 +535,35 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         for op in ops(&snapshot).filter(|op| op["enabled"] == false) {
             assert_eq!(op["status"], "disabled", "{name}: {op}");
         }
+        let off: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == false).collect();
+        assert!(!off.is_empty(), "{name}");
+        for op in &off {
+            let reason = op["switchedOff"].as_str().unwrap_or_default();
+            assert!(!reason.is_empty(), "{name}: {op}");
+            assert!(!reason.contains(op["name"].as_str().unwrap()), "{reason}");
+        }
+        let notes: Vec<_> = snapshot["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| note["kind"] == "switchedOff")
+            .collect();
+        assert_eq!(notes.len(), 1, "{name}");
+        assert_eq!(notes[0]["severity"], "warning");
+        assert_eq!(notes[0]["targets"].as_array().unwrap().len(), off.len());
+        let text = notes[0]["text"].as_str().unwrap();
+        for op in &off {
+            assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
+        }
         let spots: Vec<_> = enabled.iter().filter(|op| op["kind"] == "spot").collect();
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
         if name == "bracket" {
             assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+            let drill = enabled
+                .iter()
+                .find(|op| op["toolId"] == "drill4.2")
+                .expect("bracket Ø4.2 blind drill");
+            assert!(drill["zMin"].as_f64().is_some_and(|z| z < 0.), "{drill}");
         }
         let threads: Vec<_> = enabled
             .into_iter()
@@ -522,35 +642,70 @@ async fn manifold_verifies_with_top_roughing_enabled() {
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(spots.len(), 2, "{spots:?}");
-    let snapshot = if let Some(long) = spots
+    let long = spots
         .iter()
-        .find(|id| op_by_id(&snapshot, id)["toolId"] != "spot1")
-    {
-        let edited = job
-            .edit(
-                "PATCH",
-                &format!("/ops/{long}"),
-                json!({"toolId": "spot1"}),
-                revision,
-            )
-            .await;
-        let revision = rev(&edited);
-        let updated = job.plan(revision).await;
-        assert_simulation_available(&job.verify(revision).await);
-        updated
-    } else {
-        snapshot
-    };
+        .find(|id| op_by_id(&snapshot, id)["toolId"] == "spot-long")
+        .expect("top spot operation initially using the long cutter");
+    assert!(
+        spots
+            .iter()
+            .any(|id| op_by_id(&snapshot, id)["toolId"] == "spot1")
+    );
+    let started = Instant::now();
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{long}"),
+            json!({"toolId": "spot1"}),
+            revision,
+        )
+        .await;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+    let revision = rev(&edited);
+    let updated = job.plan(revision).await;
+    let replanned: Vec<_> = ops(&updated)
+        .filter(|op| op["planning"]["source"] == "planned")
+        .map(|op| op["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(replanned.len(), spots.len(), "replanned {replanned:?}");
+    for id in &spots {
+        assert!(
+            replanned.contains(&id.as_str()),
+            "{id}: replanned {replanned:?}"
+        );
+    }
+    for side in ["top", "bottom"] {
+        let setup = snapshot["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["side"] == side)
+            .unwrap_or_else(|| panic!("missing Manifold {side} setup"));
+        let mut reused = 0;
+        for op in setup["ops"].as_array().unwrap() {
+            let id = op["id"].as_str().unwrap();
+            if op["status"] == "generated" && !spots.iter().any(|spot| spot == id) {
+                let updated_op = op_by_id(&updated, id);
+                assert_eq!(updated_op["status"], "generated", "{updated_op}");
+                assert_eq!(updated_op["planning"]["source"], "reused", "{updated_op}");
+                reused += 1;
+            }
+        }
+        assert!(reused > 0, "Manifold {side} setup needs a reusable path");
+        eprintln!("Manifold {side} setup reused {reused} paths");
+    }
     let stickouts: Vec<_> = spots
         .iter()
         .map(|id| {
-            let spot = op_by_id(&snapshot, id);
+            let spot = op_by_id(&updated, id);
             assert_eq!(spot["status"], "generated", "{spot}");
             assert_eq!(spot["toolId"], "spot1", "{spot}");
             spot["params"]["stickout"]["value"].as_f64().unwrap()
         })
         .collect();
     assert_eq!(stickouts[0], stickouts[1], "{stickouts:?}");
+    report_plan_budget("Manifold shared spot tool edit", elapsed_ms, 25_000.);
+    assert_simulation_available(&job.verify(revision).await);
 }
 
 #[tokio::test]
@@ -976,6 +1131,38 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     }
     assert!(entries > 0);
     assert!(kinds.iter().any(|kind| kind == "cut"));
+}
+
+#[tokio::test]
+async fn trial_challenge_plans_the_suggested_five_mm_blind_hole() {
+    // Persona round goal-r1 used generator seed 20261201, yielding this part.
+    let job = Job::upload_step(
+        "challenge-16653068502039449290.step",
+        include_bytes!("../../../cam/fixtures/challenge-16653068502039449290.step"),
+    )
+    .await;
+    let imported = job.plan(1).await;
+    let hole = ops(&imported)
+        .find(|op| op["name"] == "Machine 1 × Ø5 mm")
+        .expect("suggested Ø5 flat-bottom blind hole");
+    assert_eq!(hole["status"], "generated", "{hole}");
+    assert_eq!(hole["enabled"], true, "{hole}");
+    let id = hole["id"].as_str().unwrap();
+
+    let setup = job
+        .settings(json!({"stock": {"bottom": 7}}), rev(&imported))
+        .await;
+    let result = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled": true}),
+            rev(&setup),
+        )
+        .await;
+    assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
+    assert_eq!(result["op"]["toolId"], "em4");
+    assert_eq!(result["op"]["zMin"], -12.0);
 }
 
 #[tokio::test]
@@ -1579,7 +1766,7 @@ async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
         (None, "flood", "auto", false),
         (
             Some(json!({"machine":{"profileId":"compact-er11-router","rigidTap":true}})),
-            "air",
+            "off",
             "auto",
             true,
         ),
@@ -1606,12 +1793,109 @@ async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
                 .as_str()
                 .expect("explanation of automatic coolant");
             assert!(reason.contains("material profile"));
-            if expected == "air" {
+            if rigid_tap {
                 assert!(reason.contains("compact-er11-router"));
             }
             assert_eq!(op["params"]["coolant"]["reason"], reason);
         }
     }
+}
+
+#[tokio::test]
+async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let snapshot = job
+        .settings(json!({"material":"acetal"}), rev(&initial))
+        .await;
+    let status = &snapshot["settings"]["coolantStatus"];
+    assert_eq!(status["value"], "off");
+    assert_eq!(status["recommended"], "air");
+    let reason = status["reason"].as_str().unwrap();
+    assert!(reason.contains("LinuxCNC TCP (switchkins) post does not declare air blast"));
+    assert!(
+        snapshot["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| { note["kind"] == "coolant_fallback" && note["text"] == reason })
+    );
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/setup-sheet.txt"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("Automatic coolant uses off.")
+    );
+}
+
+#[tokio::test]
+async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let mut saved = get(&job.path("/file")).await;
+    saved["settings"]["material"] = json!("acetal");
+    saved["engine"]["post_options"]["air_via_m7"] = json!(true);
+    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
+    let snapshot = job.plan(rev(&restored)).await;
+    assert_eq!(snapshot["settings"]["coolantStatus"]["value"], "air");
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    let url = posted["files"][0]["url"].as_str().unwrap();
+    let bytes = response_bytes(
+        request("GET", url, "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .any(|line| line == "M7")
+    );
+}
+
+#[tokio::test]
+async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operation() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let snapshot = job.settings(json!({"coolant":"air"}), rev(&initial)).await;
+    let face = facing(&snapshot);
+    assert_eq!(face["params"]["coolant"]["value"], "air");
+    let finding = snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["kind"] == "unsupported_coolant" && issue["target"]["op"] == face["id"])
+        .expect("typed coolant readiness blocker");
+    assert_eq!(finding["postDisposition"], "resolve");
+    assert!(
+        finding["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(face["name"].as_str().unwrap())
+    );
+    let report = job.verify(rev(&snapshot)).await;
+    assert!(report["problems"].as_array().unwrap().iter().any(|issue| {
+        issue["kind"] == "unsupported_coolant"
+            && issue["op"] == face["id"]
+            && issue["severity"] == "error"
+    }));
 }
 
 #[tokio::test]
@@ -1914,6 +2198,16 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
             assert!(fields.iter().any(|field| field == key), "{id}: {key}");
         }
         assert!(!fields.iter().any(|field| field == "boundary"));
+    }
+    for id in ["flatFinish", "wallFinish", "slot"] {
+        let entry = kinds
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["id"] == id)
+            .unwrap();
+        assert_eq!(entry["available"], false, "{id} has no strategy");
+        assert_eq!(entry["reason"], "No strategy available yet.");
     }
     let profile = kinds
         .as_array()

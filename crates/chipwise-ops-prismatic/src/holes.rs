@@ -19,7 +19,8 @@
 //! The R plane follows the highest incoming material under the local tool
 //! footprint. The linker certifies the whole approach and each rapid.
 //! A bore larger than the tool enters on an overlapping inner helix and
-//! widens with radial cuts at each level, then returns to the centre.
+//! widens with radial cuts at each level. It then finishes the wall at full
+//! depth with tangent arc leads and returns to the centre for withdrawal.
 //! Thread mills enter the pilot on center and orbit at the thread pitch with
 //! tangent arc leads. A single-point cutter traverses the full depth. A
 //! multi-form cutter with enough flute length for the thread traverses one
@@ -153,6 +154,9 @@ pub struct Holes {
     pub tap_pilot_diameter_mm: Option<f64>,
     /// Maximum axial descent per revolution when interpolating a larger hole.
     pub helix_pitch_mm: Option<f64>,
+    /// Radial stock reserved for the wall finish pass. Zero skips the pass.
+    /// When absent, reserve up to 0.15 mm or half the finish orbit radius.
+    pub bore_finish_allowance_mm: Option<f64>,
     /// Helical cutting settings for thread milling.
     pub thread_mill: Option<ThreadMill>,
     /// Extra full-diameter depth for through drilling, in millimetres.
@@ -204,7 +208,7 @@ struct Cut {
 enum CutMode {
     Cycle(HoleCycle),
     Interpolate {
-        orbit: f64,
+        orbits: BoreOrbits,
         pitch: f64,
     },
     ThreadMill {
@@ -213,6 +217,59 @@ enum CutMode {
         pitch: f64,
         settings: ThreadMill,
     },
+}
+
+/// Tool-center radii for a helical bore with an optional finish pass.
+#[derive(Clone, Copy)]
+pub struct BoreOrbits {
+    finish: f64,
+    rough: f64,
+    rings: f64,
+}
+
+impl BoreOrbits {
+    /// Radial stock to reserve by default for the flank cut.
+    pub fn default_finish_allowance(finish_radius_mm: f64) -> f64 {
+        0.15_f64.min(finish_radius_mm.max(0.0) / 2.0)
+    }
+
+    /// Size the roughing rings to cover the hole center and leave the requested
+    /// finish stock. Reject allowances that consume the entire orbit.
+    pub fn new(
+        finish_radius_mm: f64,
+        tool_radius_mm: f64,
+        finish_allowance_mm: Option<f64>,
+    ) -> Option<Self> {
+        let allowance =
+            finish_allowance_mm.unwrap_or_else(|| Self::default_finish_allowance(finish_radius_mm));
+        let rough = finish_radius_mm - allowance;
+        let rings = (rough / tool_radius_mm).ceil();
+        (allowance.is_finite()
+            && allowance >= 0.0
+            && rough.is_finite()
+            && rough > 0.0
+            && rings.is_finite()
+            && rings >= 1.0)
+            .then_some(Self {
+                finish: finish_radius_mm,
+                rough,
+                rings,
+            })
+    }
+
+    fn seed_radius(self) -> f64 {
+        self.rough / self.rings
+    }
+
+    /// Smallest centerline arc radius used during cutting, including the finish
+    /// leads when the operation reserves stock for a finish pass.
+    pub fn smallest_radius(self) -> f64 {
+        if self.rough < self.finish {
+            self.seed_radius().min(self.finish / 2.0)
+        } else {
+            self.seed_radius()
+        }
+    }
 }
 
 impl Holes {
@@ -406,7 +463,7 @@ impl Holes {
             return Ok(result);
         }
         let cuts = ordered(cuts);
-        let interpolated = Interpolated::new(job, env, &cuts, self.tool_diameter_mm / 2.0)?;
+        let interpolated = Interpolated::new(job, env, &cuts)?;
         let mut interpolated_path = if interpolated.is_empty() {
             None
         } else {

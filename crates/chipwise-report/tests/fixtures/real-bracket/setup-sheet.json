@@ -7,10 +7,10 @@
   "sha": "118a…bbaf",
   "generated_at": "2026-11-27 14:02",
   "status": {
-    "class": "ok",
-    "label": "READY TO RUN",
+    "class": "partial",
+    "label": "POSTED — PART INCOMPLETE",
     "sentences": [
-      "Native post checked 2938 motion blocks.",
+      "The program leaves part of the job undone: 32 places with material left. Native post checked 2938 motion blocks.",
       "2 notes and 0 accepted items below."
     ]
   },
@@ -188,7 +188,7 @@
         },
         {
           "label": "Deepest cut",
-          "value": "Z −29.7 mm (op 5, drill)",
+          "value": "Z −29.7039 mm (op 5, drill)",
           "detail": ""
         }
       ],
@@ -262,7 +262,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−25.2",
+            "text": "−25.236",
             "overridden": false,
             "invalid": false
           },
@@ -377,7 +377,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−28.8",
+            "text": "−28.8026",
             "overridden": false,
             "invalid": false
           },
@@ -403,6 +403,11 @@
               "class": "note",
               "tag": "Note",
               "text": "the drill tip goes 1.8026 mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Breakthrough 1.803 mm below stock. Keep at least 1.9 mm of clearance beneath the stock at the hole exits."
             }
           ]
         },
@@ -432,7 +437,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−29.7",
+            "text": "−29.7039",
             "overridden": false,
             "invalid": false
           },
@@ -458,6 +463,11 @@
               "class": "note",
               "tag": "Note",
               "text": "the drill tip goes 2.7039 mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Breakthrough 2.704 mm below stock. Keep at least 2.8 mm of clearance beneath the stock at the hole exits."
             }
           ]
         },
@@ -559,6 +569,6 @@
   "total_time": "10:57",
   "total_changes": 6,
   "total_ops": 7,
-  "footer": "bracket · — · rev 1",
+  "footer": "bracket · — · rev 1 · POSTED — PART INCOMPLETE",
   "pages": 2
 }
