@@ -411,9 +411,8 @@ async function run() {
       {params:{linking:'oneWay'}});
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-passAngle',0)),
       {params:{passAngle:0}});
-    await page.getByText('Every pass runs in the same direction, with retracts between passes.',{exact:true}).waitFor();
 
-    await control('Change roughing allowance…').click();
+    await setupSection('prefs');
     const settingsPath = /\/settings$/;
     assert.deepEqual(await patchBody(settingsPath,() => pressNumber('#finishAllowance-walls',.35)),
       {prefs:{finishAllowance:{walls:.35,floors:.2}}});
