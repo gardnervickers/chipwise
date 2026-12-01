@@ -161,7 +161,9 @@ pub fn resolve_with_options(
     env: &PlanEnv<'_>,
     options: &PlanOptions,
 ) -> Result<ResolvedOperation, PlanError> {
-    resolve_inner(job, env, options, false, None)
+    stats::log_timings(&job.op, "resolve", |stats| {
+        resolve_inner(job, env, options, false, stats)
+    })
 }
 
 /// Resolve an operation and collect stage times and deterministic work counts.

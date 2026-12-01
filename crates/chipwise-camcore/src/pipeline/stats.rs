@@ -1,7 +1,8 @@
 //! Optional planning measurements.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::OnceLock};
 
+use chipwise_toolpath::OpId;
 use serde::{Deserialize, Serialize};
 
 /// Timing and deterministic work measured by the standard pipeline.
@@ -195,6 +196,21 @@ pub(crate) fn link_candidate() {
 
 pub(crate) fn enabled() -> bool {
     WORK.with_borrow(Option::is_some)
+}
+
+pub(super) fn log_timings<T>(
+    op: &OpId,
+    stage: &str,
+    run: impl FnOnce(Option<&mut PlanStats>) -> T,
+) -> T {
+    static LOG_TIMINGS: OnceLock<bool> = OnceLock::new();
+    if !*LOG_TIMINGS.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some()) {
+        return run(None);
+    }
+    let mut stats = PlanStats::default();
+    let result = run(Some(&mut stats));
+    eprintln!("chipwise-cam timing: {} {stage} {:?}", op.0, stats.timings);
+    result
 }
 
 /// Each parallel task gets its own counter. Parent batches combine the

@@ -107,8 +107,16 @@ pub fn plan_with_options(
     linker: &dyn Linker,
     options: &PlanOptions,
 ) -> Result<Toolpath, PlanError> {
-    let resolved = resolve::resolve_inner(job, env, options, linker.uses_local_stock(), None)?;
-    finish_plan(job, env, linker, options, &resolved, None)
+    stats::log_timings(&job.op, "pipeline", |mut stats| {
+        let resolved = resolve::resolve_inner(
+            job,
+            env,
+            options,
+            linker.uses_local_stock(),
+            stats.as_deref_mut(),
+        )?;
+        finish_plan(job, env, linker, options, &resolved, stats)
+    })
 }
 
 /// Plan and link an operation, returning stage times and deterministic work counts.
@@ -138,7 +146,9 @@ pub fn link_resolved(
     linker: &dyn Linker,
     resolved: &ResolvedOperation,
 ) -> Result<Toolpath, PlanError> {
-    finish_plan(job, env, linker, &PlanOptions::default(), resolved, None)
+    stats::log_timings(&job.op, "link", |stats| {
+        finish_plan(job, env, linker, &PlanOptions::default(), resolved, stats)
+    })
 }
 
 fn finish_plan(
