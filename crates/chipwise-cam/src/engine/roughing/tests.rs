@@ -741,3 +741,59 @@ fn write_job(output: &Path, sample: &str, job: &Job) {
     )
     .unwrap();
 }
+
+#[test]
+fn adaptive_clears_only_a_picked_pocket() {
+    // Picking a recognised pocket for adaptive clearing must be accepted and
+    // must keep every cut beside that pocket (trial goal-r1 B5).
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+    let (mut job, rough) = sample_job("bracket", &part);
+    let setup = job
+        .operations
+        .iter()
+        .find(|op| op.id == rough)
+        .unwrap()
+        .setup
+        .clone();
+    // The open pocket at part X -60..-29, Y -6..6, 12 mm wide.
+    let id = job
+        .add_operation(
+            "adaptive",
+            &setup,
+            crate::OperationTargets {
+                features: vec!["pockets:4.8".into()],
+                ..Default::default()
+            },
+            None,
+            [("tool".to_string(), json!("em8"))].into_iter().collect(),
+        )
+        .unwrap();
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+    }
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let cuts: Vec<_> = oracles::moves(path)
+        .filter(|motion| motion.kind == chipwise_toolpath::MoveKind::Cut)
+        .map(|motion| motion.curve.end())
+        .collect();
+    let in_pocket = cuts
+        .iter()
+        .filter(|p| p.x > -60.0 && p.x < -29.0 && p.y.abs() < 6.0)
+        .count();
+    // Region growth is one cutter diameter, so allow the cutter radius on top.
+    let reach = 8.0 + 4.0 + 0.5;
+    let stray: Vec<_> = cuts
+        .iter()
+        .filter(|p| p.x > -29.0 + reach || p.y.abs() > 6.0 + reach)
+        .collect();
+    assert!(in_pocket > 0, "no cuts inside the picked pocket");
+    assert!(
+        stray.is_empty(),
+        "{} cuts away from the pocket, first {:?}",
+        stray.len(),
+        stray[0]
+    );
+}
