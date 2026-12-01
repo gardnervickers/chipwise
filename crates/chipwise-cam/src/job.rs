@@ -518,6 +518,7 @@ fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value
     Some(combined)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
     pub job_material: &'a str,

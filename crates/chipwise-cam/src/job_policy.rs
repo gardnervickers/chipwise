@@ -14,10 +14,37 @@ impl SetupAssemblies {
         self.setups.get(setup)
     }
 
-    pub fn refusal(&self, operation: &Operation) -> Option<NextPlanError> {
+    /// Reserve a single mount for the enabled requests with resolved cutting data.
+    pub fn prospective_stickouts(
+        operations: impl IntoIterator<Item = Operation>,
+    ) -> HashMap<String, f64> {
+        let mut users = HashMap::<String, ToolUsers>::new();
+        for operation in operations {
+            if let Some(cut) = &operation.calculated
+                && let Some(tool) = cut["tool"].as_str()
+                && let Some(stickout) = cut["stickout_mm"].as_f64()
+            {
+                users.entry(tool.to_owned()).or_default().record(
+                    stickout,
+                    false,
+                    Some(cut),
+                    &operation,
+                );
+            }
+        }
+        users
+            .into_iter()
+            .filter_map(|(tool, users)| Some((tool, users.shared_stickout()?)))
+            .collect()
+    }
+
+    pub fn refusal(
+        stickouts: &HashMap<String, f64>,
+        operation: &Operation,
+    ) -> Option<NextPlanError> {
         let tool = operation.calculated.as_ref()?["tool"].as_str()?;
         let requested = operation.overrides.get("stickout_mm")?.as_f64()?;
-        let mounted = *self.stickouts_for(&operation.setup)?.get(tool)?;
+        let mounted = *stickouts.get(tool)?;
         (requested != mounted).then(|| NextPlanError::ToolAssembly {
             operation: operation.id.clone(),
             setup: operation.setup.clone(),
