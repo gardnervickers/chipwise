@@ -1,13 +1,33 @@
-//! Setup-local machining region for a selected pocket or its floor.
+//! Setup-local machining regions for selected pockets and bores.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chipwise_geom::{OffsetOptions, Point2, Region2};
+use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::OperationTargets;
 
 use super::{SurfaceTargets, selected_triangles};
+
+mod bores;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct PickedBore {
+    pub(crate) centre: Point2,
+    pub(crate) radius: f64,
+    pub(crate) floor: f64,
+    pub(crate) through: bool,
+    pub(crate) faces: Vec<u64>,
+}
+
+pub(crate) fn min_bore_diameter(geometry: &Value) -> Option<f64> {
+    geometry["roughing_bores"]
+        .as_array()?
+        .iter()
+        .filter_map(|bore| bore["radius"].as_f64().map(|radius| 2.0 * radius))
+        .reduce(f64::min)
+}
 
 pub(super) fn geometry(
     targets: &OperationTargets,
@@ -15,14 +35,13 @@ pub(super) fn geometry(
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     if !targets.edges.is_empty() || targets.filter.is_some() {
-        return Err("Roughing geometry selection requires pocket features or floor faces.".into());
+        return Err(
+            "Select pocket or bore features, bore walls, or floor faces for roughing.".into(),
+        );
     }
     let template = templates
         .iter()
         .find(|candidate| candidate["kind"] == "roughing");
-    if let Some(refusal) = template.and_then(|template| template["refusal"].as_str()) {
-        return Err(refusal.to_owned());
-    }
     let mesh = &surface.part.mesh;
     if mesh["missing"]
         .as_array()
@@ -30,6 +49,16 @@ pub(super) fn geometry(
     {
         return Err("Roughing requires a complete part mesh.".into());
     }
+    let picked_bores = bores::selections(targets, surface)?;
+    if picked_bores.is_empty()
+        && let Some(refusal) = template.and_then(|template| template["refusal"].as_str())
+    {
+        return Err(refusal.to_owned());
+    }
+    let bore_faces: BTreeSet<_> = picked_bores
+        .iter()
+        .flat_map(|bore| bore.faces.iter().copied())
+        .collect();
     let rotation: [[f64; 3]; 3] = serde_json::from_value(surface.setup["rotation"].clone())
         .map_err(|error| format!("Setup rotation: {error}"))?;
     let horizontal: BTreeMap<u64, [f64; 3]> = surface.part.analysis["faces"]
@@ -51,16 +80,17 @@ pub(super) fn geometry(
             ))
         })
         .collect();
-    if let Some(face) = targets
+    let mut floors: BTreeSet<_> = targets
         .faces
         .iter()
-        .find(|face| !horizontal.contains_key(face))
-    {
+        .copied()
+        .filter(|face| !bore_faces.contains(face))
+        .collect();
+    if let Some(face) = floors.iter().find(|face| !horizontal.contains_key(face)) {
         return Err(format!(
             "Face {face} has no upward-facing floor in this setup."
         ));
     }
-    let mut floors: BTreeSet<_> = targets.faces.iter().copied().collect();
     let features = surface.part.analysis["features"]
         .as_array()
         .map(Vec::as_slice)
@@ -68,14 +98,17 @@ pub(super) fn geometry(
     for id in &targets.features {
         let feature = features
             .iter()
-            .find(|feature| {
-                feature["id"] == *id
-                    && matches!(
-                        feature["family"].as_str(),
-                        Some("pockets" | "open_pockets" | "closed_pockets")
-                    )
-            })
-            .ok_or_else(|| format!("Feature {id} has no recognized pocket geometry."))?;
+            .find(|feature| feature["id"] == *id)
+            .ok_or_else(|| format!("Feature {id} has no recognized pocket or bore geometry."))?;
+        match feature["family"].as_str() {
+            Some("holes") => continue,
+            Some("pockets" | "open_pockets" | "closed_pockets") => {}
+            _ => {
+                return Err(format!(
+                    "Feature {id} has no recognized pocket or bore geometry."
+                ));
+            }
+        }
         let candidates = pocket_floors(
             feature,
             rotation[2],
@@ -87,16 +120,67 @@ pub(super) fn geometry(
         floors.extend(candidates);
     }
     let floors: Vec<_> = floors.into_iter().collect();
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let pocket = if floors.is_empty() {
+        None
+    } else {
+        Some(floor_region(surface, &floors, options)?)
+    };
+    let mut floor = pocket.as_ref().map_or(f64::INFINITY, |(floor, _)| *floor);
+    let mut region = pocket
+        .as_ref()
+        .map_or_else(Region2::default, |(_, region)| region.clone());
+    for bore in &picked_bores {
+        floor = floor.min(bore.floor);
+        region = region
+            .boolean(
+                &Region2::circle(bore.centre, bore.radius).map_err(|error| error.to_string())?,
+                BooleanOp::Union,
+                options,
+            )
+            .map_err(|error| format!("Resolving the roughing footprint: {error}"))?
+            .region;
+    }
+    if region.components().is_empty() {
+        return Err("The selected roughing targets have no planar area.".into());
+    }
+    let mut geometry = template.cloned().unwrap_or_else(|| {
+        json!({
+            "kind":"roughing",
+            "top_z":surface.setup["stock"]["max"][2],
+            "floor_z":floor,
+        })
+    });
+    let geometry_fields = geometry.as_object_mut().unwrap();
+    geometry_fields.remove("target_features");
+    geometry_fields.remove("refusal");
+    geometry["selected_floor_z"] = json!(floor);
+    geometry["roughing_region"] = json!(region);
+    geometry["target_faces"] = json!(floors.into_iter().chain(bore_faces).collect::<Vec<_>>());
+    geometry["features"] = json!(targets.features);
+    if !picked_bores.is_empty() {
+        geometry["roughing_bores"] = json!(picked_bores);
+        if let Some((floor, region)) = pocket {
+            geometry["roughing_pocket"] = json!({"floor":floor,"region":region});
+        }
+    }
+    Ok(geometry)
+}
+
+fn floor_region(
+    surface: &SurfaceTargets<'_>,
+    floors: &[u64],
+    options: OffsetOptions,
+) -> Result<(f64, Region2), String> {
+    let mesh = &surface.part.mesh;
     let transform = crate::plan::setup_transform(surface.setup)?;
-    let triangles = selected_triangles(
-        &mesh["positions"],
-        &mesh["indices"],
-        &mesh["faces"],
-        &floors,
-    )?
-    .into_iter()
-    .map(|triangle| triangle.map(|point| transform(point).map(crate::plan::r)))
-    .collect::<Vec<_>>();
+    let triangles =
+        selected_triangles(&mesh["positions"], &mesh["indices"], &mesh["faces"], floors)?
+            .into_iter()
+            .map(|triangle| triangle.map(|point| transform(point).map(crate::plan::r)))
+            .collect::<Vec<_>>();
     let floor = triangles
         .iter()
         .flatten()
@@ -107,31 +191,12 @@ pub(super) fn geometry(
         .iter()
         .map(|t| t.map(|[x, y, _]| Point2::new(x, y)))
         .collect::<Vec<_>>();
-    let region = Region2::union_triangles(
-        &footprint,
-        OffsetOptions {
-            tolerance_mm: 0.005,
-        },
-    )
-    .map_err(|error| format!("Resolving the roughing footprint: {error}"))?;
+    let region = Region2::union_triangles(&footprint, options)
+        .map_err(|error| format!("Resolving the roughing footprint: {error}"))?;
     if region.components().is_empty() {
         return Err("The selected roughing floors have no planar area.".into());
     }
-    // Explicit picks require a reachable floor, independent of the automatic
-    // suggestions for this setup.
-    let mut geometry = template.cloned().unwrap_or_else(|| {
-        json!({
-            "kind":"roughing",
-            "top_z":surface.setup["stock"]["max"][2],
-            "floor_z":floor,
-        })
-    });
-    geometry.as_object_mut().unwrap().remove("target_features");
-    geometry["selected_floor_z"] = json!(floor);
-    geometry["roughing_region"] = json!(region);
-    geometry["target_faces"] = json!(floors);
-    geometry["features"] = json!(targets.features);
-    Ok(geometry)
+    Ok((floor, region))
 }
 
 #[cfg(test)]
