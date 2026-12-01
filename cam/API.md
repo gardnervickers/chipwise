@@ -17,7 +17,7 @@ Job editing, tool and cutting-data resolution, and geometry remain available.
 
 The snapshot exposes `programEmpty` and `programMessage` so clients can render
 `no toolpaths yet: no strategies are available`. Use the same empty state in
-the toolpath view, Simulate, Verify, Post and the setup sheet.
+Toolpaths, Readiness details, Post and the setup sheet.
 
 ## Revisions and failures
 
@@ -72,7 +72,9 @@ then follows live changes. Events include `{type:"phase",rev,phase,pct}`,
 `{type:"rev",rev,state}` for `planning`, `ready` or `error`, and
 `{type:"verify",rev,pct}`. The snapshot exposes
 `verification:{pct,current}` and `history:{undo,redo}` for the server's next
-action labels. Re-read the snapshot after reconnecting and ignore events
+action labels. If verification fails, `verification.error` carries the failure,
+posting stays blocked, and the planned paths remain available. Run verification
+to retry the check at the same revision. Re-read the snapshot after reconnecting and ignore events
 older than the last applied revision.
 
 Mesh, feature and toolpath requests accept an optional `rev` to read geometry
@@ -191,6 +193,11 @@ An empty simulation manifest has no volume. Post creates an artifact only
 when a program contains toolpaths. Download URLs use `/posted/{key}/{name}`.
 The setup sheet formats use the same [report model](report/README.md), so
 stock, workholding and operation details remain available.
+
+The Toolpaths tree uses `setup.playbackTime` and each generated operation's
+`playbackTime` from the job snapshot, in seconds. They match the manifest's
+`total` and the operation's `t1 - t0`. Cycle time also includes estimated tool changes
+(`setup.toolChangeTime` and `op.timeBreakdown.toolChange`).
 
 `GET /api/materials`, `/api/machines`, `/api/tools` and `/api/posts` supply
 picker rows keyed by ID. `GET /api/operation-kinds` supplies operation kind

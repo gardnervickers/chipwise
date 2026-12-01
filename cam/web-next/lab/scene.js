@@ -167,7 +167,7 @@ export class LabScene extends Viewport {
     this.onSource = onSource;
     this.capture = capture;
     this.stockMode = 'initial';
-    for (const name of [...Object.keys(MOVE_STYLES),'Axis','Comparison']) {
+    for (const name of [...Object.keys(MOVE_STYLES),'Axis','Comparison','Deviation']) {
       this.layers[name] = new THREE.Group();
       this.partFrame.add(this.layers[name]);
     }

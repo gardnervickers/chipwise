@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, h, hint, isSimulationView, link, note, opState, operationTool, problemList, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase } from './ui.js';
+import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase, treeTime } from './ui.js';
 import { playbackRange } from './simulation.js';
 import { pathColor } from './viewport.js';
 
@@ -34,6 +34,10 @@ export function topBar(s) {
 }
 
 function verificationStatus(s) {
+  if (!s.planning && !s.pending) {
+    if (s.job.verification?.error) return 'Verification failed';
+    if (s.job.planRevision === null) return 'Planning failed';
+  }
   if (s.verifyPct === 100) return 'Loading verification results…';
   if (s.verifyPct != null) return `Verifying toolpaths · ${s.verifyPct}%`;
   return s.planning ? 'Planning toolpaths…' : 'Verifying toolpaths…';
@@ -70,7 +74,8 @@ export function readiness(s) {
   const noteCount = activeNotes.length - warningCount;
   const reviews = [warningCount && countLabel(warningCount,'warning'), noteCount && countLabel(noteCount,'note')].filter(Boolean).join(' and ');
   const working = s.pending || s.planning || !s.verified;
-  const state = working ? 'working' : s.blocked ? 'blocked' : 'ready';
+  const failed = !s.pending && !s.planning && (s.job.verification?.error || s.job.planRevision === null);
+  const state = failed ? 'blocked' : working ? 'working' : s.blocked ? 'blocked' : 'ready';
   const blockedLabel = s.verification?.problems?.some((issue) => issue.stockReviewChanged && !issue.accepted) ?
     'Checked stock changed since acceptance' : 'Posting blocked';
   const sentence = working ? verificationStatus(s) :
@@ -90,41 +95,57 @@ export function readinessDetails(s) {
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
     ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
     </div></li>`).join('');
+  const unavailable = emptyProgramMessage(s.job);
+  const current = s.verified && s.verification?.rev === s.job.rev;
+  const status = unavailable || s.job.verification?.error || (current ? `Verified · revision ${s.job.rev}` : verificationStatus(s));
   return `<div class="readiness-list">${[['Blockers',readinessRows(s,blockers),'blocker'],['Notes and warnings',readinessRows(s,notes),'note']].map(([title,items,action]) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
+    <section aria-label="Verification problems"><h3>Problems</h3><p class="hint" role="status">${h(status)}</p>
+      ${current ? problemList(s,'readiness',simulationProblems(s)) : ''}
+      ${button('Run verification','verify',{disabled:s.pending || s.planning || s.job.planRevision === null || Boolean(unavailable)})}</section>
     ${button('Review post','go-post',{disabled:s.pending || (!s.verified && !emptyProgramMessage(s.job))})}</div>`;
 }
 
 export function tree(s) {
   if (!s.job || s.step !== 'paths') return '';
-  const total = s.job.setups.reduce((sum,setup) => sum+(Number(setup.time) || 0),0);
+  const totalTime = (job) => job.setups.reduce((sum,setup) => sum+(treeTime(setup) || 0),0);
+  const total = time(totalTime(s.job));
+  const before = s.verified && !s.pending && !s.planning && s.previousPlan;
+  const previousTotal = before && time(totalTime(before));
+  const previousTimes = new Map(allOps(before).map((op) => [op.id,time(treeTime(op))]));
+  const changes = s.job.setups.reduce((sum,setup) => sum+(setup.toolChangeTime || 0),0);
   const unavailable = emptyProgramMessage(s.job);
   const selectedSetup = !s.op && s.job.setups.find(({id}) => id === s.simSetup);
   const updating = s.planning || s.pending;
-  const findings = !updating && s.verified && s.verification?.rev === s.job.rev ? (s.verification?.problems || []) : [];
-  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || updating ? '' : ` · ${time(total)} total`}</p>
+  const timed = !updating && s.job.planRevision !== null;
+  const findings = !updating && s.verified && s.verification?.rev === s.job.rev ? simulationProblems(s) : [];
+  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · ${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total} playback${changes ? ` + ${displayNumber(changes,2)} s tool changes` : ''}`}</p>
     ${unavailable ? `<p role="status">${h(unavailable)}</p>` : ''}</header>
     <div class="pbody op-list" role="listbox" aria-label="Setups and operations">${s.job.setups.map((setup,i) => `<section role="group" aria-label="${h(setup.name)}">
     <ul class="ops" role="presentation"><li role="presentation"><button type="button" role="option" id="tree-setup-${h(setup.id)}" data-action="select-setup" data-value="${h(setup.id)}"
       class="op setup-row" aria-selected="${selectedSetup === setup}" tabindex="${selectedSetup === setup ? 0 : -1}">
-      <span class="name">Setup ${i+1} <span>· ${h(setup.name)}</span></span><span class="time">${updating ? '—' : time(setup.time)}</span></button></li>${setup.ops.map((op) => {
+      <span class="name">Setup ${i+1} <span>· ${h(setup.name)}</span></span><span class="time">${timed ? time(treeTime(setup)) : '—'}</span></button></li>${setup.ops.map((op) => {
       const selected = s.op === op.id;
       const [status, tone, reason] = opState(op,updating);
-      const problems = findings.filter((p) => !p.accepted && p.op === op.id);
-      const problem = problems.some(blocksPosting) ? 'Blocked' : problems.length ? 'Review' : '';
+      const problems = findings.filter((p) => !p.accepted && (p.op || p.nearestOp?.id) === op.id);
+      const finding = problems.find(blocksPosting) || problems[0];
+      const problem = !finding ? '' : blocksPosting(finding) ? 'Blocked' : 'Review';
       const planning = op.planning;
       const replanned = !updating && planning?.source === 'planned' && Number.isFinite(planning.timeMs)
         ? `Replanned in ${planning.timeMs.toFixed(1)} ms` : '';
       const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : tone === 'off' ? '–' : '✓';
-      const cause = !updating && op.enabled !== false && op.refusal?.title;
-      const meta = cause || operationTool(s,op);
+      const cause = !updating && op.enabled !== false && (op.refusal?.title || (finding && findingName(finding)));
+      const prior = previousTimes.get(op.id);
+      const duration = time(treeTime(op));
+      const change = prior && prior !== duration && `${prior} → ${duration}`;
+      const meta = [change,cause || operationTool(s,op)].filter(Boolean).join(' · ');
       const rowStatus = [problem,status,cause ? '' : reason].filter(Boolean).join(' · ');
       return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
         ${replanned ? `aria-description="${h(replanned)}"` : ''}
         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}">
         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h(rowStatus)}">
           <span aria-hidden="true">${glyph}</span><span class="sr-only">${h(rowStatus)}</span></span>
-        <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${updating ? '—' : time(op.time)}${!updating && op.dominatesTime ?
+        <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${timed ? duration : '—'}${timed && op.dominatesTime ?
           ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
         <span class="meta${cause && glyph === '!' ? ' attention' : ''}" title="${h(meta)}">${h(meta)}</span></button></li>`;
     }).join('')}</ul>
@@ -161,15 +182,18 @@ export function setupInspector(s) {
     ['Starts from',planning ? 'Planning…' : setupStart(setup,index,checked,problems,generated)],
     ['Work offset',[setup.wcs,setup.touchOff].filter(Boolean).join(', ')],
     ['Workholding',[holding && titleCase(holding),holding === 'vise' && grip != null && `${displayNumber(grip,2)} mm grip`].filter(Boolean).join(', ')],
-    ['Cycle time',planning ? '—' : [time(setup.time),setup.toolChangeTime > 0 && `${displayNumber(setup.toolChangeTime,1)} s tool changes`].filter(Boolean).join(', ')],
+    ['Cycle time',planning || s.job.planRevision === null ? '—' : [time(setup.time),setup.toolChangeTime > 0 && `${displayNumber(setup.toolChangeTime,1)} s tool changes`].filter(Boolean).join(', ')],
   ];
-  const issue = (action,id,op,reason) => `<li><button type="button" data-action="${action}" data-value="${h(id)}">
+  const issue = (action,id,op,reason) => `<li><button type="button" class="setup-issue" data-action="${action}" data-value="${h(id)}">
     ${op ? `<span>${h(op.n)}</span><strong>${h(op.name)}</strong>` : ''}<small>${h(reason)}</small></button></li>`;
   const refused = planning ? [] : setup.ops.filter((op) => op.enabled !== false && op.status !== 'generated');
   const issues = [
-    ...refused.map((op) => issue('op',op.id,op,op.refusal?.title || op.reason || opState(op,false)[0])),
-    ...problems.filter((p) => !p.accepted && !(p.source === 'operationOutcome' && refused.some(({id}) => id === p.op)))
-      .map((p) => issue('problem',p.id,setup.ops.find(({id}) => id === (p.op || p.nearestOp?.id)),p.title || p.text || titleCase(p.kind))),
+    ...refused.map((op) => issue(refusalSetupPoint(op) ? 'show-refusal' : 'op',op.id,op,op.refusal?.title || op.reason || opState(op,false)[0])),
+    ...problems.filter((p) => !(p.source === 'operationOutcome' && refused.some(({id}) => id === p.op))).map((p) => {
+      if (String(p.id) === String(s.problem)) return `<li>${problemList(s,'focus',[p])}</li>`;
+      const label = [p.title || p.text || findingName(p),Number.isFinite(p.t) && time(p.t),p.accepted && 'Accepted'].filter(Boolean).join(' · ');
+      return issue('problem',p.id,setup.ops.find(({id}) => id === (p.op || p.nearestOp?.id)),label);
+    }),
   ];
   return `<header class="op-heading"><div class="op-caption"><span>Setup ${index+1}</span>
     <span class="op-status">${planning ? 'Planning…' : `${generated} of ${setup.ops.length} generated`}</span></div>
@@ -185,7 +209,12 @@ export function stockCaption(s) {
   const range = playbackRange(s);
   if (s.layers?.Stock === false && s.timeline && s.verified && !s.pending && !s.planning) return 'Part · Stock hidden';
   if (!s.simResolution || !s.timeline || !s.verified || s.pending || s.planning || s.verification?.rev !== s.job.rev) {
-    if (s.pending || s.planning) return 'Part · Planning';
+    if (s.planning) {
+      const stock = s.staleStockTime != null && s.layers?.Stock;
+      const path = (s.layers?.Toolpaths || s.layers?.Rapids) && s.paths?.some(({id}) => !s.op || id === s.op);
+      const context = stock && path ? 'Stock and path' : stock ? 'Stock' : path ? 'Path' : '';
+      return context ? context + ' from before your change' : 'Part · Planning';
+    }
     if (s.simFallback || s.simError) return 'Part · Stock unavailable';
     return s.simPending ? 'Part · Loading stock' : ['Part',range.status].filter(Boolean).join(' · ');
   }
@@ -223,7 +252,7 @@ export function viewportControls(s) {
     return `<section class="welcome" aria-label="Open a job">${welcome}</section>`;
   }
   if (s.step === 'post') return '';
-  const sim = isSimulationView(s);
+  const paths = s.step === 'paths';
   const unavailable = emptyProgramMessage(s.job);
   const selectedType = ['faces','edges','features'].find((type) => s.selected[type]?.length);
   const layers = Object.keys(s.layers);
@@ -244,31 +273,29 @@ export function viewportControls(s) {
   const layerNames = unavailable ? layers.filter((name) => !['Toolpaths','Rapids'].includes(name)) : s.step === 'paths' ? layers : [...layers,'Selected op only'];
   const layerItems = layerNames.map((name) => {
     const pressed = name === 'Selected op only' ? s.selectedOnly : s.layers[name];
-    return button(sim && name === 'Stock' ? 'Stock box' : name,'layer',{value:name,pressed,style:'menu-toggle'});
+    return button(name,'layer',{name,value:name,pressed,style:'menu-toggle'});
   }).join('');
   const onlyOp = s.step === 'paths' || s.selectedOnly ? s.op : null;
-  const showPaths = s.layers.Toolpaths && (s.step !== 'paths' || (!s.planning && !s.pending && s.verified));
+  const showPaths = s.layers.Toolpaths && (s.step === 'paths' || !s.planning);
   const visiblePaths = showPaths ? s.paths.filter(({id}) => !onlyOp || id === onlyOp) : [];
   const legend = visiblePaths.map((path) => {
     const op = allOps(s.job).find(({id}) => id === path.id);
-    return op ? `<li><i class="sw" style="background:${pathColor(s.paths.indexOf(path))}"></i>${h(op.name)}</li>` : '';
-  }).join('') + (!unavailable && s.layers.Rapids ? '<li><i class="rapid-key"></i>Rapids (dashed)</li>' : '');
+    return op ? `<li><i class="sw" style="background:${s.planning ? '#808080' : pathColor(s.paths.indexOf(path))}"></i>${h(op.name)}</li>` : '';
+  }).join('') + (!unavailable && s.layers.Rapids ? `<li><i class="rapid-key"${s.planning ? ' style="border-color:#808080"' : ''}></i>Rapids (dashed)</li>` : '');
   const popover = (id,label,content) => `<details id="view-${id}" class="popover"><summary>${h(label)}</summary><div class="menu-list">${content}</div></details>`;
   const geometry = segmented('Geometry selection mode',choices('Faces','Edges','Features'),s.selectionMode,'selection-mode') +
     button('Choose geometry…','choose-targets');
-  const display = unavailable ? '' : [['stock','Stock'],['tool','Tool + holder'],['trail','Toolpath trail']]
-    .map(([key,label]) => button(label,'sim-layer',{pressed:s.simulation[key],value:key,style:'menu-toggle'})).join('');
-  const reference = sim && s.timeline ?
-    `<div class="sim-reference" role="group" aria-label="Simulation reference frame">${[['machine','Machine view'],['part','Part view']].map(([value,label]) =>
-      button(label,'sim-view',{value,pressed:s.simulation.view === value})).join('')}</div>` : '';
-  const cameras = ['Iso','Top','Front','Right'].map((name) => button(name,'camera',{pressed:s.camera === name,value:name})).join('') + button('Fit (F)','fit');
-  const setup = s.step === 'paths' || sim ? s.job.setups.find(({id}) => id === s.simSetup) : s.job.setups[0];
+  const display = geometry + (paths && !unavailable ? stockDisplay(s) : '');
+  const reference = paths && !unavailable ? [['machine','Machine view'],['part','Part view']].map(([value,label]) =>
+    button(label,'sim-view',{name:label,value,pressed:s.simulation.view === value})).join('') : '';
+  const cameras = ['Iso','Top','Front','Right'].map((name) => button(name,'camera',{name,pressed:s.camera === name,value:name})).join('') + button('Fit (F)','fit');
+  const setup = s.job.setups[0];
   const dimensions = (s.job.file.size || []).map((mm) => displayNumber(mm,2)).join(' × ');
   return `<div class="scene-toolbar"><div class="scene-tools">
-    ${sim ? display && popover('display','Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
-    ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${reference}${popover('camera',`View · ${s.camera}`,cameras)}</div></div>
+    ${paths ? popover('display',picking ? `Display · ${s.selectionMode}` : 'Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
+    ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${popover('camera',`View · ${s.camera}`,cameras+reference)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
-    ${!sim && context ? `<div class="ctxbar">
+    ${context ? `<div class="ctxbar">
       <div class="t" role="status"><b>${picking ? `Pick ${s.selectionMode.toLowerCase()} · ` : ''}${count} selected</b>
       ${h(count ? names.join(' · ') + (count > names.length ? ' …' : '') : picking ? 'Click geometry to toggle it.' : 'Vertex')}
       ${count || (!s.geometryPick && picking) ? link(picking && !s.geometryPick ? 'Exit picking' : 'Clear','clear-selection') : ''}</div>
@@ -278,73 +305,43 @@ export function viewportControls(s) {
         : count || s.pickPoint ? `<div class="acts">${(contextActions[selectedType] || [['Set as origin','set-origin']])
           .map(([text,action,value]) => button(text,action,{value})).join('')}</div>` : ''}</div>` : ''}
     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
-    ${sim ? deviationLegend(s) : ''}
+    ${paths ? deviationLegend(s) : ''}
     <div class="scene-caption">${s.step === 'paths' ? `<span id="stock-caption">${h(stockCaption(s))}</span><span id="tool-position"></span>` :
-      `<span>${h(dimensions)} mm</span><span>${h(setup?.wcs ?? (setup === s.job.setups[0] ? s.job.settings.wcs || 'G54' : ''))}${s.layers.Origin ? ' · origin' : ''}</span>`}</div>`;
+      `<span>${h(dimensions)} mm</span><span>${h(setup?.wcs ?? s.job.settings.wcs ?? 'G54')}${s.layers.Origin ? ' · origin' : ''}</span>`}</div>`;
 }
 
 const collisionKinds = new Set(['collision','rapid_into_stock']);
 
 function deviationLegend(s) {
-  if (s.colour !== 'Deviation' || !s.simulation.stock || (!s.simResolution && !s.simFallbackReady)) return '';
+  if (s.colour !== 'Deviation' || !s.layers.Stock || !s.simResolution || !s.verified || s.pending || s.planning || s.verification?.rev !== s.job.rev) return '';
   // Collision cuts are only coloured when the simulation found one.
   const collided = simulationProblems(s).some((problem) => simulationProblemSetup(s,problem) === s.simSetup && collisionKinds.has(problem.kind));
   return `<div id="deviation-legend" class="deviation-legend"><ul aria-label="Verified stock colours">${[
     ['#8995a5','Stock'], ['#4be37d','Model'], ['#ff6565','Gouge'],
     ...(collided ? [['#ebac51','Collision']] : []),
-  ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${text}</li>`).join('')}</ul>
-    ${toleranceField(s)}</div>`;
+  ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${text}</li>`).join('')}</ul></div>`;
 }
 
-// The legend holds the tolerance while it colours stock by deviation.
-const toleranceField = (s) => field('tolerance','Tolerance ±',s.job.settings.simulation?.tolerance ?? defaultTolerance,
-  {type:'number',unit:'mm',min:0,bind:'settings:simulation.tolerance'});
-
-export function simPanel(s) {
-  const unavailable = emptyProgramMessage(s.job);
-  const locations = simulationProblems(s);
-  const active = locations.filter((p) => !p.accepted);
-  const verified = unavailable || (s.verified ? `Verified · revision ${s.job.rev}` : verificationStatus(s));
+function stockDisplay(s) {
   const resolved = s.simProgress;
   const pct = resolved && (resolved.rev == null || resolved.rev === s.job.rev) &&
     (resolved.setup == null || resolved.setup === s.simSetup) &&
     (resolved.resolution == null || resolved.resolution === s.simPending) ? resolved.pct : null;
   const status = s.simError?.message ?? (s.simPending ? `Simulating…${pct == null ? '' : ` · ${pct}%`}` :
     s.simResolutionLimit ? 'Stock detail is limited to 192 voxels on this GPU.' : '');
-  const multiple = s.job.setups.length > 1;
-  const currentOps = new Map(s.timeline?.ops.map((op) => [op.id,op.name]));
-  const jumps = unavailable ? '' : s.job.setups.map(({id,name,ops}) => {
-    const buttons = ops.filter((op) => op.enabled !== false).map((op) => {
-      const label = id === s.simSetup ? currentOps.get(op.id) || op.name : op.name;
-      return button(`${op.n} · ${label}`,'lane',{value:op.id,name:`Jump to ${op.n} ${label}`,style:'ghost'});
-    }).join('');
-    return buttons ? `${multiple ? `<h5>${h(name)}</h5>` : ''}${buttons}` : '';
-  }).join('');
-  const selector = multiple ? `<label class="sim-setup">Setup
-    <select id="simulation-setup" data-bind="simulation-setup">${s.job.setups.map(({id,name}) =>
-      `<option value="${h(id)}" ${id === s.simSetup ? 'selected' : ''}>${h(name)}</option>`).join('')}</select></label>` : '';
-  return `<header class="phead sim-head"><div><h2>${unavailable ? 'Simulation & verification' : 'Simulation'}</h2><p class="sub" role="status">${h(verified)}</p></div></header>
-    <div class="pbody sim-panel">
-      ${selector}
-      ${unavailable ? '' : `<p id="simulation-status" class="hint" role="status" ${status ? '' : 'hidden'}>${h(status)}
-        ${s.simError ? link('Retry simulation','retry-sim') : ''}</p>
-      ${s.simFallback ? `<p class="hint">${h(s.simFallbackError ? 'Final stock is unavailable. Tool playback is available.' : s.simFallback)}
-        ${s.simFallbackError ? link('Retry final stock','retry-sim') : ''}</p>` : ''}
-      <section class="sim-findings" aria-label="Verification problems"><h3>Problems <span>${active.length}</span></h3>
-        ${problemList(s,'inspector',locations)}</section>`}
-      <details id="verification-settings" class="sim-disclosure"><summary>Verification settings</summary><div>
-        <span>Colour stock by</span>${segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour')}
-        ${s.colour === 'Deviation' ? '' : toleranceField(s)}
-        <p class="actions">${button('Run verification','verify',{disabled:s.pending || Boolean(unavailable)})}${button('Show verified stock','verified-stock',{disabled:!s.timeline || Boolean(unavailable)})}</p>
-      </div></details>
-      ${jumps ? `<details id="playback-details" class="sim-disclosure"><summary>Playback details</summary><div>
-        <h4>Jump to operation</h4><div class="jump-operations">${jumps}</div>
-      </div></details>` : ''}
+  const tolerance = s.job.settings.simulation?.tolerance ?? defaultTolerance;
+  return `<div class="stock-display">
+    <span>Colour stock by</span>${segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour')}
+    ${field('tolerance','Tolerance ±',String(tolerance),{type:'number',unit:'mm',min:1e-7,max:1,bind:'settings:simulation.tolerance'})}
+    ${button('Show verified stock','verified-stock',{disabled:!s.timeline?.count || !s.simResolution || !s.verified || s.pending || s.planning})}
+    ${[['tool','Tool + holder'],['trail','Toolpath trail']].map(([key,label]) =>
+      button(label,'sim-layer',{name:label,pressed:s.simulation[key],value:key,style:'menu-toggle'})).join('')}
+    ${status || s.simFallback ? `<p id="simulation-status" class="hint" role="status">${h(status || s.simFallback)}
+      ${s.simError ? link('Retry simulation','retry-sim') : ''}</p>` : ''}
     </div>`;
 }
 
 function timeline(s) {
-  const paths = s.step === 'paths';
   const range = playbackRange(s);
   const count = range.playable ? s.timeline.count : 0;
   const total = range.t1-range.t0;
@@ -371,32 +368,13 @@ function timeline(s) {
       </div>
       <output id="timeline-position" for="program-position" aria-live="off"></output>
     </div>`;
-  const play = button(paths ? '▶' : '▶ Play','play',{id:'play',style:'primary',disabled:!count,name:'Play',extra:'aria-keyshortcuts="Space"'});
+  const play = button('▶','play',{id:'play',style:'primary',disabled:!count,name:'Play',extra:'aria-keyshortcuts="Space"'});
   const moves = `<div class="step-moves">
         ${button('‹','move',{name:'Previous move',value:-1,disabled:!count,extra:'title="Previous move (←)"'})}
         ${button('›','move',{name:'Next move',value:1,disabled:!count,extra:'title="Next move (→)"'})}
       </div>`;
-  if (paths) return `<div class="transport paths-transport" role="group" tabindex="0" aria-label="Toolpath timeline">
+  return `<div class="transport" role="group" tabindex="0" aria-label="Toolpath timeline">
     ${play}${moves}${scrubber}${count ? fieldlessSpeed(s) : `<span class="transport-status">${h(range.status)}</span>`}</div>`;
-  return `<div class="transport" role="group" aria-label="Simulation transport">
-    ${scrubber}<div class="sim-controls">${play}${moves}
-      <div class="step-moves">
-        ${button('‹ Op','op-step',{name:'Previous operation',value:-1,disabled:!ops.length,extra:'title="Previous operation (Shift+←)"'})}
-        ${button('Op ›','op-step',{name:'Next operation',value:1,disabled:!ops.length,extra:'title="Next operation (Shift+→)"'})}
-      </div>
-      <div class="step-moves">
-        ${button('‹ Problem','problem-step',{name:'Previous problem',value:-1,disabled:!problems.length})}
-        ${button('Problem ›','problem-step',{name:'Next problem',value:1,disabled:!problems.length})}
-      </div>
-      <div class="transport-field"><label for="move-number">Move</label>
-        <input type="number" id="move-number" min="1" max="${Math.max(1,count)}" value="1" aria-label="Move number" data-bind="move-number" ${!count ? 'disabled' : ''}></div>
-      <div class="transport-field"><label for="speed">Speed</label>${fieldlessSpeed(s)}</div>
-    </div>
-    <div id="simulation-telemetry" class="sim-telemetry" aria-label="Current program position">
-      <span id="sim-line"></span><strong id="sim-op"></strong><span id="sim-tool"></span>
-      <span class="sim-coordinates"><span id="sim-interp" title="Tool tip in part coordinates" hidden>TCP</span><span id="sim-joints"></span></span>
-    </div>
-  </div>`;
 }
 
 function fieldlessSpeed(s) {
@@ -405,7 +383,7 @@ function fieldlessSpeed(s) {
 }
 
 export function dock(s) {
-  return s.job && (s.step === 'paths' || (isSimulationView(s) && !emptyProgramMessage(s.job))) ? timeline(s) : '';
+  return s.job && s.step === 'paths' ? timeline(s) : '';
 }
 
 const optionLabels = { g28:'Tool change safe retract (G28 Z)' };
@@ -453,6 +431,7 @@ export function postPanel(s, previewOpen = false) {
   if (s.offline) message = 'Server offline. Reconnect to check this program.';
   else if (s.pending || s.planning) message = 'Waiting for current program edits to finish planning.';
   else if (unavailable) message = unavailable;
+  else if (s.job.verification?.error || s.job.planRevision === null) message = verificationStatus(s);
   else if (!s.verified) message = `Waiting for verification of revision ${s.job.rev}${s.verifyPct == null ? '.' : ` · ${s.verifyPct}%`}`;
   else if (s.postError) message = s.postError;
   else if (!s.job.settings.post) message = 'Choose a postprocessor in Postprocessor & options.';
@@ -500,7 +479,7 @@ export function postPanel(s, previewOpen = false) {
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{
         id:'download',style:'primary',disabled:!ready,extra:message ? 'aria-describedby="download-state"' : '',
       })}${setupSheet}</div>
-      ${message ? `<p id="download-state" role="status">${h(message)} ${needsReview ? button('Post anyway…','confirm-post',{id:'post-anyway'}) : !ready && s.blocked && s.verified ? link('Readiness details','readiness-details') : ''} ${s.postError ? link('Retry post','refresh-post') : ''}</p>` : ''}
+      ${message ? `<p id="download-state" role="status">${h(message)} ${needsReview ? button('Post anyway…','confirm-post',{id:'post-anyway'}) : !ready && s.blocked ? link('Readiness details','readiness-details') : ''} ${s.postError ? link('Retry post','refresh-post') : ''}</p>` : ''}
       ${files.length > 1 ? `<details id="individual-program-files"><summary>Individual program files</summary><div class="actions">
         ${files.map((file,i) => button(`Download ${file.name}`,'download-file',{value:i,disabled:!ready})).join('')}</div></details>` : ''}
     </section>
@@ -557,8 +536,11 @@ function sectionsFor(s,file) {
 function code(s,file) {
   const lines = file.textLines;
   const query = s.codeQuery.trim().toLowerCase();
-  const rows = sectionsFor(s,file).map(({startLine,endLine}) =>
-    groupLines(lines,startLine,endLine,query,s.codeLine)).join('');
+  const rows = sectionsFor(s,file).map(({op,name,startLine,endLine}) => {
+    const linesInSection = groupLines(lines,startLine,endLine,query,s.codeLine);
+    const jump = op && linesInSection ? link('Open in Toolpaths','post-path',{value:op,name:`Open ${name} in Toolpaths`}) : '';
+    return jump + linesInSection;
+  }).join('');
   return `<div class="code" aria-label="G-code preview">${rows || hint('No matching lines.')}</div>`;
 }
 

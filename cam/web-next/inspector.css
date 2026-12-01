@@ -14,6 +14,8 @@
 .op-status { display:inline-flex; align-items:center; gap:5px; }
 .op-status::before { content:""; width:5px; height:5px; border-radius:50%; background:currentColor; }
 .op-status.bad { color:var(--bad); }
+.focused-findings .finding-location { display:block; }
+.focused-findings .acts { margin-top:8px; }
 .op-heading h2 {
   margin:9px 0 0;
   font:600 22px/1.23 var(--sans);

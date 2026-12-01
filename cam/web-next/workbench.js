@@ -1,12 +1,11 @@
 import { api } from './api.js';
-import { allOps, emptyProgramMessage, isSimulationView, steps } from './ui.js';
+import { allOps, emptyProgramMessage, steps } from './ui.js';
 
 const sessionKey = 'chipwise.cam.open-job.v1';
 
 const initialLayers = () => ({
   paths:{ Part:true, Stock:true, Fixtures:false, Toolpaths:true, Rapids:false, Origin:true },
   setup:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:true },
-  sim:{ Part:true, Stock:false, Fixtures:true, Toolpaths:false, Rapids:false, Origin:false },
 });
 
 export class Workbench extends EventTarget {
@@ -18,7 +17,7 @@ export class Workbench extends EventTarget {
       playhead:{index:-1,fraction:0,time:0},
       speed:1, playing:false, problem:null, selectionMode:'Faces', selected:{}, pickPoint:null,
       layers:initialLayers().setup, layersByStep:initialLayers(),
-      simulation:{ stock:true, tool:true, trail:false, view:'machine' }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
+      simulation:{ tool:true, trail:false, view:'part' }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Plain',
       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{} },
       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
       materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),
@@ -72,6 +71,7 @@ export class Workbench extends EventTarget {
     this.displayController?.abort();
     this.displayController = undefined;
     this.displaySetup = this.displayPlan = undefined;
+    this.lastCheckedJob = this.s.previousPlan = null;
     clearTimeout(this.syncTimer);
     clearTimeout(this.retryTimer);
     clearTimeout(this.queueTimer);
@@ -91,7 +91,7 @@ export class Workbench extends EventTarget {
     Object.assign(this.s, {
       job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], features:[],
-      simulation:{...this.s.simulation,view:'machine'}, simProgress:null, simSetup:null,
+      simulation:{...this.s.simulation,view:'part'}, simProgress:null, simSetup:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
       geometryPick:null, selectionActive:false, selectionMode:'Faces',
@@ -166,11 +166,10 @@ export class Workbench extends EventTarget {
       try { event = JSON.parse(data); } catch { return; }
       if (event.rev != null && event.rev < this.revFloor) return;
       const newer = event.rev != null && event.rev > this.revFloor;
-      const planning = event.type === 'rev' && event.state === 'planning';
+      const planning = event.type === 'rev' && event.state === 'planning' && (newer || !this.s.job || this.s.job.planning);
       const progressEvent = event.type === 'verify';
       const simulationEvent = event.type === 'sim' || (event.type === 'phase' && event.phase === 'simulating');
-      const verifying = progressEvent && Number.isFinite(event.pct) && event.pct < 100;
-      if (newer || planning || (verifying && this.s.verified)) {
+      if (newer || planning) {
         this.markStale(event.rev,planning);
         this.emit();
       }
@@ -182,7 +181,6 @@ export class Workbench extends EventTarget {
         this.s.verifyProgressRev = event.rev;
         this.s.verifyPct = event.pct;
         this.s.phase.verifying = event.pct;
-        if (event.rev === this.s.job?.rev) this.s.planning = false;
         if (event.pct === 100) this.scheduleSync(15);
       }
       if (simulationEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
@@ -190,7 +188,7 @@ export class Workbench extends EventTarget {
       }
       if (event.type === 'phase' || progressEvent || simulationEvent) this.emit('phase');
       if (event.type === 'rev') {
-        if (event.state === 'error' && this.s.loading && event.message) return this.failImport(event.message);
+        if (event.state === 'error' && event.phase !== 'verifying' && this.s.loading && event.message) return this.failImport(event.message);
         this.scheduleSync(15);
       }
     };
@@ -203,7 +201,7 @@ export class Workbench extends EventTarget {
     this.revFloor = Math.max(this.revFloor,rev ?? 0);
     this.s.verified = false;
     this.s.verification = null;
-    this.s.planning = planning || this.s.job?.rev < this.revFloor;
+    this.s.planning = planning || this.isPlanning();
     this.s.playing = false;
     this.auxToken++;
     this.invalidatePost();
@@ -273,7 +271,7 @@ export class Workbench extends EventTarget {
     s.selectedOnly = s.selectionFilterByStep[s.step] ?? false;
     const savedSetup = s.job.setups.find(({id}) => id === view?.simSetup);
     const opSetup = s.job.setups.find(({ops}) => ops.some(({id}) => id === view?.op));
-    const setup = view && isSimulationView(view) ? savedSetup ?? opSetup : opSetup ?? savedSetup;
+    const setup = view?.step === 'sim' ? savedSetup ?? opSetup : opSetup ?? savedSetup;
     const ops = setup?.ops ?? allOps(s.job);
     s.op = setup && (view.op == null || opSetup !== setup) ? null :
       ops.find((op) => op.id === view?.op)?.id ?? ops[1]?.id ?? ops[0]?.id ?? null;
@@ -288,17 +286,25 @@ export class Workbench extends EventTarget {
     this.revFloor = job.rev;
     if (job.rev !== this.s.job?.rev) {
       this.markStale(job.rev);
+      this.s.previousPlan = this.lastCheckedJob;
       this.s.summary = '';
-      this.s.problem = null;
+      this.s.problem = this.s.codeLine = null;
       if (this.s.verifyProgressRev !== job.rev) this.s.verifyPct = null;
     }
+    if (this.s.verified && job.verification?.current === false) this.markStale(job.rev);
     this.s.job = job;
     this.s.tools = job.toolLibrary ?? this.defaultTools;
     this.s.blocked = job.readiness?.state === 'blocked';
-    this.s.planning = job.planning ?? allOps(job).some((op) => op.status === 'planning');
+    this.s.planning = this.isPlanning();
     if (job.history) Object.assign(this.s,{undoLabel:job.history.undo,redoLabel:job.history.redo});
     if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = null;
     return true;
+  }
+
+  isPlanning() {
+    const job = this.s.job;
+    return this.queue.some((entry) => entry.affectsGeometry !== false) || job?.rev < this.revFloor ||
+      (job?.planning ?? allOps(job).some((op) => op.status === 'planning'));
   }
 
   setPaths(paths) {
@@ -312,7 +318,8 @@ export class Workbench extends EventTarget {
   useDisplaySetup(setup) {
     const job = this.s.job;
     const plan = job && ('planRevision' in job ? job.planRevision : job.rev);
-    if (this.displaySetup === setup && this.displayPlan === plan) return false;
+    // Retain the last geometry only in its original setup, labelled as stale.
+    if (this.displaySetup === setup && (this.displayPlan === plan || this.s.planning)) return false;
     this.displayPlan = plan;
     this.displaySetup = setup;
     this.displayController?.abort();
@@ -344,14 +351,16 @@ export class Workbench extends EventTarget {
         return;
       }
       s.verification = result;
-      s.verified = !programEmpty && result.current === true && s.job.readiness?.state !== 'working';
+      s.verified = !s.planning && !programEmpty && result.current === true && s.job.verification?.current !== false &&
+        s.job.planRevision !== null && s.job.readiness?.state !== 'working';
+      if (s.verified) this.lastCheckedJob = s.job;
       this.emit('verification');
     });
     const geometryKey = JSON.stringify([epoch,setup,s.job.planRevision ?? rev,programEmpty]);
     const work = [verification];
     if (s.planning || s.job.planRevision === null) {
       await verification;
-      if (current()) this.scheduleSync();
+      if (current() && s.planning) this.scheduleSync();
       return;
     }
     if (this.pathRev !== geometryKey || (this.pathLineRev != null && this.pathLineRev !== rev)) {
@@ -407,7 +416,7 @@ export class Workbench extends EventTarget {
         this.log(result.reason.message);
       }
     }
-    if (s.planning || (!s.verified && !programEmpty)) this.scheduleSync();
+    if (s.planning || (!s.verified && !programEmpty && !s.job.verification?.error)) this.scheduleSync();
     else this.maybePost();
   }
 
@@ -418,7 +427,7 @@ export class Workbench extends EventTarget {
     this.s.pending = true;
     this.s.verified = false;
     this.s.verification = null;
-    this.s.planning = options.affectsGeometry !== false;
+    this.s.planning = this.isPlanning();
     this.s.playing = false;
     this.s.verifyPct = null;
     this.invalidatePost();
@@ -442,7 +451,7 @@ export class Workbench extends EventTarget {
           const latest = await api.job(this.jobId);
           if (epoch !== this.epoch) return;
           if (!this.apply(latest)) break;
-          if (this.s.planning) break;
+          if (latest.planning ?? allOps(latest).some((op) => op.status === 'planning')) break;
           entry.waitForPlan = false;
         }
         if (entry.uncertainRev != null && entry.uncertainRev !== this.s.job?.rev) {
@@ -491,7 +500,7 @@ export class Workbench extends EventTarget {
     if (epoch !== this.epoch) return;
     this.editing = false;
     this.s.pending = this.queue.length > 0;
-    this.s.planning = this.s.job?.planning ?? allOps(this.s.job).some((op) => op.status === 'planning');
+    this.s.planning = this.isPlanning();
     this.emit();
     if (this.s.offline) return;
     if (!this.queue.length) await this.sync(epoch);

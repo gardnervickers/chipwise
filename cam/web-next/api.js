@@ -94,7 +94,6 @@ export const api = {
     const query = new URLSearchParams({rev,setup,resolution});
     return url(jobPath(id, `/sim?${query}`));
   },
-  finalStock: (id, rev, setup, signal) => request(withSetup(jobPath(id, '/verify/stock'),setup,rev), {format:'arrayBuffer',signal}),
   features: (id, setup, signal, rev) => request(withSetup(jobPath(id, '/features'),setup,rev), {signal}),
   async paths(id, ops, signal, setup, rev) {
     return readToolpaths(await request(withSetup(jobPath(id, `/toolpaths?ops=${ops.join(',')}`),setup,rev), {signal}));

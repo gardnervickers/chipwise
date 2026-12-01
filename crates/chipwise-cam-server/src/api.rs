@@ -942,6 +942,9 @@ async fn with_simulation<T: Send + 'static>(
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let plan = state.require_plan()?;
+        if include_problems && let Some(error) = &state.verification_error {
+            return Err(ApiError::invalid(error));
+        }
         let setup = simulation_setup(&plan, &query)?.to_owned();
         if !setup_has_toolpaths(&plan, &setup) {
             return Err(ApiError::invalid(NO_TOOLPATHS));

@@ -177,7 +177,7 @@ pub(crate) fn snapshot(
     part: Option<&Part>,
     planned: Option<&Planned>,
     reused_plan: bool,
-    motion_summary: &HashMap<String, OperationMotionSummary>,
+    motion_summary: &MotionSummary,
     verification: Option<&Value>,
     working: bool,
     error: Option<&str>,
@@ -187,7 +187,7 @@ pub(crate) fn snapshot(
         .find(|item| item["id"] == draft.settings["machine"]["profileId"])
         .unwrap_or(&empty);
     let verification = verification.filter(|value| value["rev"] == rev && value["current"] == true);
-    let empty_summary = HashMap::new();
+    let empty_summary = MotionSummary::default();
     let motion_summary = if planned.is_some() {
         motion_summary
     } else {
@@ -197,7 +197,7 @@ pub(crate) fn snapshot(
         .engine
         .operations
         .iter()
-        .filter_map(|op| motion_summary.get(&op.id))
+        .filter_map(|op| motion_summary.operations.get(&op.id))
         .map(|motion| motion.seconds())
         .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
@@ -225,7 +225,7 @@ pub(crate) fn snapshot(
                 .into_iter()
                 .map(|op| {
                     n += 1;
-                    let motion = motion_summary.get(op.id.as_str());
+                    let motion = motion_summary.operations.get(op.id.as_str());
                     let seconds = motion.map_or(0., OperationMotionSummary::seconds);
                     time += seconds;
                     tool_change_time += motion.map_or(0., |motion| motion.tool_change);
@@ -262,6 +262,7 @@ pub(crate) fn snapshot(
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
+                        view["playbackTime"] = json!(motion.last_move_end - motion.first_move_start.unwrap_or_default());
                         view["timeSharePct"] = json!(share);
                         view["dominatesTime"] = json!(share >= 35.);
                     }
@@ -288,6 +289,7 @@ pub(crate) fn snapshot(
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
+                "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
@@ -311,7 +313,12 @@ pub(crate) fn snapshot(
         .collect::<Vec<_>>();
 
     if let Some(error) = error {
-        blockers.push(issue("plan", &labels.text(error), json!({})));
+        let kind = if planned.is_some() {
+            "verification"
+        } else {
+            "plan"
+        };
+        blockers.push(issue(kind, &labels.text(error), json!({})));
     }
 
     for limitation in draft.limitations_details() {
@@ -1184,8 +1191,16 @@ fn readouts(
         "powerKw":power.map(|value| rounded(value, 100.)), "powerPct":percent})
 }
 
+#[derive(Default)]
+pub(crate) struct MotionSummary {
+    setup_times: HashMap<String, f64>,
+    operations: HashMap<String, OperationMotionSummary>,
+}
+
 #[derive(Clone, Copy, Default)]
-pub(crate) struct OperationMotionSummary {
+struct OperationMotionSummary {
+    first_move_start: Option<f64>,
+    last_move_end: f64,
     cutting: f64,
     rapids: f64,
     ramps: f64,
@@ -1219,9 +1234,9 @@ pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
     profile: &Value,
-) -> HashMap<String, OperationMotionSummary> {
+) -> MotionSummary {
     let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
-    let mut summaries = HashMap::<_, OperationMotionSummary>::new();
+    let mut summaries = MotionSummary::default();
     for setup in &planned.programs {
         if setup.toolpaths.is_empty() {
             continue;
@@ -1233,10 +1248,15 @@ pub(crate) fn operation_motion_summary(
             continue;
         };
         let motion = lowered.lowering.lowered;
+        summaries
+            .setup_times
+            .insert(setup.setup.clone(), motion.total_time_s);
         let mut active = None;
         for movement in motion.moves() {
             let id = &motion.ops[movement.op].0;
-            let summary = summaries.entry(id.clone()).or_default();
+            let summary = summaries.operations.entry(id.clone()).or_default();
+            summary.first_move_start.get_or_insert(movement.start_s);
+            summary.last_move_end = movement.start_s + movement.duration_s;
             if active != Some(movement.tool) {
                 active = Some(movement.tool);
                 summary.tool_changes += 1;
@@ -1266,7 +1286,11 @@ pub(crate) fn operation_motion_summary(
             }
         }
         for path in &setup.toolpaths {
-            summaries.entry(path.op.0.clone()).or_default().dwell += path
+            summaries
+                .operations
+                .entry(path.op.0.clone())
+                .or_default()
+                .dwell += path
                 .spans
                 .iter()
                 .filter_map(|span| match span {

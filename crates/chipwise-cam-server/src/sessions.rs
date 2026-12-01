@@ -600,6 +600,11 @@ impl App {
             return true;
         }
         state.verifying = true;
+        state.verification_error = None;
+        state
+            .verification_run
+            .status
+            .send_replace(VerificationStatus::Pending);
         state.verification_pct = 0;
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
@@ -701,10 +706,10 @@ impl App {
                 job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
             }
             Err(message) => {
-                state.error = Some(message.clone());
+                state.verification_error = Some(message.clone());
                 job.event(
                     &mut state,
-                    json!({"type":"rev", "rev":rev, "state":"error", "message":message}),
+                    json!({"type":"rev", "rev":rev, "state":"error", "phase":"verifying", "message":message}),
                 );
             }
         }
@@ -779,12 +784,13 @@ pub(crate) struct JobState {
     pub plan: Option<Arc<Planned>>,
     plan_revision: Option<u64>,
     reused_plan: bool,
-    motion_summary: HashMap<String, presentation::OperationMotionSummary>,
+    motion_summary: presentation::MotionSummary,
     input: Option<Value>,
     plan_cache_keys: Option<PlanKeys>,
     pub working: bool,
     pub error: Option<String>,
     pub verification: Option<Value>,
+    pub verification_error: Option<String>,
     pub verification_pct: u8,
     verifying: bool,
     verification_run: VerificationRun,
@@ -811,10 +817,13 @@ impl JobState {
             &self.motion_summary,
             self.verification.as_ref(),
             self.working,
-            self.error.as_deref(),
+            self.error.as_deref().or(self.verification_error.as_deref()),
         );
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
+        if let Some(error) = &self.verification_error {
+            snapshot["verification"]["error"] = json!(error);
+        }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot["planning"] = json!(self.working);
         snapshot["history"] = json!({
@@ -993,11 +1002,12 @@ impl Session {
                 plan: None,
                 plan_revision: None,
                 reused_plan: false,
-                motion_summary: HashMap::new(),
+                motion_summary: presentation::MotionSummary::default(),
                 input: None,
                 plan_cache_keys: None,
                 error: None,
                 verification: None,
+                verification_error: None,
                 verification_pct: 0,
                 undo: VecDeque::new(),
                 redo: VecDeque::new(),
@@ -1019,6 +1029,7 @@ impl Session {
         state.working = true;
         state.verifying = false;
         state.error = None;
+        state.verification_error = None;
         state.verification = None;
         state.verification_pct = 0;
         state.latest_post = None;
@@ -1083,6 +1094,37 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_check_keeps_the_plan_for_retry_but_failed_plan_does_not() {
+        let app = App::open(None).unwrap();
+        let job = Arc::new(Session::new(
+            "test".into(),
+            1,
+            Draft::new("bracket.step", ""),
+        ));
+        let bytes = include_bytes!("../../../cam/samples/bracket.step");
+        app.plan(&job, 1, Some(("bracket".into(), bytes.to_vec())))
+            .unwrap();
+        job.lock().unwrap().verifying = true;
+        app.publish_verification(&job, 1, Err("Check failed".into()));
+        let snapshot = job.lock().unwrap().snapshot(&job.id);
+        assert_eq!(snapshot["planRevision"], 1);
+        assert_eq!(snapshot["verification"]["error"], "Check failed");
+        assert_eq!(snapshot["readiness"]["state"], "blocked");
+        assert!(app.start_verification(&job, 1));
+        let run = job.lock().unwrap().verification_run();
+        run.wait_for_report().await;
+        let mut state = job.lock().unwrap();
+        assert!(state.verification.is_some());
+        let draft = state.draft.clone();
+        job.begin_revision(&mut state, draft, 2);
+        drop(state);
+        let failed = job.fail_plan(2, "Plan failed", true).unwrap();
+        assert!(failed["planRevision"].is_null());
+        assert!(failed["verification"]["error"].is_null());
+        assert!(!app.start_verification(&job, 2));
+    }
 
     #[tokio::test]
     async fn superseded_revision_leaves_the_queue_and_releases_active_worker() {

@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -299,10 +299,10 @@ export function opPanel(s) {
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
-  const findings = s.step === 'paths' ? selectionProblems(s).filter((p) => !p.accepted && p.source !== 'operationOutcome') : [];
-  const path = findings.length && s.timeline?.ops.find(({id}) => id === op.id);
+  const findings = s.step === 'paths' ? selectionProblems(s).filter((p) => !(op.refusal && p.source === 'operationOutcome')) : [];
+  const openFindings = findings.filter((p) => !p.accepted);
   return `<header class="op-heading">
-      <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>
+      <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${openFindings.some(blocksPosting) ? 'bad' : color}">${h(statusText)}${openFindings.length ? ` · ${openFindings.length} problem${openFindings.length === 1 ? '' : 's'}` : ''}</span></div>
       <h2>${h(op.name)}</h2>
     </header>
     <div class="pbody op-inspector">
@@ -310,11 +310,7 @@ export function opPanel(s) {
         status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
         op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
-      ${findings.length ? section('Problems',findings.map((p) => {
-        const label = p.title || p.text || titleCase(p.kind);
-        const at = path && Number.isFinite(p.t) ? ` · ${time(p.t-path.t0)}` : '';
-        return `<p>${link(label+at,'problem',{value:p.id})}</p>`;
-      }).join('')) : ''}
+      ${findings.length ? section('Problems',problemList(s,'focus',findings)) : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
       <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${kind === 'contour' && limit ? button('Clear region','clear-containment') : ''}
@@ -330,7 +326,7 @@ export function opPanel(s) {
       ${section('Feeds & speeds',feedFields.map(param).join('') + contourCutReadouts(contourPasses) +
         feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || [])].map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
-      ${cycleTime(op)}
+      ${s.planning || s.job.planRevision === null ? '' : cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
         <summary>More parameters</summary>
         ${section('Operation',field('op-name','Operation name',op.name,{bind:`op:${op.id}:name`}) +

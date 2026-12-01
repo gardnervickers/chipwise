@@ -20,6 +20,10 @@ export function time(value) {
   if (!Number.isFinite(value)) return '—';
   return `${Math.floor(value/60)}:${String(Math.floor(value%60)).padStart(2,'0')}`;
 }
+// The stock and playhead clock omits the machine's estimated tool-change time.
+export function treeTime(item) {
+  return item.playbackTime ?? item.time - (item.toolChangeTime ?? item.timeBreakdown?.toolChange ?? 0);
+}
 export const tag = (text, variant = 'calc') => `<span class="tag ${variant}">${h(text)}</span>`;
 export const button = (text, action, { id, value, name, disabled, style = 'small', pressed, extra = '' } = {}) =>
   `<button type="button" class="btn ${style}" data-action="${action}" ${id ? `id="${h(id)}"` : ''} ${value == null ? '' : `data-value="${h(value)}"`} ${name ? `aria-label="${h(name)}"` : ''} ${disabled ? 'disabled' : ''} ${pressed == null ? '' : `aria-pressed="${pressed}"`} ${extra}>${h(text)}</button>`;
@@ -63,8 +67,7 @@ export function segmented(label, items, value, action) {
 }
 
 export const allOps = (job) => (job?.setups || []).flatMap((setup) => setup.ops);
-export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
-export const isSimulationView = (s) => s.step === 'sim';
+export const steps = [['setup','Job setup'],['paths','Toolpaths'],['post','Post']];
 export const displaySetup = (s) => s.step === 'setup' ? s.job?.setups[0]?.id : s.simSetup;
 export const activeOp = (s) => allOps(s.job).find(({id}) => id === s.op);
 export function toolName(tool) {
@@ -176,7 +179,7 @@ export function simulationProblems(s) {
     }
     const key = String(problem.id);
     const match = findings.get(key);
-    findings.set(key,{...match,...problem,setup:problem.setup ?? match?.setup,
+    findings.set(key,{...match,...problem,setup:problem.setup ?? match?.setup,op:problem.op ?? match?.op,
       xyz:match?.xyz ?? problem.xyz,bounds:match?.bounds ?? problem.bounds,regionSize:match?.regionSize ?? problem.regionSize,
       t:Number.isFinite(match?.t) ? match.t : problem.t,line:match?.line || problem.line,simOnly:false});
   }
@@ -191,7 +194,7 @@ export function simulationProblemSetup(s, problem) {
 }
 
 export function selectionProblems(s) {
-  if (s.step === 'paths' && (s.pending || s.planning || !s.verified || s.verification?.rev !== s.job?.rev)) return [];
+  if (s.pending || s.planning || !s.verified || s.verification?.rev !== s.job?.rev) return [];
   const op = s.step === 'paths' && s.op;
   return simulationProblems(s).filter((p) => simulationProblemSetup(s,p) === s.simSetup &&
     (!op || (p.op || p.nearestOp?.id) === op));
@@ -199,7 +202,7 @@ export function selectionProblems(s) {
 
 function reframeVerificationProblem(s, problem) {
   const [first] = s.job?.setups || [];
-  const setup = displaySetup(s);
+  const setup = simulationProblemSetup(s,problem);
   if (!setup || setup === first?.id) return problem;
   const from = first?.frame;
   const to = s.job?.setups.find(({id}) => id === setup)?.frame;
@@ -241,9 +244,10 @@ export function stockGroupSummary(group, members = group.locations || []) {
     maximum != null && `up to ${displayNumber(maximum,2)} mm thick`].filter(Boolean).join(' · ');
 }
 
-function findingName(p) {
+export function findingName(p) {
   if (p.title) return p.title;
   if (p.what && p.with) return `${titleCase(p.what)} ${p.contactStatus === 'uncertain' ? 'may hit' : 'hits'} ${p.with}`;
+  if (p.kind === 'gouge' && Number.isFinite(p.depth)) return `Gouge ${displayNumber(p.depth,2)} mm`;
   return p.kind === 'left' ? 'Material left' : titleCase(p.kind || 'Finding');
 }
 
@@ -284,10 +288,8 @@ export function acceptanceScope(s, p) {
 }
 
 export function problemList(s, scope = 'inspector', problems = problemLocations(s.verification)) {
-  const byId = new Map(problems.map((p) => [p.id,p]));
-  const groups = [...(s.verification?.problemGroups || [])];
-  const grouped = new Set(groups.flatMap(({locations}) => locations.map(({problem}) => problem)));
-  groups.push(...problems.filter(({id}) => !grouped.has(id)).map(({id}) => ({id,locations:[{problem:id}]})));
+  const focused = scope === 'focus';
+  const start = !focused ? null : s.op ? s.timeline?.ops.find(({id}) => id === s.op)?.t0 : 0;
   const stale = !s.verified;
   const selected = (p) => String(p.id) === String(s.problem);
   const priority = (p) => p.accepted ? 2 : blocksPosting(p) ? 0 : 1;
@@ -297,30 +299,37 @@ export function problemList(s, scope = 'inspector', problems = problemLocations(
     'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
   const location = (p, grouped) => {
     const op = allOps(s.job).find(({id}) => id === (p.op || p.nearestOp?.id));
+    const at = Number.isFinite(start) && Number.isFinite(p.t) ? time(p.t-start) : '';
     const xyz = findingCoordinates(p);
     const region = p.kind === 'left' && p.regionSize;
     const depth = p.depth == null ? '' : p.regionCount > 1 ? stockGroupSummary({...p,maxThickness:p.depth}) :
       region ? `Up to ${displayNumber(p.depth,2)} mm thick` :
       `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`;
     const detail = [!grouped && xyz,region && `${regionFootprint(p)} footprint`,depth,
-      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
+      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,(!focused || !s.op) && (op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name),
       p.line > 0 && `Line ${p.line}`,p.detail].filter(Boolean).join(' · ');
     const review = p.kind === 'left' && p.regionFingerprint;
     const caption = region && p.nearestFeature?.name ? `Near ${p.nearestFeature.name}` :
       grouped ? xyz || findingName(p) : findingName(p);
     const text = region ? p.regionDescription : !grouped && p.text;
     return `<li class="finding-location ${selected(p) ? 'sel' : ''}">
-      <div class="finding-caption"><strong>${h(caption)}</strong>${p.anonymous ? '' : `<span>#${h(p.id)}</span>`}</div>
+      <div class="finding-caption"><strong>${h(caption)}</strong>${at ? `<span>${at}</span>` : p.anonymous ? '' : `<span>#${h(p.id)}</span>`}</div>
       <p class="finding-status">${status(p)}</p>${p.stockReviewChanged ? '<p class="d">Previous acceptance covers different checked stock. Review this result before accepting.</p>' : ''}${detail ? `<p class="d">${h(detail)}</p>` : ''}
       ${text ? `<p class="d">${h(text)}</p>` : ''}
-      <div class="acts">${button(jump(p),'problem',{value:p.id,disabled:stale && !Number.isFinite(p.t)})}
-        ${p.line > 0 && isSimulationView(s) ? button('Open in G-code','problem-code',{value:p.id}) : ''}
-        ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
+      <div class="acts">${button(at ? `Jump to ${at}` : jump(p),'problem',{value:p.id,disabled:stale && !Number.isFinite(p.t)})}
+        ${p.line > 0 ? button('Open in G-code','problem-code',{value:p.id}) : ''}
+        ${op && !focused ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
         ${p.fix && !p.simOnly ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
         ${!p.simOnly && !p.accepted && (p.severity === 'note' || review) ?
           button(p.regionFingerprint ? 'Accept this region…' : 'Accept this note…','accept',{value:p.id,disabled:stale}) : ''}</div>
     </li>`;
   };
+  if (focused) return `<ol class="problems focused-findings">${problems.map((p) => location(p,false)).join('')}</ol>`;
+
+  const byId = new Map(problems.map((p) => [p.id,p]));
+  const groups = [...(s.verification?.problemGroups || [])];
+  const grouped = new Set(groups.flatMap(({locations}) => locations.map(({problem}) => problem)));
+  groups.push(...problems.filter(({id}) => !grouped.has(id)).map(({id}) => ({id,locations:[{problem:id}]})));
   // Keep server review groups intact inside each family; acceptance uses individual IDs.
   const families = new Map();
   for (const group of groups) {

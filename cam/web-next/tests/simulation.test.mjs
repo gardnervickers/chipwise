@@ -73,9 +73,7 @@ test('operation focus keeps setup stock time and stops on its own last move at a
   for (const [op,status,time] of [['before','No path',0],['refused','No path',10],['off','Off',10]]) {
     assert.deepEqual(playbackRange({...s,op}),{t0:time,t1:time,playable:false,status});
   }
-  for (const state of [{...s,op:null},{...s,step:'sim'}]) {
-    assert.deepEqual(playbackRange(state),{t0:0,t1:40,playable:true,status:''});
-  }
+  assert.deepEqual(playbackRange({...s,op:null}),{t0:0,t1:40,playable:true,status:''});
   for (const update of [{pending:true},{planning:true},{verified:false},{verification:{rev:2}}]) {
     assert.equal(playbackRange({...s,...update}).playable,false);
   }

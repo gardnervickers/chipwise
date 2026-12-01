@@ -433,6 +433,36 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
 }
 
 #[tokio::test]
+async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
+    let job = Job::sample("mold").await;
+    job.verify(1).await;
+    let snapshot = job.plan(1).await;
+    let setup = &snapshot["setups"][0];
+    let manifest = get(&job.path(&format!(
+        "/sim?rev=1&setup={}&resolution=32",
+        setup["id"].as_str().unwrap()
+    )))
+    .await;
+    let operations = manifest["ops"].as_array().unwrap();
+    assert!(operations.len() > 1);
+    let mut tool_changes = 0.;
+    for path in operations {
+        let op = op_by_id(&snapshot, path["id"].as_str().unwrap());
+        let playback = path["t1"].as_f64().unwrap() - path["t0"].as_f64().unwrap();
+        assert_eq!(op["playbackTime"].as_f64().unwrap(), playback);
+        let change = op["timeBreakdown"]["toolChange"].as_f64().unwrap();
+        let cycle = op["time"].as_f64().unwrap();
+        assert!((playback + change - cycle).abs() < 0.01, "{op}");
+        tool_changes += change;
+    }
+    assert!(tool_changes > 0.);
+    assert_eq!(setup["toolChangeTime"], tool_changes);
+    let total = manifest["total"].as_f64().unwrap();
+    assert_eq!(setup["playbackTime"], manifest["total"]);
+    assert!((total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01);
+}
+
+#[tokio::test]
 async fn mold_cross_finish_displays_outside_entries_as_leads() {
     let job = Job::sample("mold").await;
     let initial = job.plan(1).await;

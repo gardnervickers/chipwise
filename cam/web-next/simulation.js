@@ -104,19 +104,26 @@ export function atTime({ count, t0, t1, total }, value) {
 // The stock and motion clocks always stay in setup time, even when the
 // scrubber presents a single operation starting at zero.
 export function playbackRange(s) {
-  const timeline = s.timeline;
   const ops = s.job?.setups.find(({id}) => id === s.simSetup)?.ops || [];
-  const selected = s.step === 'paths' && s.op;
+  const selected = s.op;
+  const op = selected && ops.find(({id}) => id === selected);
+  if (s.planning) return disabledRange('Planning');
+  if (s.job?.verification?.error && !s.pending) return disabledRange('Check failed');
+  if (s.job?.planRevision === null && !s.pending) return disabledRange('Plan failed');
+  if (s.job?.programEmpty) return disabledRange(op?.enabled === false ? 'Off' : 'No path');
+  if (s.pending || !s.verified || s.verification?.rev !== s.job?.rev) return disabledRange('Checking');
+  return focusRange(s.timeline,ops,selected,s.simError ? 'Unavailable' : s.simPending ? 'Loading' : 'No path');
+}
+
+const disabledRange = (status, time = 0) => ({t0:time,t1:time,playable:false,status});
+
+export function focusRange(timeline, ops, selected, unavailable = 'No path') {
   const index = selected ? ops.findIndex(({id}) => id === selected) : -1;
   const op = ops[index];
-  const disabled = (status, time = 0) => ({t0:time,t1:time,playable:false,status});
-  if (s.pending || s.planning) return disabled('Planning');
-  if (s.job?.programEmpty) return disabled(op?.enabled === false ? 'Off' : 'No path');
-  if (!s.verified || s.verification?.rev !== s.job?.rev) return disabled('Checking');
   if (!timeline?.count) {
-    if (op?.enabled === false) return disabled('Off');
-    if (op?.status === 'refused') return disabled('No path');
-    return disabled(s.simError ? 'Unavailable' : s.simPending ? 'Loading' : 'No path');
+    if (op?.enabled === false) return disabledRange('Off');
+    if (op?.status === 'refused') return disabledRange('No path');
+    return disabledRange(unavailable);
   }
   if (!selected) return {t0:0,t1:timeline.total,playable:true,status:''};
   const path = timeline.ops.find(({id,t0,t1}) => id === selected && t1 > t0);
@@ -124,9 +131,9 @@ export function playbackRange(s) {
   // Operations without motion meet the result of the last earlier path.
   for (let i = index-1; i >= 0; i--) {
     const previous = timeline.ops.find(({id,t0,t1}) => id === ops[i].id && t1 > t0);
-    if (previous) return disabled(op.enabled === false ? 'Off' : 'No path',previous.t1);
+    if (previous) return disabledRange(op.enabled === false ? 'Off' : 'No path',previous.t1);
   }
-  return disabled(op?.enabled === false ? 'Off' : 'No path');
+  return disabledRange(op?.enabled === false ? 'Off' : 'No path');
 }
 
 export function selectionHead(timeline, range, time) {

@@ -38,11 +38,6 @@ export async function checkReload(page) {
     await migrated.addInitScript(({key,jobId}) => {
       sessionStorage.setItem(key,JSON.stringify({jobId,step:'sim'}));
     },{key,jobId});
-    await migrated.route('**/ui.js',async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({response,body:await response.text() +
-        "\nconst oldTab = steps.findIndex(([id]) => id === 'sim'); if (oldTab >= 0) steps.splice(oldTab,1);"});
-    });
     await migrated.goto(page.url());
     await migrated.locator('#step-paths[aria-current="step"]').waitFor();
     assert.equal(await migrated.locator('#step-sim').count(),0);
@@ -68,29 +63,48 @@ export async function checkReload(page) {
 }
 
 export async function checkRestoredFindingJump(page) {
-  await page.locator('#step-sim').click();
-  await page.locator('#move-number:enabled').waitFor();
-  const jump = page.getByRole('button',{name:/Jump to first material left/i});
-  await jump.click();
-  await page.waitForFunction(() => Number(document.querySelector('#program-position').value) > 0);
-  const expected = await page.locator('#program-position').inputValue();
-
-  // Restore the job's verification before the manifest has arrived, then click its finding.
-  const manifest = (url) => url.pathname.endsWith('/sim');
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const hold = async (route) => { await gate; await route.continue(); };
-  await page.route(manifest,hold);
+  const response = await page.request.post(new URL('/api/jobs',page.url()).href,{data:{sample:'bracket',simFixture:'pocket'}});
+  assert.equal(response.status(),202);
+  const {jobId} = await response.json();
+  const fixture = await page.context().newPage();
   try {
-    await page.reload({waitUntil:'commit'});
-    await page.locator('#readiness[data-state=ready]').waitFor();
-    await page.locator('#move-number:disabled').waitFor();
+    await fixture.addInitScript(({key,jobId}) => {
+      sessionStorage.setItem(key,JSON.stringify({jobId,step:'paths',op:'op-2'}));
+    },{key,jobId});
+    await fixture.goto(page.url());
+    await fixture.locator('#tree-op-2').click();
+    await fixture.locator('#play:enabled').waitFor();
+    const jump = fixture.locator('#inspector [data-action="problem"][data-value="2"]');
     await jump.click();
-    release();
-    await page.waitForFunction((value) => document.querySelector('#program-position').value === value,expected);
+    await fixture.waitForFunction(() => Number(document.querySelector('#program-position').value) > 0);
+    const expected = await fixture.locator('#program-position').inputValue();
+
+    // Restore the job's verification before the manifest has arrived, then click its finding.
+    const manifest = (url) => url.pathname.endsWith('/sim');
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const hold = async (route) => { await gate; await route.continue(); };
+    await fixture.route(manifest,hold);
+    try {
+      await fixture.reload({waitUntil:'commit'});
+      await fixture.locator('#readiness[data-state=blocked]').waitFor();
+      await fixture.locator('#play:disabled').waitFor();
+      await jump.click();
+      await fixture.locator('#inspector .finding-location.sel').waitFor();
+
+      // The Post shortcut searches this setup even with a different operation last selected.
+      await fixture.locator('#tree-op-1').click();
+      await fixture.locator('#step-post').click();
+      await fixture.keyboard.press('[');
+      await fixture.locator('#tree-op-2[aria-selected="true"]').waitFor();
+      release();
+      await fixture.waitForFunction((value) => document.querySelector('#program-position').value === value,expected);
+    } finally {
+      release();
+      await fixture.unroute(manifest,hold);
+    }
   } finally {
-    release();
-    await page.unroute(manifest,hold);
+    await fixture.close();
   }
 }
 

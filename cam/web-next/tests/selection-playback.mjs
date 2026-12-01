@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { withWorkbench } from './browser.mjs';
+import { viewportMenu, withWorkbench } from './browser.mjs';
 
 const row = (page,id) => page.locator('#tree-'+id);
 const stockTime = (page) => page.evaluate(() => window.workbench.viewport.volumeMesh.material.uniforms.playhead.value);
@@ -171,32 +171,57 @@ async function checkPicking(page,noVolume) {
   if (noVolume) {
     assert.deepEqual(await page.evaluate(() => {
       const {layers} = window.workbench.viewport;
-      return [layers.Part.visible,layers.Volume.visible,layers.Deviation.visible,layers.Toolpaths.visible];
-    }),[true,false,false,true]);
+      return [layers.Part.visible,layers.Volume.visible,layers.Toolpaths.visible];
+    }),[true,false,true]);
     await page.locator('#play').click();
     await page.waitForFunction(() => window.workbench.s.playhead.time > 0 && window.workbench.viewport.layers.Tool.visible);
   }
 }
 
 async function checkApply(page) {
-  let resume;
-  const gate = new Promise((resolve) => { resume = resolve; });
-  await page.route('**/ops/op-1',async (route) => { await gate; await route.continue(); });
+  const layersMenu = await viewportMenu(page,'layers');
+  for (const name of ['Fixtures','Rapids']) {
+    const layer = layersMenu.getByRole('button',{name,exact:true});
+    if (await layer.getAttribute('aria-pressed') === 'false') await layer.click();
+  }
+  const pathColor = () => page.evaluate(() => window.workbench.viewport.layers.Toolpaths.children[0].material.color.getHex());
+  const current = await pathColor();
+  let resumePlan, resumeCheck;
+  const plan = new Promise((resolve) => { resumePlan = resolve; });
+  const check = new Promise((resolve) => { resumeCheck = resolve; });
+  await page.route('**/ops/op-1',async (route) => { await plan; await route.continue(); });
+  await page.route('**/verify',async (route) => { await check; await route.continue(); });
   await page.locator('#play').click();
   try {
     await page.locator('#param-rpm').fill('9000');
     await page.locator('#param-rpm').press('Enter');
     await page.locator('#play:disabled').waitFor();
+    assert.match(await page.locator('#stock-caption').textContent(),/from before your change/i);
     assert.deepEqual(await page.evaluate(() => {
+      const {s,viewport:{layers,volumeMesh}} = window.workbench;
+      const material = volumeMesh.material;
+      const {r,g,b} = layers.Toolpaths.children[0].material.color;
+      return [s.playing,layers.Part.visible,layers.Volume.visible,layers.Fixtures.visible,layers.Toolpaths.visible,
+        layers.Rapids.visible,layers.Tool.visible,material.uniforms.stockOpacity.value < 1,material.depthWrite,r === g && g === b];
+    }),[false,true,true,true,true,true,false,true,false,true]);
+    resumePlan();
+    await page.waitForFunction(() => {
       const {s,viewport:{layers}} = window.workbench;
-      return [s.playing,layers.Part.visible,layers.Stock.visible,layers.Volume.visible,
-        layers.Deviation.visible,layers.Toolpaths.visible,layers.Tool.visible];
-    }),[false,true,false,false,false,false,false]);
+      return s.job.rev === 2 && !s.verified && layers.Toolpaths.visible && layers.Toolpaths.children.length &&
+        !layers.Volume.visible && layers.Part.visible && layers.Fixtures.visible && layers.Rapids.visible;
+    });
+    assert.equal(await pathColor(),current);
+    assert.equal(await page.locator('#play').isDisabled(),true);
+    assert.match(await page.locator('#dock').innerText(),/Checking/);
   } finally {
-    resume();
+    resumePlan();
+    resumeCheck();
   }
   await page.locator('#play:enabled').waitFor();
-  await page.waitForFunction(() => window.workbench.viewport.layers.Volume.visible);
+  await page.waitForFunction(() => {
+    const {volumeMesh,layers} = window.workbench.viewport;
+    return layers.Volume.visible && volumeMesh.material.uniforms.stockOpacity.value === 1 && volumeMesh.material.depthWrite;
+  });
   assert.equal(await stockTime(page),0);
   assert.equal(await page.evaluate(() => window.workbench.viewport.layers.Tool.visible),false);
 }

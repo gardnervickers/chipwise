@@ -23,13 +23,9 @@ p { margin:6px 0; }
   grid-template-areas:"top top top" "ready ready ready" "tree view insp" "tree dock insp";
   grid-template-rows:60px 39px minmax(0,1fr) auto;
 }
-.app[data-step="setup"], .app[data-step="sim"] {
+.app[data-step="setup"] {
   grid-template: "top top" 60px "ready ready" 39px "view insp" minmax(0,1fr)
     / minmax(0,1fr) clamp(460px,36vw,610px);
-}
-.app[data-step="sim"] {
-  grid-template: "top top" 60px "ready ready" 39px "view insp" minmax(0,1fr) "dock dock" auto
-    / minmax(0,1fr) clamp(310px,23vw,385px);
 }
 .app[data-step="post"] { grid-template: "top" 60px "ready" 39px "insp" minmax(0,1fr) / 1fr; }
 .app.empty { grid-template: "top" 60px "ready" auto "view" minmax(0,1fr) / 1fr; }
@@ -97,7 +93,7 @@ p { margin:6px 0; }
 .setup-inspector dd { margin:0; font-weight:550; text-align:right; }
 .setup-inspector h3 { font-size:13px; }
 .setup-inspector ul { list-style:none; padding:0; }
-.setup-inspector li button { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; text-align:left; color:inherit; border:0; background:none; cursor:pointer; padding:6px 0; }
+.setup-inspector .setup-issue { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; text-align:left; color:inherit; border:0; background:none; cursor:pointer; padding:6px 0; }
 .setup-inspector li small { grid-column:2; }
 .setup-inspector > .btn { margin-top:20px; }
 .op-replanned { display:inline-block; width:6px; height:6px; margin-right:5px; border-radius:50%;
@@ -179,7 +175,6 @@ dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-he
   .job-tools { grid-row:1; grid-column:2; }
   .app:not(.empty) { overflow:auto; height:100dvh; grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
   .app[data-step=paths] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" auto "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
-  .app[data-step=sim] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" auto "insp" minmax(320px,auto) / 1fr; }
   .app[data-step=post] { grid-template:"top" auto "ready" auto "insp" 1fr / 1fr; }
   .ready { min-height:39px; padding-inline:14px; }
   .op-list { max-height:240px; }

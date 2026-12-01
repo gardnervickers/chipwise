@@ -14,7 +14,7 @@ const hooks = registerHooks({
 });
 globalThis.document = {querySelector:() => null};
 globalThis.location = new URL('http://127.0.0.1/');
-const { canDownload, dock, postPanel, readiness, setupInspector, simPanel, stockCaption, tree } = await import('../views.js').finally(() => {
+const { canDownload, dock, postPanel, readiness, readinessDetails, setupInspector, stockCaption, tree, viewportControls } = await import('../views.js').finally(() => {
   hooks.deregister();
   delete globalThis.document;
   delete globalThis.location;
@@ -48,11 +48,9 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   assert.equal(stockCaption(state),'Part · No path');
   assert.doesNotMatch(setup,/prefs.pocketRoughing|job-engine/);
 
-  state.step = 'sim';
-  const simulate = simPanel(state);
-  assert.ok(simulate.includes(programMessage));
-  assert.match(simulate,/data-action="verify"[^>]*disabled/);
-  assert.equal(dock(state),'');
+  const details = readinessDetails(state);
+  assert.ok(details.includes(programMessage));
+  assert.match(details,/data-action="verify"[^>]*disabled/);
 
   state.step = 'post';
   const post = postPanel(state);
@@ -61,6 +59,30 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   assert.match(post,/setup-sheet\.html/);
   assert.doesNotMatch(post,/Waiting for verification|Generating G-code|post-opt-comments/);
   assert.equal(canDownload(state), false);
+});
+
+test('stock display and job review are independent of the focused operation', () => {
+  const top = {id:'top',ops:[{id:'face',n:1}]};
+  const bottom = {id:'bottom',ops:[{id:'drill',n:2}]};
+  const state = {step:'paths',simSetup:'top',op:'face',selected:{},layers:{Stock:true},paths:[],
+    job:{rev:2,settings:{simulation:{tolerance:.0001}},file:{},setups:[top,bottom]},
+    simulation:{tool:true,trail:false,view:'part'},colour:'Deviation',simResolution:192,verified:true,
+    verification:{rev:2,problems:[{id:5,setup:'bottom',op:'drill',text:'Check the second setup'}]}};
+  const controls = viewportControls(state);
+  assert.match(controls,/id="view-display"[\s\S]*?data-action="verified-stock"/);
+  assert.match(controls,/id="tolerance"[^>]*value="0.0001"/);
+  assert.match(controls,/id="view-camera"[\s\S]*?data-action="sim-view"/);
+  assert.match(controls,/Verified stock colours/);
+  const drawer = readinessDetails(state);
+  assert.match(drawer,/Check the second setup/);
+  assert.match(drawer,/data-action="verify"[^>]*>Run verification/);
+  state.verified = false;
+  state.job.verification = {error:'The check failed'};
+  assert.doesNotMatch(viewportControls(state),/Verified stock colours/);
+  assert.doesNotMatch(readinessDetails(state),/Check the second setup|data-action="verify"[^>]*disabled/);
+  assert.match(readinessDetails(state),/The check failed/);
+  assert.equal(readiness(state)[0],'blocked');
+  assert.match(readiness(state)[1],/Verification failed[\s\S]*Readiness details/);
 });
 
 test('the focused timeline displays its band, relative marker and actual incoming stock', () => {
@@ -108,6 +130,24 @@ test('the Post panel compares cutter assignments with the exact setup sheet', ()
   assert.match(mismatch,/T4 only on the sheet/);
 });
 
+test('tree durations use the playback clock and show tool changes separately', () => {
+  // Rounding the tool-change breakdown before subtracting it crosses a second.
+  const op = {...makeOp(1),time:73.001,playbackTime:64.999,timeBreakdown:{toolChange:8}};
+  const setup = {id:'top',time:73.001,playbackTime:64.999,toolChangeTime:8.002,ops:[op]};
+  const state = {job:{setups:[setup]},step:'paths',simSetup:'top',op:op.id,tools};
+  const rows = tree(state);
+  assert.match(rows,/1:04 playback/);
+  assert.match(rows,/8 s tool changes/);
+  assert.equal((rows.match(/class="time">1:04</g) || []).length,2);
+  assert.match(setupInspector(state),/1:13, 8 s tool changes/);
+  state.previousPlan = {setups:[{...setup,playbackTime:112,ops:[{...op,playbackTime:112}]}]};
+  assert.doesNotMatch(tree(state),/→/);
+  state.verified = true;
+  state.verification = {rev:state.job.rev};
+  assert.match(tree(state),/1:52 → 1:04 playback/);
+  assert.match(tree(state),/class="meta"[^>]*>1:52 → 1:04 ·/);
+});
+
 test('a refused tree row shows the short cause in place of the cutter', () => {
   const op = {...makeOp(1,'parallel'),status:'refused',reason:'Detailed planner message',
     refusal:{title:'Stock in the way at entry'}};
@@ -118,7 +158,7 @@ test('a refused tree row shows the short cause in place of the cutter', () => {
   assert.doesNotMatch(tree(state),/Stock in the way at entry/);
 });
 
-test('setup inspector uses its own setup, stock transfer evidence and unresolved problems', () => {
+test('setup inspector uses its own setup, stock transfer evidence and findings', () => {
   const refused = {...makeOp(2),status:'refused',refusal:{title:'Entry blocked'}};
   const setup = {id:'bottom',name:'Bottom (vise)',wcs:'G55',touchOff:'Z0 = stock top',
     workholding:{value:'vise'},fixtures:{vise:{gripDepth:6}},stockSize:[114,84,37],
@@ -127,17 +167,24 @@ test('setup inspector uses its own setup, stock transfer evidence and unresolved
     verification:{rev:2,problems:[
       {id:1,setup:'top',text:'Other setup problem'},
       {id:2,setup:'bottom',op:refused.id,text:'Same refusal',source:'operationOutcome'},
+      {id:3,setup:'bottom',op:setup.ops[0].id,kind:'gouge',depth:.12,t:251,line:42,severity:'error'},
     ]}};
   let panel = setupInspector(state);
   for (const value of ['1 of 2 generated','Result of Setup 1','G55, Z0 = stock top','Vise, 6 mm grip',
     '19:14, 24 s tool changes','Entry blocked','Edit in Job setup']) assert.ok(panel.includes(value),value);
   assert.doesNotMatch(panel,/Other setup problem|Same refusal/);
+  assert.match(panel,/Gouge 0.12 mm · 4:11/);
+  assert.match(tree({...state,step:'paths',tools}),/class="meta attention" title="Gouge 0.12 mm"/);
+  state.problem = 3;
+  assert.match(setupInspector(state),/class="finding-location sel"/);
+  assert.match(setupInspector(state),/Open in G-code/);
 
   const note = {setup:'bottom',text:'This setup starts from its stock box because previous setup stock transfer is unavailable.',accepted:true};
   state.verification.problems = [note];
   panel = setupInspector(state);
   assert.match(panel,/Stock box 114 × 84 × 37 mm/);
-  assert.doesNotMatch(panel,/Result of Setup|transfer is unavailable/);
+  assert.doesNotMatch(panel,/Result of Setup/);
+  assert.match(panel,/transfer is unavailable\. · Accepted/);
   state.verification.problems = [{setup:'bottom',text:'Simulation unavailable: invalid frame'}];
   assert.match(setupInspector(state),/<dt>Starts from<\/dt><dd>Simulation unavailable<\/dd>/);
   state.verification.rev = 1;
