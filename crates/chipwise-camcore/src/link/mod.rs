@@ -374,13 +374,12 @@ impl<'a> StandardLinker<'a> {
                     stats::record(|total| total.merge(work));
                     state
                         .piece(&checks, surface, pass?.as_ref(), *item)
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             if let Some(probe) = probe
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry
                             {
                                 probe.refuse();
                             }
-                            error
                         })?;
                 }
                 if probe.is_some() {
@@ -555,12 +554,16 @@ fn contact_error(job: &OpInput<'_>, at: Option<Point3>, error: ContactError) -> 
 fn motion_span(motion: Motion, job: &OpInput<'_>, tag: &MoveTag) -> Span {
     Span::ConstantAxis {
         axis: motion.axis,
-        moves: vec![Move {
-            curve: motion.curve,
-            kind: motion.kind,
-            feed: job.feeds.for_kind(motion.kind),
-            tag: tag.clone(),
-        }],
+        moves: vec![motion_move(motion, job, tag.clone())],
+    }
+}
+
+fn motion_move(motion: Motion, job: &OpInput<'_>, tag: MoveTag) -> Move {
+    Move {
+        curve: motion.curve,
+        kind: motion.kind,
+        feed: job.feeds.for_kind(motion.kind),
+        tag,
     }
 }
 

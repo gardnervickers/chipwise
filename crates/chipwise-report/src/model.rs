@@ -521,7 +521,14 @@ fn op_section<'a>(
 
 fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
     let mut tools = BTreeMap::<ToolKey, ToolUse>::new();
-    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
+    let post = current_post(input);
+    let posted_tools = post.and_then(|post| post.setup_tools.as_ref());
+    let cutter_wear = post.and_then(|post| post.cutter_wear.as_ref());
+    if let Some(wear) = cutter_wear {
+        for &number in &wear.registers {
+            tools.entry(ToolKey::Number(number)).or_default().item = tool_by_number(input, number);
+        }
+    }
     if let Some(setups) = posted_tools {
         for tool in setups.iter().flat_map(|setup| &setup.assignments) {
             let row = tools.entry(ToolKey::Number(tool.number)).or_default();
@@ -565,6 +572,15 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
     tools
         .into_iter()
         .map(|(key, usage)| {
+            let wear_note = match (&key, cutter_wear) {
+                (ToolKey::Number(number), Some(wear)) if wear.registers.contains(number) => {
+                    format!(
+                        "For D{number} wear, set the tool-table diameter to twice the signed radial correction (mm), within ±{} mm. Enter 0 for the nominal path.",
+                        compact(wear.max_diameter_mm),
+                    )
+                }
+                _ => String::new(),
+            };
             let dia = usage.item.and_then(|t| t.dia);
             let stickout = usage
                 .stickout
@@ -606,6 +622,7 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
                             }
                             note
                         }),
+                        wear_note,
                     ],
                     " · ",
                 ),

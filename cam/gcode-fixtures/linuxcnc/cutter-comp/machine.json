@@ -6,5 +6,6 @@
       "diameter_mm": 8.0
     }
   },
+  "wear_diameters_mm": { "2": 0.1 },
   "rapid_rate_mm_min": 5000.0
 }

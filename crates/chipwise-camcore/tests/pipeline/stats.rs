@@ -160,6 +160,7 @@ fn plan_work_is_repeatable_across_thread_counts_and_caches_regions_by_level() {
         smoothing: Some(SmoothingOptions {
             max_turn_per_mm: 0.2,
         }),
+        ..PlanOptions::default()
     };
     let standard = StandardLinker::new(LinkOptions::default(), None);
     for linker in [&DirectRetractLinker as &dyn Linker, &standard] {

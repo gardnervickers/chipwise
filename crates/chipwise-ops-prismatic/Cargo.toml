@@ -15,6 +15,7 @@ chipwise-toolpath = { path = "../chipwise-toolpath" }
 rayon.workspace = true
 
 [dev-dependencies]
+chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-sim = { path = "../chipwise-sim" }

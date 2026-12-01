@@ -1326,6 +1326,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("fullDiameterDepth", "full_diameter_depth_mm"),
     ("depthReference", "depth_reference"),
     ("breakthrough", "breakthrough_mm"),
+    ("compensation", "compensation"),
     ("leadInType", "lead_in_type"),
     ("leadInSize", "lead_in_mm"),
     ("leadOutType", "lead_out_type"),
@@ -1379,9 +1380,10 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
+        "compensation" => Some(&["computer", "wear"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),
         "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
-        "leadInType" | "leadOutType" => Some(&["arc", "line", "none"]),
+        "leadInType" | "leadOutType" => Some(&["arc", "arc_with_line", "line", "none"]),
         _ => None,
     };
     if let Some(choices) = choices {

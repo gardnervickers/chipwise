@@ -7,7 +7,7 @@ use chipwise_geom::{
     tolerance::ToleranceBudget,
 };
 use chipwise_stockview::StockView;
-use chipwise_toolpath::{MoveKind, OpId, PoseSample};
+use chipwise_toolpath::{CompensationSide, MoveKind, OpId, PoseSample};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -47,6 +47,9 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Controller wear side for a cutting piece with checked linear lead-in and lead-out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<CompensationSide>,
 }
 
 impl PassInfo {
@@ -58,6 +61,7 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            wear: None,
         }
     }
 }

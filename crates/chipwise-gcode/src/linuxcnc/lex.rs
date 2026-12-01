@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contract::{MoveSemantic, TcpCodes};
+use crate::contract::{MoveSemantic, TcpCodes, Xyz};
 
 #[derive(Debug)]
 pub(super) struct Problem {
     pub code: &'static str,
     pub message: String,
+    pub location: Option<(usize, Xyz)>,
 }
 
 impl Problem {
@@ -15,11 +16,17 @@ impl Problem {
         Self {
             code,
             message: message.into(),
+            location: None,
         }
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new("invalid_block", message)
+    }
+
+    pub fn at(mut self, line: usize, xyz: Xyz) -> Self {
+        self.location = Some((line, xyz));
+        self
     }
 }
 
@@ -39,6 +46,7 @@ pub(super) const DISTANCE: usize = 3;
 pub(super) const CENTER_DISTANCE: usize = 4;
 pub(super) const FEED_MODE: usize = 5;
 pub(super) const UNITS: usize = 6;
+pub(super) const CUTTER_COMPENSATION: usize = 7;
 pub(super) const TOOL_LENGTH: usize = 8;
 pub(super) const DIGITAL_OUTPUT: usize = 5;
 pub(super) const RETRACT: usize = 10;
@@ -84,6 +92,24 @@ impl Block {
         self.words.is_empty() && self.g.iter().chain(&self.m).all(Option::is_none)
     }
 
+    pub fn wear_compatible(&self) -> bool {
+        self.m.iter().all(Option::is_none)
+            && self.message.is_none()
+            && self.word(b'T').is_none()
+            && self.word(b'S').is_none()
+            && !self.has_rotaries()
+            && [
+                NONMODAL,
+                TOOL_LENGTH,
+                RETRACT,
+                SPINDLE_MODE,
+                WORK_OFFSET,
+                PATH_CONTROL,
+            ]
+            .into_iter()
+            .all(|group| self.g(group).is_none())
+    }
+
     fn insert(
         &mut self,
         letter: u8,
@@ -98,7 +124,7 @@ impl Block {
                     tcp.is_some_and(|codes| codes.on.contains(&code) || codes.off.contains(&code));
                 let group = if tcp_word {
                     TOOL_LENGTH
-                } else if matches!(code, 410 | 411 | 420 | 421) {
+                } else if matches!(code, 411 | 421) {
                     return Err(Problem::new(
                         "unsupported_code",
                         format!("G{value} cutter radius compensation is unsupported"),
@@ -154,7 +180,7 @@ fn g_group(code: u16) -> Option<usize> {
         901 | 911 => CENTER_DISTANCE,
         930 | 940 | 950 => FEED_MODE,
         200 | 210 => UNITS,
-        400 => 7,
+        400 | 410 | 420 => CUTTER_COMPENSATION,
         430 | 490 => TOOL_LENGTH,
         980 | 990 => RETRACT,
         970 => SPINDLE_MODE,
@@ -166,8 +192,7 @@ fn g_group(code: u16) -> Option<usize> {
 
 pub(super) fn validate_tcp_codes(codes: &TcpCodes) -> bool {
     let mut seen = BTreeSet::new();
-    let private =
-        |code| code <= 999 && g_group(code).is_none() && !matches!(code, 410 | 411 | 420 | 421);
+    let private = |code| code <= 999 && g_group(code).is_none() && !matches!(code, 411 | 421);
     !codes.on.is_empty()
         && !codes.off.is_empty()
         && codes
@@ -433,6 +458,7 @@ pub(super) fn parse_with_rotary(
                     | b'S'
                     | b'T'
                     | b'H'
+                    | b'D'
             )
         {
             let word = body.chars().next().unwrap_or_default();
@@ -494,7 +520,8 @@ mod tests {
             ("M7 M8", "modal_group_conflict"),
             ("M0 M30", "modal_group_conflict"),
             ("G0 X1 X2", "duplicate_word"),
-            ("G41", "unsupported_code"),
+            ("G41.1", "unsupported_code"),
+            ("G41 G42", "modal_group_conflict"),
             ("G0 A1", "unsupported_word"),
             ("G0 X#1", "unsupported_word"),
             ("G0 X1.2.3", "invalid_block"),
