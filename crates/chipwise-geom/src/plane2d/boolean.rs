@@ -40,11 +40,20 @@ impl Region2 {
     /// tolerance (at least 0.00000001 mm). Degeneracies at that resolution
     /// contribute no area. The reported approximation includes the grid and
     /// any construction cleanup. A bounded outward offset can resolve touching
-    /// or crossing rings after quantization. This construction is useful for
-    /// facet soups containing projected overlaps and tiny seams.
+    /// or crossing rings after quantization. If the repaired rings still fail
+    /// topology checks, retry on finer grids to resolve projection seams.
     pub fn union_triangles(triangles: &[[Point2; 3]], options: OffsetOptions) -> Result<Self> {
         let tolerance = options.checked_tolerance()?;
-        let grid = (tolerance / 8.0).max(1e-8);
+        let minimum_grid = kernel::INTEGER_GRID_FLOOR_MM;
+        let mut grid = (tolerance / 8.0).max(minimum_grid);
+        for _ in 0..2 {
+            match quantized_triangle_union(triangles, grid, 4.0 * grid) {
+                Err(Plane2dError::Topology(_)) if grid > minimum_grid => {
+                    grid = (grid / 2.0).max(minimum_grid);
+                }
+                result => return result,
+            }
+        }
         quantized_triangle_union(triangles, grid, 4.0 * grid)
     }
 
@@ -367,6 +376,33 @@ mod tests {
             assert!(region.area() > 14.0);
             assert!(region.area() <= 14.0 + 40.0 * options.tolerance_mm);
             assert!(region.approximation().normalization_error_mm > 0.0);
+        }
+    }
+
+    #[test]
+    fn projected_triangle_union_retries_the_manifold_shadow_with_a_finer_grid() {
+        // A reduced projection of the manifold at the failing roughing level.
+        let triangles = [
+            [[90.5951, 51.1472], [90.2274, 51.4528], [90.9096, 50.7871]],
+            [[46.6065, 30.4593], [45.5089, 29.8106], [46.0688, 30.1188]],
+            [[46.6065, 30.4593], [46.0688, 30.1188], [46.2729, 30.2394]],
+            [[45.5089, 29.8106], [44.3223, 29.3445], [44.9240, 29.5598]],
+            [[46.0688, 30.1188], [45.5089, 29.8106], [45.1447, 29.6465]],
+            [[45.0615, 29.6090], [46.1967, 30.1892], [43.3158, 34.3040]],
+            [[46.1967, 30.1892], [47.2254, 30.9423], [43.7274, 34.5472]],
+            [[43.7274, 34.5472], [43.3158, 34.3040], [46.1967, 30.1892]],
+        ]
+        .map(|triangle| triangle.map(Point2::from_array));
+        let options = OffsetOptions {
+            tolerance_mm: 0.00375,
+        };
+        let region = Region2::union_triangles(&triangles, options).unwrap();
+
+        assert!(region.approximation().quantization_grid_mm <= options.tolerance_mm / 8.0);
+        assert!(region.approximation().total_error_mm() <= options.tolerance_mm);
+        for triangle in [triangles[0], triangles[5]] {
+            let centre = triangle.into_iter().sum::<Point2>() / 3.0;
+            assert_eq!(region.contains(centre, 0.0), Containment::Inside);
         }
     }
 

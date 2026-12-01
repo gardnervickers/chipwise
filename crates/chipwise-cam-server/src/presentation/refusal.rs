@@ -122,6 +122,13 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             actions.push(json!({"label":"Use setup stickout","patch":{"reset":["stickout"]}}));
             "Stickout conflicts with the setup assembly"
         }
+        "tool_clearance" => {
+            actions.push(field("Choose a cutter with more reach…", "toolId"));
+            if matches!(kind, "adaptive" | "pocket") {
+                actions.push(field("Split the floors by depth…", "targets"));
+            }
+            "Tool assembly clearance blocked"
+        }
         "empty_region" => {
             if kind == "facing" {
                 actions.push(field("Change depth limit…", "floorZ"));
@@ -173,5 +180,18 @@ mod tests {
         assert_eq!(info["at"], at);
         assert_eq!(info["actions"][0]["field"], "stepdown");
         assert!(info["detail"].as_str().unwrap().contains("shallower entry"));
+    }
+
+    #[test]
+    fn adaptive_clearance_refusal_offers_cutter_and_floor_actions() {
+        let at = json!({"frame":"setup","xyz":[48.19,19.82,-13.02]});
+        let outcome = json!({"diagnostic":{
+            "code":"tool_clearance", "stage":"Clearance", "at":at,
+            "detail":"The tool assembly cannot clear the retained part at this point.",
+        }});
+        let info = refusal(&outcome, "adaptive", &DiagnosticLabels::new(None, None));
+        assert_eq!(info["at"], at);
+        assert_eq!(info["actions"][0]["field"], "toolId");
+        assert_eq!(info["actions"][1]["field"], "targets");
     }
 }

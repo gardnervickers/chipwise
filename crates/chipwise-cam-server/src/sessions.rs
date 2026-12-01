@@ -1334,6 +1334,7 @@ impl Session {
                             | "wear_lead"
                             | "stock_too_large"
                             | "stock_section_limit"
+                            | "tool_clearance"
                             | "empty_region"
                             | "unreachable"),
                         ) => code,
