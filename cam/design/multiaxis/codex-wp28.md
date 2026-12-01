@@ -160,6 +160,22 @@ across thread counts):
 
 ## Status
 
+### Pass 2 plan
+
+Merge main and verify both operation registries. Profile the same mold
+workloads with host load and stock-query costs. Use WP-24 swept-stock
+certificates for rest operations, with a scoped query source for each
+rolling snapshot and the global enclosure for clearance-plane moves.
+
+Keep the nominal section where it closes within budget. Report an open
+level with its chart height and part-frame location and continue other
+levels. For mold blends wider than the pencil radius, find the crease
+with a larger virtual contact probe and re-locate the real tool on the
+fillet. Check that case on a 2 mm blend before replaying the mold chain.
+
+Keep the existing allowance, engagement and motion gates. Add generated
+tilted and avoid-zone replay, then check the full stock chain and timings.
+
 ### Implementation plan
 
 Build a shared residue query in the plane chart. Use incoming stock for
@@ -227,8 +243,8 @@ measured 78.1% air cutting against a 25% bound, the redundant finish raster
 measured 25.9% against 20%, the allowance mutation missed the floor allowance
 by 0.141 mm, and the pencil-shift mutation missed the bisector by 0.700 mm.
 
-Generated tilted roughing and rest-finishing replay and generated
-avoid-zone replay for the three strategies remain acceptance gaps.
+At the end of pass 1, generated tilted roughing and rest-finishing replay
+and generated avoid-zone replay for the three strategies remained open.
 
 ### Mold and plan-time gates
 
@@ -289,8 +305,8 @@ An alternate 6 mm flat roughing predecessor for the same ledge was
 refused at Z = 31.55 mm. The nominal section there has an open seam of
 0.04474 mm that remains open at the 0.03 mm tessellation limit.
 
-The full mold chain, cavity-wide residue and unreachable-volume
-verification, and the required planning times remain open.
+At the end of pass 1, the full mold chain, cavity-wide residue and
+unreachable-volume verification, and the planning time gates remained open.
 
 ### Regression checks
 
@@ -301,22 +317,135 @@ with zero failing baseline comparisons. Python passed 2,072 tests and
 the frozen feeds fixtures matched. The workbench operation module passed
 `node --check` in the project shell.
 
+### Pass 2 profile
+
+Merged `origin/main` at `bb710d7`, including WP-24. The merged app built
+and passed the generated rest coupons and production registry check.
+The linker uses the full enclosure for supports and rapids, and scopes
+the swept stock query cache to the resolved cuts plus assembly reach and
+margin. Outside that scope the same stock snapshot answers the query
+directly. The rolling linker takes a new cache after each successful
+stock commit. A refused entry can trigger a commit of the accepted prefix
+and a retry against its successor. Part, fixture, avoid, and stock replay
+checks still run.
+
+These four-thread runs use the same shallow mold cases as pass 1.
+Times are seconds. The load column gives the 1, 5 and 15 minute averages
+at the end of the operation.
+
+| Mold operation | Pattern | Axis | Contact | Clearance | Selection | Smoothing | Linking | Validation | Total | Load |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Rough, pass 1 | 28.658 | 0.213 | 0.034 | 4.434 | <0.001 | 1.525 | 327.115 | 0.012 | 362.075 | 81.71 / 82.16 / 76.17 |
+| Rough, local stock | 22.275 | 0.140 | 0.009 | 1.761 | 0.004 | 0.477 | 8.183 | 0.007 | 32.930 | 99.96 / 92.16 / 81.41 |
+| Finish, pass 1 | 1.226 | 0.008 | 0.111 | 0.128 | <0.001 | 0 | 44.899 | 0.001 | 46.431 | 88.16 / 84.07 / 77.21 |
+| Finish, local stock | 0.579 | <0.001 | 0.006 | 0.012 | <0.001 | 0 | 0.217 | <0.001 | 0.837 | 77.70 / 87.60 / 81.17 |
+| Rough, final repeat | 18.725 | 0.257 | 0.005 | 1.492 | <0.001 | 1.241 | 7.852 | 0.008 | 29.666 | 47.20 / 52.90 / 67.02 |
+| Finish, final repeat | 0.429 | 0.012 | 0.027 | 0.014 | <0.001 | 0 | 0.252 | <0.001 | 0.771 | 46.70 / 52.70 / 66.88 |
+| Pencil, draft well | 0.066 | <0.001 | <0.001 | 0.010 | <0.001 | 0 | 0.031 | <0.001 | 0.123 | 42.98 / 51.53 / 66.26 |
+
+Before scoping, the roughing linker built 24 stock boundary meshes,
+accounting for 95.161 s at load 81.71 / 82.16 / 76.17. Rest finishing built
+one mesh for 5.245 s at load 88.16 / 84.07 / 77.21. The finish CPU profile
+spent 22% of samples in clearance solid support and distance alone. The
+scoped runs built zero stock boundary meshes. Roughing recorded 40,793
+cached certificate hits and finishing recorded 4,256. Pattern generation
+is the largest stage in both scoped runs. A roughing CPU profile placed
+32% of samples in the planar clipping kernel at load 65.41 / 80.85 / 79.24.
+The enforced shallow finishing and draft-well pencil benchmarks passed
+their 3 s and 2 s limits. Shallow roughing exceeded its 3 s limit on the
+loaded host. All profile runs used the shared host under load.
+
+The enforced generated coupon runs used four Rayon threads and one test at
+a time. Rest finishing and pencil passed the 1 s limit and posted replay.
+The roughing test stopped at its timing gate. Its separate replay passed.
+
+| Generated coupon | Pattern (s) | Linking (s) | Plan (s) | Load |
+| --- | ---: | ---: | ---: | --- |
+| In-process rough | 0.471 | 1.418 | 2.146 | 77.77 / 83.25 / 80.65 |
+| Rest finish | 0.220 | 0.230 | 0.634 | 77.77 / 83.25 / 80.65 |
+| Pencil | 0.200 | 0.020 | 0.247 | 77.77 / 83.25 / 80.65 |
+| In-process rough, final repeat | 0.574 | 0.659 | 1.493 | 36.44 / 39.73 / 49.88 |
+| Rest finish, final repeat | 0.019 | 0.056 | 0.114 | 35.61 / 39.51 / 49.75 |
+| Pencil, final repeat | 0.080 | 0.011 | 0.108 | 35.61 / 39.51 / 49.75 |
+
+Open roughing levels use the contact-derived disk footprint at the sampled
+axial slice. The pattern still clips centres against the contact solution.
+If the recovered geometry has unresolved topology, only that level is
+skipped and its chart Z and part-frame seam point appear in the typed note.
+The new drafted-fillet coupon replays a 6 mm ball before tracing a 2 mm
+blend with a 3 mm ball. The larger virtual probe identifies a supporting
+pair, and the real ball is located and checked against remaining stock.
+
+### Pass 2 mold and selection acceptance
+
+The draft-well job opens the well with an 8 mm flat mill, follows with a
+6 mm flat rest cut and a 6 mm ball rest finish, and pencils the R2 blend
+with a job-local 3 mm long-reach ball. The bundled ball's wider shank
+starts within the well. The four cuts planned and committed with fixtures
+disabled. The LinuxCNC post emitted 757,806 bytes and all four operations
+appeared in the setup sheet. The independent 0.25 mm whole-blank replay
+measured zero gouge, collisions and rapids through stock.
+
+A second independent replay sampled the selected R2 band at 0.04 mm pitch.
+Excess at X = 26, 30 and 34 mm went from 0.376, 0.377 and 0.381 mm to
+0.008, 0.006 and 0.010 mm. A fifth operation queried a wall-adjacent band
+with an 8 mm cutter. Its typed skip reported 9.814 mm³ of unreachable
+material at part-frame [27.07584, −29.46996, 35.42956] mm, with zero
+additional cuts.
+
+At load 36.49 / 52.50 / 67.68 the four operation times were 2.637 s,
+7.475 s, 3.743 s and 0.127 s. The draft-well plan including commits took
+16.989 s at that load. Same-face facet contacts had split the narrow
+pencil path. The re-located fillet guide now replaces nearby fragments
+that it covers and preserves traces for other residue.
+
+The generated roughing and finishing paths passed independent posted
+replay at the 25° X then 40° Z compound mounting and agreed with Z-up on
+the retained-floor probes. The tests require physical B/C motion and run
+the original analytic and motion gates. Separate compact fixtures also
+regenerate roughing and finishing in a rotated native stock lattice at
+that angle. Their 0.08 mm independent replays passed the full motion gates
+and agreed with upright floor probes within 0.05 mm. The tighter blank
+support used to propose an entry includes a contact-tolerance reserve,
+capped by the existing stock AABB estimate. Candidate sweeps and air
+station checks still certify the resulting motion. The tilted finish and
+rough plans took 0.002 s and 0.536 s, with 0.000584 s and 0.015165 s in
+linking, at load 35.58 / 40.02 / 50.69.
+
+Each strategy passed a generated physical keep-out replay. The unguarded
+control in each case failed both the fixture collision and protected-stock
+gates. The canonical path digests matched at one and four Rayon threads.
+
+### Pass 2 regression checks
+
+The frozen candidate passed `scripts/check.sh --fast` in the project Nix
+shell. All 11 fast CAM cases passed with zero failing baseline comparisons.
+Python passed 2,072 tests and the frozen feeds fixtures matched. The
+bracket contour and manifold restart regressions passed. The final mold
+replay reproduced all three R2 witness measurements and the typed
+unreachable volume.
+
 ## Upstream gaps
 
 - WP-22 can use the per-level centre region. The current radial spacing
   and stock-front sequence passed the sampled pocket engagement gate.
   A general engagement certificate for interrupted stock and arbitrary
-  cutter profiles still needs the adaptive kernel. Part sections with
-  open seams beyond the tessellation budget require repaired input or a
-  contact-derived material footprint that avoids the section dependency.
-- Detailed linker clearance still contours the full incoming snapshot.
-  Native-pitch local volume and section queries avoid that cost during
-  pattern generation. A local stock distance source is needed for
-  detailed clearance without a full contour.
+  cutter profiles still needs the adaptive kernel. Levels whose
+  contact-derived footprints cannot be constructed still need repaired
+  input for coverage.
+- Planar clipping and ring generation now dominate mold roughing. Rolling
+  stock commits still replay against the native grid. Both costs remain
+  relevant to the 3 s roughing budget.
 - Rounded reference envelopes use finite contact probes. Volume notes
   measure incoming-stock components before applying the rounded reference
   mask. Exact component volumes for the reference-only source and
   equivalence for rounded reference cutters remain open.
+- Larger oblique stock can still refuse contact topology or a checked
+  entry or withdrawal. The release check projects the global stock AABB
+  onto the tool axis, which can extend above the actual tilted blank and
+  above the active flutes. A tighter certified axial enclosure could
+  improve those cases. The full draft-well replay measures the selected
+  machining band and its sampled R2 witnesses.
 - The pencil tracer checks two witnesses at each located crossing.
   A contact API carrying multiple witnesses and a continuous crease
   refinement bound would help distinguish near ties from supported
