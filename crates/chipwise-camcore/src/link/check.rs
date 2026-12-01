@@ -61,7 +61,7 @@ impl Motion {
             axis: self.axis,
         }
     }
-    fn path(self) -> FixedAxisCurve {
+    pub(super) fn path(self) -> FixedAxisCurve {
         FixedAxisCurve::new(self.curve, self.axis)
     }
 }

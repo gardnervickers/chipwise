@@ -319,6 +319,9 @@ pub(crate) fn snapshot(
             if let Some(limit) = native.get("vise_lowest_side_z") {
                 view["viseLowestSideZ"] = limit.clone();
             }
+            if let Some(parallels) = native["parallels"].as_bool() {
+                view["parallels"] = json!(parallels);
+            }
             view
         })
         .collect::<Vec<_>>();
