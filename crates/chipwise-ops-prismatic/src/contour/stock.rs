@@ -771,7 +771,10 @@ fn window_ranges(
             } else {
                 (b - start) / length
             };
-            if b > a && (b - a) * length > tol {
+            // Only discard short trimmed fragments at the window boundaries.
+            // Whole segments can be short tab transitions and must remain connected.
+            let whole_segment = a == 0.0 && b == 1.0;
+            if b > a && (whole_segment || (b - a) * length > tol) {
                 result.push((index, b, segment.subsegment(a, b, tol)?));
             }
         }

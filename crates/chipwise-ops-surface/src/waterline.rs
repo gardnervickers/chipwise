@@ -82,6 +82,10 @@ impl FixedWaterline<'_, '_> {
 }
 
 impl Pattern for Waterline<'_> {
+    fn requires_containment_overlap(&self) -> bool {
+        true
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.generate_passes(ctx, None, None, ctx.region)
     }
@@ -97,6 +101,10 @@ impl Pattern for Waterline<'_> {
 }
 
 impl Pattern for FixedWaterline<'_, '_> {
+    fn requires_containment_overlap(&self) -> bool {
+        self.waterline.requires_containment_overlap()
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.waterline
             .generate_passes(ctx, Some(self), None, ctx.region)

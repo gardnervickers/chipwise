@@ -105,6 +105,31 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
 }
 
 #[test]
+fn current_post_sections_supply_all_programmed_spindle_speeds() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([{
+        "id":"top", "ops":[{"id":"profile", "params":{"rpm":{"value":20818,"source":"override","valid":false}}}]
+    }]);
+    value["post"]["sections"] = json!([{
+        "setup":"top", "op":"profile", "spindleSpeedsRpm":[8091.81, 7250., 8092.]
+    }]);
+    let sheet = build(value.clone());
+    let row = &sheet.setups[0].ops[0];
+    assert_eq!(row.rpm.text, "Varies");
+    assert!(!row.rpm.overridden && !row.rpm.invalid);
+    assert!(row
+        .notes
+        .iter()
+        .any(|note| note.text == "Programmed spindle speeds 8092, 7250 rpm."));
+
+    value["post"]["rev"] = 13.into();
+    let draft = build(value);
+    let rpm = &draft.setups[0].ops[0].rpm;
+    assert_eq!(rpm.text, "20818");
+    assert!(rpm.overridden && rpm.invalid);
+}
+
+#[test]
 fn posted_assignments_supply_tool_numbers_registers_and_change_time() {
     let mut value = ready();
     value["job"]["settings"]["machine"] = json!({"toolChangeSeconds":8.});
