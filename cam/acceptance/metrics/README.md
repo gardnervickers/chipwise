@@ -90,6 +90,13 @@ gate or mutation evidence if an outcome changed. Register each new case ID
 and its strategy key in [strategies.json](strategies.json). Track both tiers at
 `<strategy>/<case-id>.<tier>.json`.
 
+The blade's [fast L4 motion baseline][blade-motion] records achievable and
+nominal time, their ratio, per-joint winding and decoder warnings for each
+profile and dialect. The camcheck `blade_posted_cycle_and_winding` test
+compares this evidence using the time, degree, fraction and count bands.
+
+[blade-motion]: reference/coupon/turbine-blade/ball4.motion.fast.baseline.json
+
 ## Try-out server
 
 ```sh

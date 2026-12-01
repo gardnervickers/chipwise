@@ -170,11 +170,27 @@ pub(crate) fn post_with_setup(
     options: L4Options<'_>,
     rigid: Rigid<Part, Part>,
 ) -> Result<PostedCase, Error> {
-    case.check_inputs()?;
     let profile = options.machine;
     let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
-    let dialect = tcp::lookup(options.dialect)
-        .ok_or_else(|| Error::Invalid(format!("Unknown TCP dialect {}", options.dialect)))?;
+    post_with_machine(
+        case,
+        machine,
+        options.dialect,
+        &tcp::Options::default(),
+        rigid,
+    )
+}
+
+fn post_with_machine(
+    case: &Case,
+    machine: MachineModel,
+    dialect: &str,
+    options: &tcp::Options,
+    rigid: Rigid<Part, Part>,
+) -> Result<PostedCase, Error> {
+    case.check_inputs()?;
+    let dialect = tcp::lookup(dialect)
+        .ok_or_else(|| Error::Invalid(format!("Unknown TCP dialect {dialect}")))?;
     let mut setup = Setup {
         work_from_part: transpose_array(rigid),
         work_offset: Some([0.0; 3]),
@@ -267,8 +283,8 @@ pub(crate) fn post_with_setup(
         header_comments: std::slice::from_ref(&case.title),
         lowering_options: Some(&lower_options),
     };
-    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
-        .map_err(|e| Error::Oracle(e.to_string()))?;
+    let program =
+        tcp::post(&request, dialect.as_ref(), options).map_err(|e| Error::Oracle(e.to_string()))?;
     Ok(PostedCase {
         machine,
         setup,

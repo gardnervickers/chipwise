@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use chipwise_camcore::link::WindingBalance;
 use chipwise_geom::{FaceId, Point3, PointIn, Rigid, TriMesh, Unit3, Vec3, VecIn, glam::DQuat};
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
@@ -340,7 +341,8 @@ pub(super) fn build() -> Result<Case, Error> {
     // The 0.08 mm Full default would require 73 million voxels, above
     // the simulator's 64-million-voxel grid budget.
     case.full_replay_spacing_mm = Some(0.10);
-    case.operations.push(reference(blade));
+    case.operations
+        .push(reference_operation(Some(WindingBalance { axis: Unit3::Z })));
     case.benchmark = Some(Limits {
         leftover_mean: Threshold::with_spacing(0.20, 1.0),
         cut_axis_step_deg: 10.0,
@@ -380,11 +382,14 @@ pub(super) fn build() -> Result<Case, Error> {
     Ok(case)
 }
 
-fn reference(blade: BladeParams) -> Operation {
+/// Build the authored finishing rings with optional direction balancing.
+/// Pass `None` to replay the original one-direction reference.
+pub fn reference_operation(winding_balance: Option<WindingBalance>) -> Operation {
     const FEED: Feed = Feed::PerMinute(780.0);
     const ROOT_CONTACT_Z: f64 = 2.55;
     const RING_STEP_MM: f64 = 1.30;
     const AZIMUTH_STEPS: usize = 240;
+    let blade = BladeParams::default();
     // The long flutes cut away from the ball towards the outside of the
     // blank. Keeping the orientation horizontal protects the platform even
     // where taper or twist gives the local surface normal a vertical component.
@@ -394,13 +399,13 @@ fn reference(blade: BladeParams) -> Operation {
         .collect();
     let mut spans = Vec::new();
     let mut previous: Option<PoseSample> = None;
+    let mut turns = 0.0;
     for ring in 0..=stations {
         let z = blade.span_mm - (blade.span_mm - ROOT_CONTACT_Z) * ring as f64 / stations as f64;
         let s = z / blade.span_mm;
-        let samples: Vec<_> = angles
+        let mut samples: Vec<_> = angles
             .iter()
-            .enumerate()
-            .map(|(i, &theta)| {
+            .map(|&theta| {
                 let surface = blade.surface(s, theta);
                 let normal = blade.normal(s, theta);
                 let axis = Unit3::new(normal.get().with_z(0.0)).unwrap();
@@ -416,12 +421,22 @@ fn reference(blade: BladeParams) -> Operation {
                     }),
                     tag: MoveTag {
                         pass: Some(ring as u32),
-                        source: vec![face(angles[i.saturating_sub(1)].midpoint(theta))],
                         ..MoveTag::default()
                     },
                 }
             })
             .collect();
+        // Either milling direction is permitted on this finishing operation.
+        let reversed = winding_balance
+            .and_then(|balance| balance.ring_direction(&samples, 1e-8, true, &mut turns))
+            .unwrap_or(false);
+        if reversed {
+            samples.reverse();
+        }
+        let angle = |i| angles[if reversed { AZIMUTH_STEPS - i } else { i }];
+        for (i, sample) in samples.iter_mut().enumerate() {
+            sample.tag.source = vec![face(angle(i.saturating_sub(1)).midpoint(angle(i)))];
+        }
         let mut first = samples[0].clone();
         first.kind = MoveKind::Lead;
         let mut last = samples.last().unwrap().clone();
@@ -543,6 +558,32 @@ fn mutations(rapid_span: usize, jaw_entry: Point3) -> Vec<Mutation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_balanced_rings_keep_net_winding_within_one_turn() {
+        let measure = |operation: Operation| {
+            let mut angle: f64 = 0.0;
+            let mut peak: f64 = 0.0;
+            for span in operation.path.spans {
+                let Span::Simultaneous { samples, .. } = span else {
+                    continue;
+                };
+                for pair in samples.windows(2) {
+                    let a = pair[0].axis.get();
+                    let b = pair[1].axis.get();
+                    angle += a.cross(b).z.atan2(a.dot(b));
+                    peak = peak.max(angle.abs());
+                }
+            }
+            (angle.abs() / TAU, peak / TAU)
+        };
+        let (original, _) = measure(reference_operation(None));
+        let (balanced, peak) =
+            measure(reference_operation(Some(WindingBalance { axis: Unit3::Z })));
+        assert!(original > 50.0, "original turns = {original}");
+        assert!(balanced <= 1.0 + 1e-10, "balanced turns = {balanced}");
+        assert!(peak <= 1.01, "peak turns = {peak}");
+    }
 
     #[test]
     fn blade_mesh_is_closed_and_outward_with_or_without_blend() {

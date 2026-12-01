@@ -74,12 +74,16 @@ pub struct Motion {
     pub moves: Vec<PoseMove>,
     /// One entry per move. Use [Self::origin] to resolve a simulator line.
     pub origins: Vec<MoveOrigin>,
-    /// Nominal cycle duration including event gaps, in seconds.
+    /// Cycle duration including event gaps, in seconds. L3 is nominal, L4 is achievable.
     pub cycle_time_s: f64,
     /// Maximum tool-axis (L3) or rotary joint (L4) rate, in degrees per second.
     pub rotary_rate_max: f64,
     /// Posted replay's minimum joint limit margin. L3 has no machine joints.
     pub joint_limit_margin: Option<f64>,
+    /// Maximum absolute unwrapped rotary commands by joint, in degrees, at L4.
+    pub max_winding_deg: BTreeMap<String, f64>,
+    /// Number of joint velocity warnings from the independent decoder at L4.
+    pub joint_velocity_warnings: Option<usize>,
     /// Smoothness and rewind observations from the posted program.
     pub posted_motion: Option<PostedMotion>,
 }
