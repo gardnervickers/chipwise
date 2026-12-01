@@ -141,7 +141,8 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     let op = facing(&initial);
     assert_eq!(op["planning"]["source"], "planned");
     assert!(op["planning"]["timeMs"].as_f64().unwrap() > 0.0);
-    let path = format!("/ops/{}", op["id"].as_str().unwrap());
+    let operation_id = op["id"].as_str().unwrap();
+    let path = format!("/ops/{operation_id}");
     let renamed = job
         .edit("PATCH", &path, json!({"name":"Face the bracket"}), 1)
         .await;
@@ -153,6 +154,21 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(renamed["op"]["name"], "Face the bracket");
     assert_eq!(renamed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(2).await["rev"], 2);
+    let playback = json_request(
+        "GET",
+        &job.path("/sim?rev=2&resolution=32"),
+        Value::Null,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let playback_op = playback["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == operation_id)
+        .unwrap();
+    assert_eq!(playback_op["name"], "Face the bracket");
     // A late display request must still match the job snapshot, even on a reused plan.
     for resource in ["mesh", "features", "toolpaths"] {
         let stale = json_request(

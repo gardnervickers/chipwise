@@ -38,7 +38,6 @@ pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
 pub(crate) fn simulation_evidence(
     part: &Part,
     planned: &Planned,
-    draft: &Draft,
     simulations: &Simulations,
     rev: u64,
     progress: impl Fn(u8) + Sync,
@@ -53,7 +52,7 @@ pub(crate) fn simulation_evidence(
         if !simulations.is_current() {
             return None;
         }
-        let result = simulations.get(rev, &setup.setup, part, planned, draft);
+        let result = simulations.get(rev, &setup.setup, part, planned);
         if !simulations.is_current() {
             return None;
         }
@@ -122,7 +121,7 @@ fn shallow_mold_parallel_has_clear_withdrawals() {
     assert_eq!(calculated["params"]["floor_z_mm"]["value"], -1.25);
 
     let evidence =
-        simulation_evidence(&part, &planned, &draft, &Simulations::default(), 0, |_| {}).unwrap();
+        simulation_evidence(&part, &planned, &Simulations::default(), 0, |_| {}).unwrap();
     let setups = evidence["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 1);
     let blockers: Vec<_> = setups[0]["problems"]

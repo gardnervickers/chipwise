@@ -1,4 +1,4 @@
-//! Lowered canonical replay and revision-local playback artifacts.
+//! Lowered canonical replay and playback artifacts.
 //!
 //! Replay uses the configured kinematics in the zero-angle setup work frame.
 //! Lowering certifies index sweeps against fixture geometry. The TCP post
@@ -26,12 +26,10 @@ use chipwise_sim::{
     },
     tool::{Component, Tool},
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    draft::Draft, geometry, presentation::DiagnosticLabels, program::LoweredSetup,
-    sessions::log_timing,
+    geometry, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
 };
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
@@ -61,13 +59,32 @@ impl Simulations {
         !self.canceled.load(Ordering::Relaxed)
     }
 
+    /// Copy completed setup results to a new revision with the same plan.
+    /// Stop at the first missing result or error so a later result built with
+    /// fallback stock cannot outlive an earlier setup that needs to retry.
+    pub(crate) fn reuse_completed(&mut self, previous: &Self, planned: &Planned) {
+        let previous = previous.setups.lock().expect("previous simulations");
+        let setups = self.setups.get_mut().expect("new simulations");
+        for setup in planned.plan["setups"].as_array().into_iter().flatten() {
+            let Some(id) = setup["id"].as_str() else {
+                break;
+            };
+            let Some(cell) = previous
+                .get(id)
+                .filter(|cell| matches!(cell.get(), Some(Ok(_))))
+            else {
+                break;
+            };
+            setups.insert(id.into(), Arc::clone(cell));
+        }
+    }
+
     pub(crate) fn get(
         &self,
         rev: u64,
         setup_id: &str,
         part: &Part,
         planned: &Planned,
-        draft: &Draft,
     ) -> SetupResult {
         if !self.is_current() {
             return Err("Simulation revision was superseded".into());
@@ -90,7 +107,7 @@ impl Simulations {
                     .last()
                     .and_then(|setup| setup["id"].as_str());
                 let previous = previous_id.and_then(|id| {
-                    let result = self.get(rev, id, part, planned, draft).ok()?;
+                    let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
                     (!result
@@ -105,15 +122,8 @@ impl Simulations {
                 if !self.is_current() {
                     return Err("Simulation revision was superseded".into());
                 }
-                let result = SetupSimulation::build(
-                    setup_id,
-                    part,
-                    planned,
-                    draft,
-                    transfer,
-                    rev,
-                    self.canceled(),
-                );
+                let result =
+                    SetupSimulation::build(setup_id, part, planned, transfer, rev, self.canceled());
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
                 result.map(Arc::new)
             })
@@ -132,11 +142,8 @@ pub(crate) struct SetupSimulation {
     volume: Mutex<VecDeque<(usize, Bytes)>>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Operation {
     id: String,
-    name: String,
     color_index: usize,
     t0: f64,
     t1: f64,
@@ -148,7 +155,6 @@ impl SetupSimulation {
         setup_id: &str,
         part: &Part,
         planned: &Planned,
-        draft: &Draft,
         transfer: Option<StockTransfer<'_>>,
         rev: u64,
         canceled: &AtomicBool,
@@ -220,7 +226,7 @@ impl SetupSimulation {
             winding_turns_by_axis: BTreeMap::new(),
         };
         let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
-        let ops = operations(program, &motion, draft, planned);
+        let ops = operations(program, &motion);
         let mut issues = Vec::new();
         let transferred = transfer.is_some();
         let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
@@ -337,14 +343,25 @@ impl SetupSimulation {
         url: String,
         resolution: usize,
         problems: &[Value],
+        labels: &DiagnosticLabels,
     ) -> Value {
         let volume = self.stock.volume_spec(resolution, self.motion.total);
         let spec = &self.stock.summary;
         let joints = playback::joint_names(self.machine.as_ref());
+        let ops: Vec<_> = self
+            .ops
+            .iter()
+            .map(|op| {
+                json!({
+                    "id":op.id, "name":labels.operation(&op.id).unwrap_or("Machining pass"),
+                    "colorIndex":op.color_index, "t0":op.t0, "t1":op.t1, "tool":op.tool,
+                })
+            })
+            .collect();
         json!({
             "rev":rev,"setup":setup,"source":"lowered","joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
-            "tools":self.tools, "ops":self.ops,
+            "tools":self.tools, "ops":ops,
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
@@ -397,13 +414,7 @@ fn operation_id(ops: &[Operation], index: Option<usize>) -> Option<&str> {
     Some(ops.get(index?)?.id.as_str())
 }
 
-fn operations(
-    program: &SetupProgram,
-    motion: &MotionProgram,
-    draft: &Draft,
-    planned: &Planned,
-) -> Vec<Operation> {
-    let labels = DiagnosticLabels::new(Some(draft), Some(planned));
+fn operations(program: &SetupProgram, motion: &MotionProgram) -> Vec<Operation> {
     let mut spans = HashMap::<usize, (f64, f64, Option<usize>)>::new();
     for movement in &motion.moves {
         if let Some(op) = movement.op {
@@ -424,10 +435,6 @@ fn operations(
             let (t0, t1, tool) = spans.get(&color_index).copied().unwrap_or_default();
             Operation {
                 id: operation.op.0.clone(),
-                name: labels
-                    .operation(&operation.op.0)
-                    .unwrap_or("Machining pass")
-                    .to_owned(),
                 color_index,
                 t0,
                 t1,
