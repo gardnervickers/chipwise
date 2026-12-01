@@ -1,12 +1,12 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use chipwise_tools::{Geometry, Holder, HolderRef, Library, Tool, ToolKind};
+use chipwise_tools::{BarrelKind, Geometry, Holder, HolderRef, Library, Tool, ToolKind};
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{invalid, positive};
 use crate::{
-    Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterError, CutterShape, Profile,
-    ProfileSegment, SegmentRole,
+    Assembly, AssemblyGeometry, AxialCylinder, BarrelForm, Cutter, CutterError, CutterShape,
+    Profile, ProfileSegment, SegmentRole,
 };
 
 /// An assumption or a modeling limitation encountered during catalog conversion.
@@ -49,7 +49,14 @@ impl Cutter {
     /// Probe envelopes have no cutting surfaces.
     pub fn from_tool(tool: &Tool) -> Result<MappedCutter, CutterError> {
         let geometry = &tool.geometry;
-        let diameter = required_positive(geometry.diameter, "geometry.diameter")?;
+        let diameter = if tool.kind == ToolKind::BarrelEndmill {
+            geometry
+                .barrel_diameters()
+                .map_err(|err| invalid(err.field, err.message))?
+                .maximum
+        } else {
+            required_positive(geometry.diameter, "geometry.diameter")?
+        };
         let mut notes = Vec::new();
         report_unused_taper(tool, &mut notes)?;
         let flute_length = if tool.kind == ToolKind::Probe {
@@ -127,6 +134,7 @@ impl Cutter {
                 diameter,
                 corner_radius: required(geometry.corner_radius, "geometry.corner_radius")?,
             },
+            ToolKind::BarrelEndmill => barrel_shape(geometry, diameter)?,
             ToolKind::Drill | ToolKind::SpotDrill => {
                 let def = if tool.kind == ToolKind::Drill {
                     118.0
@@ -235,9 +243,41 @@ impl Cutter {
                 CutterShape::Generic(Profile::new(segments)?)
             }
         };
-        let cutter = Cutter::new(shape, flute_length).map_err(geometry_error)?;
+        let mut cutter = Cutter::new(shape, flute_length).map_err(geometry_error)?;
+        if let Some(barrel) = geometry
+            .barrel
+            .filter(|_| tool.kind == ToolKind::BarrelEndmill)
+        {
+            cutter = cutter.with_barrel_contact_zone(barrel.contact_zone_length)?;
+        }
         Ok(MappedCutter { cutter, notes })
     }
+}
+
+fn barrel_shape(geometry: &Geometry, diameter: f64) -> Result<CutterShape, CutterError> {
+    let barrel = geometry.barrel.ok_or_else(|| missing("geometry.barrel"))?;
+    let profile_radius = barrel.profile_radius;
+    let corner_radius = geometry.corner_radius.unwrap_or(0.0);
+    let form = match barrel.form {
+        BarrelKind::Tangent => BarrelForm::Tangent {
+            diameter,
+            profile_radius,
+            corner_radius,
+            crown_height: required(barrel.crown_height, "geometry.barrel.crown_height")?,
+        },
+        BarrelKind::Taper => BarrelForm::Taper {
+            tip_diameter: required(geometry.tip_diameter, "geometry.tip_diameter")?,
+            profile_radius,
+            corner_radius,
+            half_angle: required(geometry.taper_angle, "geometry.taper_angle")?.to_radians(),
+        },
+        BarrelKind::Lens => BarrelForm::Lens {
+            diameter,
+            profile_radius,
+            corner_radius,
+        },
+    };
+    Ok(CutterShape::Barrel { form })
 }
 
 impl Assembly {
@@ -272,7 +312,11 @@ impl Assembly {
                 "geometry.shank_diameter",
                 "Used the nominal cutter diameter for the unmeasured shank.",
             );
-            required_positive(tool.geometry.diameter, "geometry.diameter")?
+            if tool.kind == ToolKind::BarrelEndmill {
+                2.0 * cutter.profile().max_radius()
+            } else {
+                required_positive(tool.geometry.diameter, "geometry.diameter")?
+            }
         };
         let stickout = match tool.stickout {
             Some(length) => {
@@ -369,6 +413,7 @@ fn report_unused_taper(tool: &Tool, notes: &mut Vec<MappingNote>) -> Result<(), 
         ToolKind::FlatEndmill
         | ToolKind::SingleFluteEndmill
         | ToolKind::BallEndmill
+        | ToolKind::BarrelEndmill
         | ToolKind::Dovetail => return Ok(()),
         ToolKind::ChamferMill | ToolKind::Countersink | ToolKind::Engraver => {
             if geometry
@@ -497,6 +542,8 @@ fn geometry_error(error: CutterError) -> CutterError {
                 "height" | "width" | "length" => "flute_length",
                 "point_angle" => "tip_angle",
                 "half_angle" => "taper_angle",
+                "profile_radius" => "barrel.profile_radius",
+                "crown_height" => "barrel.crown_height",
                 other => other,
             };
             invalid(&format!("geometry.{field}"), &message)

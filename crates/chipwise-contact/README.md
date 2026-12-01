@@ -87,8 +87,28 @@ on its guide worker. Stock snapshot engagement also uses point probes
 and distributes independent poses across workers. Chronological replay
 retains ring packets.
 
-On Apple Silicon, the mold fixture gave these release medians in
-milliseconds (scalar / NEON).
+Detailed clearance scans project triangle vertices and subdivision
+midpoints in f64 packets. A line witness supplies an upper bound. The
+distance to an arc's full circle, padded for roundoff and endpoint
+mismatch, can reject a strictly farther arc. Surviving arc projections
+keep the scalar angle test. The scan consumes samples in the same order
+and uses the original edge order for ties. Support, threshold
+certification and subdivision decisions remain scalar.
+Both backends cache profile arc constants, reuse the root radial
+projection, and shortcut norms with a zero leg.
+
+Cold mold planning on Apple Silicon, in seconds. Each cell gives the
+median and range of four rotated release trials with a fresh planner.
+STEP and job preparation were outside the timer. All serialized plan
+hashes matched the pre-change tree at `eeca9c1`.
+
+| Rayon workers | Before Scalar | Final Scalar | Before NEON | Final NEON |
+|---:|---:|---:|---:|---:|
+| 1 | 34.46 (32.39–37.72) | 32.90 (30.87–35.83) | 34.51 (32.13–36.26) | 27.65 (26.46–28.05) |
+| 8 | 11.88 (11.63–12.17) | 10.76 (10.71–11.60) | 11.88 (11.56–12.92) | 8.99 (8.74–9.19) |
+
+Before the clearance distance packets, the mold fixture gave these
+release medians in milliseconds (scalar / NEON).
 
 | Workload | 1 Rayon worker | 8 Rayon workers |
 |---|---:|---:|
@@ -204,6 +224,37 @@ verified against the offset profile's signed distance. Unresolved
 travel bounds or witness errors return `ContactError::Precision`.
 The bounds cover refinement against the supplied mesh, with separate
 floating-point roundoff and tessellation terms.
+
+### Barrel circle segments
+
+`Locator::new` uses an accelerated directional solver for off-axis circular
+cutting bands on barrel cutters. This includes the tangent and taper
+flanks and the lens blend. The lens's central spherical arc uses the
+existing sphere equations. Axial locate and `Locator::from_profile` use the
+regular solvers.
+
+For an edge, the sweep plane cuts the meridian along an affine line on
+each side of the spindle axis. Intersecting that line with the meridian
+circle gives trial points for the chord endpoints. Differentiating the
+circle and the resulting chord gives Newton steps for the cast extrema.
+Vertex casts use the radial ray's closest point as a trial interior
+witness and the analytic signed-gap derivative for Newton steps. The
+same signed gap or derivative as in the reference solver verifies
+each bracket. Grazing and numerically unresolved trials fall back to
+the bracketed solver.
+
+The ignored timing test casts single poses against an exported blade
+mesh. It checks the fast and reference results within the locate
+tolerance, alternates solver order and reports the median of seven runs.
+On a Ryzen 9 5950X with the optimized CI profile, 604 blade poses took
+432.3 ms with the accelerated solver and 505.7 ms with the reference
+solver, a 1.17× speedup. Across 3,072 differential poses, the largest
+travel delta was 6.5 × 10⁻¹⁴ mm.
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo run --profile ci -p chipwise-camcheck -- stl --case coupon/turbine-blade/ball4 --out /tmp/chipwise-barrel-contact-blade.stl
+nix develop ~/src/github.com/gardnervickers/chipwise -c env CHIPWISE_BLADE_STL=/tmp/chipwise-barrel-contact-blade.stl RAYON_NUM_THREADS=1 cargo test --profile ci -p chipwise-contact --lib barrel_locate_blade_timing -- --ignored --nocapture
+```
 
 ### Push-cutter fibres
 

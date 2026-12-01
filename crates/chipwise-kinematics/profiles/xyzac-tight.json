@@ -7,6 +7,7 @@
   "spindle_power_kw": 5,
   "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
+  "max_jerk_mm_s3": 10000,
   "bodies": [
     {"name": "Trunnion base", "mount": "fixed", "shape": "box", "center": [0, 0, -67], "size": [160, 118, 18]},
     {"name": "Left bearing stand", "mount": "fixed", "shape": "box", "center": [-63, 0, -18], "size": [22, 26, 80]},

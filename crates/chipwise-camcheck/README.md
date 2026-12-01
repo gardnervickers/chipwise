@@ -224,6 +224,7 @@ the schema supports a single unit.
 | `air_cut_fraction` | `null` until the stock oracle can attribute removed material continuously along cutting-feed time. Point occupancy alone misses flank contact and small cuts. |
 | `removed_volume_mm3` | Analytic replay blank volume less integrated dexel remainder. Curved initial blanks can show a small integration residual. |
 | `cycle_time_s`, `nominal_cycle_time_s`, `cycle_time_ratio` | L4 cycle time uses the decoder's achievable time, including motion and event gaps. L4 also reports the L3 nominal time and the achievable-to-nominal ratio when the nominal time is nonzero. L3 reports its canonical estimate in `cycle_time_s`. |
+| `cycle_time_jerk_s` | Optional jerk-limited estimate from the machine profile for posted spline paths or benchmarks that request it. |
 | `rotary_rate_max`, `joint_limit_margin`, `max_winding_deg`, `joint_velocity_warnings` | Peak angular rate (tool axis at L3 or physical rotary at L4), minimum joint travel margin, maximum absolute unwrapped angle by rotary joint, and count of decoder joint velocity warnings. The last three require L4. |
 | `tolerance_used` | Canonical tolerance recorded per stage and per operation. |
 | `point_count`, `sweep_move_count` | Caller-supplied planner count or `null`, and actual emitted replay count. |
@@ -241,8 +242,10 @@ feature-specific error. The pitch bound does not guarantee discovery of
 sub-pitch features or grazing contacts. Measure those at a finer pitch.
 A baseline gates unexpected gouge, collisions, rapid-through-stock,
 operation target excess, and the registered analytic and crest checks.
-The benchmark cycle-time gate runs at L4 and checks `cycle_time_s` against
-the case's configured time limit.
+The benchmark selects which timing model to check against the case's time
+limit. The nominal gate uses the canonical L3 clock. The blade benchmark
+uses the achievable gate, which checks the decoded clock at L4. The
+jerk-limited gate requires an L4 estimate from the machine profile.
 
 The fast blade motion test checks the [L4 motion baseline][blade-motion]
 for each profile and TCP dialect. The canonical stock report remains
@@ -268,6 +271,57 @@ within the declared maximum, and penetration must stay above minus the
 case tolerance. Use crests for terminal finishing operations because the
 stock ray API currently reports final stock. The localized stepover test
 omits a pass so only the interval with the doubled spacing gains a ridge.
+
+### Circle-segment finishing
+
+The barrel-plane, barrel-cylinder and barrel-sphere coupons model a plane,
+a concave circular cylinder and a convex sphere. Each cut uses a conical
+barrel with a 3.4 mm tip, 20 mm segment radius, 8° taper half-angle, 5.8 mm
+contact-zone length and 6 mm flute. The policy places the middle of the
+contact zone against the analytic surface and computes the stepover for a
+0.040 mm crest. The stock oracle independently probes the swept dexel boundary
+along the analytic normals at three transects. Both tiers use 0.020 mm pitch.
+The height gate accepts a 20% model band plus 0.6 pitch for stock reconstruction.
+The Ball4 comparison uses the exact circle-section geometry at the same crest
+target. [Fast coupon metrics](../../cam/acceptance/metrics/barrel/coupons.fast.baseline.json)
+
+| Coupon | Barrel stepover (mm) | Ball4 stepover (mm) | Ratio | Measured max crest (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| Plane | 2.529822 | 0.795990 | 3.178× | 0.040000 |
+| Concave cylinder | 3.265986 | 0.812722 | 4.019× | 0.050896 |
+| Sphere | 2.190890 | 0.782781 | 2.799× | 0.050009 |
+
+All three references measure zero gouge and collisions. Swapping pass and
+cross directions on the cylinder leaves a 0.198378 mm crest. The deliberately
+flatter barrel, oriented without the required concavity, gouges 0.043963 mm
+against the 0.013 mm limit. Raising a middle track fails the crest check on
+each coupon. The planning gate rejects a vertical-axis pose that brings the
+tool's tip disc into contact outside the configured flank zone.
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-gate --test plan barrel -- --nocapture
+```
+
+The turbine-blade comparison gives both finishes identical incoming stock.
+The existing long-flute Ball4 clears the rectangular blank at 0.24 mm normal
+offset before either finish starts. The short-flute conical barrel has a
+35 mm segment radius and uses the tipward 16% point inside its flank contact
+zone. The original blade limits stay in effect, including the 0.20 mm crest
+target and 0.80 mm pass reach. The latter caps the model-derived stepover at
+1.55 mm. Both finishing passes program 780 mm/min. An optional companion
+uses the controlled contact diameter for spindle speed and feed, preserving
+the surface speed and feed per tooth of Ball4 at 6000 rpm. The posted
+comparison counts and times finishing motion separately from preparation.
+Select the prepared barrel blade explicitly or open it in the Lab. Its full
+blank replay runs outside the default Fast coupon corpus.
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo run --locked --profile ci -p chipwise-camcheck -- run --tier fast --case coupon/turbine-blade/taper-barrel --baseline --out /tmp/camcheck-barrel-blade
+```
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-camcheck --lib blade_barrel_posted_comparison -- --ignored --nocapture
+```
 
 ### Prove a gate can fail
 

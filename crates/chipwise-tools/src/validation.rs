@@ -262,7 +262,12 @@ fn validate_tool(tool: &Tool) -> Vec<Issue> {
             "Enter the tool manufacturer's speed limit in RPM.",
         ));
     }
-    if geometry.diameter.is_none() && !matches!(tool.kind, ToolKind::Other | ToolKind::Probe) {
+    if geometry.diameter.is_none()
+        && !matches!(
+            tool.kind,
+            ToolKind::Other | ToolKind::Probe | ToolKind::BarrelEndmill
+        )
+    {
         issues.push(Issue::warning(
             id,
             "geometry.diameter",
@@ -341,12 +346,30 @@ fn validate_cutting_geometry(
     id: Option<&str>,
     issues: &mut Vec<Issue>,
 ) {
+    if kind == ToolKind::BarrelEndmill {
+        if let Err(error) = geometry.barrel_diameters() {
+            issues.push(Issue::error(
+                id,
+                error.field,
+                error.message,
+                "Check the dimensions and barrel form on the cutter drawing.",
+            ));
+        }
+    } else if geometry.barrel.is_some() {
+        issues.push(Issue::error(
+            id,
+            "geometry.barrel",
+            "Circle-segment geometry requires a barrel end mill.",
+            "Set the cutter kind to barrel_endmill or remove the barrel geometry.",
+        ));
+    }
     if let Some(radius) = geometry.corner_radius {
         if !radius.is_finite()
             || radius < 0.0
-            || geometry
-                .diameter
-                .is_some_and(|diameter| radius > diameter / 2.0 + 1e-9)
+            || kind != ToolKind::BarrelEndmill
+                && geometry
+                    .diameter
+                    .is_some_and(|diameter| radius > diameter / 2.0 + 1e-9)
         {
             issues.push(Issue::error(
                 id,

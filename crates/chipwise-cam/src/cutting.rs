@@ -169,7 +169,7 @@ pub fn resolve_tool(
 ) -> Result<(&'static str, &'static ToolFamilyProfile, ToolProfile), String> {
     let family_name = match tool["type"].as_str() {
         Some("end_mill") if tool["flutes"].as_u64() == Some(1) => "single_flute_endmill",
-        Some("end_mill" | "thread_mill") => "flat_endmill",
+        Some("end_mill" | "thread_mill" | "barrel_mill") => "flat_endmill",
         Some("ball_mill") => "ball_endmill",
         Some("bull_mill") => "bullnose_endmill",
         Some("drill" | "tap" | "reamer" | "boring_bar" | "counterbore") => "drill",

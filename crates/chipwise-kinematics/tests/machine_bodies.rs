@@ -3,12 +3,14 @@ use chipwise_contact::{
     clearance::{BodyAssembly, ClearanceScene, ObstacleKind},
 };
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
-use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_geom::{Point3, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
     Joints, LowerOptions, LoweredItem, LoweringError, MachineBodyChecker, MachineGeometry,
     MachineModel, PoseClearance, Setup, lower, profiles,
 };
-use chipwise_toolpath::{Clearance, OpId, Pose, RepositionReason, Span, ToolId, Toolpath};
+use chipwise_toolpath::{
+    Clearance, CubicSpline, Feed, MoveKind, OpId, Pose, RepositionReason, Span, ToolId, Toolpath,
+};
 use serde_json::{Value, json};
 
 fn machine(family: &str, bodies: Value) -> MachineModel {
@@ -287,4 +289,54 @@ fn pure_linear_table_sweep_catches_a_between_endpoint_crossing() {
     let hit = sweep(-10.0, 10.0).unwrap();
     assert_eq!((hit.first.as_str(), hit.second.as_str()), ("table", "stop"));
     assert!(!hit.unresolved);
+}
+
+#[test]
+fn spline_falls_back_when_its_curve_hits_a_machine_body_off_the_chord() {
+    let model = machine(
+        "xyz",
+        json!([
+            {"name": "table", "mount": "Y", "shape": "box", "center": [0, 0, -40], "size": [0.5, 0.5, 0.5]},
+            {"name": "stop", "mount": "fixed", "shape": "box", "center": [-2.5, -2.25, -40], "size": [0.5, 0.5, 0.5]}
+        ]),
+    );
+    let curve = CubicSpline::new([
+        Vec3::ZERO,
+        Vec3::new(10.0 / 3.0, 4.0, 0.0),
+        Vec3::new(20.0 / 3.0, 4.0, 0.0),
+        10.0 * Vec3::X,
+    ])
+    .unwrap();
+    let path = [Toolpath {
+        op: OpId("spline".into()),
+        tool: ToolId("flat".into()),
+        spans: vec![Span::Spline {
+            axis: Unit3::Z,
+            curve,
+            kind: MoveKind::Link,
+            feed: Feed::PerMinute(300.0),
+            tag: Default::default(),
+        }],
+        tolerance: Default::default(),
+    }];
+    let setup = Setup {
+        start_joints: Some([0.0; 6]),
+        work_offset: Some([0.0; 3]),
+        gauge_lengths: [("flat".into(), 15.0)].into(),
+        ..Setup::default()
+    };
+    // Deliberately allow a single fallback chord along Y=0. The exact
+    // curve moves the table into the stop at one quarter of the span.
+    let options = LowerOptions {
+        tolerance: ToleranceBudget::new(6.0, [5.0, 0.1, 0.1, 0.1, 0.1]).unwrap(),
+        ..LowerOptions::default()
+    };
+    let bodyless = machine("xyz", json!([]));
+    let baseline = lower(&path, &bodyless, &setup, &options, None).unwrap();
+    assert_eq!(baseline.items.len(), 1);
+    assert!(baseline.splines[0].native_travel_checked);
+
+    let guarded = lower(&path, &model, &setup, &options, None).unwrap();
+    assert_eq!(guarded.items, baseline.items);
+    assert!(!guarded.splines[0].native_travel_checked);
 }

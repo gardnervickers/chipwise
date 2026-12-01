@@ -4,7 +4,7 @@ use super::{
     axial::AxialBounds,
     candidates,
     scene::{BoundaryPoint, BoundaryTriangle, DistanceSource},
-    solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid},
+    solid::{Exclusion, Fast, Feature, MAX_COORDINATE, PlacedTool, Solid, axis_hypot},
     support::{ContactError, invalid},
     threshold,
 };
@@ -276,6 +276,11 @@ fn distance_impl(
         threshold_only,
         fast,
         triangle_support,
+        arithmetic: if simd {
+            crate::ContactBackend::Simd.arch()
+        } else {
+            pulp::Arch::Scalar
+        },
         nose_center,
         best: None,
         lower: f64::INFINITY,
@@ -664,6 +669,7 @@ struct Scan<'a> {
     threshold_only: bool,
     fast: bool,
     triangle_support: bool,
+    arithmetic: pulp::Arch,
     nose_center: Option<Point3>,
     best: Option<Witness>,
     lower: f64,
@@ -696,6 +702,22 @@ impl Scan<'_> {
         let projection = self.solid.distance(point, self.fast);
         self.sample_projection(point, face, projection);
         projection.0
+    }
+
+    fn sample_group<const N: usize>(&mut self, points: [Point3; N], face: Option<FaceId>) {
+        if matches!(self.arithmetic, pulp::Arch::Scalar) || (self.fast && self.solid.fast.is_some())
+        {
+            for point in points {
+                self.sample(point, face);
+            }
+        } else {
+            let projections = self
+                .solid
+                .distance_samples(points, self.fast, self.arithmetic);
+            for (point, projection) in points.into_iter().zip(projections) {
+                self.sample_projection(point, face, projection);
+            }
+        }
     }
 
     fn sample_projection(
@@ -761,10 +783,7 @@ impl Scan<'_> {
             }
         }
         let radial_nearest = nearest_radial(points);
-        self.sample(radial_nearest, face);
-        for point in points {
-            self.sample(point, face);
-        }
+        self.sample_group([radial_nearest, a, b, c], face);
 
         // Exact planar slice minima for capped cylinders and annular discs.
         // Cylinders are monotone in r at fixed z. An annulus attains its
@@ -851,7 +870,8 @@ impl Scan<'_> {
                 self.sample_projection(point, face, projection);
             }
         }
-        self.cell(points, face, bound, roundoff, 0);
+        // The root cell uses the same projected triangle as the sample.
+        self.cell(points, face, bound, roundoff, 0, radial_nearest);
     }
 
     fn cell(
@@ -861,6 +881,7 @@ impl Scan<'_> {
         plane_bound: f64,
         roundoff: f64,
         depth: u8,
+        radial_nearest: Point3,
     ) {
         #[cfg(test)]
         if let Some(work) = &mut self.work {
@@ -877,14 +898,14 @@ impl Scan<'_> {
         let z_low = a.z.min(b.z).min(c.z);
         let z_high = a.z.max(b.z).max(c.z);
         let axis_gap = (self.solid.z_low - z_high).max(z_low - self.solid.z_high);
-        let radial_low = radial_lower(points, nearest_radial(points));
+        let radial_low = radial_lower(points, radial_nearest);
         let mut radial_gap = radial_low - self.solid.r_max;
         if let Some(Fast::Disc { inner }) = self.solid.fast {
             let high = points.into_iter().map(radial).fold(0.0, f64::max);
             radial_gap = radial_gap.max(inner - high);
         }
         let cylinder_bound = if axis_gap > 0.0 || radial_gap > 0.0 {
-            axis_gap.max(0.0).hypot(radial_gap.max(0.0))
+            axis_hypot(axis_gap.max(0.0), radial_gap.max(0.0))
         } else {
             axis_gap.max(radial_gap)
         };
@@ -898,7 +919,7 @@ impl Scan<'_> {
                 if axial <= 0.0 {
                     local_radius = local_radius.max(band.r_max);
                 }
-                outside = outside.min(axial.max(0.0).hypot(radial.max(0.0)));
+                outside = outside.min(axis_hypot(axial.max(0.0), radial.max(0.0)));
             }
             // Outside every enclosing band, the nearest band gives a gap
             // lower bound. Inside the solid, the radial exit at the same z
@@ -935,11 +956,16 @@ impl Scan<'_> {
         let ab = a.lerp(b, 0.5);
         let bc = b.lerp(c, 0.5);
         let ca = c.lerp(a, 0.5);
-        for point in [ab, bc, ca] {
-            self.sample(point, face);
-        }
+        self.sample_group([ab, bc, ca], face);
         for child in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            self.cell(child, face, plane_bound, roundoff, depth + 1);
+            self.cell(
+                child,
+                face,
+                plane_bound,
+                roundoff,
+                depth + 1,
+                nearest_radial(child),
+            );
         }
     }
 }
@@ -1125,6 +1151,7 @@ mod tests {
                             threshold_only: false,
                             fast,
                             triangle_support: fast,
+                            arithmetic: pulp::Arch::Scalar,
                             nose_center: None,
                             best: None,
                             lower: f64::INFINITY,
@@ -1234,6 +1261,167 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn packet_clearance_retains_distance_bits_and_scan_work() {
+        let part = fixtures_3d::box_mesh(Point3::splat(-2.0), Point3::ZERO);
+        let source = super::super::scene::MeshSource::new(&part);
+        let cutter = Cutter::new(
+            CutterShape::Bull {
+                diameter: 1.2,
+                corner_radius: 0.2,
+            },
+            1.4,
+        )
+        .unwrap();
+        let solid = Solid::full_profile(cutter.profile()).unwrap();
+        let mut seed = fixtures::Seed(0x4660_bbaa_9c7a_1ef3);
+        let point = |p: Point3| p.to_array().map(f64::to_bits);
+        let witness = |w: Witness| {
+            (
+                point(w.obstacle),
+                point(w.tool),
+                w.face_id,
+                w.distance.to_bits(),
+                w.buried,
+            )
+        };
+        let bits = |d: Distance| {
+            (
+                d.witness.map(|(w, feature)| (witness(w), feature)),
+                d.lower.to_bits(),
+                d.continuous_lower.to_bits(),
+                d.open_probe.map(|p| {
+                    (
+                        p.unsigned.to_bits(),
+                        p.inside,
+                        p.outside_radius.to_bits(),
+                        p.threshold.to_bits(),
+                    )
+                }),
+                d.legacy_lower_range.map(|range| range.map(f64::to_bits)),
+            )
+        };
+        let mut reached_limit = false;
+        for i in 0..24 {
+            let tip = Point3::from_array(std::array::from_fn(|_| seed.uniform() - 0.65));
+            let placed = PlacedTool::new(crate::ToolPose {
+                tip,
+                axis: fixtures_3d::tilted_axis(seed.uniform(), 6.0 * seed.uniform()),
+            });
+            let exclusion = (i % 2 == 0).then_some(Exclusion {
+                center: Point3::ZERO,
+                radius: 0.1,
+            });
+            for motion in [false, true] {
+                let precision = Precision {
+                    tolerance: 0.01,
+                    cutoff: -0.01,
+                    motion,
+                };
+                let run = |simd| {
+                    super::super::profile::profile(|| {
+                        distance_impl(
+                            &source,
+                            &placed,
+                            &solid,
+                            exclusion,
+                            precision,
+                            true,
+                            Separation {
+                                simd,
+                                ..Separation::default()
+                            },
+                        )
+                        .unwrap()
+                    })
+                };
+                let (a, scalar) = run(false);
+                let (b, packet) = run(true);
+                assert_eq!(bits(scalar), bits(packet), "pose {i}, motion {motion}");
+                assert_eq!(
+                    (
+                        a.poses,
+                        a.triangles,
+                        a.cells,
+                        a.nearest_calls,
+                        a.inside_calls
+                    ),
+                    (
+                        b.poses,
+                        b.triangles,
+                        b.cells,
+                        b.nearest_calls,
+                        b.inside_calls
+                    )
+                );
+                // Exercise identical limit exhaustion as well as full scans.
+                let run_limited = |arithmetic| {
+                    let mut scan = Scan {
+                        solid: &solid,
+                        exclusion,
+                        precision,
+                        threshold_only: false,
+                        fast: true,
+                        triangle_support: true,
+                        arithmetic,
+                        nose_center: None,
+                        best: None,
+                        lower: f64::INFINITY,
+                        remaining: 1,
+                        work: Some(TriangleWork::default()),
+                    };
+                    scan.triangle(
+                        [
+                            Point3::new(-0.6, 0.9, 0.7),
+                            Point3::new(0.4, -0.4, 0.3),
+                            Point3::new(0.5, 0.5, -0.1),
+                        ],
+                        None,
+                    );
+                    let work = scan.work.unwrap();
+                    (
+                        scan.best.map(witness),
+                        scan.lower.to_bits(),
+                        scan.remaining,
+                        work.cells,
+                        work.depth,
+                        work.limited,
+                    )
+                };
+                let limited = run_limited(pulp::Arch::Scalar);
+                reached_limit |= limited.5;
+                assert_eq!(limited, run_limited(crate::ContactBackend::Simd.arch()));
+            }
+        }
+        assert!(reached_limit);
+        let placed = PlacedTool::new(crate::ToolPose {
+            tip: Point3::new(f64::MAX, -0.0, 0.0),
+            axis: chipwise_geom::Unit3::Z,
+        });
+        let invalid = |simd| match distance_impl(
+            &source,
+            &placed,
+            &solid,
+            None,
+            Precision {
+                tolerance: 0.01,
+                cutoff: 0.0,
+                motion: false,
+            },
+            true,
+            Separation {
+                simd,
+                ..Separation::default()
+            },
+        )
+        .err()
+        {
+            Some(ContactError::Clearance { location, message }) => (point(location), message),
+            _ => panic!("expected clearance coordinate error"),
+        };
+        assert_eq!(invalid(false), invalid(true));
     }
 
     #[test]

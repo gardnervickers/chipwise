@@ -7,6 +7,7 @@
   "spindle_power_kw": 5,
   "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
+  "max_jerk_mm_s3": 10000,
   "bodies": [
     {"name": "Rotary table base", "mount": "fixed", "shape": "box", "center": [0, 0, -50], "size": [102, 87, 18]},
     {"name": "C platter", "mount": "C", "shape": "cylinder", "center": [0, 0, -34], "diameter": 76, "length": 16, "axis": [0, 0, 1]},

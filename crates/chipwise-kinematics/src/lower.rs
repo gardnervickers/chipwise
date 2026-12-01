@@ -25,8 +25,8 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_toolpath::{
-    Clearance, HoleCycle, HoleTarget, Move, MoveTag, OpId, Pose, PoseSample, RepositionReason,
-    Span, ToolId, Toolpath, ValidateOptions,
+    Clearance, CubicSpline, HoleCycle, HoleTarget, Move, MoveTag, OpId, Pose, PoseSample,
+    RepositionReason, Span, ToolId, Toolpath, ValidateOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -414,6 +414,25 @@ pub struct LoweredReposition {
     pub expanded: Vec<TcpMove>,
 }
 
+/// Analytic intent for a contiguous run of checked fallback moves with a
+/// shared operation and source. The fallback remains the normal motion stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoweredSpline {
+    /// Index in the lowered operation table.
+    pub op: usize,
+    /// Canonical source. The item index of a spline is zero.
+    pub source: Source,
+    /// Exact spline in TCP program coordinates, like the move endpoints.
+    pub curve: CubicSpline,
+    /// Allocated maximum distance from spline to fallback chords in mm.
+    pub chord_tolerance_mm: f64,
+    /// The exact curve joins the incoming tip and its full control hull fits
+    /// the known carriage limits with post rounding reserve at fixed orientation.
+    /// If machine bodies are configured, the exact curve also passed clearance.
+    #[serde(default)]
+    pub native_travel_checked: bool,
+}
+
 /// One ordered entry in the lowered program.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LoweredItem {
@@ -451,6 +470,9 @@ pub enum LoweringFinding {
 pub struct Lowered {
     /// Motion and events in execution order.
     pub items: Vec<LoweredItem>,
+    /// Analytic intent for spline runs. Consumers may always use the checked chords.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splines: Vec<LoweredSpline>,
     /// Tools in first-use order.
     pub tools: Vec<LoweredTool>,
     /// Operations in input order.
@@ -735,6 +757,9 @@ pub fn lower_with_control(
             context.record_axis(&end.state);
             match action {
                 Action::Fixed(movement) => context.fixed(start, &end.state, movement, at)?,
+                Action::Spline(curve, kind, feed, tag) => {
+                    context.spline(start, &end.state, curve, kind, feed, tag, at)?
+                }
                 Action::Simultaneous(sample) => {
                     let start = if let Some(rewound) = &end.rewind {
                         let via = context.generated_clearance(start.pose, rewound.pose);
@@ -860,6 +885,7 @@ impl Context<'_> {
 
 enum Action<'a> {
     Fixed(&'a Move),
+    Spline(CubicSpline, MoveKind, Feed, &'a MoveTag),
     Simultaneous(&'a PoseSample),
     Cycle(Unit3, &'a HoleCycle, &'a [HoleTarget]),
     Reposition(Clearance, RepositionReason),
@@ -911,6 +937,25 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                     )?;
                     actions.push(Action::Fixed(movement));
                 }
+            }
+            Span::Spline {
+                axis,
+                curve,
+                kind,
+                feed,
+                tag,
+            } => {
+                push(
+                    Pose {
+                        tip: curve.end(),
+                        axis: *axis,
+                    },
+                    0,
+                    Arrival::Fixed,
+                    Some(*kind),
+                    tag.pass,
+                )?;
+                actions.push(Action::Spline(*curve, *kind, *feed, tag));
             }
             Span::Simultaneous { samples, .. } => {
                 for (index, sample) in samples.iter().enumerate().skip(1) {

@@ -6,6 +6,7 @@ use std::fmt;
 
 pub mod admissible;
 pub mod inverse;
+pub mod jerk_time;
 pub mod lower;
 mod machine_clearance;
 pub mod profile;
@@ -15,8 +16,8 @@ pub use admissible::{Admissible, AzimuthRange, Projection};
 pub use inverse::{OrientationBranch, RotarySolution, Winding};
 pub use lower::{
     Location, LowerControl, LowerOptions, LowerStage, Lowered, LoweredCycle, LoweredItem,
-    LoweredReposition, LoweredTool, LoweringError, LoweringFinding, MoveFlags, PoseClearance,
-    Source, TcpMotion, TcpMove, lower, lower_with_control,
+    LoweredReposition, LoweredSpline, LoweredTool, LoweringError, LoweringFinding, MoveFlags,
+    PoseClearance, Source, TcpMotion, TcpMove, lower, lower_with_control,
 };
 pub use machine_clearance::{MachineBodyChecker, MachineCollision, MachineGeometry};
 pub use profile::{

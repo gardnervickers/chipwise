@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     CollisionResponse, OpInput, PlanError, PlanErrorKind, Stage,
-    precedence::{GuideCast, select},
+    precedence::{GuideCast, contact_floor, select},
     resolve::{PassResolver, ResolveCtx, pose},
 };
 
@@ -215,7 +215,7 @@ impl PassResolver<'_, '_, '_> {
                 continue;
             }
             let Some((updated, policy_normal)) =
-                self.try_relocate(sample, point.guide, axis, locator, projection)?
+                self.try_relocate(sample, &point, axis, locator, projection)?
             else {
                 tested.push(axis);
                 continue;
@@ -230,7 +230,7 @@ impl PassResolver<'_, '_, '_> {
             if decision.after_collision.angle_to(&axis) > 1e-12 {
                 let Some((raw, _)) = self.try_relocate(
                     sample,
-                    point.guide,
+                    &point,
                     decision.after_collision,
                     locator,
                     projection,
@@ -259,7 +259,7 @@ impl PassResolver<'_, '_, '_> {
                 ) {
                 let bound = self.recheck_contact_chord(
                     locator,
-                    [guide, (point.guide, projection)],
+                    [guide, contact_floor(job, env, &point, axis, projection)?],
                     [prior, &updated],
                     Stage::Clearance,
                 )?;

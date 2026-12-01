@@ -1,5 +1,7 @@
 #[path = "plan/access.rs"]
 mod access;
+#[path = "plan/barrel.rs"]
+mod barrel;
 #[path = "plan/blade.rs"]
 mod blade;
 #[path = "plan/cylinder.rs"]
@@ -12,6 +14,8 @@ mod plane;
 mod ruled;
 #[path = "plan/sphere.rs"]
 mod sphere;
+#[path = "plan/spline.rs"]
+mod spline;
 #[path = "plan/swarf.rs"]
 mod swarf;
 

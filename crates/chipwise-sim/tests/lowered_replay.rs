@@ -350,6 +350,7 @@ fn mixed_program_replays_on_each_family_with_sources_events_and_timing() {
                         assert!(level(start).min(level(end)) >= safe - TIP_EPSILON);
                     }
                 }
+                Span::Spline { .. } => panic!("the baseline fixture contains no spline motion"),
                 Span::Event(_) => panic!("a machine event emitted an unlabelled motion"),
             }
         }
@@ -654,6 +655,7 @@ fn analytic_helix_and_fed_link_keep_geometry_and_semantics_in_replay() {
         tip_diameter: 0.0,
         neck_diameter: None,
         neck_length: None,
+        revolved: None,
     };
     let result = simulate(
         kinematics.as_ref(),

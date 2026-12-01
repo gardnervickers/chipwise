@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::{
     ApiError, MAX_STEP_BYTES, check_filename,
     draft::Draft,
+    event_log::EventLog,
     output, part_cache,
     plan_cache::{OperationPaths, PlanCache, PlanKeys},
     presentation,
@@ -56,6 +57,7 @@ pub(crate) struct App {
     planners: Arc<Semaphore>,
     verifiers: Arc<Semaphore>,
     simulations: Mutex<SimulationCache>,
+    pub(crate) event_log: Option<Arc<EventLog>>,
 }
 
 type SimulationKey = (String, u64);
@@ -176,13 +178,18 @@ impl App {
         result
     }
 
-    pub fn open(workspace: Option<PathBuf>) -> io::Result<Arc<Self>> {
-        Self::open_with_registry(workspace, None)
-    }
-
+    #[cfg(test)]
     pub(crate) fn open_with_registry(
         workspace: Option<PathBuf>,
         registry: Option<NextRegistry>,
+    ) -> io::Result<Arc<Self>> {
+        Self::open(workspace, registry, Some("off".into()))
+    }
+
+    pub(crate) fn open(
+        workspace: Option<PathBuf>,
+        registry: Option<NextRegistry>,
+        event_log_dir: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
         chipwise_cam::cutting::external_machine_fingerprint().map_err(io::Error::other)?;
         let workspace = workspace
@@ -191,6 +198,7 @@ impl App {
                 path.canonicalize()
             })
             .transpose()?;
+        let event_log = EventLog::open(workspace.as_deref(), event_log_dir)?.map(Arc::new);
         Ok(Arc::new(Self {
             plan_cache: if registry.is_none() {
                 workspace.as_deref().map(PlanCache::new)
@@ -211,6 +219,7 @@ impl App {
             planners: Arc::new(Semaphore::new(1)),
             verifiers: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
+            event_log,
         }))
     }
 
@@ -221,7 +230,7 @@ impl App {
     ) -> Result<Arc<Session>, ApiError> {
         let sha = format!("{:x}", Sha256::digest(&bytes));
         self.store_step(&sha, &bytes)?;
-        self.create_session(Draft::new(filename, &sha), bytes)
+        self.create_session(Draft::new(filename, &sha), bytes, "import")
     }
 
     pub fn reopen(
@@ -249,23 +258,24 @@ impl App {
         } else {
             self.workspace_step(&step.filename, &step.sha256)?
         };
-        self.create_session(draft, bytes)
+        self.create_session(draft, bytes, "reopen")
     }
 
     fn create_session(
         self: &Arc<Self>,
         draft: Draft,
         bytes: Vec<u8>,
+        cause: &'static str,
     ) -> Result<Arc<Session>, ApiError> {
         let id = Uuid::new_v4().to_string();
         let sha = draft.engine.step.sha256.clone();
         self.persist(&id, 1, &draft)?;
-        let job = Arc::new(Session::new(id.clone(), 1, draft));
+        let job = Arc::new(Session::new(id.clone(), 1, draft, self.event_log.clone()));
         self.jobs
             .lock()
             .map_err(ApiError::internal)?
             .insert(id, job.clone());
-        self.start_plan(&job, 1, Some((sha, bytes)));
+        self.start_plan(&job, 1, Some((sha, bytes)), cause);
         Ok(job)
     }
 
@@ -331,10 +341,19 @@ impl App {
         }
         let sha = step.sha256.clone();
         let bytes = self.workspace_step(&step.filename, &sha)?;
-        let job = Arc::new(Session::new(id.into(), persisted.rev, persisted.draft));
+        let job = Arc::new(Session::new(
+            id.into(),
+            persisted.rev,
+            persisted.draft,
+            self.event_log.clone(),
+        ));
         jobs.insert(id.into(), job.clone());
-        self.start_plan(&job, persisted.rev, Some((sha, bytes)));
+        self.start_plan(&job, persisted.rev, Some((sha, bytes)), "resume");
         Ok(job)
+    }
+
+    pub(crate) fn known_job(&self, id: &str) -> Option<Arc<Session>> {
+        self.jobs.lock().ok()?.get(id).cloned()
     }
 
     pub fn persist(&self, id: &str, rev: u64, draft: &Draft) -> Result<(), ApiError> {
@@ -394,7 +413,11 @@ impl App {
         job: &Arc<Session>,
         rev: u64,
         upload: Option<(String, Vec<u8>)>,
+        cause: &'static str,
     ) -> oneshot::Receiver<Option<Value>> {
+        job.record(rev, "plan_requested", || json!({"cause":cause}));
+        job.record(rev, "plan_revision", || json!({}));
+        job.record(rev, "plan_queued", || json!({"cause":cause}));
         let (done, result) = oneshot::channel();
         let app = self.clone();
         let job = job.clone();
@@ -415,12 +438,10 @@ impl App {
                 work_app.plan(&worker, rev, upload)
             })
             .await;
-            let published = match result
-                .map_err(|error| error.to_string())
-                .and_then(|result| result)
-            {
-                Ok(snapshot) => snapshot,
-                Err(error) => job.fail_plan(rev, &error, editing),
+            let published = match result {
+                Ok(Ok(snapshot)) => snapshot,
+                Ok(Err(error)) => job.fail_plan(rev, &error, "planner_error", editing),
+                Err(error) => job.fail_plan(rev, &error.to_string(), "worker_join_error", editing),
             };
             let _ = done.send(published);
             app.start_verification(&job, rev);
@@ -439,6 +460,7 @@ impl App {
         if state.rev != rev {
             return Ok(None);
         }
+        job.record(rev, "plan_started", || json!({}));
         let draft = state.draft.clone();
         let mut analyzed = state.analyzed.clone();
         let prior = state.plan.clone();
@@ -570,8 +592,14 @@ impl App {
             });
         }
         state.reused_plan = reused || reused_import || reused_disk;
+        job.record_outcomes(&state, &plan);
         state.plan = Some(plan);
         state.working = false;
+        job.record(
+            rev,
+            "plan_completed",
+            || json!({"plan_revision":state.plan_revision, "reused":state.reused_plan}),
+        );
         job.phase(&mut state, "planning", 100);
         job.phase(&mut state, "feeds", 100);
         job.event(
@@ -582,7 +610,7 @@ impl App {
         // The edit snapshot and ready event describe the same published plan.
         // Capture it while holding the lock, before any verifier can start.
         let started = Instant::now();
-        let snapshot = editing.then(|| state.snapshot(&job.id));
+        let snapshot = editing.then(|| job.client_snapshot(&mut state, "edit"));
         log_timing(rev, "edit snapshot", started);
         Ok(snapshot)
     }
@@ -607,6 +635,7 @@ impl App {
             .status
             .send_replace(VerificationStatus::Pending);
         state.verification_pct = 0;
+        job.record(rev, "verification_started", || json!({}));
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
         let run = state.verification_run();
@@ -704,10 +733,16 @@ impl App {
             Ok(verification) => {
                 state.verification = Some(verification);
                 state.verification_pct = 100;
+                job.record(rev, "verification_completed", || json!({}));
                 job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
             }
             Err(message) => {
                 state.verification_error = Some(message.clone());
+                job.record(
+                    rev,
+                    "verification_failed",
+                    || json!({"reason":"verification_error"}),
+                );
                 job.event(
                     &mut state,
                     json!({"type":"rev", "rev":rev, "state":"error", "phase":"verifying", "message":message}),
@@ -775,6 +810,16 @@ pub(crate) struct Session {
     pub id: String,
     inner: Mutex<JobState>,
     channel: broadcast::Sender<Value>,
+    event_log: Option<Arc<EventLog>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ObservedPlan {
+    revision: u64,
+    plan_revision: Option<u64>,
+    planning: bool,
+    plan_failed: bool,
+    verification: &'static str,
 }
 
 pub(crate) struct JobState {
@@ -800,6 +845,7 @@ pub(crate) struct JobState {
     pub posts: VecDeque<(String, Arc<output::Posted>)>,
     pub latest_post: Option<String>,
     events: VecDeque<Value>,
+    last_poll: Option<ObservedPlan>,
 }
 
 impl JobState {
@@ -982,7 +1028,7 @@ fn legacy_note_key(problem: &Value) -> String {
 }
 
 impl Session {
-    fn new(id: String, rev: u64, draft: Draft) -> Self {
+    fn new(id: String, rev: u64, draft: Draft, event_log: Option<Arc<EventLog>>) -> Self {
         let (channel, _) = broadcast::channel(RETAINED_EVENTS);
         let events = VecDeque::from([
             json!({"type":"rev", "rev":rev, "state":"planning"}),
@@ -991,10 +1037,12 @@ impl Session {
         Self {
             id,
             channel,
+            event_log,
             inner: Mutex::new(JobState {
                 rev,
                 draft,
                 events,
+                last_poll: None,
                 working: true,
                 verifying: false,
                 verification_run: VerificationRun::default(),
@@ -1022,7 +1070,130 @@ impl Session {
         self.inner.lock().map_err(ApiError::internal)
     }
 
+    pub(crate) fn record(&self, rev: u64, event: &str, fields: impl FnOnce() -> Value) {
+        if let Some(log) = &self.event_log {
+            log.server(Some(&self.id), Some(rev), event, fields());
+        }
+    }
+
+    pub(crate) fn client_snapshot(&self, state: &mut JobState, via: &str) -> Value {
+        let mut snapshot = state.snapshot(&self.id);
+        snapshot["eventLogEnabled"] = json!(self.event_log.is_some());
+        if self.event_log.is_none() {
+            return snapshot;
+        }
+        let observed = ObservedPlan {
+            revision: state.rev,
+            plan_revision: snapshot["planRevision"].as_u64(),
+            planning: state.working,
+            plan_failed: state.error.is_some(),
+            verification: if state.verification.is_some() {
+                "current"
+            } else if state.verification_error.is_some() {
+                "failed"
+            } else if state.verifying {
+                "running"
+            } else {
+                "pending"
+            },
+        };
+        if via != "poll" || state.last_poll.as_ref() != Some(&observed) {
+            self.record(state.rev, "job_state", || {
+                json!({
+                    "via":via, "planning":observed.planning, "plan_failed":observed.plan_failed,
+                    "plan_revision":observed.plan_revision, "verification":observed.verification,
+                    "verification_pct":state.verification_pct,
+                    "readiness":snapshot["readiness"]["state"], "program_empty":snapshot["programEmpty"],
+                })
+            });
+            if via == "poll" {
+                state.last_poll = Some(observed);
+            }
+        }
+        snapshot
+    }
+
+    fn record_outcomes(&self, state: &JobState, plan: &Planned) {
+        let Some(log) = &self.event_log else {
+            return;
+        };
+        let positions: HashMap<_, _> = state
+            .draft
+            .engine
+            .setups
+            .iter()
+            .flat_map(|setup| state.draft.ordered_operations(&setup.id))
+            .enumerate()
+            .map(|(index, op)| (op.id.as_str(), index + 1))
+            .collect();
+        let events = plan.operation_outcomes.iter().filter_map(|outcome| {
+            let op_index = positions.get(outcome["id"].as_str()?);
+            let (event, stage, reason) = match outcome["status"].as_str()? {
+                "planned" => ("op_generated", "Planning", None),
+                "unavailable" => ("op_refused", "Strategy", Some("no_strategy")),
+                "requested" => ("op_refused", "Setup", Some("no_setup")),
+                "refused" => {
+                    let diagnostic = &outcome["diagnostic"];
+                    let stage = match diagnostic["stage"].as_str() {
+                        Some(
+                            stage @ ("Selection"
+                            | "Orientation"
+                            | "Setup"
+                            | "Stock"
+                            | "Chart"
+                            | "Pattern"
+                            | "AxisPolicy"
+                            | "Admissibility"
+                            | "Contact"
+                            | "Clearance"
+                            | "Smoothing"
+                            | "Fitting"
+                            | "Linking"
+                            | "Validation"
+                            | "Contour setup"
+                            | "Chamfer setup"
+                            | "Chamfer tessellation"),
+                        ) => stage,
+                        _ => "Planning",
+                    };
+                    let reason = match diagnostic["code"].as_str() {
+                        Some(
+                            code @ ("invalid_selection" | "entry_blocked" | "wear_lead"
+                            | "stock_too_large" | "empty_region" | "unreachable"),
+                        ) => code,
+                        _ if outcome["reason"]
+                            .as_str()
+                            .is_some_and(presentation::missing_tool) =>
+                        {
+                            "no_tool"
+                        }
+                        _ => "unspecified",
+                    };
+                    ("op_refused", stage, Some(reason))
+                }
+                _ => return None,
+            };
+            Some(json!({"event":event, "stage":stage, "reason":reason, "op_index":op_index}))
+        });
+        log.server_batch(Some(&self.id), Some(state.rev), events);
+    }
+
     pub fn begin_revision(&self, state: &mut JobState, draft: Draft, rev: u64) {
+        self.record(state.rev, "plan_superseded", || json!({"by_revision":rev}));
+        if state.working {
+            self.record(
+                state.rev,
+                "plan_canceled",
+                || json!({"reason":"superseded", "by_revision":rev}),
+            );
+        }
+        if state.verifying {
+            self.record(
+                state.rev,
+                "verification_canceled",
+                || json!({"reason":"superseded", "by_revision":rev}),
+            );
+        }
         state.verification_run.supersede();
         state.verification_run = VerificationRun::default();
         state.rev = rev;
@@ -1038,7 +1209,7 @@ impl Session {
         self.event(state, json!({"type":"rev", "rev":rev, "state":"planning"}));
     }
 
-    fn fail_plan(&self, rev: u64, reason: &str, editing: bool) -> Option<Value> {
+    fn fail_plan(&self, rev: u64, reason: &str, code: &str, editing: bool) -> Option<Value> {
         if let Ok(mut state) = self.lock()
             && state.rev == rev
         {
@@ -1046,17 +1217,32 @@ impl Session {
             let reason =
                 presentation::DiagnosticLabels::new(Some(&state.draft), state.current_plan())
                     .text(reason);
+            self.record(rev, "plan_failed", || {
+                let phase = state
+                    .events
+                    .iter()
+                    .rev()
+                    .find_map(|event| event["phase"].as_str());
+                json!({"stage":phase, "reason":code})
+            });
             state.error = Some(reason.clone());
             self.event(
                 &mut state,
                 json!({"type":"rev","rev":rev,"state":"error","message":reason}),
             );
-            return editing.then(|| state.snapshot(&self.id));
+            return editing.then(|| self.client_snapshot(&mut state, "edit"));
         }
         None
     }
 
     pub fn event(&self, state: &mut JobState, event: Value) {
+        if self.event_log.is_some() && event["type"] == "rev" {
+            self.record(
+                state.rev,
+                "job_state_published",
+                || json!({"state":event["state"], "phase":event["phase"]}),
+            );
+        }
         state.events.push_back(event.clone());
         if state.events.len() > RETAINED_EVENTS {
             state.events.pop_front();
@@ -1097,12 +1283,54 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn event_log_records_cancellation_of_a_superseded_queued_plan() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
+        let permit = app.planners.acquire().await.unwrap();
+        let job = Arc::new(Session::new(
+            Uuid::new_v4().to_string(),
+            1,
+            Draft::new("test.step", ""),
+            app.event_log.clone(),
+        ));
+        let done = app.start_plan(&job, 1, None, "edit");
+        {
+            let mut state = job.lock().unwrap();
+            let draft = state.draft.clone();
+            job.begin_revision(&mut state, draft, 2);
+        }
+        drop(permit);
+        assert!(done.await.unwrap().is_none());
+        let rows = fs::read_to_string(root.path().join(&job.id).join("events.jsonl")).unwrap();
+        let events = rows
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|row| row["revision"] == 1)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .map(|row| row["event"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "plan_requested",
+                "plan_revision",
+                "plan_queued",
+                "plan_superseded",
+                "plan_canceled"
+            ]
+        );
+        assert_eq!(events.last().unwrap()["by_revision"], 2);
+    }
+
+    #[tokio::test]
     async fn failed_check_keeps_the_plan_for_retry_but_failed_plan_does_not() {
-        let app = App::open(None).unwrap();
+        let app = App::open_with_registry(None, None).unwrap();
         let job = Arc::new(Session::new(
             "test".into(),
             1,
             Draft::new("bracket.step", ""),
+            None,
         ));
         let bytes = include_bytes!("../../../cam/samples/bracket.step");
         app.plan(&job, 1, Some(("bracket".into(), bytes.to_vec())))
@@ -1121,7 +1349,9 @@ mod tests {
         let draft = state.draft.clone();
         job.begin_revision(&mut state, draft, 2);
         drop(state);
-        let failed = job.fail_plan(2, "Plan failed", true).unwrap();
+        let failed = job
+            .fail_plan(2, "Plan failed", "planner_error", true)
+            .unwrap();
         assert!(failed["planRevision"].is_null());
         assert!(failed["verification"]["error"].is_null());
         assert!(!app.start_verification(&job, 2));
@@ -1129,8 +1359,8 @@ mod tests {
 
     #[tokio::test]
     async fn superseded_revision_leaves_the_queue_and_releases_active_worker() {
-        let app = App::open(None).unwrap();
-        let job = Session::new("revision-test".into(), 1, Draft::new("test.step", ""));
+        let app = App::open_with_registry(None, None).unwrap();
+        let job = Session::new("revision-test".into(), 1, Draft::new("test.step", ""), None);
         let old = job.lock().unwrap().verification_run();
         let (started, running) = oneshot::channel();
         let (finished, mut worker_done) = oneshot::channel();
@@ -1179,7 +1409,7 @@ mod tests {
 
     #[test]
     fn in_flight_simulation_is_shared_after_results_cache_eviction() {
-        let app = App::open(None).unwrap();
+        let app = App::open_with_registry(None, None).unwrap();
         let run = VerificationRun::default();
         let first = app.simulation_cache("first", 1, &run);
         for index in 0..RETAINED_SIMULATION_JOBS {

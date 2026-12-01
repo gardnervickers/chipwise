@@ -234,6 +234,7 @@ fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
         ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill => "end_mill",
         ToolKind::BallEndmill => "ball_mill",
         ToolKind::BullnoseEndmill => "bull_mill",
+        ToolKind::BarrelEndmill => "barrel_mill",
         ToolKind::FaceMill => "face_mill",
         ToolKind::ChamferMill => "chamfer_mill",
         ToolKind::Drill => "drill",
@@ -270,6 +271,12 @@ fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
             .filter(|(_, value)| !value.is_null())
             .map(|(key, value)| (key.into(), value)),
     );
+    if let Some(barrel) = g.barrel.filter(|_| tool.kind == ToolKind::BarrelEndmill) {
+        flat.insert("barrel".into(), json!(barrel));
+        if let Some(angle) = g.taper_angle {
+            flat.insert("taper_angle".into(), json!(angle));
+        }
+    }
     if let Some(angle) = g.tip_angle {
         match tool.kind {
             ToolKind::Drill | ToolKind::SpotDrill => {

@@ -1,12 +1,15 @@
 //! Coupon and determinism coverage for the posted replay adapter.
 
+#[path = "posted_tests/barrel.rs"]
+mod barrel;
+
 use std::collections::BTreeMap;
 
 use chipwise_geom::{Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::{LoweredItem, MachineModel, Setup, lower, profiles};
 use chipwise_post::tcp;
 use chipwise_toolpath::{
-    Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
+    CubicSpline, Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
 };
 
 use super::{PostedCase, post_case, post_with_machine};
@@ -26,11 +29,14 @@ fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'
 
 #[test]
 fn clear_samples_keep_identical_tcp_paths_without_machine_bodies() {
-    for case in cases()
-        .into_iter()
-        .filter(|case| case.id.contains("pocket") || case.id.contains("sphere"))
-    {
-        let planned = super::lower_case(&case, "xyz", chipwise_geom::Rigid::identity()).unwrap();
+    let all = cases();
+    for id in [
+        "coupon/pocket-box/flat6",
+        "coupon/sphere-cap/ball6",
+        "coupon/scallop-sphere/ball2",
+    ] {
+        let case = all.iter().find(|case| case.id == id).unwrap();
+        let planned = super::lower_case(case, "xyz", chipwise_geom::Rigid::identity()).unwrap();
         let mut profile = serde_json::to_value(planned.machine.machine()).unwrap();
         profile.as_object_mut().unwrap().remove("bodies");
         profile
@@ -90,6 +96,60 @@ fn posted_replay_reports_housing_collision_with_the_nc_line_and_body_names() {
             .any(|gate| gate.name == "collisions" && !gate.pass)
     );
     assert_eq!(posted.program.text, nc);
+}
+
+#[test]
+fn posted_replay_checks_native_spline_off_its_endpoint_chord() {
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    case.operations.truncate(1);
+    let curve = CubicSpline::new([
+        Point3::new(0.0, 0.0, 30.0),
+        Point3::new(10.0 / 3.0, 4.0, 30.0),
+        Point3::new(20.0 / 3.0, 4.0, 30.0),
+        Point3::new(10.0, 0.0, 30.0),
+    ])
+    .unwrap();
+    case.operations[0].path.spans = vec![Span::Spline {
+        axis: Unit3::Z,
+        curve,
+        kind: MoveKind::Link,
+        feed: Feed::PerMinute(300.0),
+        tag: Default::default(),
+    }];
+    let mut posted = post_case(
+        &case,
+        L4Options {
+            dialect: "linuxcnc-tcp",
+            native_splines: true,
+            ..L4Options::new("xyz")
+        },
+    )
+    .unwrap();
+    let physical_line = posted
+        .program
+        .decoded_moves
+        .iter()
+        .find(|entry| entry.spline)
+        .expect("expected a native spline in the NC program")
+        .line;
+
+    // Install the stop after posting. Only the curve near its quarter point
+    // moves the table into the stop. The midpoint and endpoint chord are clear.
+    let mut profile = serde_json::to_value(posted.machine.machine()).unwrap();
+    profile["body_collision_exclusions"] = serde_json::json!([]);
+    profile["bodies"] = serde_json::json!([
+        {"name": "table", "mount": "Y", "shape": "box", "center": [0, 0, -40], "size": [0.5, 0.5, 0.5]},
+        {"name": "stop", "mount": "fixed", "shape": "box", "center": [-2.5, -2.25, -40], "size": [0.5, 0.5, 0.5]}
+    ]);
+    posted.machine = MachineModel::from_json(&profile.to_string()).unwrap();
+    let replay = posted.replay(&case, 0.5).unwrap();
+    let hit = replay.sweep.machine_collision.unwrap();
+    assert_eq!(replay.physical_lines[hit.line - 1], physical_line);
+    assert_eq!((hit.first.as_str(), hit.second.as_str()), ("table", "stop"));
+    assert!(!hit.unresolved);
 }
 
 #[test]
@@ -330,9 +390,8 @@ fn blade_posted_cycle_and_winding() {
             let posted = post_case(
                 &case,
                 L4Options {
-                    machine: profile,
                     dialect,
-                    setup: None,
+                    ..L4Options::new(profile)
                 },
             )
             .unwrap();
@@ -513,6 +572,69 @@ fn run_options_remain_copy_and_l4_accepts_borrowed_cli_strings() {
     );
     assert_eq!(bundled.lowered, loaded.lowered);
     assert_eq!(bundled.program.text, loaded.program.text);
+}
+
+#[test]
+fn cycle_time_gate_can_select_the_jerk_limited_metric() {
+    use crate::benchmark::{CycleTimeModel, Limits};
+    use crate::gate::Threshold;
+
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("stepped-block"))
+        .unwrap();
+    case.benchmark = Some(Limits {
+        leftover_mean: Threshold::with_spacing(1.0, 0.0),
+        cut_axis_step_deg: 180.0,
+        cut_rotary_acceleration_deg_s2: 1000.0,
+        cut_rotary_step_deg: 360.0,
+        rewind_count: 0,
+        cycle_time_s: 1000.0,
+        cycle_time_model: CycleTimeModel::JerkLimited,
+    });
+    let options = RunOptions {
+        run_mutations: false,
+        ..RunOptions::default()
+    };
+    let l4 = selected_machine("xyz", None);
+    let jerk = run_case_with_l4(&case, &options, l4).unwrap();
+    let jerk_metrics = jerk.metrics.as_ref().unwrap();
+    let estimate = jerk_metrics.cycle_time_jerk_s.unwrap();
+    let gate = jerk
+        .gates
+        .iter()
+        .find(|g| g.name == "cycle-time/jerk-limited")
+        .unwrap();
+    assert!(gate.pass && gate.value == Some(estimate) && estimate > 0.0);
+
+    let no_machine = crate::run_case(&case, &options).unwrap();
+    let gate = no_machine
+        .gates
+        .iter()
+        .find(|g| g.name == "cycle-time/jerk-limited")
+        .unwrap();
+    assert!(!gate.pass && gate.value.is_none());
+
+    case.benchmark.as_mut().unwrap().cycle_time_model = CycleTimeModel::Nominal;
+    let nominal = run_case_with_l4(&case, &options, l4).unwrap();
+    let gate = nominal
+        .gates
+        .iter()
+        .find(|g| g.name == "cycle-time/nominal")
+        .unwrap();
+    let metrics = nominal.metrics.unwrap();
+    assert!(gate.pass && gate.value == metrics.nominal_cycle_time_s && gate.value.is_some());
+    assert_eq!(
+        metrics.nominal_cycle_time_s,
+        jerk_metrics.nominal_cycle_time_s
+    );
+    assert_eq!(metrics.cycle_time_s, jerk_metrics.cycle_time_s);
+    assert!(
+        serde_json::to_value(metrics)
+            .unwrap()
+            .get("cycle_time_jerk_s")
+            .is_none()
+    );
 }
 
 #[test]

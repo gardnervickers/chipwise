@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chipwise_cutter::AxialCylinder;
 use chipwise_geom::{Part, Rigid, Vec3, glam::DQuat};
-use chipwise_kinematics::{BodyMount, Joints, LoweredItem, RotaryTravel, TcpMove};
+use chipwise_kinematics::{BodyMount, Joints, LoweredItem, RotaryTravel, TcpMove, jerk_time};
 use chipwise_sim::{lowered::joint_moves, motion::MoveKind as SimMove};
 use chipwise_toolpath::{MachineEvent, MoveKind, RepositionReason, Span};
 use chipwise_tools::RotarySide;
@@ -15,7 +15,7 @@ use super::Mesh;
 use crate::{
     Case, Error,
     case::map_point,
-    coupon::blade::BLADE_CASE_ID,
+    coupon::blade::{BARREL_CASE_ID, BLADE_CASE_ID},
     posted::{lower_case, machine::spindle_nose, stock_bounds},
     sweep::Motion,
 };
@@ -31,6 +31,8 @@ pub(super) struct Replay {
     bodies: Vec<Body>,
     spindle_nose: Option<AxialCylinder>,
     total_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle_time_jerk_s: Option<f64>,
     moves: Vec<Move>,
     events: Vec<Event>,
 }
@@ -136,7 +138,12 @@ impl TaggedMove<'_> {
 
 pub(super) fn replay(case: &Case, motion: &Motion) -> Result<Replay, Error> {
     let (profile, mounting) = match case.id.as_str() {
-        BLADE_CASE_ID => ("xyzac-table-table", seated(case, Rigid::identity(), 25.0)?),
+        BLADE_CASE_ID | BARREL_CASE_ID => {
+            ("xyzac-table-table", seated(case, Rigid::identity(), 25.0)?)
+        }
+        id if id.starts_with("coupon/barrel-") => {
+            ("xyzac-table-table", seated(case, Rigid::identity(), 25.0)?)
+        }
         "coupon/helical-groove/ball4" => ("xyza-table", translated(Rigid::identity(), 20.0)?),
         "coupon/pocket-box/flat6" => {
             let side = case
@@ -359,6 +366,9 @@ fn project(
             .collect(),
         spindle_nose: spindle_nose(machine)?,
         total_s: lowered.total_time_s,
+        cycle_time_jerk_s: jerk_time::estimate(lowered, machine, 0.0, |_| true)
+            .ok()
+            .flatten(),
         moves,
         events,
     })
@@ -423,6 +433,27 @@ fn part_clock(case: &Case, motion: &Motion, moves: &[TaggedMove<'_>]) -> Vec<[f6
 mod tests {
     use super::*;
     use crate::{posted::tests::pocket_with_rewind, sweep::Level};
+
+    #[test]
+    fn lab_prepared_barrel_exports_both_stages() {
+        let case = crate::coupon::blade::barrel_case().unwrap();
+        let motion = crate::sweep::motion(&case, Level::L3).unwrap();
+        let playback = replay(&case, &motion).unwrap();
+        assert_eq!(playback.profile, "xyzac-table-table");
+        let finishing_tool = case.tools.last().unwrap().number();
+        assert!(
+            playback
+                .moves
+                .iter()
+                .any(|motion| { motion.kind == MoveKind::Cut && motion.tool == finishing_tool })
+        );
+        assert!(playback.moves.iter().any(|motion| {
+            motion.kind == MoveKind::Cut && motion.op_id == crate::coupon::blade::STOCK_PREPARATION
+        }));
+        assert!(playback.events.iter().any(|event| {
+            matches!(event.kind, EventKind::ToolChange { tool } if tool == finishing_tool)
+        }));
+    }
 
     #[test]
     fn lab_machine_rewind_is_ordered_and_pauses_the_part_clock() {

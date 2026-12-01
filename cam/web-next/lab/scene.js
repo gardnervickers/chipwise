@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { loadSimulationVolume } from '../simulation.js';
+import { loadSimulationVolume, revolvedSections } from '../simulation.js';
 import { Viewport } from '../viewport.js';
 import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, POSE_STRIDE, axisTicks, moveClass, movePose, sourceAt } from './logic.js';
 import { jointNames, machineKinematics } from './machine.js';
@@ -76,6 +76,17 @@ function machineBody({mesh:bodyMesh,shape,size,diameter,length,axis,center}, col
 }
 
 function toolModel(tool) {
+  if (tool.revolved) {
+    const model = new THREE.Group();
+    const colors = {cutter:0xe9d6ad, neck:0xa8bdc5, shank:0xa8bdc5, holder:0x8797af};
+    for (const {kind, points} of revolvedSections(tool)) {
+      const profile = points.map((p) => new THREE.Vector2(...p));
+      const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile,32),shaded(colors[kind] ?? colors.holder));
+      mesh.rotation.x = Math.PI/2;
+      model.add(mesh);
+    }
+    return model;
+  }
   const radius = tool.diameter/2;
   const height = Math.min(tool.fluteLength,tool.stickout);
   const corner = tool.kind === 'ball' ? radius : tool.kind === 'bullnose'

@@ -176,7 +176,7 @@ impl Trace {
                     ))
                     .into_inner()
             };
-            let linear_tip = !matches!(actual.kind, MoveKind::Arc { .. })
+            let linear_tip = matches!(actual.kind, MoveKind::Rapid | MoveKind::Linear)
                 && (actual.interp == Interpolation::Tcp || !actual.has_rotary_motion());
             let assembly = assemblies.get(&entry.tool).ok_or_else(|| {
                 Error::Oracle(format!(

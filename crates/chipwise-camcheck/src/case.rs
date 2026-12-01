@@ -11,7 +11,9 @@ use chipwise_sim::{
     stock::StockShape,
     tool::{Tool, ToolKind},
 };
-use chipwise_toolpath::{Clearance, CycleKind, Pose, Span, Toolpath, ToolpathDocument};
+use chipwise_toolpath::{
+    Clearance, CubicSpline, CycleKind, Pose, Span, Toolpath, ToolpathDocument,
+};
 use chipwise_tools::{Holder, HolderSegment};
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,8 @@ pub struct Case {
     pub operations: Vec<Operation>,
     /// Nominal deviation tolerance in mm before grid error.
     pub tolerance_mm: f64,
+    /// Optional Fast replay pitch for features smaller than the default grid.
+    pub fast_replay_spacing_mm: Option<f64>,
     /// Case-specific Full replay pitch in mm. Defaults to the standard Full
     /// pitch. An explicit `RunOptions::spacing_mm` takes precedence.
     pub full_replay_spacing_mm: Option<f64>,
@@ -117,6 +121,7 @@ impl ToolDefinition {
     /// Simulator holder segments use their maximum diameter. Match those
     /// cylinders here. Bullnose corners are analytic here and inscribed
     /// frusta in the stock model, per the simulator's profile-error bound.
+    /// Barrel tools share the exact catalog assembly with the stock model.
     pub fn assembly(&self) -> Result<Assembly, Error> {
         self.assembly_with_spindle_nose(None)
     }
@@ -125,6 +130,24 @@ impl ToolDefinition {
         &self,
         spindle_nose: Option<AxialCylinder>,
     ) -> Result<Assembly, Error> {
+        let invalid = |error: chipwise_cutter::CutterError| {
+            Error::Invalid(format!("Tool {}: {error}", self.id()))
+        };
+        if self.definition.kind == chipwise_tools::ToolKind::BarrelEndmill {
+            if self.id().is_empty() || self.number() == 0 {
+                return Err(Error::Invalid(format!(
+                    "Unsupported or incomplete tool {}",
+                    self.id()
+                )));
+            }
+            return Assembly::from_tool_with_spindle(
+                &self.definition,
+                self.holder.as_ref(),
+                spindle_nose,
+            )
+            .map(|mapped| mapped.assembly)
+            .map_err(invalid);
+        }
         let tool = self.simulator()?;
         let diameter = tool.diameter;
         let angle = tool.tip_angle.to_radians();
@@ -143,9 +166,12 @@ impl ToolDefinition {
                 tip_diameter: tool.tip_diameter,
                 half_angle: angle / 2.0,
             },
-        };
-        let invalid = |error: chipwise_cutter::CutterError| {
-            Error::Invalid(format!("Tool {}: {error}", self.id()))
+            ToolKind::Barrel => {
+                return Err(Error::Invalid(format!(
+                    "Missing barrel assembly for {}",
+                    self.id()
+                )));
+            }
         };
         let cutter = Cutter::new(shape, tool.flute_length.min(tool.stickout)).map_err(invalid)?;
         let holder = (!tool.holder.is_empty()).then(|| Holder {
@@ -293,6 +319,7 @@ impl Case {
             tools: Vec::new(),
             operations: Vec::new(),
             tolerance_mm: 0.05,
+            fast_replay_spacing_mm: None,
             full_replay_spacing_mm: None,
             validation_budget: None,
             expectations: Vec::new(),
@@ -367,7 +394,7 @@ impl Case {
         }
         for op in &mut result.operations {
             for span in &mut op.path.spans {
-                transform_span(span, rigid);
+                transform_span(span, rigid)?;
             }
         }
         result.expectations = self
@@ -477,7 +504,7 @@ pub(crate) fn map_unit(rigid: &Rigid<Part, Part>, unit: Unit3) -> Unit3 {
     rigid.apply_unit(UnitIn::new(unit)).into_inner()
 }
 
-fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) {
+fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) -> Result<(), Error> {
     let point = |p| map_point(rigid, p);
     let unit = |u| map_unit(rigid, u);
     let pose = |p: &mut Pose| {
@@ -500,6 +527,11 @@ fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) {
                     c.normal = unit(c.normal);
                 }
             }
+        }
+        Span::Spline { axis, curve, .. } => {
+            *axis = unit(*axis);
+            *curve = CubicSpline::new(curve.control_points().map(point))
+                .map_err(|error| Error::Invalid(format!("Cannot transform spline: {error}")))?;
         }
         Span::Cycle { axis, holes, cycle } => {
             let old = *axis;
@@ -542,6 +574,7 @@ fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) {
         }
         Span::Event(_) => {}
     }
+    Ok(())
 }
 
 pub(crate) fn fine_bore_basis(axis: Unit3) -> (Vec3, Vec3) {

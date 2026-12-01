@@ -60,6 +60,10 @@ Stickout comes from the explicit below-holder length, then the difference betwee
 
 **Default.** Reads the CAM default library's flat tool records, including `type`, geometry, and optional tool numbers. Accepts nested geometry and common metric aliases. The paired `holder_diameter` and `holder_length` fields supply shared cylindrical holders. Pitch ranges, cutter-specific overrides, and explicit cutter dimensions are preserved. Global CAM settings such as `clearance_mm` are consumed by the planner outside this tool library.
 
+For a barrel end mill, LinuxCNC export writes the maximum cutting diameter
+in `D` and adds the form, tip diameter and segment radius to the comment.
+The native library retains the profile dimensions used for planning and replay.
+
 ## Feature queries
 
 Feature JSON has a `kind` tag and the fields below. Lengths are in millimeters, angles in degrees, and area in square millimeters. All dimensions and optional `min_rpm` are positive. `reach_margin` defaults to 0.25 mm for features with cutting depth and may be set to zero.

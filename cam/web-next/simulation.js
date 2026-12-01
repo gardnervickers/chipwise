@@ -6,8 +6,13 @@ const identity = Object.freeze([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 const linearAxes = {x:[1,0,0],y:[0,1,0],z:[0,0,1]};
 const arcStride = 13;
 const sweepColumn = 12;
+const splineStride = 12;
 export const volumeBrickSize = 8;
 const littleEndianHost = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+// Range inputs serialize user input to 15 significant digits.
+export const scrubberEnd = (duration) => Number(duration.toPrecision(15));
+export const scrubberTime = (value, max, start, end) => value >= max ? end : start + value;
 
 function segmentPoint(column, offset, { x, y, z }) {
   return new Vector3(column[offset+x], column[offset+y], column[offset+z]);
@@ -16,7 +21,7 @@ function segmentPoint(column, offset, { x, y, z }) {
 function prepareTimeline(manifest) {
   const { joints, kinematics, segments, total, ops, tools, problems } = manifest;
   const jointIndex = Object.fromEntries(joints.map((name, index) => [name.toLowerCase(), index]));
-  const { count, arc } = segments;
+  const { count, arc, spline } = segments;
   const from = Float64Array.from(segments.from);
   const to = Float64Array.from(segments.to);
   // The worker transfers the lookup and all curve coefficients as two buffers.
@@ -46,6 +51,18 @@ function prepareTimeline(manifest) {
     curves[base+sweepColumn] = arc.sweep[slot];
     arcSlots[index] = slot+1;
   }
+  const splineSlots = new Uint32Array(spline ? count : 0);
+  const splineSteps = new Uint16Array(spline ? count : 0);
+  const splineControls = Float64Array.from(spline?.controls ?? []);
+  for (const [slot, index] of (spline?.index ?? []).entries()) {
+    const base = slot*splineStride;
+    const [a,b,c,d] = Array.from({length:4},(_,i) => new Vector3().fromArray(splineControls,base+i*3));
+    const first = a.addScaledVector(b,-2).add(c).length();
+    const last = b.addScaledVector(c,-2).add(d).length();
+    // Maximum chord error is bounded by the second derivative times h²/8.
+    splineSlots[index] = slot+1;
+    splineSteps[index] = clamp(Math.ceil(Math.sqrt(.75*Math.max(first,last)/.05)),1,4096);
+  }
   return {
     joints, jointIndex, kinematics, ops, tools, problems, count, total,
     t0:Float64Array.from(segments.t0),
@@ -55,7 +72,7 @@ function prepareTimeline(manifest) {
     op:Int32Array.from(segments.op),
     tool:Int32Array.from(segments.tool),
     line:Uint32Array.from(segments.line),
-    from, to, arcSlots, curves,
+    from, to, arcSlots, curves, splineSlots, splineSteps, splineControls,
   };
 }
 
@@ -151,7 +168,7 @@ export function selectionHead(timeline, range, time) {
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {
   if (index < 0) return result.fill(0);
   const { length } = timeline.joints;
-  const { from, to, jointIndex, arcSlots, curves } = timeline;
+  const { from, to, jointIndex, arcSlots, curves, splineSlots, splineControls } = timeline;
   const offset = index * length;
   if (fraction === 0 || fraction === 1) {
     const column = fraction === 0 ? from : to;
@@ -168,6 +185,16 @@ export function jointsAt(timeline, { index, fraction }, result = new Float64Arra
     const angle = curves[base+sweepColumn]*fraction;
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const coordinate = (i) => curves[base+i] + cos*curves[base+i+3] + sin*curves[base+i+6] + fraction*curves[base+i+9];
+    result[jointIndex.x] = coordinate(0);
+    result[jointIndex.y] = coordinate(1);
+    result[jointIndex.z] = coordinate(2);
+  }
+  const splineSlot = splineSlots?.[index];
+  if (splineSlot) {
+    const base = (splineSlot-1)*splineStride;
+    const t = fraction, u = 1-t;
+    const coordinate = (i) => u*u*u*splineControls[base+i] + 3*u*u*t*splineControls[base+i+3] +
+      3*u*t*t*splineControls[base+i+6] + t*t*t*splineControls[base+i+9];
     result[jointIndex.x] = coordinate(0);
     result[jointIndex.y] = coordinate(1);
     result[jointIndex.z] = coordinate(2);
@@ -220,6 +247,39 @@ export function cutterProfile(tool) {
   const corner = tool?.kind === 'ball' ? radius :
     tool?.kind === 'bullnose' ? clamp(tool.cornerRadius ?? tool.corner_radius ?? 0, 0, radius) : 0;
   return { radius, corner };
+}
+
+// Sample the exact exported meridian for display. Stock removal uses the
+// analytic arcs on the server and is independent of this mesh resolution.
+export function revolvedSections({revolved}) {
+  const sections = [];
+  for (const [index, segment] of revolved.profile.segments.entries()) {
+    const {start,end} = segment;
+    const kind = revolved.components[index];
+    let section = sections.at(-1);
+    if (!section || section.kind !== kind) {
+      section = {kind, points:[[0,start.z]]};
+      if (start.r > 0) section.points.push([start.r,start.z]);
+      sections.push(section);
+    }
+    if (segment.kind === 'arc') {
+      const {center,ccw} = segment;
+      const angle = (p) => Math.atan2(p.z-center.z,p.r-center.r);
+      const begin = angle(start);
+      const tau = 2*Math.PI;
+      const sign = ccw ? 1 : -1;
+      const sweep = ((sign*(angle(end)-begin))%tau+tau)%tau;
+      const radius = Math.hypot(start.r-center.r,start.z-center.z);
+      const count = Math.ceil(sweep*64/Math.PI);
+      for (let i = 1; i < count; i++) {
+        const a = begin+sign*sweep*i/count;
+        section.points.push([Math.max(0,center.r+radius*Math.cos(a)),center.z+radius*Math.sin(a)]);
+      }
+    }
+    section.points.push([end.r,end.z]);
+  }
+  for (const {points} of sections) points.push([0,points.at(-1)[1]]);
+  return sections.filter(({points}) => points[0][1] < points.at(-1)[1]);
 }
 
 function volumeBricks(removal, classification, [nx,ny,nz]) {
@@ -330,10 +390,11 @@ export class SimulationStockCache {
 
   constructor(viewport, url, changed, {
     manifest = loadSimulationManifest, volume = loadSimulationVolume,
+    failure,
     idle = () => new Promise((resolve) => globalThis.requestIdleCallback ?
       requestIdleCallback(resolve) : setTimeout(resolve,50)),
   } = {}) {
-    Object.assign(this,{viewport,url,changed,manifest,volume,idle});
+    Object.assign(this,{viewport,url,changed,manifest,volume,idle,failure});
   }
 
   select(plan, rev, setup) {
@@ -386,6 +447,7 @@ export class SimulationStockCache {
   async load(entry, setup, resolution, controller) {
     const {signal} = controller;
     const rev = this.rev;
+    let stage = 'simulation_manifest';
     try {
       if (resolution === 384) await this.idle();
       signal.throwIfAborted();
@@ -404,12 +466,15 @@ export class SimulationStockCache {
         else entry.noVolume = true;
         return;
       }
+      stage = 'simulation_volume';
       const decoded = await this.volume(new URL(result.volume.url,url).href,result.volume,signal);
       signal.throwIfAborted();
+      stage = 'simulation_upload';
       const uploaded = await this.viewport.uploadVolume(setup,resolution,result.volume,decoded,signal,entry.timeline.ops);
       if (!uploaded && !signal.aborted) throw new Error('The GPU could not display the stock volume.');
     } catch (error) {
       if (!signal.aborted) {
+        this.failure?.(stage,error,rev);
         entry.errors.set(resolution,{resolution,message:error.status === 404 ?
           'Simulation is unavailable on this server.' : error.message});
         if (error.status === 409) this.changed(error);

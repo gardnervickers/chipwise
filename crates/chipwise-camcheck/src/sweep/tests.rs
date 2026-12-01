@@ -4,7 +4,9 @@ use chipwise_contact::{ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind};
+use chipwise_toolpath::{
+    Clearance, CubicSpline, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, MoveTag,
+};
 use chipwise_tools::ToolKind;
 
 use super::{CHORD_FRACTION, Intent, Motion, SpanReplay, fixture, pose};
@@ -64,6 +66,41 @@ fn analytic_arc_and_helix_remain_within_the_chord_budget() {
             }
         }
         assert!(motion.origin(0).is_none());
+    }
+}
+
+#[test]
+fn spline_replay_reserves_clearance_margin_and_preserves_origin() {
+    let curve = CubicSpline::new([
+        Point3::ZERO,
+        Point3::new(2.0, 2.0, 0.0),
+        Point3::new(4.0, 2.0, 0.0),
+        Point3::new(6.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    let tolerance = 0.01;
+    let tag = MoveTag {
+        pass: Some(7),
+        source: vec![2],
+        ..MoveTag::default()
+    };
+    let mut motion = Motion::default();
+    span(&mut motion, &mut None, 9)
+        .spline(
+            &curve,
+            Unit3::Z,
+            Intent::new(MoveKind::Cut, Feed::PerMinute(60.0), tag.clone()),
+            tolerance,
+        )
+        .unwrap();
+    assert!((motion.cycle_time_s - curve.length()).abs() < 1e-12);
+    assert_eq!(motion.origins.first().unwrap().from.tip, curve.point(0.0));
+    assert_eq!(motion.origins.last().unwrap().to.tip, curve.point(1.0));
+    assert!(motion.origins.len() > 1);
+    for origin in &motion.origins {
+        assert_eq!((origin.span, origin.item, &origin.tag), (9, 0, &tag));
+        assert_eq!((origin.from.axis, origin.to.axis), (Unit3::Z, Unit3::Z));
+        assert!(origin.chord_bound_mm > 0.0 && origin.chord_bound_mm <= tolerance);
     }
 }
 
