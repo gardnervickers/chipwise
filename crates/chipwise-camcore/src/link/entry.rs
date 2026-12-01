@@ -276,16 +276,21 @@ pub(super) fn axial_approach(
     checks: &Checks<'_, '_, '_>,
     from: ToolPose,
     to: ToolPose,
+    has_previous_motion: bool,
 ) -> Result<Option<Vec<Motion>>, PlanError> {
     let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
         return Ok(Some(Vec::new()));
     };
     if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
-        let kind = if checks.options.rapid_air_links && checks.air_rapid(motion)? {
-            MoveKind::Rapid
-        } else {
-            motion.kind
-        };
+        // The first posted block can start from the controller's tool-change
+        // position. Only promote approaches whose start is established in
+        // the same linked path.
+        let kind =
+            if has_previous_motion && checks.options.rapid_air_links && checks.air_rapid(motion)? {
+                MoveKind::Rapid
+            } else {
+                motion.kind
+            };
         Ok(Some(vec![Motion { kind, ..motion }]))
     } else {
         Ok(None)
@@ -447,7 +452,7 @@ pub(super) fn candidates(
                         + 4.0 * CURVE_EPS)
                         .max(checks.options.min_lift_height),
                 );
-                if let Some(mut approach) = axial_approach(checks, above, opening)? {
+                if let Some(mut approach) = axial_approach(checks, above, opening, false)? {
                     approach.extend(Motion::line(point, target.tip, target.axis, MoveKind::Ramp));
                     add(approach);
                 }

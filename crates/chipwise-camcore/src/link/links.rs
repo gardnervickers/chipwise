@@ -551,7 +551,7 @@ impl State {
             let Some(top) = exit(via, target) else {
                 continue;
             };
-            let Some(approach) = entry::axial_approach(checks, top, target)? else {
+            let Some(approach) = entry::axial_approach(checks, top, target, pre.is_some())? else {
                 continue;
             };
             let mut connection = Connection::new(if pre.is_some() {
@@ -700,7 +700,7 @@ impl State {
         else {
             return Ok(None);
         };
-        let Some(approach) = entry::axial_approach(checks, b, to)? else {
+        let Some(approach) = entry::axial_approach(checks, b, to, true)? else {
             return Ok(None);
         };
         let mut connection = Connection::new(LinkKind::MinimumLift);

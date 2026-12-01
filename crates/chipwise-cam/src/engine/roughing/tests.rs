@@ -334,6 +334,13 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     }
     let (case, posted) = post_sample(&part, &planned, operation, path)
         .unwrap_or_else(|error| record_failure("lowering and posting", error.to_string()));
+    let mut moves = posted.lowered.moves();
+    assert_ne!(
+        moves.next().unwrap().feed,
+        chipwise_toolpath::Feed::Rapid,
+        "the first block runs from the controller's tool-change position"
+    );
+    assert!(moves.any(|motion| motion.feed == chipwise_toolpath::Feed::Rapid));
     let text = &posted.program.text;
     assert!(text.contains("M3") && !posted.program.decoded_moves.is_empty());
     fs::write(output.join(format!("{sample}.ngc")), text).unwrap();
