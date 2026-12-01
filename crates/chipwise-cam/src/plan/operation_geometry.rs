@@ -4,6 +4,7 @@ use super::*;
 use std::collections::HashSet;
 
 mod chamfer;
+pub(crate) use chamfer::chamfer_edge_data;
 
 struct Level {
     z: f64,

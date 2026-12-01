@@ -112,6 +112,11 @@ pub struct PlannedOperation {
     pub(crate) allowance: f64,
     #[serde(skip)]
     pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
+    #[serde(
+        default,
+        skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
+    )]
+    pub(crate) authorized_removal: chipwise_geom::removal::RemovalVolumes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<OperationExecution>,
 }
@@ -129,6 +134,7 @@ impl PlannedOperation {
             path: Some(path),
             allowance,
             chamfer_notes: Vec::new(),
+            authorized_removal: Default::default(),
             execution: None,
         }
     }

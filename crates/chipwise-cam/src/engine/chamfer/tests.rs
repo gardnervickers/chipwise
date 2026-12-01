@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use chipwise_camcheck::{
     Case, Fixture, Operation as CheckOperation, ToolDefinition, gate, posted::PostedCase,
 };
-use chipwise_geom::{Curve3, tolerance::ToleranceBudget};
+use chipwise_geom::{ChartGeometry, Curve3, tolerance::ToleranceBudget};
 use chipwise_post::tcp;
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::ValidateOptions;
@@ -22,7 +22,6 @@ const MOLD: &[u8] = include_bytes!("../../../../../cam/samples/mold.step");
 
 #[test]
 fn chamfer_adapter_preserves_analytics_and_incident_faces() {
-    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 1e-9).unwrap());
     let selection = Selection {
         target: Target::Faces(vec![FaceId(6)]),
         ..Selection::default()
@@ -31,8 +30,7 @@ fn chamfer_adapter_preserves_analytics_and_incident_faces() {
         {"edge_id":"1","start":[0.,0.],"end":[1.,0.],"arc":null,"faces":[1,2]},
         {"edge_id":"2","start":[1.,0.],"end":[1.,0.],"arc":[[0.,0.],-std::f64::consts::TAU],"faces":[3,6]}
     ]});
-    let (paths, notes) = resolved_edges(&geometry, &chart, &selection).unwrap();
-    assert!(notes.is_empty());
+    let paths = resolved_edges(&geometry, &selection).unwrap();
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0].id, "2");
     assert!((paths[0].curve.sweep() + std::f64::consts::TAU).abs() < 1e-9);
@@ -42,11 +40,10 @@ fn chamfer_adapter_preserves_analytics_and_incident_faces() {
 
     let mut sharp = geometry;
     sharp["modeled"] = json!(false);
-    let (paths, notes) = resolved_edges(&sharp, &chart, &selection).unwrap();
-    assert!(paths.is_empty());
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].reason, SkipReason::MissingRetainedBevel);
-    assert!(notes[0].at.distance(Point3::new(-1., 0., 2.)) < 1e-9);
+    let paths = resolved_edges(&sharp, &selection).unwrap();
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].modeled.is_none());
+    assert_eq!(paths[0].wall_draft, 0.0);
 }
 
 #[test]
@@ -54,14 +51,28 @@ fn chamfer_adapter_preserves_analytics_and_incident_faces() {
 fn chamfer_workbench_samples() {
     let mut evidence = Vec::new();
     let mut over_budget = Vec::new();
-    for (name, step) in [("bracket", BRACKET), ("manifold", MANIFOLD), ("mold", MOLD)] {
+    let mut missing_cuts = Vec::new();
+    for (name, step, bottom) in [
+        ("bracket", BRACKET, false),
+        ("manifold", MANIFOLD, false),
+        ("mold", MOLD, false),
+        ("bracket-bottom", BRACKET, true),
+    ] {
         let part = analyse_step(step).unwrap();
         let mut job = Job {
             stock: Stock::Offsets {
-                min: [0.; 3],
-                max: [0., 0., 0.5],
+                min: [0., 0., if bottom { 0.5 } else { 0.0 }],
+                max: [0., 0., if bottom { 0.0 } else { 0.5 }],
             },
-            setups: vec![Setup::default()],
+            setups: vec![if bottom {
+                Setup {
+                    id: "bottom".into(),
+                    side: "bottom".into(),
+                    ..Setup::default()
+                }
+            } else {
+                Setup::default()
+            }],
             ..Job::default()
         };
         // The outside faces begin on size. Facing removes the authored axial
@@ -71,25 +82,27 @@ fn chamfer_workbench_samples() {
             .plan_preview_with_registry(&part, job, &NextRegistry::default())
             .unwrap()
             .job;
-        job.step.filename = format!("{name}.step");
+        job.step.filename = format!("{}.step", if bottom { "bracket" } else { name });
         let chosen = job
             .operations
             .iter()
-            .find(|op| op.kind == "edge_chamfer")
+            .find(|op| op.kind == "edge_chamfer" && !bottom)
             .map(|op| op.id.clone());
         for op in &mut job.operations {
             op.enabled = op.kind == "facing" || chosen.as_ref() == Some(&op.id);
         }
         let setup_id = job.setups[0].id.clone();
         let id = chosen.unwrap_or_else(|| {
-            job.add_operation(
-                "deburr",
-                &setup_id,
-                OperationTargets::default(),
-                None,
-                Default::default(),
-            )
-            .unwrap()
+            let targets = if bottom {
+                // This stock has only been faced. The long flat exterior
+                // wall is on size, and the rounded blank corners still
+                // need prep before the neighboring arcs can be selected.
+                bracket_bottom_edge(&part)
+            } else {
+                OperationTargets::default()
+            };
+            job.add_operation("deburr", &setup_id, targets, None, Default::default())
+                .unwrap()
         });
         let mut planner = AppPlanner::default();
         let planned = planner.plan_with_final_stock(&part, job).unwrap();
@@ -113,8 +126,9 @@ fn chamfer_workbench_samples() {
             assert!(path.cutting_length() > 0.0);
             replay(&part, &planned, name, &id)
         } else {
-            assert_ne!(name, "bracket", "modeled chamfer has no path: {outcome:?}");
-            assert_eq!(outcome["status"], "skipped", "{outcome:?}");
+            if name != "mold" || outcome["status"] != "skipped" {
+                missing_cuts.push((name, outcome["reason"].clone()));
+            }
             Value::Null
         };
         let skips = outcome["chamfer_notes"].as_array().map_or(0, Vec::len);
@@ -138,9 +152,49 @@ fn chamfer_workbench_samples() {
         .unwrap();
     }
     assert!(
+        missing_cuts.is_empty(),
+        "sample chamfer missing: {missing_cuts:?}"
+    );
+    assert!(
         over_budget.is_empty(),
         "cold sample plans exceeded 1000 ms: {over_budget:?}"
     );
+}
+
+fn bracket_bottom_edge(part: &Part) -> OperationTargets {
+    let edges = part.mesh["chamfer_edges"].as_array().unwrap();
+    let edge = edges
+        .iter()
+        .enumerate()
+        .filter_map(|(id, edge)| {
+            if !edge["circle"].is_null()
+                || !edge["sides"]
+                    .as_array()?
+                    .iter()
+                    .any(|side| side["top_normal"][2].as_f64().is_some_and(|z| z < -0.999))
+            {
+                return None;
+            }
+            let point = |name| {
+                serde_json::from_value::<[f64; 3]>(edge[name].clone())
+                    .ok()
+                    .map(Point3::from_array)
+            };
+            let (a, b) = (point("start")?, point("end")?);
+            let on_blank_wall = (0..2).any(|i| {
+                [part.bbox.min[i], part.bbox.max[i]]
+                    .iter()
+                    .any(|wall| (a[i] - wall).abs() < 1e-6 && (b[i] - wall).abs() < 1e-6)
+            });
+            (on_blank_wall && (a.z - part.bbox.min[2]).abs() < 1e-6).then_some((id, a.distance(b)))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("prepared straight bracket edge")
+        .0;
+    OperationTargets {
+        edges: vec![edge.to_string()],
+        ..Default::default()
+    }
 }
 
 fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value {
@@ -277,7 +331,9 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
     )
     .unwrap();
     let arc_count = posted.checks.arcs;
-    assert!(cut_arcs > 0, "{name} lost the recognized chamfer arcs");
+    if matches!(name, "bracket" | "manifold") {
+        assert!(cut_arcs > 0, "{name} lost the recognized chamfer arcs");
+    }
     let lines: Vec<_> = posted.text.lines().collect();
     let posted_cut_arcs: usize = lowering
         .lowered
@@ -314,14 +370,30 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
     )
     .unwrap();
     let spacing = 0.25;
-    let replay = post.replay(&case, spacing).unwrap();
+    let volumes = program.authorized_removal.clone();
+    let ids: Vec<_> = case
+        .operations
+        .iter()
+        .map(|op| op.path.op.0.clone())
+        .collect();
+    let replay = post
+        .replay_with_removal(
+            &case,
+            spacing,
+            std::sync::Arc::new(move |op, point| {
+                ids.get(op)
+                    .and_then(|id| volumes.get(id))
+                    .is_some_and(|volumes| volumes.contains(Point3::from_array(point)))
+            }),
+        )
+        .unwrap();
     assert!(replay.fidelity_gates.iter().all(|gate| gate.pass));
     let metrics = replay.measure(&case, spacing).unwrap();
     for gate in gate::standard_gates(&case, &metrics) {
         assert!(gate.pass, "{name}: {gate:?}");
     }
     assert_eq!(metrics.gouge_max_mm, 0.0);
-    let (width_error, probes) = sample_widths(
+    let (width_error, probes, sharp_probes) = sample_widths(
         resolved,
         &program
             .toolpaths
@@ -329,10 +401,12 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
             .find(|path| path.op.0 == chamfer_id)
             .unwrap(),
         &replay.sweep.simulation,
-        spacing,
     );
-    let width_limit = case.tolerance_mm + spacing;
+    let width_limit = case.tolerance_mm;
     assert!(probes > 0);
+    if matches!(name, "manifold" | "bracket-bottom") {
+        assert!(sharp_probes > 0, "no sharp-edge width probes");
+    }
     assert!(
         width_error <= width_limit,
         "chamfer width error {width_error} exceeds {width_limit}"
@@ -340,15 +414,15 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
     json!({"chamfer_cut_arcs":cut_arcs,"chamfer_posted_cut_arcs":posted_cut_arcs,
         "posted_arcs":arc_count,"gouge_mm":metrics.gouge_max_mm,
         "collisions":metrics.collisions.len(),"spacing_mm":spacing,"posted_bytes":post.program.text.len(),
-        "width_error_mm":width_error,"width_limit_mm":width_limit,"width_probes":probes})
+        "width_error_mm":width_error,"width_limit_mm":width_limit,"width_probes":probes,
+        "sharp_width_probes":sharp_probes})
 }
 
 fn sample_widths(
     setup: &Value,
     path: &chipwise_toolpath::Toolpath,
     sim: &chipwise_sim::stock::Simulation,
-    spacing: f64,
-) -> (f64, usize) {
+) -> (f64, usize, usize) {
     let origin = Point3::from_array(serde_json::from_value(setup["origin_model"].clone()).unwrap());
     let mount = environment::setup_mount(setup).unwrap().work_from_part;
     let axis = |i| Unit3::new(Vec3::new(mount[i], mount[i + 1], mount[i + 2])).unwrap();
@@ -359,9 +433,17 @@ fn sample_widths(
         .iter()
         .find(|target| target["id"] == path.op.0)
         .unwrap();
-    let (edges, _) = resolved_edges(target, &chart, &Selection::default()).unwrap();
+    let regions = target["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(target), Vec::as_slice);
+    let edges: Vec<_> = regions
+        .iter()
+        .flat_map(|region| resolved_edges(region, &Selection::default()).unwrap())
+        .collect();
     let mut maximum = 0.0_f64;
     let mut probes = 0;
+    let mut sharp_probes = 0;
+    let grid = sim.sampling_grid();
     for (axis, movements) in path.spans.iter().filter_map(|span| match span {
         Span::ConstantAxis { axis, moves } => Some((axis, moves)),
         _ => None,
@@ -372,42 +454,85 @@ fn sample_widths(
         {
             let curve = movement.curve;
             let length = curve.length();
-            if length <= 4.0 * spacing {
+            if length <= 1e-8 {
                 continue;
             }
             for fraction in [0.25, 0.5, 0.75] {
                 let along = fraction * length;
-                let point = chart.to_chart(curve.point_at(along)).unwrap();
+                let tip = curve.point_at(along);
+                let point = chart.to_chart(tip).unwrap();
+                let height = (tip - origin).dot(axis.get());
                 let Some((edge, source)) = edges
                     .iter()
                     .map(|edge| (edge, edge.curve.closest_point(point)))
-                    .min_by(|(_, a), (_, b)| a.distance(point).total_cmp(&b.distance(point)))
+                    .min_by(|(a, qa), (b, qb)| {
+                        qa.distance(point)
+                            .hypot(a.top - height)
+                            .total_cmp(&qb.distance(point).hypot(b.top - height))
+                    })
                 else {
                     continue;
                 };
-                if source
-                    .distance(edge.curve.from())
-                    .min(source.distance(edge.curve.to()))
-                    <= spacing
-                {
-                    continue;
+                let outward = curve.tangent_at(along).get().cross(axis.get());
+                // The sample tools have a 90-degree cone. Modeled bevels
+                // supply their own dimensions.
+                let bevel = edge.modeled.unwrap_or(Bevel {
+                    width: 0.25,
+                    depth: 0.25 / (1.0 - edge.wall_draft),
+                });
+                let cone = bevel.width / bevel.depth + edge.wall_draft;
+                let top = chart.lift(source, edge.top).unwrap().point;
+                let middle = top - outward * ((bevel.width - edge.wall_draft * bevel.depth) / 2.0);
+                let nearest =
+                    [0, 1].map(|i| ((middle[i] - grid.min[i]) / grid.pitch[i]).floor() as isize);
+                let samples = (-1..=1).flat_map(|y| (-1..=1).map(move |x| [x, y]));
+                for delta in samples {
+                    let [u, v] = [0, 1].map(|i| nearest[i] + delta[i]);
+                    if u < 0 || v < 0 || u >= grid.dims[0] as isize || v >= grid.dims[1] as isize {
+                        continue;
+                    }
+                    let point = Point3::new(
+                        grid.min[0] + (u as f64 + 0.5) * grid.pitch[0],
+                        grid.min[1] + (v as f64 + 0.5) * grid.pitch[1],
+                        top.z,
+                    );
+                    let xy = chart.to_chart(point).unwrap();
+                    let nominal = edge.curve.closest_point(xy);
+                    let inward = match edge.curve {
+                        Seg2::Line { from, to } => (to - from).normalize().perp(),
+                        Seg2::Arc { center, ccw, .. } => {
+                            (nominal - center).normalize() * if ccw { -1.0 } else { 1.0 }
+                        }
+                    };
+                    let inset = (xy - nominal).dot(inward);
+                    let axial = (inset - bevel.width) / cone;
+                    if axial > -0.15 * bevel.depth || axial < -0.85 * bevel.depth {
+                        continue;
+                    }
+                    // The vertical ray is native. A ray can cross several
+                    // parts of the design, so select the material interval
+                    // immediately below the targeted level.
+                    let up = axis.get().z;
+                    let Some(z) = sim
+                        .dexel_intervals(2, [u as usize, v as usize])
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|[lo, hi]| {
+                            let [inner, outer] = if up > 0.0 { [lo, hi] } else { [hi, lo] };
+                            ((inner - top.z) * up < -bevel.depth).then_some(outer)
+                        })
+                        .min_by(|a, b| (a - top.z).abs().total_cmp(&(b - top.z).abs()))
+                    else {
+                        continue;
+                    };
+                    maximum = maximum.max((z - (top.z + up * axial)).abs() * cone);
+                    probes += 1;
+                    sharp_probes += usize::from(edge.modeled.is_none());
                 }
-                let outward = Unit3::new(curve.tangent_at(along).get().cross(axis.get())).unwrap();
-                let bevel = edge.modeled.unwrap();
-                let datum = chart
-                    .lift(source, edge.top - bevel.depth * 0.5)
-                    .unwrap()
-                    .point
-                    - outward.get() * (bevel.width * 0.5);
-                let error = gate::signed_thickness(sim, datum, outward)
-                    .unwrap()
-                    .unwrap();
-                maximum = maximum.max(error.abs());
-                probes += 1;
             }
         }
     }
-    (maximum, probes)
+    (maximum, probes, sharp_probes)
 }
 
 fn assert_setup_sheet(

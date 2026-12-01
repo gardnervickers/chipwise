@@ -92,7 +92,9 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
-    mesh["edge_face_ids"] = json!(engine::chamfer::edge_faces(&loaded, &mesh["edges"]));
+    let (face_ids, edges) = plan::chamfer_edge_data(&loaded, &mesh["edges"]);
+    mesh["edge_face_ids"] = json!(face_ids);
+    mesh["chamfer_edges"] = json!(edges);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -111,6 +113,8 @@ pub struct SetupProgram {
     pub toolpaths: Vec<Toolpath>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub allowances: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_removal: BTreeMap<String, chipwise_geom::removal::RemovalVolumes>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -634,6 +638,7 @@ fn plan_inner(
         });
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
+        let mut authorized_removal = BTreeMap::new();
         let mut setup_operations = std::mem::take(&mut setup["operations"]);
         for target in setup_operations
             .as_array_mut()
@@ -752,6 +757,9 @@ fn plan_inner(
                     }
                 }
                 if let Some(path) = planned.path {
+                    if !planned.authorized_removal.is_empty() {
+                        authorized_removal.insert(id.clone(), planned.authorized_removal);
+                    }
                     operation.tool_ids.push(path.tool.0.clone());
                     if path.cutting_length() > 0. {
                         cutting_operations.insert(id.clone());
@@ -791,6 +799,7 @@ fn plan_inner(
             work_offset: offset,
             toolpaths,
             allowances,
+            authorized_removal,
         });
     }
     for op in &mut job.operations {
@@ -860,6 +869,7 @@ fn plan_inner(
         {
             program.toolpaths.retain(|path| path.op.0 != id);
             program.allowances.remove(&id);
+            program.authorized_removal.remove(&id);
         }
         cutting_operations.remove(&id);
         blocking_reasons.push(format!("{id}: {reason}"));

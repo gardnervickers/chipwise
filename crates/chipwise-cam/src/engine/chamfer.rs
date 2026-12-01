@@ -8,14 +8,13 @@
 //! Legacy diameter screens, pre-clipped machining paths, fixed edge stop
 //! limits, cutter compensation, traversal direction, separate lead shapes,
 //! retract/feed heights, and inferred bevels in place of fillets are unmapped.
-//! The retained part for contact is the imported mesh. A sharp edge is skipped
-//! until the operation can supply a retained boundary that contains its bevel.
+//! Sharp edges authorize cutting within the bounded bevel on selected stock-ready edges.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use chipwise_camcore::{
     axis::Fixed,
-    chart::{ChartGeometry, PlaneChart},
+    chart::PlaneChart,
     link::StandardLinker,
     pipeline::{
         self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection,
@@ -61,23 +60,20 @@ impl NextPlanner for Planner {
         if width <= 0.0 {
             return Err(invalid("Chamfer width must be positive".into()));
         }
-        let mut notes = Vec::new();
         let mut edges = Vec::new();
         for region in input.geometry["regions"]
             .as_array()
             .map_or(std::slice::from_ref(input.geometry), Vec::as_slice)
         {
-            let (region_edges, skipped) =
-                resolved_edges(region, &chart, &selection).map_err(invalid)?;
-            edges.extend(region_edges);
-            notes.extend(skipped);
+            edges.extend(resolved_edges(region, &selection).map_err(invalid)?);
         }
         if edges.is_empty() {
             return Ok(PlannedOperation {
                 path: None,
                 allowance: 0.0,
                 execution: None,
-                chamfer_notes: notes,
+                chamfer_notes: Vec::new(),
+                authorized_removal: Default::default(),
             });
         }
         let tool = input
@@ -131,6 +127,7 @@ impl NextPlanner for Planner {
         let mut link = Chamfer::link_options(lead);
         // Disconnected edges can straddle the walls that split them. Link
         // at clearance instead of probing lateral shortcuts at cut height.
+        link.local_stock_clearance = true;
         link.max_stay_down_distance = 0.0;
         link.direct_link_max_length = 0.0;
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
@@ -220,10 +217,11 @@ impl NextPlanner for Planner {
                 settings.max_pass_width =
                     Some(settings.max_pass_width.map_or(step, |max| max.min(step)));
             }
-            Chamfer::new(edges.clone(), settings, selection.clone())
+            Chamfer::new(edges.clone(), settings, selection.clone()).protect_sharp_caps()
         };
         let mut planned = run(&build(pattern_settings.clone()))?;
         if tip_offset != Some(0.0)
+            && (tip_offset.is_some() || planned.path.is_none())
             && planned.chamfer_notes.iter().any(|note| {
                 matches!(
                     note.reason,
@@ -240,7 +238,6 @@ impl NextPlanner for Planner {
                 planned = alternate;
             }
         }
-        planned.chamfer_notes.extend(notes);
         if let Some(path) = &mut planned.path {
             path.spans.insert(
                 0,
@@ -259,10 +256,14 @@ pub(super) fn checked_path(
     input: PlanInput<'_, '_>,
 ) -> Result<PlannedOperation, NextPlanError> {
     let mut error = None;
-    let result = chipwise_gate::chain::with_planning_environment(op, input, |job, env, linker| {
+    let chord_bound = input
+        .tolerance
+        .share(chipwise_geom::tolerance::ToleranceStage::Tessellation)
+        / 4.0;
+    let result = chipwise_gate::chain::with_authorized_removal(op, input, |job, env, linker| {
         plan(job, env, linker).inspect_err(|err| error = Some(err.clone()))
     });
-    result.map(|(plan, _)| plan).map_err(|failure| {
+    let (mut planned, removal) = result.map_err(|failure| {
         let Some(error) = error else {
             return NextPlanError::Strategy {
                 operation: op.op.0.clone(),
@@ -277,7 +278,24 @@ pub(super) fn checked_path(
             location: error.location.map(|at| at.to_array()),
             message: error.message,
         }
-    })
+    })?;
+    if let Some(path) = &mut planned.path
+        && !removal.is_empty()
+    {
+        path.tolerance
+            .record(
+                chipwise_geom::tolerance::ToleranceStage::Tessellation,
+                chord_bound,
+            )
+            .map_err(|error| NextPlanError::Strategy {
+                operation: op.op.0.clone(),
+                stage: "Chamfer tessellation".into(),
+                location: None,
+                message: error.to_string(),
+            })?;
+        planned.authorized_removal = removal;
+    }
+    Ok(planned)
 }
 
 fn plan(
@@ -288,7 +306,18 @@ fn plan(
     let mut notes = Vec::new();
     let result = {
         let _timer = crate::timing::stage("chamfer resolve");
-        pipeline::resolve(job, env)
+        let options = pipeline::PlanOptions {
+            local_stock_bounds: true,
+            ..Default::default()
+        };
+        if crate::timing::enabled() {
+            pipeline::resolve_with_stats(job, env, &options).map(|(resolved, stats)| {
+                eprintln!("chipwise-cam timing: {} chamfer {stats:?}", job.op.0);
+                resolved
+            })
+        } else {
+            pipeline::resolve_with_options(job, env, &options)
+        }
     };
     let mut resolved = match result {
         Ok(resolved) => resolved,
@@ -298,6 +327,7 @@ fn plan(
                 allowance: job.allowance,
                 execution: None,
                 chamfer_notes: notes,
+                authorized_removal: Default::default(),
             });
         }
         Err(error) => return Err(error),
@@ -332,6 +362,7 @@ fn plan(
                     allowance: job.allowance,
                     execution: None,
                     chamfer_notes: notes,
+                    authorized_removal: Default::default(),
                 });
             }
             Err(error) if error.kind == PlanErrorKind::NoAdmissibleEntry => {
@@ -340,10 +371,10 @@ fn plan(
                 };
                 let before = resolved.passes.len();
                 resolved.passes.retain(|piece| {
-                    piece
-                        .samples
-                        .first()
-                        .is_none_or(|sample| sample.tip.distance(at) > 1e-8)
+                    [piece.samples.first(), piece.samples.last()]
+                        .into_iter()
+                        .flatten()
+                        .all(|sample| sample.tip.distance(at) > 1e-8)
                 });
                 if resolved.passes.len() == before {
                     return Err(error);
@@ -362,6 +393,7 @@ fn plan(
         allowance: job.allowance,
         execution: None,
         chamfer_notes: notes,
+        authorized_removal: Default::default(),
     })
 }
 
@@ -373,15 +405,13 @@ struct RecognizedEdge {
     arc: Option<([f64; 2], f64)>,
     #[serde(default)]
     faces: Vec<u32>,
+    #[serde(default)]
+    wall_draft: f64,
 }
 
-fn resolved_edges(
-    region: &Value,
-    chart: &PlaneChart,
-    selection: &Selection,
-) -> Result<(Vec<Edge>, Vec<SkipNote>), String> {
+fn resolved_edges(region: &Value, selection: &Selection) -> Result<Vec<Edge>, String> {
     let Some(paths) = region.get("chamfer_paths") else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Vec::new());
     };
     let top = required(region, "top_z")?;
     let modeled = if region["modeled"] == true {
@@ -398,7 +428,6 @@ fn resolved_edges(
         None
     };
     let mut edges = Vec::new();
-    let mut notes = Vec::new();
     let paths: Vec<RecognizedEdge> = serde_json::from_value(paths.clone())
         .map_err(|error| format!("Chamfer edge geometry: {error}"))?;
     for path in paths {
@@ -424,27 +453,16 @@ fn resolved_edges(
                 }
             }
         };
-        if modeled.is_some() {
-            edges.push(Edge {
-                id: path.edge_id,
-                curve,
-                top,
-                faces,
-                modeled,
-            });
-        } else {
-            let at = chart
-                .lift(curve.point_at(0.5), top)
-                .map_err(|error| error.to_string())?
-                .point;
-            notes.push(SkipNote {
-                edge: path.edge_id,
-                at,
-                reason: SkipReason::MissingRetainedBevel,
-            });
-        }
+        edges.push(Edge {
+            id: path.edge_id,
+            curve,
+            top,
+            faces,
+            modeled,
+            wall_draft: path.wall_draft,
+        });
     }
-    Ok((edges, notes))
+    Ok(edges)
 }
 
 fn selection(input: &NextPlanInput<'_>, overrides: &Value) -> Result<Selection, String> {
@@ -514,73 +532,11 @@ pub(crate) fn notes_json(notes: &[SkipNote]) -> Value {
             SkipReason::UnpreparedStock => ("unprepared_stock", "Prepare the wall and top at this edge before chamfering."),
             SkipReason::CutterMismatch => ("cutter_mismatch", "The selected tool cannot reach the bevel at its width and angle."),
             SkipReason::OffsetCollapse => ("offset_collapse", "The cutter cannot fit the compensated edge."),
-            SkipReason::MissingRetainedBevel => ("missing_retained_bevel", "This sharp edge needs a bevel in the retained geometry for gouge checking."),
             SkipReason::Clearance => ("clearance", "The edge portion could not be certified within clearance and selection limits."),
             SkipReason::NoAirEntry => ("no_air_entry", "The edge portion has no certified air entry."),
         };
         json!({"edge": note.edge, "location": note.at.to_array(), "reason": reason, "message": message})
     }).collect())
-}
-
-/// Preserve incident B-rep face IDs in the compact order of the imported
-/// edge display polylines. The importer omits seams and unresolved edges.
-pub(crate) fn edge_faces(
-    loaded: &specify_core::part::LoadedPart,
-    polylines: &Value,
-) -> Vec<Vec<usize>> {
-    let key = |point: [f64; 3]| point.map(|v| (10_000.0 * v).round() as i64);
-    let part = &loaded.part;
-    let incidence = part.edge_faces();
-    let mut by_endpoints = BTreeMap::<_, Vec<usize>>::new();
-    for (i, edge) in part.edges.iter().enumerate() {
-        if incidence.get(i).is_none_or(|faces| faces.len() != 2)
-            || loaded.unresolved_edges.contains(&i)
-            || part.unresolved_edges().contains(&i)
-        {
-            continue;
-        }
-        if let Some((first, last)) = edge.samples.first().zip(edge.samples.last()) {
-            by_endpoints
-                .entry((key(*first), key(*last)))
-                .or_default()
-                .push(i);
-        }
-    }
-    polylines
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|polyline| {
-            let Some(coords) = polyline.as_array() else {
-                return Vec::new();
-            };
-            let point = |p: &[Value]| -> Option<[i64; 3]> {
-                let [a, b, c] = p else {
-                    return None;
-                };
-                Some(key([a.as_f64()?, b.as_f64()?, c.as_f64()?]))
-            };
-            let Some(ends) = coords
-                .first_chunk::<3>()
-                .and_then(|first| Some((point(first)?, point(coords.last_chunk::<3>()?)?)))
-            else {
-                return Vec::new();
-            };
-            by_endpoints
-                .get(&ends)
-                .and_then(|candidates| {
-                    candidates.iter().find(|&&i| {
-                        let mut samples = part.edges[i].samples.iter().copied().map(key);
-                        coords
-                            .chunks_exact(3)
-                            .all(|p| point(p).is_some_and(|p| samples.any(|q| q == p)))
-                    })
-                })
-                .and_then(|&i| incidence.get(i))
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect()
 }
 
 #[cfg(test)]
