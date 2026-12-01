@@ -356,3 +356,10 @@ files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
 
 A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.
+
+LinuxCNC export accepts `options.path_mode` with `blend`, `exact`,
+and `off`. The default `blend` spends part of the operation's tolerance
+budget on eligible cuts, subject to `options.blend_tolerance_mm` as a
+cap. `exact` selects G61 and `off` retains the dialect's G61 preamble.
+Posted sections include the applied `pathControl`. Files include
+`cycleTimeJerkS` when the machine profile provides jerk and acceleration.

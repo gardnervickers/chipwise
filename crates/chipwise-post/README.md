@@ -209,8 +209,9 @@ differs in `linuxcnc-tcp`.
   could also disable arcs or helices, restrict principal planes or cap
   sweep, and fall back to chords on a failed native arc block check. TCP
   XYZ uses all three principal planes and stops on final readback failure.
-- **Path control and modal reset.** The old post supported bounded
-  blending with G64 P/Q and exact stop with G61.1. TCP selects G61. The
+- **Path control and modal reset.** TCP starts in G61. Workbench
+  LinuxCNC exports can blend consecutive checked XYZ cuts with G64 P/Q0,
+  using P from the operation's tolerance budget. The
   old explicit G49, G92.1, M5 and M9 at startup and G49 at XYZ shutdown
   are absent from the TCP XYZ sequence.
 - **Comments and source maps.** TCP still supports passive header, tool
