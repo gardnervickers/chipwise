@@ -42,7 +42,14 @@ function verificationStatus(s) {
   }
   if (s.verifyPct === 100) return 'Loading verification results…';
   if (s.verifyPct != null) return `Verifying toolpaths · ${s.verifyPct}%`;
-  return s.planning ? 'Planning toolpaths…' : 'Verifying toolpaths…';
+  return s.planning ? planningStatus(s) : 'Verifying toolpaths…';
+}
+
+function planningStatus({job,planProgress:progress}) {
+  if (progress?.rev !== job.rev) return job.outline ? 'Waiting to plan toolpaths…' : 'Planning toolpaths…';
+  if (progress.op == null) return 'Planning toolpaths…';
+  const name = allOps(job).find(({id}) => id === progress.op)?.name;
+  return `${progress.pass ? 'Replanning shared tools' : 'Planning'} ${Math.min(progress.done+1,progress.total)} of ${progress.total}${name ? ' · '+h(name) : ''}`;
 }
 
 function readinessRows(s, issues) {
@@ -86,7 +93,9 @@ export function readiness(s) {
     s.blocked ? `${blockedLabel} · ${countLabel(readinessRows(s,blockers).length,'blocker')}${reviews ? ' and '+reviews : ''}${off ? ' · '+off : ''}` :
     `Ready to post · ${[off,reviews && `${reviews} to review`].filter(Boolean).join(' · ') ||
       countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
-  return [state,`<span class="readiness-mark${off && state === 'ready' ? ' warn' : ''}" aria-hidden="true"></span><span>${sentence}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
+  const progress = s.planning && s.planProgress?.rev === s.job.rev && s.planProgress.op != null ?
+    `<progress class="plan-progress" value="${s.planProgress.pct}" max="100" aria-label="Planning progress"></progress>` : '';
+  return [state,`<span class="readiness-mark${off && state === 'ready' ? ' warn' : ''}" aria-hidden="true"></span><span>${sentence}</span>${progress}${button('Readiness details','readiness-details',{style:'text-action'})}`];
 }
 
 // Suggested operations the planner switched off. Operations the user disabled are not listed.

@@ -176,7 +176,7 @@ export class Workbench extends EventTarget {
     this.auxToken++;
     this.resumeView = resumeView;
     Object.assign(this.s, {
-      job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
+      job:null, op:null, verification:null, verified:false, pending:false, planning:false, planProgress:null, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], features:[],
       simulation:{...this.s.simulation,view:'part'}, simProgress:null, simSetup:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
@@ -264,6 +264,9 @@ export class Workbench extends EventTarget {
       }
       if (event.type === 'phase') {
         this.s.phase[event.phase] = event.pct;
+        // The part, setups and operation list are ready before any toolpath.
+        if (event.phase === 'features' && event.pct >= 100) this.scheduleSync(15);
+        if (event.phase === 'planning') this.s.planProgress = event;
         if (event.phase === 'planning' && event.pct >= 100) this.scheduleSync(15);
       }
       if (progressEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
@@ -277,7 +280,7 @@ export class Workbench extends EventTarget {
       }
       if (event.type === 'phase' || progressEvent || simulationEvent) this.emit('phase');
       if (event.type === 'rev') {
-        if (event.state === 'error' && event.phase !== 'verifying' && this.s.loading && event.message) {
+        if (event.state === 'error' && event.phase !== 'verifying' && (this.s.loading || this.s.job?.outline) && event.message) {
           this.loadError('job');
           return this.failImport(event.message);
         }
@@ -328,7 +331,7 @@ export class Workbench extends EventTarget {
       if (!this.apply(job)) { this.scheduleSync(); return; }
       if (this.s.loading) {
         if (this.resumeView && !this.stream) this.listen(undefined,epoch);
-        const planned = (!this.s.planning && emptyProgramMessage(job)) || job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
+        const planned = job.outline || (!this.s.planning && emptyProgramMessage(job)) || job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
           this.s.phase.verifying != null || (allOps(job).length > 0 && allOps(job).every((op) => op.status !== 'planning'));
         if (planned) this.finishLoad();
         else { this.scheduleSync(); return; }
@@ -411,7 +414,7 @@ export class Workbench extends EventTarget {
 
   useDisplaySetup(setup) {
     const job = this.s.job;
-    const plan = job && ('planRevision' in job ? job.planRevision : job.rev);
+    const plan = job && ('planRevision' in job && !job.outline ? job.planRevision : job.rev);
     // Retain the last geometry only in its original setup, labelled as stale.
     if (this.displaySetup === setup && (this.displayPlan === plan || this.s.planning)) return false;
     this.displayPlan = plan;
@@ -452,12 +455,13 @@ export class Workbench extends EventTarget {
     });
     const geometryKey = JSON.stringify([epoch,setup,s.job.planRevision ?? rev,programEmpty]);
     const work = [verification];
-    if (s.planning || s.job.planRevision === null) {
+    const outline = s.planning && s.job.outline;
+    if (!outline && (s.planning || s.job.planRevision === null)) {
       await verification;
       if (current() && s.planning) this.scheduleSync();
       return;
     }
-    if (this.pathRev !== geometryKey || (this.pathLineRev != null && this.pathLineRev !== rev)) {
+    if (!outline && (this.pathRev !== geometryKey || (this.pathLineRev != null && this.pathLineRev !== rev))) {
       const visible = setup == null ? allOps(s.job) : s.job.setups.find(({id}) => id === setup)?.ops ?? [];
       const selected = visible.filter((op) => op.enabled !== false).map((op) => op.n);
       // Until the response arrives, it may include line numbers from a post
@@ -490,7 +494,7 @@ export class Workbench extends EventTarget {
         this.emit();
       }));
     }
-    work.push(this.load('summary',api.summary(id),current).then((summary) => { if (current()) { s.summary = summary; this.emit('summary'); } }));
+    if (!outline) work.push(this.load('summary',api.summary(id),current).then((summary) => { if (current()) { s.summary = summary; this.emit('summary'); } }));
     const meshes = [['Part',partKey],['Stock',geometryKey],['Fixtures',geometryKey]];
     this.meshKeys ||= {};
     for (const [layer,key] of meshes) {
@@ -543,7 +547,8 @@ export class Workbench extends EventTarget {
       const entry = this.queue[0];
       let submitting = false;
       try {
-        if (entry.waitForPlan || this.s.job?.rev < this.revFloor) {
+        // Edits refer to setups and operations the first plan has yet to settle.
+        if (entry.waitForPlan || this.s.job?.outline || this.s.job?.rev < this.revFloor) {
           const latest = await api.job(this.jobId);
           if (epoch !== this.epoch) return;
           if (!this.apply(latest)) break;

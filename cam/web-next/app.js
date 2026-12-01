@@ -97,10 +97,16 @@ function drawProgress() {
     }
     return;
   }
-  const phases = model.resumeView ? [] : [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations'],['feeds','Calculating feeds'],['verifying','Verifying']];
-  patch(progress,`<h2 id="progress-title">${model.resumeView ? 'Reopening job…' : 'Import STEP'}</h2>${phases.map(([id,label]) => `<div class="progress-phase">
-    <label for="phase-${id}">${label}</label><progress id="phase-${id}" value="${s.phase[id] ?? 0}" max="100"></progress>
-    <span>${s.phase[id] ?? 0}%</span></div>`).join('')}
+  // Analysis reports only its start and end, so a running phase shows motion instead of 0%.
+  const phases = model.resumeView ? [] : [['reading','Reading STEP'],['features','Recognising features'],['planning','Planning operations']];
+  const active = phases.find(([id]) => !(s.phase[id] >= 100))?.[0];
+  patch(progress,`<h2 id="progress-title">${model.resumeView ? 'Reopening job…' : 'Import STEP'}</h2>${phases.map(([id,label]) => {
+    const pct = s.phase[id] ?? 0;
+    const busy = id === active && !pct;
+    return `<div class="progress-phase"><label for="phase-${id}">${label}</label>
+    <progress id="phase-${id}" ${busy ? '' : `value="${pct}"`} max="100"></progress>
+    <span>${busy ? 'Working…' : pct ? `${pct}%` : ''}</span></div>`;
+  }).join('')}
     ${s.offline ? note(s.offline,'bad') : ''}<div class="dialog-actions">${button('Cancel','cancel-import',{id:'cancel-import'})}</div>`);
   if (!progress.open) progress.showModal();
 }

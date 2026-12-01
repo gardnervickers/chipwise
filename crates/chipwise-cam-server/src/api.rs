@@ -492,7 +492,7 @@ async fn mesh(
     let (part, planned) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        let planned = state.require_plan()?;
+        let planned = state.display_plan()?;
         (state.part.clone().expect("planned part"), planned)
     };
     let bytes = tokio::task::spawn_blocking(move || {
@@ -523,7 +523,7 @@ async fn features(
     let (part, planned) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        (state.part.clone(), state.require_plan()?)
+        (state.part.clone(), state.display_plan()?)
     };
     let result = tokio::task::spawn_blocking(move || {
         geometry::features(

@@ -352,7 +352,7 @@ export function opPanel(s) {
     const reason = kind === 'below_minimum_volume' ? 'Residue below minimum volume' : 'No reachable pass found';
     return `${reason}. ${fmt(volumeMm3,' mm³')} near part coordinates (${point}) mm.`;
   });
-  const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
+  const statusText = s.planning ? s.job.outline ? 'Planning…' : 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
   const findings = s.step === 'paths' ? selectionProblems(s).filter((p) => !(op.refusal && p.source === 'operationOutcome')) : [];
   const openFindings = findings.filter((p) => !p.accepted);
   return `<header class="op-heading">

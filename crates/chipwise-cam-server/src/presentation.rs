@@ -536,7 +536,7 @@ pub(crate) fn snapshot(
         blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
     }
 
-    let program_empty = planned.is_some_and(|plan| !plan.has_toolpaths());
+    let program_empty = !working && planned.is_some_and(|plan| !plan.has_toolpaths());
     let state = if working || (verification.is_none() && error.is_none() && !program_empty) {
         "working"
     } else if blockers.is_empty() {

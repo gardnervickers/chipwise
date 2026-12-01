@@ -52,6 +52,7 @@ p { margin:6px 0; }
 .actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .ready { gap:9px; padding:0 24px; background:#202628; font-size:12px; color:var(--muted); }
 .ready .text-action { margin-left:auto; font-size:12px; }
+.plan-progress { width:120px; height:6px; }
 .ready[data-state="empty"] { display:none; }
 .readiness-mark { width:7px; height:7px; border-radius:50%; background:var(--faint); }
 .ready[data-state="ready"] .readiness-mark { background:var(--ok); }
@@ -154,7 +155,7 @@ dialog::backdrop { background:#0b11168f; }
 dialog .dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
 dialog h2 { font-size:20px; letter-spacing:-.03em; margin-bottom:15px; }
 dialog progress { width:100%; accent-color:var(--accent); }
-.progress-phase { display:grid; grid-template-columns:140px 1fr 40px; align-items:center; gap:8px; margin:8px 0; }
+.progress-phase { display:grid; grid-template-columns:140px 1fr 64px; align-items:center; gap:8px; margin:8px 0; }
 dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-height:calc(100dvh - 99px); width:min(450px,45vw); border-radius:0; padding:26px; box-shadow:-6px 0 22px #0004; }
 .readiness-list h3 { font-size:15px; }
 .readiness-list h3 span { color:var(--muted); font-weight:450; margin-left:4px; }

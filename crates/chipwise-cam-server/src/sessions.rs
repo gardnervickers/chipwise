@@ -13,7 +13,7 @@ use std::{
 };
 
 use axum::http::StatusCode;
-use chipwise_cam::{Part, Planned, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{Part, PlanProgress, Planned, Planner, analyse_step, engine::NextRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -54,6 +54,7 @@ pub(crate) struct App {
     operation_paths: Option<Arc<OperationPaths>>,
     jobs: Mutex<HashMap<String, Arc<Session>>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
+    analyzers: Arc<Semaphore>,
     planners: Arc<Semaphore>,
     verifiers: Arc<Semaphore>,
     simulations: Mutex<SimulationCache>,
@@ -215,6 +216,7 @@ impl App {
             workspace,
             jobs: Mutex::default(),
             parts: Mutex::default(),
+            analyzers: Arc::new(Semaphore::new(1)),
             planners: Arc::new(Semaphore::new(1)),
             verifiers: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
@@ -374,7 +376,7 @@ impl App {
             log_timing(rev, "STEP memory hit", started);
             return Ok(part);
         }
-        // All misses run under the planning permit, so two imports never analyze the same STEP.
+        // All misses run under the analysis permit, so two imports never analyze the same STEP.
         let workspace = self.workspace.as_deref();
         let part = if let Some(part) = workspace.and_then(|dir| part_cache::load(dir, sha)) {
             log_timing(rev, "STEP disk hit", started);
@@ -423,20 +425,45 @@ impl App {
         let queued_at = Instant::now();
         tokio::spawn(async move {
             let editing = upload.is_none();
-            let worker = job.clone();
-            let work_app = app.clone();
-            let permit = app
-                .planners
-                .clone()
-                .acquire_owned()
-                .await
-                .expect("planner open");
-            log_timing(rev, "planner queue", queued_at);
-            let result = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                work_app.plan(&worker, rev, upload)
-            })
-            .await;
+            // Analysis does not wait for other jobs' toolpaths, so a new part
+            // is shown while its first plan is queued.
+            let mut result = Ok(Ok(()));
+            if let Some((sha, bytes)) = upload {
+                let permit = app
+                    .analyzers
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("analyzer open");
+                log_timing(rev, "analysis queue", queued_at);
+                let worker = job.clone();
+                let work_app = app.clone();
+                result = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    work_app.analyze(&worker, rev, &sha, &bytes)
+                })
+                .await;
+            }
+            let result = match result {
+                Ok(Ok(())) => {
+                    let permit = app
+                        .planners
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .expect("planner open");
+                    log_timing(rev, "planner queue", queued_at);
+                    let worker = job.clone();
+                    let work_app = app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        work_app.plan(&worker, rev, editing)
+                    })
+                    .await
+                }
+                Ok(Err(error)) => Ok(Err(error)),
+                Err(error) => Err(error),
+            };
             let published = match result {
                 Ok(Ok(snapshot)) => snapshot,
                 Ok(Err(error)) => job.fail_plan(rev, &error, "planner_error", editing),
@@ -448,42 +475,62 @@ impl App {
         result
     }
 
-    fn plan(
-        &self,
-        job: &Session,
-        rev: u64,
-        upload: Option<(String, Vec<u8>)>,
-    ) -> Result<Option<Value>, String> {
-        let editing = upload.is_none();
+    /// Read the STEP file and publish the part, its setups and the operations
+    /// that will be planned.
+    fn analyze(&self, job: &Session, rev: u64, sha: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut state = job.lock().map_err(|error| error.message)?;
+        if state.rev != rev {
+            return Ok(());
+        }
+        let draft = state.draft.clone();
+        job.phase(&mut state, "reading", 100);
+        job.phase(&mut state, "features", 0);
+        drop(state);
+
+        let analyzed = self.part(rev, sha, bytes)?;
+        let started = Instant::now();
+        // The plan reports any error here with its operation context.
+        let outline = draft.prepare(&analyzed.part).and_then(|input| {
+            let part = &analyzed.part;
+            let registry = self.registry();
+            match analyzed.engine.try_lock() {
+                Ok(mut engine) => engine.outline(part, input, registry),
+                // Another job is planning this part.
+                Err(_) => Planner::default().outline(part, input, registry),
+            }
+        });
+        log_timing(rev, "outline", started);
+        let mut state = job.lock().map_err(|error| error.message)?;
+        if state.rev != rev {
+            return Ok(());
+        }
+        state.part = Some(analyzed.part.clone());
+        state.analyzed = Some(analyzed);
+        if let Ok(planned) = outline {
+            let mut draft = draft;
+            draft.reconcile(&planned);
+            state.outline = Some(Outline {
+                draft,
+                planned: Arc::new(planned),
+            });
+        }
+        job.phase(&mut state, "features", 100);
+        Ok(())
+    }
+
+    fn plan(&self, job: &Arc<Session>, rev: u64, editing: bool) -> Result<Option<Value>, String> {
         let mut state = job.lock().map_err(|error| error.message)?;
         if state.rev != rev {
             return Ok(None);
         }
         job.record(rev, "plan_started", || json!({}));
         let draft = state.draft.clone();
-        let mut analyzed = state.analyzed.clone();
+        let analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
         let prior = state.plan.clone();
         let prior_input = state.input.clone();
-        if upload.is_some() {
-            job.phase(&mut state, "reading", 100);
-            job.phase(&mut state, "features", 0);
-        }
-        drop(state);
-
-        if let Some((sha, bytes)) = upload {
-            analyzed = Some(self.part(rev, &sha, &bytes)?);
-        }
-        let analyzed = analyzed.ok_or("STEP import did not finish")?;
-        let part = &analyzed.part;
-        let mut state = job.lock().map_err(|error| error.message)?;
-        if state.rev != rev {
-            return Ok(None);
-        }
-        state.part = Some(part.clone());
-        state.analyzed = Some(analyzed.clone());
-        job.phase(&mut state, "features", 100);
         job.phase(&mut state, "planning", 0);
         drop(state);
+        let part = &analyzed.part;
 
         let started = Instant::now();
         let input = draft.prepare(part)?;
@@ -525,7 +572,15 @@ impl App {
             plan
         } else {
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
-            Arc::new(engine.plan_preview_with_registry(part, input, self.registry())?)
+            let observer = Arc::downgrade(job);
+            engine.set_progress(Some(Box::new(move |progress| {
+                if let Some(job) = observer.upgrade() {
+                    job.plan_progress(rev, progress);
+                }
+            })));
+            let plan = engine.plan_preview_with_registry(part, input, self.registry());
+            engine.set_progress(None);
+            Arc::new(plan?)
         };
         log_timing(
             rev,
@@ -593,6 +648,7 @@ impl App {
         state.reused_plan = reused || reused_import || reused_disk;
         job.record_outcomes(&state, &plan);
         state.plan = Some(plan);
+        state.outline = None;
         state.working = false;
         job.record(
             rev,
@@ -762,6 +818,12 @@ struct Analyzed {
     import_plan: Arc<Mutex<Option<(Value, Arc<Planned>)>>>,
 }
 
+/// What the first plan of a job will contain, shown until it is ready.
+struct Outline {
+    draft: Draft,
+    planned: Arc<Planned>,
+}
+
 fn valid_sha(sha: &str) -> bool {
     sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -827,6 +889,7 @@ pub(crate) struct JobState {
     pub part: Option<Arc<Part>>,
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
+    outline: Option<Outline>,
     plan_revision: Option<u64>,
     reused_plan: bool,
     motion_summary: presentation::MotionSummary,
@@ -853,12 +916,14 @@ impl JobState {
     }
 
     pub fn snapshot(&self, id: &str) -> Value {
+        let outline = self.outline.as_ref().filter(|_| self.working);
         let mut snapshot = presentation::snapshot(
             id,
             self.rev,
-            &self.draft,
+            outline.map_or(&self.draft, |outline| &outline.draft),
             self.part.as_deref(),
-            self.current_plan(),
+            self.current_plan()
+                .or(outline.map(|outline| &*outline.planned)),
             self.reused_plan,
             &self.motion_summary,
             self.verification.as_ref(),
@@ -872,6 +937,7 @@ impl JobState {
         }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot["planning"] = json!(self.working);
+        snapshot["outline"] = json!(outline.is_some());
         snapshot["history"] = json!({
             "undo":self.undo.back().map(|(label, _)| label),
             "redo":self.redo.back().map(|(label, _)| label),
@@ -894,6 +960,14 @@ impl JobState {
                 Some(error) => ApiError::invalid(error),
                 None => ApiError::new(StatusCode::TOO_EARLY, "Planning is in progress"),
             })
+    }
+
+    /// The geometry to draw: the current plan, or the outline of the first one.
+    pub fn display_plan(&self) -> Result<Arc<Planned>, ApiError> {
+        match &self.outline {
+            Some(outline) => Ok(outline.planned.clone()),
+            None => self.require_plan(),
+        }
     }
 
     pub fn push_history(stack: &mut VecDeque<(String, Draft)>, item: (String, Draft)) {
@@ -1048,6 +1122,7 @@ impl Session {
                 part: None,
                 analyzed: None,
                 plan: None,
+                outline: None,
                 plan_revision: None,
                 reused_plan: false,
                 motion_summary: presentation::MotionSummary::default(),
@@ -1197,6 +1272,7 @@ impl Session {
         state.verification_run = VerificationRun::default();
         state.rev = rev;
         state.draft = draft;
+        state.outline = None;
         state.working = true;
         state.verifying = false;
         state.error = None;
@@ -1256,6 +1332,21 @@ impl Session {
         );
     }
 
+    fn plan_progress(&self, rev: u64, progress: PlanProgress) {
+        let Ok(mut state) = self.lock() else { return };
+        if state.rev != rev || !state.working {
+            return;
+        }
+        // 100 announces the published plan.
+        let pct = (100 * progress.done / progress.total.max(1)).min(99);
+        state.events.retain(|event| event["op"].is_null());
+        self.event(
+            &mut state,
+            json!({"type":"phase", "rev":rev, "phase":"planning", "pct":pct, "op":progress.operation,
+                "done":progress.done, "total":progress.total, "pass":progress.pass}),
+        );
+    }
+
     pub fn deviation_url(&self, rev: u64) -> String {
         format!("/api/jobs/{}/verify/stock?rev={rev}", self.id)
     }
@@ -1280,6 +1371,89 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_part_is_shown_while_its_first_plan_waits() {
+        let app = App::open(None, None, None).unwrap();
+        let permit = app.planners.acquire().await.unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let (mut events, mut live) = {
+            let (past, live) = job.subscribe().unwrap();
+            (Vec::from(past), live)
+        };
+        let analyzed = |event: &Value| event["phase"] == "features" && event["pct"] == 100;
+        while !events.iter().any(analyzed) {
+            events.push(live.recv().await.unwrap());
+        }
+        let planned_kinds = {
+            let state = job.lock().unwrap();
+            let shown = state.snapshot(&job.id);
+            assert_eq!(shown["planning"], true);
+            assert_eq!(shown["outline"], true);
+            assert_eq!(shown["planRevision"], Value::Null);
+            assert_eq!(shown["programEmpty"], false);
+            assert_eq!(shown["readiness"]["state"], "working");
+            assert_eq!(shown["readiness"]["notes"], json!([]));
+            let setup = shown["setups"][0]["id"].as_str().unwrap();
+            let part = state.part.clone().unwrap();
+            let outline = state.display_plan().unwrap();
+            for layer in ["part", "stock", "fixtures"] {
+                crate::geometry::mesh(&part, &outline, layer, Some(setup)).unwrap();
+            }
+            assert!(state.require_plan().is_err(), "an outline has no toolpaths");
+            assert!(
+                state.draft.engine.operations.is_empty(),
+                "edits and reopened jobs must not see planner suggestions as authored"
+            );
+            kinds(&shown)
+        };
+        assert!(!planned_kinds.is_empty());
+
+        drop(permit);
+        let ready = |event: &Value| event["type"] == "rev" && event["state"] == "ready";
+        while !events.iter().any(ready) {
+            events.push(live.recv().await.unwrap());
+        }
+        let progress: Vec<_> = events
+            .iter()
+            .filter(|event| event["phase"] == "planning" && event["op"].is_string())
+            .collect();
+        assert!(progress.len() > 1, "each planned operation is reported");
+        assert!(progress.iter().all(|event| {
+            event["pct"].as_u64().unwrap() < 100
+                && event["done"].as_u64().unwrap() < event["total"].as_u64().unwrap()
+        }));
+        assert!(
+            progress
+                .windows(2)
+                .all(|pair| pair[0]["pass"] != pair[1]["pass"]
+                    || pair[0]["done"].as_u64() < pair[1]["done"].as_u64())
+        );
+        let state = job.lock().unwrap();
+        let shown = state.snapshot(&job.id);
+        assert_eq!(shown["outline"], false);
+        assert_eq!(kinds(&shown), planned_kinds);
+        assert!(
+            state
+                .events
+                .iter()
+                .filter(|event| event["op"].is_string())
+                .count()
+                <= 1,
+            "progress must not push earlier events out of the replay buffer"
+        );
+    }
+
+    fn kinds(snapshot: &Value) -> Vec<String> {
+        snapshot["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|setup| setup["ops"].as_array().unwrap())
+            .map(|op| format!("{} {}", op["id"], op["kind"]))
+            .collect()
+    }
 
     #[tokio::test]
     async fn event_log_records_cancellation_of_a_superseded_queued_plan() {
@@ -1332,8 +1506,8 @@ mod tests {
             None,
         ));
         let bytes = include_bytes!("../../../cam/samples/bracket.step");
-        app.plan(&job, 1, Some(("bracket".into(), bytes.to_vec())))
-            .unwrap();
+        app.analyze(&job, 1, "bracket", bytes).unwrap();
+        app.plan(&job, 1, false).unwrap();
         job.lock().unwrap().verifying = true;
         app.publish_verification(&job, 1, Err("Check failed".into()));
         let snapshot = job.lock().unwrap().snapshot(&job.id);
