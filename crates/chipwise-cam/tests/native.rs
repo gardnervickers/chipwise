@@ -128,13 +128,7 @@ fn operations_without_a_strategy_block_export_until_disabled() {
     let mut job = defaults.job;
     let setup = job.setups[0].id.clone();
     let unsupported = job
-        .add_operation(
-            "slot",
-            &setup,
-            Default::default(),
-            None,
-            Default::default(),
-        )
+        .add_operation("slot", &setup, Default::default(), None, Default::default())
         .unwrap();
     let planned = plan(&part, job).unwrap();
     assert!(!planned.export.eligible);
