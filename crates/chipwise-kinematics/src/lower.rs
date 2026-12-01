@@ -298,13 +298,13 @@ pub struct TcpMove {
     pub feed: Feed,
     /// Active spindle speed for per-revolution feed.
     pub spindle_rpm: Option<f64>,
-    /// Start time from program start, including preceding dwells, in seconds.
+    /// Start time on the achievable program timeline, including preceding dwells.
     pub start_s: f64,
-    /// Rate-capped move duration in seconds.
+    /// Velocity-only duration in seconds, used to audit and encode feed limits.
     pub duration_s: f64,
-    /// Velocity-only duration used to encode a fed move with stationary tip.
+    /// Exact-stop duration in seconds, when the block has shared timing evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotary_feed_duration_s: Option<f64>,
+    pub achievable_duration_s: Option<f64>,
     /// Index into [Lowered::tools].
     pub tool: usize,
     /// Index into [Lowered::ops].
@@ -315,6 +315,13 @@ pub struct TcpMove {
     pub tag: Option<MoveTag>,
     /// Lowering decision flags.
     pub flags: MoveFlags,
+}
+
+impl TcpMove {
+    /// Exact-stop duration in seconds, with a velocity-only fallback for older data.
+    pub fn achievable_duration_s(&self) -> f64 {
+        self.achievable_duration_s.unwrap_or(self.duration_s)
+    }
 }
 
 /// Fixed-rotary cycle with the original canned intent and expanded sim moves.
@@ -386,7 +393,7 @@ pub struct Lowered {
     pub tools: Vec<LoweredTool>,
     /// Operations in input order.
     pub ops: Vec<OpId>,
-    /// Sum of all motion and programmed dwell durations in seconds.
+    /// Sum of all achievable motion and programmed dwell durations in seconds.
     pub total_time_s: f64,
     /// Maximum certified angular deviation, in radians.
     pub max_orientation_deviation_rad: f64,

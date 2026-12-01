@@ -1247,9 +1247,12 @@ impl JointMove {
         } else {
             (first, first)
         };
-        if let Some(arc) = self.arc().filter(|arc| i < 3 && arc.normal[i].abs() < 0.5) {
+        if let Some((arc_lo, arc_hi)) = self
+            .arc()
+            .filter(|arc| i < 3 && arc.normal[i].abs() < 0.5)
+            .and_then(|arc| arc.range(i))
+        {
             let offset = from[i] - self.from[i];
-            let (arc_lo, arc_hi) = arc.range(i);
             if arc_lo.0 + offset < lo.0 {
                 lo = (arc_lo.0 + offset, arc_lo.1);
             }

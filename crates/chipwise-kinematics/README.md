@@ -178,8 +178,9 @@ compensation along the zero-angle spindle. Lowering checks samples and
 bounds intervening extrema. It records `LinearTravelSkipped` when either
 absolute reference is missing. Relative carriage timing uses zero gauge
 when no length is supplied. Feed per revolution uses the active spindle
-speed. A stationary-tip fed block retains the velocity-only duration for
-encoding its angular feed.
+speed. A lowered move keeps the velocity-only duration for feed audits
+and stationary-tip angular feed words. Its achievable duration drives
+replay and the program total.
 
 ## Cycles, clearance and consumers
 

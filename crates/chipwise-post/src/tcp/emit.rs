@@ -981,7 +981,7 @@ impl<'a> Writer<'a> {
 
     fn rate(&mut self, motion: &TcpMove, angular: Option<f64>) -> Result<Rate, Error> {
         let result = if let Some(distance) = angular {
-            let seconds = motion.rotary_feed_duration_s.unwrap_or(motion.duration_s);
+            let seconds = motion.duration_s;
             if self.desc.angular_feed != AngularFeed::Euclidean
                 || !seconds.is_finite()
                 || seconds <= 0.0

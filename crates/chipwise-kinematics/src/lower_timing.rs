@@ -633,8 +633,11 @@ impl ArcGeometry {
             + self.speed_at(0.5 + offset) * (5.0 / 18.0)
     }
 
-    /// Minimum and maximum coordinate, each with its path progress witness.
-    pub fn range(self, i: usize) -> ((f64, f64), (f64, f64)) {
+    /// Minimum and maximum XYZ coordinate with progress witnesses, if the slot exists.
+    pub fn range(self, i: usize) -> Option<((f64, f64), (f64, f64))> {
+        if i >= 3 {
+            return None;
+        }
         // At matching angles the outer turn controls both sides' extrema.
         // For a near-arc spiral only inspect the outer revolution and the
         // exact endpoints (the latter are merged by the caller).
@@ -676,6 +679,6 @@ impl ArcGeometry {
                 }
             }
         }
-        (lo, hi)
+        Some((lo, hi))
     }
 }
