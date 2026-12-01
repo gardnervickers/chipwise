@@ -347,6 +347,75 @@ fn obstructed_r_plane_uses_initial_clearance() {
 }
 
 #[test]
+fn posted_peck_r_plane_follows_the_stock_above_a_recessed_hole() {
+    let (case, specs) = build();
+    let pocket = specs.iter().find(|spec| spec.id == POCKET).unwrap();
+    let mut spec = Cut {
+        holes: pocket.holes.clone(),
+        word: Some("G83"),
+        ..*pocket
+    };
+    spec.holes.peck_mm = Some(0.65);
+    let blank = analytic(&case);
+    let floor = coupon::pocket_floor();
+    let dexels = DexelStock::from_analytic(
+        &blank,
+        DexelSettings {
+            spacing: Some(0.045),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    tools.insert(
+        floor.path.tool.clone(),
+        case.tools.last().unwrap().assembly().unwrap(),
+    );
+    let recessed = dexels
+        .commit(&floor.path, &tools, CommitOptions::default())
+        .unwrap();
+
+    // Both plans see the same part geometry. Only the incoming stock changes.
+    for (stock, prior_cut, surface_z) in [
+        (&blank as &dyn StockView, None, 0.0),
+        (&recessed, Some(floor), -0.5),
+    ] {
+        let (planned, _) = plan(&case, &spec, stock, Rigid::identity(), true).unwrap();
+        let mut replay_case = case.clone();
+        replay_case.operations.extend(prior_cut);
+        replay_case
+            .operations
+            .push(spec.operation(planned.path.unwrap()));
+        let posted = post_case(&replay_case, LINUXCNC).unwrap();
+        let g83 = posted
+            .program
+            .text
+            .lines()
+            .find(|line| line.split_whitespace().any(|word| word == "G83"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "stock surface Z{surface_z}: expected G83\n{}",
+                    posted.program.text
+                )
+            });
+        let r = g83
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix('R'))
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!(r > surface_z, "stock surface Z{surface_z}: {g83}");
+        assert!(
+            (r - (surface_z + spec.holes.retract_mm)).abs() <= TOL,
+            "stock surface Z{surface_z}: {g83}"
+        );
+        let replay = posted.replay(&replay_case, PITCH).unwrap();
+        let collisions = &replay.sweep.simulation.collisions;
+        assert!(collisions.is_empty(), "{g83}: {collisions:?}");
+    }
+}
+
+#[test]
 fn a_bore_can_mix_same_size_cycles_and_interpolation() {
     let (mut case, specs) = build();
     let mut spec = Cut {
