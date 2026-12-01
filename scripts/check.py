@@ -311,13 +311,12 @@ def main():
     if not args.fast and (args.all or args.since):
         parser.error("--all and --since require --fast")
 
-    if "CARGO_BUILD_JOBS" in os.environ:
-        jobs_reason = "from the environment"
-    else:
-        cpus = os.cpu_count() or 1
-        os.environ["CARGO_BUILD_JOBS"] = str(max(1, cpus // 2))
-        jobs_reason = f"half of {cpus} logical CPUs, minimum one"
-    print(f"CARGO_BUILD_JOBS={os.environ['CARGO_BUILD_JOBS']} ({jobs_reason})", flush=True)
+    # Several lanes share each host. Cap build and test parallelism at eight
+    # unless the caller chose otherwise.
+    for name in ("CARGO_BUILD_JOBS", "RUST_TEST_THREADS"):
+        reason = "from the environment" if name in os.environ else "lane default"
+        os.environ.setdefault(name, "8")
+        print(f"{name}={os.environ[name]} ({reason})", flush=True)
 
     try:
         if args.fast:
