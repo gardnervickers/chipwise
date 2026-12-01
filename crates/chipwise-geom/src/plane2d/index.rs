@@ -152,8 +152,18 @@ impl BoundsIndex {
 
 fn lower_bound(bounds: Aabb2, p: Point2) -> f64 {
     let delta = (bounds.min - p).max(p - bounds.max).max(Vec2::ZERO);
-    // Round the bound downward, including subtraction and the platform hypot.
-    norm(delta) * (1.0 - 8.0 * f64::EPSILON)
+    let squared = delta.length_squared();
+    let distance = if delta.min_element() == 0.0 {
+        delta.max_element()
+    } else if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        // Avoid spurious zeroes or infinities at exponent extremes.
+        norm(delta)
+    };
+    // Round the pruning bound downward for subtraction, squaring and
+    // the norm. Winning segment distances still use the original norm.
+    distance * (1.0 - 8.0 * f64::EPSILON)
 }
 
 pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
@@ -228,6 +238,27 @@ impl ClearanceIndex {
             (distance, Some(label))
         } else {
             (-distance, None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_pruning_bound_is_conservative_at_all_scales() {
+        let bounds = Aabb2 {
+            min: Vec2::ZERO,
+            max: Vec2::ZERO,
+        };
+        for scale in [1e-300, 1e-160, 1e-150, 1.0, 1e150, 1e160, 1e300] {
+            for direction in [Vec2::X, Vec2::new(0.75, -1.0)] {
+                let point = direction * scale;
+                let exact = norm(point);
+                let bound = lower_bound(bounds, point);
+                assert!(bound <= exact && bound >= exact * (1.0 - 16.0 * f64::EPSILON));
+            }
         }
     }
 }
