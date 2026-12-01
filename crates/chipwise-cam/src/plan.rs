@@ -418,7 +418,7 @@ fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
-fn mesh_triangles(mesh: &Value) -> Result<Vec<Tri>, String> {
+pub(crate) fn mesh_triangles(mesh: &Value) -> Result<Vec<Tri>, String> {
     let indices = mesh["indices"].as_array().ok_or("mesh has no indices")?;
     indexed_triangles(&mesh["positions"], indices)
 }
@@ -492,7 +492,7 @@ fn blocked_above(triangles: &[Tri], c: (f64, f64), z: f64, radius: f64) -> bool 
         .any(|t| t[0][2].max(t[1][2]).max(t[2][2]) > z + LEVEL_EPS && disk_meets(c, radius, t))
 }
 /// How far below `z` the column at `c` is free of part material, or None if nothing is below.
-fn clear_below(triangles: &[Tri], c: (f64, f64), z: f64, radius: f64) -> Option<f64> {
+pub(crate) fn clear_below(triangles: &[Tri], c: (f64, f64), z: f64, radius: f64) -> Option<f64> {
     let radius = radius - LEVEL_EPS;
     let mut found: Option<f64> = None;
     for t in triangles {

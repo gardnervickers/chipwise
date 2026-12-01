@@ -59,6 +59,44 @@ const CLOSED: Pocket = Pocket {
     direction: 1.,
 };
 
+#[derive(Clone, Copy)]
+struct Bore {
+    feature: &'static str,
+    wall: &'static str,
+    center: [f64; 2],
+    radius: f64,
+    floor: f64,
+    work_floor: f64,
+}
+
+// Bracket model coordinates, except for the work-coordinate floor readout.
+const BORE_20: Bore = Bore {
+    feature: "holes:20",
+    wall: "face-20",
+    center: [-25., 15.],
+    radius: 10.,
+    floor: 19.,
+    work_floor: -7.,
+};
+
+const BORE_15: Bore = Bore {
+    feature: "holes:16.35",
+    wall: "face-35",
+    center: [-30., -25.],
+    radius: 7.5,
+    floor: 17.,
+    work_floor: -9.,
+};
+
+const BORE_THROUGH: Bore = Bore {
+    feature: "holes:16.35",
+    wall: "face-16",
+    center: [-30., -25.],
+    radius: 4.5,
+    floor: -1.,
+    work_floor: -27.,
+};
+
 #[derive(Clone, Copy, Debug)]
 enum Prior {
     None,
@@ -86,6 +124,193 @@ async fn manifold_closed_pocket_post_ops() {
 async fn picked_roughing_posted_replay() {
     for pocket in [OPEN, BOTTOM, CLOSED] {
         check_pocket(&pocket, true).await;
+    }
+}
+
+#[tokio::test]
+async fn bracket_picked_20_mm_bore_post_ops() {
+    check_bore(BORE_20, Some("face-21")).await;
+}
+
+#[tokio::test]
+async fn bracket_picked_15_mm_counterbore_post_ops() {
+    check_bore(BORE_15, None).await;
+}
+
+#[tokio::test]
+async fn bracket_picked_through_bore_clears_to_stock_bottom() {
+    let bore = BORE_THROUGH;
+    let mut draft = draft_without_cutting(&OPEN).await;
+    draft["engine"]["tool_library"]["tools"] = json!([{
+        "id":"em75-through", "name":"7.5 mm flat end mill", "type":"end_mill",
+        "number":64, "diameter":7.5, "flute_length":29., "shank_diameter":7.5,
+        "overall_length":65., "stickout":30., "flutes":3, "tool_material":"carbide",
+        "holder_length":35., "holder_diameter":16.,
+    }]);
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
+    let result = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "rev":plan["rev"], "kind":"pocket", "setup":OPEN.setup,
+            "targets":{"faces":[bore.wall]}, "toolId":"em75-through",
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let op = &result["op"];
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["floorZ"]["value"], bore.work_floor, "{op}");
+    let (part, planned) = committed(&state, &job);
+    let program = planned
+        .programs
+        .iter()
+        .find(|p| p.setup == OPEN.setup)
+        .unwrap();
+    let radial_allowance = op["params"]["leaveWalls"]["value"].as_f64().unwrap();
+    let (_, replay) = posted_replay(&part, &planned, program, 0.35);
+    let (stock, start) = check_bore_replay(&replay.sweep, 0, bore.feature);
+    check_bore_stock(bore, stock, start, radial_allowance, None, bore.feature);
+}
+
+async fn check_bore(bore: Bore, floor_face: Option<&str>) {
+    let draft = draft_without_cutting(&OPEN).await;
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let mut picks = vec![
+        json!({"features":[bore.feature]}),
+        json!({"faces":[bore.wall]}),
+    ];
+    if let Some(face) = floor_face {
+        picks.push(json!({"faces":[face]}));
+    }
+    for prior in [Prior::None, Prior::Facing] {
+        for kind in ["adaptive", "pocket"] {
+            for targets in &picks {
+                let context = format!("{prior:?} {kind} {targets}");
+                let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
+                let (revision, after) = prepare_stock(&app, &job, &plan, &OPEN, prior).await;
+                let mut request = json!({
+                    "rev":revision, "kind":kind, "setup":OPEN.setup,
+                    "targets":targets, "after":after,
+                });
+                let automatic = bore.feature == BORE_20.feature
+                    && kind == "adaptive"
+                    && matches!(prior, Prior::Facing)
+                    && targets["features"].is_array();
+                if !automatic {
+                    request["toolId"] = json!("em8");
+                }
+                let result =
+                    call(&app, "POST", &format!("{job}/ops"), request, StatusCode::OK).await;
+                let op = &result["op"];
+                assert_eq!(op["status"], "generated", "{context}: {op}");
+                let param = |key: &str| op["params"][key]["value"].as_f64().unwrap();
+                assert!(
+                    (param("floorZ") - bore.work_floor).abs() < 0.01,
+                    "{context}: {op}"
+                );
+                let (part, planned) = committed(&state, &job);
+                let program = planned
+                    .programs
+                    .iter()
+                    .find(|p| p.setup == OPEN.setup)
+                    .unwrap();
+                let index = usize::from(after.is_some());
+                assert_eq!(op["id"], program.toolpaths[index].op.0, "{context}");
+                if let Some(after) = after {
+                    assert_eq!(program.toolpaths[0].op.0, after, "{context}");
+                }
+
+                let (_, replay) = posted_replay(&part, &planned, program, 0.35);
+                let (stock, start) = check_bore_replay(&replay.sweep, index, &context);
+                check_bore_stock(
+                    bore,
+                    stock,
+                    start,
+                    param("leaveWalls"),
+                    Some(param("leaveFloors")),
+                    &context,
+                );
+            }
+        }
+    }
+}
+
+fn check_bore_replay<'a>(
+    sweep: &'a chipwise_camcheck::sweep::Sweep,
+    index: usize,
+    context: &str,
+) -> (&'a Simulation, f64) {
+    let stock = &sweep.simulation;
+    assert!(
+        sweep.fixture_collisions.is_empty(),
+        "{context}: {:?}",
+        sweep.fixture_collisions
+    );
+    assert!(
+        sweep.part_collisions.is_empty(),
+        "{context}: {:?}",
+        sweep.part_collisions
+    );
+    assert!(
+        sweep.machine_collision.is_none(),
+        "{context}: {:?}",
+        sweep.machine_collision
+    );
+    // Stock collisions include rapid moves with the cutter through stock.
+    assert!(
+        stock.collisions.is_empty(),
+        "{context}: {:?}",
+        stock.collisions
+    );
+    assert_eq!(stock.summary.gouge_max_mm, 0., "{context}");
+    let start = sweep
+        .motion
+        .moves
+        .iter()
+        .find(|motion| motion.op == Some(index))
+        .unwrap()
+        .t0;
+    (stock, start)
+}
+
+#[tokio::test]
+async fn bracket_refuses_tool_that_cannot_fit_picked_counterbore() {
+    let draft = draft_without_cutting(&OPEN).await;
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    for kind in ["adaptive", "pocket"] {
+        let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
+        let result = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({
+                "rev":plan["rev"], "kind":kind, "setup":OPEN.setup,
+                "targets":{"features":[BORE_15.feature]}, "toolId":"em12",
+                "params":{"leaveWalls":1.5},
+            }),
+            StatusCode::OK,
+        )
+        .await;
+        let op = &result["op"];
+        assert_eq!(op["status"], "refused", "{kind}: {op}");
+        let reason = op["reason"].as_str().unwrap().to_ascii_lowercase();
+        assert!(
+            reason.contains("tool") && reason.contains("bore"),
+            "{kind}: {op}"
+        );
+        let (_, planned) = committed(&state, &job);
+        assert!(
+            planned
+                .programs
+                .iter()
+                .all(|program| program.toolpaths.is_empty())
+        );
     }
 }
 
@@ -381,4 +606,107 @@ fn assert_confined_removal(pocket: &Pocket, stock: &Simulation, start: f64) -> u
     }
     assert!(removed > 0, "{} had no material removal", pocket.filename);
     removed
+}
+
+fn check_bore_stock(
+    bore: Bore,
+    stock: &Simulation,
+    start: f64,
+    radial_allowance: f64,
+    bottom_allowance: Option<f64>,
+    context: &str,
+) {
+    const TOL: f64 = 0.10;
+    let grid = stock.sampling_grid();
+    let [nx, ny, nz] = grid.dims;
+    let [cx, cy] = bore.center;
+    let floor = bore.floor + bottom_allowance.unwrap_or_default();
+    let radius = bore.radius - radial_allowance;
+    let coordinate =
+        |axis: usize, index: usize| grid.min[axis] + (index as f64 + 0.5) * grid.pitch[axis];
+    let center_index =
+        |axis: usize| ((bore.center[axis] - grid.min[axis]) / grid.pitch[axis]) as usize;
+    let vertical = stock
+        .dexel_intervals(2, [center_index(0), center_index(1)])
+        .unwrap();
+    if bottom_allowance.is_some() {
+        let bottom = vertical.last().unwrap()[1];
+        assert!(
+            (bottom - floor).abs() <= TOL,
+            "{context}: stock floor {bottom}, expected {floor}"
+        );
+    } else {
+        assert!(
+            vertical.last().is_none(),
+            "{context}: stock still plugs the through bore"
+        );
+    }
+
+    let mut removed = 0;
+    let mut checked_layers = 0;
+    for layer in 0..nz {
+        let z = coordinate(2, layer);
+        let plane = PlaneGrid {
+            origin: [grid.min[0], grid.min[1], z],
+            u: [grid.max[0] - grid.min[0], 0., 0.],
+            v: [0., grid.max[1] - grid.min[1], 0.],
+            dims: [nx, ny],
+        };
+        let before = stock.plane_section(plane, start).unwrap();
+        let after = stock.plane_section(plane, f64::INFINITY).unwrap();
+        for (index, (before, after)) in before.into_iter().zip(after).enumerate() {
+            if before && !after {
+                let x = coordinate(0, index % nx);
+                let y = coordinate(1, index / nx);
+                assert!(
+                    (x - cx).hypot(y - cy) <= bore.radius + TOL && z >= floor - TOL,
+                    "{context}: removal outside the bore at ({x}, {y}, {z})",
+                );
+                removed += 1;
+            }
+        }
+        if z <= floor + TOL || !stock.contains([cx, cy, z], start) {
+            continue;
+        }
+        checked_layers += 1;
+        // Native horizontal dexels measure the wall without rounding the
+        // radial boundary to a voxel center. Together X and Y cover the circle.
+        for axis in [0, 1] {
+            let across = 1 - axis;
+            for sample in 0..grid.dims[across] {
+                let offset = coordinate(across, sample) - bore.center[across];
+                if offset.abs()
+                    > radius * std::f64::consts::FRAC_1_SQRT_2 + grid.pitch[across] * 0.5
+                {
+                    continue;
+                }
+                let indices = if axis == 0 {
+                    [sample, layer]
+                } else {
+                    [layer, sample]
+                };
+                let center = bore.center[axis];
+                let mut intervals = stock.dexel_intervals(axis, indices).unwrap();
+                let left = intervals
+                    .find(|interval| interval[1] >= center - radius - TOL)
+                    .unwrap()[1];
+                let right = intervals.next().unwrap()[0];
+                assert!(
+                    left < center && right > center,
+                    "{context}: stock at the bore center on axis {axis} at Z{z}"
+                );
+                for boundary in [left, right] {
+                    let remaining = bore.radius - (boundary - center).hypot(offset);
+                    assert!(
+                        (remaining - radial_allowance).abs() <= TOL,
+                        "{context}: {remaining:.3} mm radial stock at Z{z} (axis {axis}, offset {offset:.3}), expected {radial_allowance:.3} mm",
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        removed > 0 && checked_layers > 0,
+        "{context}: bore removed no stock"
+    );
 }
