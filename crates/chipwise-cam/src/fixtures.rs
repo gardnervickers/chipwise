@@ -1,5 +1,7 @@
 //! Workholding authored in the job, resolved in each setup's work frame.
 use crate::{Bounds, SetupFixture, Workholding, plan};
+use chipwise_geom::{Point3, PointIn};
+use chipwise_stockview::{DexelStock, StockView};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -41,9 +43,15 @@ impl Fixtures {
         let (legacy, vise, items) = self.parts();
         setup["workholding"]["source"] == "auto"
             && setup["vise"].is_object()
+            && setup["automatic_flip"].is_null()
             && vise.is_none()
             && legacy.is_empty()
             && items.is_empty()
+    }
+
+    pub(crate) fn supports_automatic_flip_vise(&self) -> bool {
+        let (legacy, vise, items) = self.parts();
+        legacy.is_empty() && vise.is_none() && items.is_empty()
     }
 
     pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
@@ -419,6 +427,11 @@ pub(crate) fn resolve(
     let transform = plan::setup_transform(setup)?;
     let part = transform_bounds(part, &transform);
     setup["part_bounds"] = json!(part);
+    if let Some(holding) = setup.get("automatic_flip") {
+        let holding = serde_json::from_value(holding.clone())
+            .map_err(|error| format!("Automatic flip workholding: {error}"))?;
+        return resolve_flip_vise(setup, &holding, part, fixtures.vise_side_clearance());
+    }
     if legacy.is_empty() && vise.is_none() && items.is_empty() {
         setup["fixtures"] = json!([]);
         return Ok(());
@@ -517,6 +530,215 @@ pub(crate) fn resolve(
     }
     setup["fixtures"] = json!(boxes);
     Ok(())
+}
+
+fn resolve_flip_vise(
+    setup: &mut Value,
+    holding: &plan::FlipHolding,
+    part: Bounds,
+    clearance: f64,
+) -> Result<(), String> {
+    let all = AppliesTo::default();
+    let along = match holding.jaw_axis {
+        JawAxis::X => 0,
+        JawAxis::Y => 1,
+    };
+    let across = 1 - along;
+    let contact = holding.jaw_contact_bounds;
+    let center = contact.min[along].midpoint(contact.max[along]);
+    let base_z = holding.seat_bounds[0].min[2];
+    let jaw_top = part.min[2] + holding.grip_height_mm;
+    let mut boxes = Vec::new();
+    let mut add_box = |id, label, kind, bounds: Bounds| -> Result<(), String> {
+        let mut fixture = resolved_box(id, label, kind, bounds.validate(label)?, &all);
+        fixture["source"] = json!("auto");
+        boxes.push(fixture);
+        Ok(())
+    };
+    for (id, label, min, max) in [
+        (
+            "flip-jaw-fixed",
+            "Flip fixed vise jaw",
+            part.min[across] - jaw_thickness(),
+            part.min[across],
+        ),
+        (
+            "flip-jaw-moving",
+            "Flip moving vise jaw",
+            part.max[across],
+            part.max[across] + jaw_thickness(),
+        ),
+    ] {
+        let mut bounds = part;
+        bounds.min[along] = center - jaw_width() / 2.;
+        bounds.max[along] = center + jaw_width() / 2.;
+        bounds.min[across] = min;
+        bounds.max[across] = max;
+        bounds.min[2] = base_z;
+        bounds.max[2] = jaw_top;
+        add_box(id, label, FixtureKind::Vise, bounds)?;
+    }
+    for (id, label, bounds) in [
+        (
+            "flip-parallel-fixed",
+            "Flip fixed-side parallel",
+            holding.seat_bounds[0],
+        ),
+        (
+            "flip-parallel-moving",
+            "Flip moving-side parallel",
+            holding.seat_bounds[1],
+        ),
+        ("flip-stop", "Flip end stop", holding.stop_bounds),
+    ] {
+        add_box(id, label, FixtureKind::Box, bounds)?;
+    }
+    setup["fixtures"] = json!(boxes);
+    setup["vise"] = json!({
+        "axis":holding.jaw_axis, "gripDepth":holding.grip_height_mm, "gripDepthSource":"auto",
+        "jawWidth":jaw_width(), "jawThickness":jaw_thickness(), "clearance":clearance,
+        "underStockClearance": part.min[2] - base_z, "underStockClearanceSource":"auto",
+    });
+    setup["parallels"] = json!(true);
+    setup["vise_lowest_side_z"] = json!({"value":jaw_top + clearance,"source":"calc","unit":"mm"});
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FlipSeatingRefusal {
+    pub fixture: String,
+    pub detail: String,
+    pub grip_available_mm: Option<f64>,
+    pub point_work_mm: Option<[f64; 3]>,
+}
+
+/// Confirm the primary replay produced material at the locator patches and
+/// cleared the fixture bodies. Probe well outside the dexel uncertainty band.
+pub(crate) fn verify_flip_seating(
+    setup: &Value,
+    stock: &DexelStock,
+    tolerance: f64,
+) -> Result<(), FlipSeatingRefusal> {
+    let setup_error = |detail| FlipSeatingRefusal {
+        fixture: "Flip vise".into(),
+        detail,
+        grip_available_mm: None,
+        point_work_mm: None,
+    };
+    let holding: plan::FlipHolding = serde_json::from_value(setup["automatic_flip"].clone())
+        .map_err(|error| setup_error(error.to_string()))?;
+    let (work_to_part, _) =
+        crate::engine::environment::operation_frame(setup).map_err(setup_error)?;
+    let along = match holding.jaw_axis {
+        JawAxis::X => 0,
+        JawAxis::Y => 1,
+    };
+    let across = 1 - along;
+    let pitch = stock.spacing().into_iter().fold(0., f64::max);
+    let margin = 2. * tolerance.max(pitch);
+    let spacing = margin.max(0.5);
+    let check = |fixture: &str, points: Vec<[f64; 3]>, expected: bool| {
+        let model_points: Vec<_> = points
+            .iter()
+            .map(|&point| {
+                work_to_part
+                    .apply_point(PointIn::new(Point3::from_array(point)))
+                    .into_inner()
+            })
+            .collect();
+        for (point, occupancy) in points.into_iter().zip(stock.occupied_batch(&model_points)) {
+            let detail = match occupancy {
+                Ok(occupancy) if occupancy.inside == expected => continue,
+                Ok(_) if expected => {
+                    "Primary stock does not reach the machined locator patch.".into()
+                }
+                Ok(_) => "Primary stock interferes with the flip fixture.".into(),
+                Err(error) => format!("Could not query carried stock: {error}"),
+            };
+            return Err(FlipSeatingRefusal {
+                fixture: fixture.into(),
+                detail,
+                grip_available_mm: Some(holding.grip_available_mm),
+                point_work_mm: Some(point),
+            });
+        }
+        Ok(())
+    };
+    let contact = holding.jaw_contact_bounds;
+    let [fixed_seat, moving_seat] = holding.seat_bounds;
+    for (label, patch, axis, plane, inward) in [
+        (
+            "Flip fixed vise jaw",
+            contact,
+            across,
+            contact.min[across],
+            1.,
+        ),
+        (
+            "Flip moving vise jaw",
+            contact,
+            across,
+            contact.max[across],
+            -1.,
+        ),
+        (
+            "Flip fixed-side parallel",
+            fixed_seat,
+            2,
+            fixed_seat.max[2],
+            1.,
+        ),
+        (
+            "Flip moving-side parallel",
+            moving_seat,
+            2,
+            moving_seat.max[2],
+            1.,
+        ),
+        (
+            "Flip end stop",
+            holding.stop_bounds,
+            along,
+            holding.stop_bounds.max[along],
+            1.,
+        ),
+    ] {
+        let mut witness = patch;
+        witness.min[axis] = plane + inward * margin;
+        witness.max[axis] = witness.min[axis];
+        check(label, box_probes(witness, spacing), true)?;
+    }
+    for fixture in setup["fixtures"].as_array().into_iter().flatten() {
+        let bounds: Bounds = serde_json::from_value(fixture.clone())
+            .map_err(|error| setup_error(error.to_string()))?;
+        let mut inside = bounds;
+        for axis in 0..3 {
+            let margin = margin.min(0.5 * (bounds.max[axis] - bounds.min[axis]));
+            inside.min[axis] += margin;
+            inside.max[axis] -= margin;
+        }
+        let label = fixture["label"].as_str().unwrap_or("Flip fixture");
+        check(label, box_probes(inside, spacing.max(1.0)), false)?;
+    }
+    Ok(())
+}
+
+fn box_probes(bounds: Bounds, spacing: f64) -> Vec<[f64; 3]> {
+    let [x, y, z] = std::array::from_fn(|axis| {
+        let lo = bounds.min[axis];
+        let span = bounds.max[axis] - lo;
+        let cells = ((span / spacing).ceil() as usize).clamp(1, 64);
+        (0..cells).map(move |i| lo + span * (i as f64 + 0.5) / cells as f64)
+    });
+    let mut points = Vec::with_capacity(x.len() * y.len() * z.len());
+    for x in x {
+        for y in y.clone() {
+            for z in z.clone() {
+                points.push([x, y, z]);
+            }
+        }
+    }
+    points
 }
 
 /// The cutter's below-stock envelope in an axial drill's setup frame.

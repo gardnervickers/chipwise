@@ -9,29 +9,29 @@ use std::collections::BTreeSet;
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct FlipCandidate {
-    primary_setup: String,
-    side: String,
+    pub(super) primary_setup: String,
+    pub(super) side: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    lower_profile: Option<LowerProfile>,
+    pub(super) lower_profile: Option<LowerProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    bottom: Option<BottomStock>,
-    underside_faces: Vec<usize>,
+    pub(super) bottom: Option<BottomStock>,
+    pub(super) underside_faces: Vec<usize>,
     underside_features: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct LowerProfile {
-    face_ids: Vec<usize>,
+pub(super) struct LowerProfile {
+    pub(super) face_ids: Vec<usize>,
     /// Z interval in the primary setup, from part bottom to the side-cut limit.
-    primary_z_mm: [f64; 2],
+    pub(super) primary_z_mm: [f64; 2],
 }
 
 #[derive(Deserialize, Serialize)]
-struct BottomStock {
-    face_ids: Vec<usize>,
-    allowance_mm: f64,
+pub(super) struct BottomStock {
+    pub(super) face_ids: Vec<usize>,
+    pub(super) allowance_mm: f64,
     /// Thickness below the exterior cut, including any bottom allowance.
-    holding_web_mm: f64,
+    pub(super) holding_web_mm: f64,
 }
 
 impl FlipCandidate {
@@ -106,7 +106,9 @@ pub(super) fn detect(
         op["kind"] == "outside_profile"
             || op["kind"] == "wall_finish" && op["needs_roughing"] == true
     });
-    let lower_profile = profile.zip(vise_limit).and_then(|(profile, limit)| {
+    let lower_profile = profile.and_then(|profile| {
+        let floor = profile["floor_z"].as_f64()?;
+        let limit = vise_limit.map_or(floor, |limit| floor.max(limit));
         if limit - part_bottom <= tolerance {
             return None;
         }

@@ -1,4 +1,6 @@
-use chipwise_cam::{Job, Planner, Setup, Stock, Workholding, analyse_step, engine::NextRegistry};
+use chipwise_cam::{
+    GeneratedSetup, Job, Planner, Setup, Stock, Workholding, analyse_step, engine::NextRegistry,
+};
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const MOLD: &[u8] = include_bytes!("../../../cam/samples/mold.step");
@@ -120,5 +122,146 @@ fn flip_detection_distinguishes_a_holding_web_from_a_finished_blank() {
         exact.plan.get("flip_candidate").is_none(),
         "{}",
         exact.plan["flip_candidate"]
+    );
+}
+
+#[test]
+fn bracket_flip_resolves_its_machined_datum_and_vise() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let registry = NextRegistry::production();
+    let outline = planner.outline(&part, Job::default(), registry).unwrap();
+    let [primary, bottom] = outline.plan["setups"].as_array().unwrap().as_slice() else {
+        panic!("{}", outline.plan["flip_refusal"]);
+    };
+    assert_eq!(primary["work_offset"], "G54");
+    assert_eq!(bottom["work_offset"], "G55");
+    let flip = &bottom["automatic_flip"];
+    assert_eq!(flip["predecessor"], "top");
+    assert_eq!(flip["touch_off"]["origin_model"], bottom["origin_model"]);
+    assert_eq!(outline.job.setups[1].generated, Some(GeneratedSetup::Flip));
+    let floor = flip["profile_floor_z"].as_f64().unwrap();
+    let jaw_limit = bottom["vise_lowest_side_z"]["value"].as_f64().unwrap();
+    let primary_cut = (primary["origin_model"][2].as_f64().unwrap()
+        + primary["vise_lowest_side_z"]["value"].as_f64().unwrap()
+        - bottom["origin_model"][2].as_f64().unwrap())
+        * bottom["rotation"][2][2].as_f64().unwrap();
+    assert!(jaw_limit < floor && floor < primary_cut);
+    assert!(flip["grip_available_mm"].as_f64().unwrap() >= 3.);
+    assert_eq!(
+        bottom["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["required_flip_cut"] == true)
+            .map(|op| op["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["facing", "outside_profile"],
+    );
+
+    let mut job = outline.job;
+    job.prefs.auto_flip = false;
+    let single = planner.outline(&part, job, registry).unwrap();
+    assert_eq!(single.job.setups.len(), 1);
+    assert!(single.job.operations.iter().all(|op| op.setup == "top"));
+    let mut job = single.job;
+    job.prefs.auto_flip = true;
+    let restored = planner.outline(&part, job, registry).unwrap();
+    assert_eq!(restored.job.setups.len(), 2);
+    assert_eq!(restored.plan["setups"][1]["automatic_flip"], *flip);
+}
+
+#[test]
+fn bracket_flip_respects_explicit_setups_and_refuses_unmodeled_workholding() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let registry = NextRegistry::production();
+    let job = Job {
+        setups: vec![Setup::default()],
+        ..Job::default()
+    };
+    let single = planner.outline(&part, job, registry).unwrap();
+    assert_eq!(single.job.setups.len(), 1);
+    assert_eq!(single.job.setups[0].generated, None);
+
+    let job = Job {
+        setups: vec![
+            Setup::default(),
+            Setup {
+                id: "operator-flip".into(),
+                side: "bottom".into(),
+                work_offset: "G57".into(),
+                ..Setup::default()
+            },
+        ],
+        ..Job::default()
+    };
+    let explicit = planner.outline(&part, job, registry).unwrap();
+    assert_eq!(explicit.job.setups.len(), 2);
+    assert_eq!(explicit.job.setups[1].id, "operator-flip");
+    assert_eq!(explicit.job.setups[1].work_offset, "G57");
+    assert!(explicit.plan["setups"][1]["automatic_flip"].is_null());
+
+    let mut job = Job::default();
+    job.fixtures.push(chipwise_cam::Fixture {
+        min: [-100., -100., -100.],
+        max: [-90., -90., -90.],
+        label: "User fixture".into(),
+        kind: chipwise_cam::FixtureKind::Keepout,
+    });
+    let mut job = planner.outline(&part, job, registry).unwrap().job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let refused = planner.plan_preview(&part, job).unwrap();
+    assert_eq!(refused.job.setups.len(), 1);
+    assert_eq!(
+        refused.plan["flip_refusal"]["code"],
+        "flip_fixture_unsupported"
+    );
+    assert!(
+        refused.readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["kind"] == "flip_workholding_refused"),
+        "{}",
+        refused.readiness
+    );
+}
+
+#[test]
+fn bracket_flip_cannot_start_without_primary_cuts() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .outline(&part, Job::default(), NextRegistry::production())
+        .unwrap()
+        .job;
+    assert_eq!(job.setups.len(), 2);
+    for operation in &mut job.operations {
+        if operation.setup == "top" {
+            operation.enabled = false;
+        }
+    }
+    let planned = planner.plan_preview(&part, job).unwrap();
+    assert!(
+        planned
+            .programs
+            .iter()
+            .all(|program| program.toolpaths.is_empty())
+    );
+    assert!(
+        planned.readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| {
+                blocker["kind"] == "missing_predecessor_stock"
+                    && blocker["target"]
+                        == serde_json::json!({"setup":"bottom","predecessor":"top"})
+            }),
+        "{}",
+        planned.readiness
     );
 }

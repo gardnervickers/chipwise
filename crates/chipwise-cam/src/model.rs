@@ -304,6 +304,15 @@ pub struct Setup {
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated: Option<GeneratedSetup>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedSetup {
+    FlipPrimary,
+    Flip,
 }
 
 impl Default for Setup {
@@ -315,6 +324,7 @@ impl Default for Setup {
             work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
+            generated: None,
         }
     }
 }

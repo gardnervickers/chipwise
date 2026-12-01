@@ -30,7 +30,7 @@ impl FinishAllowance {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationPreferences {
     pub pocket_roughing: Option<String>,
@@ -38,8 +38,24 @@ pub struct OperationPreferences {
     pub finish_allowance: FinishAllowance,
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
+    pub auto_flip: bool,
     pub plastic_finish: Option<bool>,
     pub keep_operation_order: bool,
+}
+
+impl Default for OperationPreferences {
+    fn default() -> Self {
+        Self {
+            pocket_roughing: None,
+            max_engagement_pct: None,
+            finish_allowance: FinishAllowance::default(),
+            cut_direction: None,
+            auto_chamfer: false,
+            auto_flip: true,
+            plastic_finish: None,
+            keep_operation_order: false,
+        }
+    }
 }
 
 impl OperationPreferences {
