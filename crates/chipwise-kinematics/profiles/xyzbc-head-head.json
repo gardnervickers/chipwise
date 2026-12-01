@@ -7,6 +7,9 @@
   "spindle_power_kw": 5,
   "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
+  "lab_bodies": [
+    {"mount": "fixed", "shape": "box", "center": [0, 0, -7], "size": [85, 65, 14]}
+  ],
   "axes": [
     "X",
     "Y",
