@@ -1,0 +1,339 @@
+//! Checked fixed-axis cycle approaches, withdrawals and transfers.
+
+use std::sync::atomic::AtomicUsize;
+
+use chipwise_contact::{ClearanceChecker, SweepOptions, ToolPose};
+use chipwise_geom::{Point3, Unit3, tolerance::ToleranceStage};
+use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Move, MoveKind, Span, Toolpath};
+
+use crate::{
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, validation_options},
+    select::obstacles::AvoidMeshes,
+};
+
+use super::{
+    StandardLinker,
+    check::{CURVE_EPS, Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
+    clearance::assembly_radius,
+    contact_error,
+    stock::{LocalStock, corners},
+};
+
+impl StandardLinker<'_> {
+    /// Link ordered fixed-axis holes using checked R-plane or initial-plane transfers.
+    ///
+    /// The input targets specify one common initial plane using `HoleTarget::retract`.
+    /// The path starts and finishes there. `finish_at`, when supplied, continues in
+    /// air to the next fixed-axis pass. Adjacent cycles with compatible geometry
+    /// share a span. The plunge sweep also covers the reverse and repeated axial
+    /// motions inside that hole, because they retrace poses in the cutting stroke.
+    pub fn link_cycles(
+        &self,
+        axis: Unit3,
+        cycles: &[(HoleCycle, HoleTarget)],
+        finish_at: Option<Point3>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Result<Vec<Span>, PlanError> {
+        env.cancellation.check(&job.op, Stage::Linking)?;
+        let Some((_, first)) = cycles.first() else {
+            return Ok(Vec::new());
+        };
+        let location = Some(first.top);
+        let invalid = |message| {
+            PlanError::new(
+                &job.op,
+                Stage::Linking,
+                location,
+                PlanErrorKind::InvalidInput,
+                message,
+            )
+        };
+        if !self.options.valid() || !job.allowance.is_finite() || job.allowance < 0.0 {
+            return Err(invalid(
+                "Supply valid linking options and a finite, nonnegative allowance.",
+            ));
+        }
+        if env.pose_obstacles.is_some() {
+            return Err(invalid("Hole cycles require fixed part-frame obstacles."));
+        }
+        let error_rad = env.admissible.project(axis).error_rad;
+        if !(0.0..=std::f64::consts::PI).contains(&error_rad)
+            || 2.0 * env.assembly.reach() * (error_rad / 2.0).sin()
+                > env.tolerance.share(ToleranceStage::Orientation)
+        {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Admissibility,
+                location,
+                PlanErrorKind::UnreachableOrientation { error_rad },
+                "The fixed hole axis is outside the setup's reachable orientation.",
+            ));
+        }
+        let initial = return_tip(*first, axis);
+        if finish_at.is_some_and(|point| !point.is_finite()) {
+            return Err(invalid("The following pass must start at a finite point."));
+        }
+        for (cycle, hole) in cycles {
+            if cycle.kind == CycleKind::FineBore {
+                return Err(PlanError::new(
+                    &job.op,
+                    Stage::Linking,
+                    Some(hole.top),
+                    PlanErrorKind::InvalidInput,
+                    "The axial cycle linker does not support shifted fine-bore withdrawal.",
+                ));
+            }
+            let home = return_tip(*hole, axis);
+            let bottom = hole.top - axis.get() * hole.depth;
+            let initial_offset = (home - initial).dot(axis.get());
+            if !hole.top.is_finite()
+                || !hole.depth.is_finite()
+                || hole.depth <= 0.0
+                || !bottom.is_finite()
+                || !hole.retract.is_finite()
+                || hole.retract < 0.0
+                || !home.is_finite()
+                || !initial_offset.is_finite()
+                || initial_offset.abs() > CURVE_EPS
+            {
+                return Err(PlanError::new(
+                    &job.op,
+                    Stage::Linking,
+                    Some(hole.top),
+                    PlanErrorKind::InvalidInput,
+                    "Supply a finite axial hole cycle with positive depth and a shared initial plane above its R plane.",
+                ));
+            }
+        }
+
+        let stock = self.stock.or(env.stock).ok_or_else(|| {
+            invalid("Supply the incoming stock to certify the hole cycle's rapid planes.")
+        })?;
+        let stock_bounds = stock.clearance_bounds().map_err(|error| {
+            PlanError::new(
+                &job.op,
+                Stage::Linking,
+                location,
+                PlanErrorKind::CollisionUnresolved,
+                format!("Could not query incoming stock for hole cycles. {error}"),
+            )
+        })?;
+        let support = stock_bounds.map(corners);
+        let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoid_scenes = avoids
+            .as_ref()
+            .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
+            .transpose()?;
+        let fixed = ClearanceChecker::new(
+            env.scene,
+            env.assembly,
+            SweepOptions {
+                tolerance: env.tolerance.total(),
+                ..SweepOptions::default()
+            },
+        )
+        .map_err(|e| contact_error(job, location, e))?;
+        let checks = Checks {
+            job,
+            env,
+            options: &self.options,
+            // Hole cycles are not resolved chart curves, so check every motion.
+            scene_checked: false,
+            bands: &env.assembly.bounding_cylinders(),
+            stock_support: support.as_slice().as_flattened(),
+            support_cache: &SupportCache::default(),
+            line_certificates: &LineCertificates::default(),
+            virtual_stock: false,
+            #[cfg(test)]
+            test_fault: self.test_fault,
+            fixed: &fixed,
+            avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
+            stock_bounds,
+            stock: None,
+            local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
+            incoming_stock: Some(stock),
+            count: &AtomicUsize::new(0),
+            radius: assembly_radius(env.assembly),
+        };
+
+        let mut near = Vec::with_capacity(cycles.len().saturating_sub(1));
+        for pair in cycles.windows(2) {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            let from = pair[0].1.top;
+            let to = pair[1].1.top;
+            near.push(checks.try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?);
+        }
+        let mut spans = Vec::new();
+        let mut from = initial;
+        for (index, &(cycle, spec)) in cycles.iter().enumerate() {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            checks.reset_avoid();
+            let near_before = index > 0 && near[index - 1];
+            let near_after = near.get(index).copied().unwrap_or(false);
+            let mut hole = spec;
+            if near_before || near_after {
+                hole.retract = 0.0;
+            }
+            let home = return_tip(hole, axis);
+            let route = rapid_route(
+                &checks,
+                from,
+                home,
+                if near_before { home } else { initial },
+                axis,
+            )?;
+            let pass = u32::try_from(index).unwrap_or(u32::MAX);
+            if !near_before {
+                check_route(&checks, &route, home, pass)?;
+            }
+            let station = ToolPose {
+                tip: hole.top,
+                axis,
+            };
+            let approach = rapid_route(&checks, home, hole.top, home, axis)?;
+            if !checks.station_air(station, self.options.stock_margin)? {
+                return Err(checks.error(
+                    hole.top,
+                    PlanErrorKind::CollisionUnresolved,
+                    "The hole's R plane cannot clear incoming stock. Raise the retract plane.",
+                ));
+            }
+            check_route(&checks, &approach, hole.top, pass)?;
+            let bottom = hole.top - axis.get() * hole.depth;
+            let plunge =
+                Motion::line(hole.top, bottom, axis, MoveKind::Plunge).ok_or_else(|| {
+                    checks.error(
+                        hole.top,
+                        PlanErrorKind::InvalidInput,
+                        "The hole's tip depth is not representable.",
+                    )
+                })?;
+            if !checks.checked(plunge, true, self.options.stock_margin)? {
+                return Err(checks.avoid_error(pass).unwrap_or_else(|| {
+                    checks.error(
+                        bottom,
+                        PlanErrorKind::CollisionUnresolved,
+                        "The hole's plunge or withdrawal cannot clear the retained part, fixture or non-cutting assembly. Check the hole axis, cutter diameter and reach.",
+                    )
+                }));
+            }
+
+            // Only group the straight, equal-level transfers also represented by
+            // the inter-operation stock replay. Unequal R levels get explicit legs.
+            if route.len() <= 1
+                && (home - from).dot(axis.get()).abs() <= 1.0e-12
+                && let Some(Span::Cycle {
+                    cycle: previous,
+                    holes,
+                    ..
+                }) = spans.last_mut()
+                && *previous == cycle
+            {
+                holes.push(hole);
+            } else {
+                append_route(&mut spans, axis, route);
+                spans.push(Span::Cycle {
+                    axis,
+                    cycle,
+                    holes: vec![hole],
+                });
+            }
+            from = home;
+        }
+
+        let end = finish_at.unwrap_or_else(|| from + axis.get() * (initial - from).dot(axis.get()));
+        let route = rapid_route(&checks, from, end, initial, axis)?;
+        checks.reset_avoid();
+        check_route(
+            &checks,
+            &route,
+            end,
+            u32::try_from(cycles.len() - 1).unwrap_or(u32::MAX),
+        )?;
+        append_route(&mut spans, axis, route);
+
+        let path = Toolpath {
+            op: job.op.clone(),
+            tool: job.tool.clone(),
+            spans,
+            tolerance: Default::default(),
+        };
+        path.validate(&validation_options(env)).map_err(|errors| {
+            let issue = errors.first();
+            PlanError::new(
+                &job.op,
+                Stage::Validation,
+                issue.and_then(|error| error.location).or(location),
+                PlanErrorKind::Validation,
+                issue.map_or_else(|| "Invalid linked hole cycle.".into(), ToString::to_string),
+            )
+        })?;
+        Ok(path.spans)
+    }
+}
+
+fn return_tip(hole: HoleTarget, axis: Unit3) -> Point3 {
+    hole.top + axis.get() * hole.retract
+}
+
+fn rapid_route(
+    checks: &Checks<'_, '_, '_>,
+    from: Point3,
+    to: Point3,
+    plane: Point3,
+    axis: Unit3,
+) -> Result<Vec<Motion>, PlanError> {
+    let up = axis.get();
+    let to_height = (to - from).dot(up);
+    let height = (plane - from).dot(up).max(to_height).max(0.0);
+    let high_from = from + up * height;
+    let high_to = to + up * (height - to_height);
+    if !high_from.is_finite() || !high_to.is_finite() {
+        return Err(checks.error(
+            to,
+            PlanErrorKind::InvalidInput,
+            "The rapid path between hole planes is not representable.",
+        ));
+    }
+    Ok([(from, high_from), (high_from, high_to), (high_to, to)]
+        .into_iter()
+        .filter(|(a, b)| a.distance(*b) > CURVE_EPS)
+        .filter_map(|(a, b)| Motion::line(a, b, axis, MoveKind::Rapid))
+        .collect())
+}
+
+fn check_route(
+    checks: &Checks<'_, '_, '_>,
+    route: &[Motion],
+    at: Point3,
+    pass: u32,
+) -> Result<(), PlanError> {
+    if checks.exterior_transfer(route)? {
+        return Ok(());
+    }
+    Err(checks.avoid_error(pass).unwrap_or_else(|| {
+        checks.error(
+            at,
+            PlanErrorKind::CollisionUnresolved,
+            "A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup.",
+        )
+    }))
+}
+
+fn append_route(spans: &mut Vec<Span>, axis: Unit3, route: Vec<Motion>) {
+    if !route.is_empty() {
+        spans.push(Span::ConstantAxis {
+            axis,
+            moves: route
+                .into_iter()
+                .map(|motion| Move {
+                    curve: motion.curve,
+                    kind: motion.kind,
+                    feed: Feed::Rapid,
+                    tag: Default::default(),
+                })
+                .collect(),
+        });
+    }
+}

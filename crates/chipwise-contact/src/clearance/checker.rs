@@ -52,6 +52,13 @@ impl<'scene> ClearanceChecker<'scene> {
             })
     }
 
+    /// Certifies a straight translation by separating enclosing boxes. False
+    /// leaves the clearance unresolved. Use the narrow phase for those moves.
+    pub fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        threshold::enabled()
+            && threshold::translation_clear(self.scene, &self.solids, from, to, axis, self.options)
+    }
+
     /// Certifies collision clearance and permitted gouge at a pose.
     pub fn pose_clear(&self, tip: Point3, axis: Unit3) -> bool {
         if !threshold::enabled() {

@@ -168,7 +168,7 @@ pub fn resolve_tool(
         Some("end_mill" | "thread_mill") => "flat_endmill",
         Some("ball_mill") => "ball_endmill",
         Some("bull_mill") => "bullnose_endmill",
-        Some("drill" | "tap") => "drill",
+        Some("drill" | "tap" | "reamer" | "boring_bar" | "counterbore") => "drill",
         Some("spot_drill") => "spot_drill",
         Some("face_mill") => "face_mill",
         Some("chamfer_mill") => "chamfer_mill",
@@ -593,7 +593,7 @@ fn calculate_cut(
         "flat" | "parallel" if floor_finish => ("floor_finishing", "pocket_finishing"),
         "parallel" | "waterline" | "scallop" => ("surface_finishing", "profile_finishing"),
         "chamfer" => ("chamfering", "profile_finishing"),
-        "drilling" => ("drilling", "standard"),
+        "drilling" | "reaming" | "boring_cycle" => ("drilling", "standard"),
         "thread_mill" => ("thread_milling", "profile_finishing"),
         _ => return Err(format!("no cutting profile for operation kind {kind:?}")),
     };
@@ -624,7 +624,7 @@ fn calculate_cut(
     });
     let fixed_width = operation["engagement_woc_mm"].as_f64();
 
-    if kind == "drilling" {
+    if matches!(kind, "drilling" | "reaming" | "boring_cycle") {
         let depth = top - required_number(operation, "depth_z_mm")?;
         if depth <= 0.0 {
             return Err("drilling depth must be below the hole entry plane".into());
@@ -653,8 +653,10 @@ fn calculate_cut(
         } else {
             depth
         };
-        cut.values["peck_mm"] =
-            json!((tip_travel + 1e-7 >= 3.0 * diameter).then_some(diameter.min(depth)));
+        cut.values["peck_mm"] = json!(
+            (kind == "drilling" && tip_travel + 1e-7 >= 3.0 * diameter)
+                .then_some(diameter.min(depth))
+        );
         return Ok(cut);
     }
 

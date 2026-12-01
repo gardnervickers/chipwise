@@ -318,6 +318,7 @@ dependencies = [
 name = "chipwise-camcheck"
 version = "0.1.0"
 dependencies = [
+ "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-gcode",
@@ -497,6 +498,7 @@ dependencies = [
  "chipwise-toolpath",
  "chipwise-tools",
  "rayon",
+ "serde",
  "serde_json",
 ]
 
@@ -505,11 +507,16 @@ name = "chipwise-ops-rotary"
 version = "0.1.0"
 dependencies = [
  "chipwise-camcheck",
+ "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-toolpath",
  "chipwise-tools",
+ "rayon",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

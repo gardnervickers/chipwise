@@ -550,9 +550,11 @@ fn rewind_returns_to_the_cut_as_a_fed_lead_in_replay() {
     assert!(!replay.is_non_cutting());
     assert_eq!(replay.from, approach.from);
     assert_eq!(replay.to, approach.to);
-    assert!((replay.t1 - replay.t0 - approach.duration_s).abs() < 1e-12);
+    assert!((replay.t1 - replay.t0 - approach.achievable_duration_s()).abs() < 1e-12);
     let distance = Vec3::from_slice(&replay.from).distance(Vec3::from_slice(&replay.to));
-    assert!((replay.t1 - replay.t0 - 60.0 * distance / feed).abs() < 1e-12);
+    let nominal = 60.0 * distance / feed;
+    assert!((approach.duration_s - nominal).abs() < 1e-12);
+    assert!(replay.t1 - replay.t0 > nominal);
 }
 
 #[test]
@@ -614,7 +616,12 @@ fn analytic_helix_and_fed_link_keep_geometry_and_semantics_in_replay() {
             sweep: arc.sweep().unwrap(),
         }
     );
-    assert!((motions[1].t1 - motions[1].t0 - arc.length() * 60.0 / 500.0).abs() < 1e-10);
+    let command = path.moves().nth(1).unwrap();
+    let nominal = arc.length() * 60.0 / 500.0;
+    let duration = motions[1].t1 - motions[1].t0;
+    assert!((command.duration_s - nominal).abs() < 1e-10);
+    assert!((duration - command.achievable_duration_s()).abs() < 1e-10);
+    assert!(duration > nominal);
     assert_eq!(motions[2].kind, ReplayKind::Linear);
     assert_eq!(motions[2].feed, Some(ReplayFeed::PerMin(600.0)));
     assert_eq!(motions[2].semantic, Some(MoveSemantic::Link));

@@ -16,7 +16,7 @@ use chipwise_sim::{
     tool::Component,
 };
 use chipwise_toolpath::{
-    Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
+    CycleKind, Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -451,6 +451,12 @@ impl Model for DexelStock {
             .excludes_box(bounds.min.to_array(), bounds.max.to_array())
     }
 
+    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
+        self.state
+            .sim
+            .excludes_axial_cylinder(start.to_array(), end.to_array(), radius)
+    }
+
     fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
         let lower = self.box_gap(point);
         if lower >= distance {
@@ -581,6 +587,7 @@ fn lower(
             op,
             span: span_index,
             item: index,
+            sweep_tool: Some(1),
         };
         match span {
             Span::ConstantAxis { axis, moves } => {
@@ -660,7 +667,16 @@ fn lower(
                         hole.depth,
                     )?;
                     replay.time += cycle.dwell_s.unwrap_or_default();
-                    command.push(
+                    // A straight cycle withdrawal retraces the plunge and
+                    // the rapid approach at exactly the same tool axis.
+                    // Their swept material and collisions are already
+                    // recorded. Keep the timed leg without re-intersecting
+                    // tangent rays in the reverse direction.
+                    let withdrawal = Lowering {
+                        sweep_tool: (cycle.kind == CycleKind::FineBore).then_some(1),
+                        ..command
+                    };
+                    withdrawal.push(
                         &mut replay,
                         [fixed(bottom, *axis), fixed(returned, *axis)],
                         MoveKind::Retract,
@@ -705,6 +721,7 @@ struct Lowering {
     op: usize,
     span: usize,
     item: usize,
+    sweep_tool: Option<u32>,
 }
 
 impl Lowering {
@@ -751,7 +768,7 @@ impl Lowering {
                 from: as_sim(from),
                 to: as_sim(to),
                 rapid: !kind.is_cutting(),
-                tool: Some(1),
+                tool: self.sweep_tool,
                 op: Some(self.op),
                 line: replay.moves.len() + 1,
                 t0: replay.time,

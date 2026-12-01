@@ -30,7 +30,8 @@ pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
 pub use resolve::{
-    ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options, resolve_with_stats,
+    ResolvedOperation, ResolvedPass, SelectionTrim, SplitReason, resolve, resolve_with_options,
+    resolve_with_stats,
 };
 pub use selection::SelectedOpInput;
 pub use smoothing::SmoothingOptions;
@@ -114,7 +115,7 @@ pub fn plan_with_options(
         );
         return Ok(path);
     }
-    let resolved = resolve_with_options(job, env, options)?;
+    let resolved = resolve::resolve_inner(job, env, options, linker.uses_local_stock(), None)?;
     finish_plan(job, env, linker, options, &resolved, None)
 }
 
@@ -125,7 +126,14 @@ pub fn plan_with_stats(
     linker: &dyn Linker,
     options: &PlanOptions,
 ) -> Result<(Toolpath, PlanStats), PlanError> {
-    let (resolved, mut stats) = resolve_with_stats(job, env, options)?;
+    let mut stats = PlanStats::default();
+    let resolved = resolve::resolve_inner(
+        job,
+        env,
+        options,
+        linker.uses_local_stock(),
+        Some(&mut stats),
+    )?;
     let path = finish_plan(job, env, linker, options, &resolved, Some(&mut stats))?;
     Ok((path, stats))
 }

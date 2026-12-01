@@ -55,6 +55,9 @@ mod tests {
     };
 
     use chipwise_cam::{Job, Planner, analyse_step};
+    use chipwise_geom::{Curve3, Point3, Unit3};
+    use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+    use serde_json::json;
 
     use super::*;
 
@@ -75,9 +78,44 @@ mod tests {
     }
 
     #[test]
+    fn operation_path_store_round_trips_optional_metadata() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = OperationPaths::new(workspace.path());
+        let path = Toolpath {
+            op: OpId("hole".into()),
+            tool: ToolId("drill".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::Z, Point3::ZERO).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let without_metadata = json!({"path": path, "allowance": 0.0});
+        let mut with_metadata = without_metadata.clone();
+        with_metadata["hole_notes"] = json!([{"AlreadyCleared": {"mouth": [1., 2., 3.]}}]);
+        with_metadata["execution"] = json!({
+            "readouts": {"depthMm": 1.0},
+            "notes": ["Stock permits a shorter drill move."]
+        });
+        for (key, expected) in [([0; 32], without_metadata), ([1; 32], with_metadata)] {
+            let operation = serde_json::from_value(expected.clone()).unwrap();
+            store.store(key, &operation);
+            let restart = OperationPaths::new(workspace.path());
+            let actual = serde_json::to_value(restart.load(key).unwrap()).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The default manifold has two facing paths, roughing and contour.
-        const PATH_COUNT: usize = 4;
+        // The default manifold produces two facing, one roughing, one contour,
+        // and six hole paths.
+        const EXPECTED_PATHS: usize = 10;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -95,13 +133,15 @@ mod tests {
                     .iter()
                     .map(|setup| setup.toolpaths.len())
                     .sum::<usize>(),
-                PATH_COUNT
+                EXPECTED_PATHS,
+                "{:?}",
+                plan.operation_outcomes
             );
             serde_json::to_vec(&plan).unwrap()
         };
         let cold = store();
         let expected = run(cold.clone());
-        assert_eq!(cold.writes.load(Ordering::Relaxed), PATH_COUNT);
+        assert_eq!(cold.writes.load(Ordering::Relaxed), EXPECTED_PATHS);
 
         let restart = store();
         assert_eq!(run(restart.clone()), expected);

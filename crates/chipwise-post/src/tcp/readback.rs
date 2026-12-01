@@ -4,7 +4,8 @@
 
 use chipwise_gcode::{
     contract::{
-        Arc, CutterCompensation, EventKind, Interpolation, Segment, Severity, SpindleDirection,
+        Arc, CutterCompensation, EventKind, Interpolation, InterpretedProgram, Segment, Severity,
+        SpindleDirection,
     },
     linuxcnc::{interpret_with_tcp_kinematics, source_lines},
 };
@@ -14,7 +15,7 @@ use chipwise_toolpath::CompensationChange;
 use super::{
     Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
     curve::{Curve, arc_error_bound, plane_axes},
-    emit::{Piece, Plan, Rate, error},
+    emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error},
     joints, xyz,
 };
 
@@ -27,18 +28,14 @@ pub(super) struct Evidence {
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
 }
 
-pub(super) fn verify(
-    request: &Request<'_>,
-    plan: &Plan<'_>,
-    text: &str,
-) -> Result<Evidence, Error> {
+pub(super) fn decode(plan: &Plan<'_>, text: &str) -> InterpretedProgram {
     let config = &plan.posted.machine_config;
     let gauge = |tool: Option<u32>| {
         tool.and_then(|t| plan.posted.gauge_lengths.get(&t))
             .copied()
             .unwrap_or_default()
     };
-    let decoded = interpret_with_tcp_kinematics(
+    interpret_with_tcp_kinematics(
         text,
         config,
         |point, angles, entering, tool| {
@@ -68,7 +65,15 @@ pub(super) fn verify(
                 .map(|result| abc(result.best))
                 .map_err(|err| err.to_string())
         },
-    );
+    )
+}
+
+pub(super) fn verify(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    text: &str,
+) -> Result<Evidence, Error> {
+    let decoded = decode(plan, text);
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
     // The modeled tool change already arrives at the clearance target.
     // Zero-length blocks are omitted from decoded motion, so check both
@@ -283,7 +288,7 @@ fn compare_events(
     })
 }
 
-fn located(
+pub(super) fn located(
     request: &Request<'_>,
     plan: &Plan<'_>,
     line: Option<usize>,
@@ -391,6 +396,11 @@ fn check_piece(
         Rate::Rapid => true,
         Rate::Linear(feed) => {
             valid_feed(segment.feed_mm_min, feed, e) && segment.feed_per_rev.is_none()
+        }
+        Rate::PerRev { feed, .. } if piece.cycle_code == Some("G33.1") => {
+            let pitch = segment.feed_mm_min.map(|rate| rate / segment.spindle_rpm);
+            valid_feed(pitch, feed, SYNC_PITCH_FORMAT.quantum() * 0.5001)
+                && segment.feed_per_rev.is_none()
         }
         Rate::PerRev { feed, rpm } => {
             valid_feed(segment.feed_per_rev, feed, e)

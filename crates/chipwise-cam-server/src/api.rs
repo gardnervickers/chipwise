@@ -35,6 +35,8 @@ use crate::{
     simulation::{DEFAULT_RESOLUTION, SetupSimulation},
 };
 
+#[path = "auto_index.rs"]
+mod auto_index;
 #[path = "next.rs"]
 mod next;
 
@@ -66,6 +68,10 @@ fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
         .route("/api/jobs/{id}/suggest", post(suggest))
+        .route(
+            "/api/jobs/{id}/setups/suggest-indexes",
+            post(auto_index::suggest),
+        )
         .route("/api/jobs/{id}/setups", post(setup))
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
@@ -145,6 +151,9 @@ async fn asset(uri: Uri) -> Response {
         "views.js",
         "operations.js",
         "geometry-panels.js",
+        "axis-panel.js",
+        "surface-panels.js",
+        "selection-preview.js",
         "target-panel.js",
         "wear.js",
         "viewport.js",

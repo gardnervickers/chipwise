@@ -87,8 +87,17 @@ pub fn with_planning_environment<'scene, T>(
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
-    with_environment(operation, input, ContactBackend::default(), false, plan)
-        .map(|(value, scene, _)| (value, scene))
+    with_planning_environment_with_backend(operation, input, ContactBackend::default(), plan)
+}
+
+/// Use an operation-specific entry point with the selected contact backend.
+pub fn with_planning_environment_with_backend<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_environment(operation, input, backend, false, plan).map(|(value, scene, _)| (value, scene))
 }
 
 /// Supply the pattern's operation-local authorization to the standard scene.
@@ -402,6 +411,12 @@ impl PoseClearance for AssemblyClearance<'_> {
             .iter()
             .map(|tool| tool.pose_margin(tip, axis))
             .fold(f64::INFINITY, f64::min)
+    }
+
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.0
+            .iter()
+            .all(|tool| tool.translation_is_clear(from, to, axis))
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {

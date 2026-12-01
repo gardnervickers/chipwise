@@ -90,6 +90,13 @@ gate or mutation evidence if an outcome changed. Register each new case ID
 and its strategy key in [strategies.json](strategies.json). Track both tiers at
 `<strategy>/<case-id>.<tier>.json`.
 
+The blade's [fast L4 motion baseline][blade-motion] records achievable and
+nominal time, their ratio, per-joint winding and decoder warnings for each
+profile and dialect. The camcheck `blade_posted_cycle_and_winding` test
+compares this evidence using the time, degree, fraction and count bands.
+
+[blade-motion]: reference/coupon/turbine-blade/ball4.motion.fast.baseline.json
+
 The [swarf strategy baseline](swarf/strategy.fast.baseline.json) records the
 generated passes alongside the authored coupon reports. The gate measures
 predicted deviation on the sampled flute envelope and simulates posted motion
@@ -103,6 +110,26 @@ rectangular blank and includes excess material outside the cutter sweep.
 ```sh
 nix develop -c cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture
 nix develop -c env CHIPWISE_ENFORCE_PLAN_BUDGET=1 cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture --test-threads=1
+```
+
+The [accessibility baseline](access/strategy.fast.baseline.json) records
+dense point-query cross-checks on the pocket, blade and pinned mold mesh.
+Every measured clear direction passes the point query, and every blocked
+cell carries a verified witness. The mold's open tessellation and shifted
+contact mask leave the sampled cones unresolved apart from their exact
+direction certificates and the witnessed collisions at the flank. The
+recessed-floor case compares canonical
+and posted motion on table-table and head-head profiles through ISO TCP and
+LinuxCNC TCP. The paired holder-omission test uses the original assembly in
+posted replay to check that the fixture collision is detected.
+
+The [fixed-index coverage baseline](access/auto-index.fast.baseline.json)
+records the sampled area and ranked indexes for five pocketed faces across
+the bundled generic profiles. These reports are checked in their Rust tests.
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-gate --test plan access -- --nocapture
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-ops-rotary auto_index -- --nocapture
 ```
 
 ## Try-out server

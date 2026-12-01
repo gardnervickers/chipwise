@@ -5,8 +5,8 @@ use chipwise_kinematics::{Joints, MachineModel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
 use serde_json::{Value, json};
 
-use super::{ChainGeometry, NextPlanError, input_error};
-use crate::{Bounds, Job, Operation, Part, plan};
+use super::{ChainGeometry, NextPlanError, environment, input_error};
+use crate::{Bounds, Job, Operation, Orientation, Part, Planned, plan};
 
 pub(crate) fn resolve(
     machine: &MachineModel,
@@ -20,6 +20,76 @@ pub(crate) fn resolve(
             source: error.into(),
         }
     })
+}
+
+impl Planned {
+    /// Preview only the rotary index, using the physical mounting and preceding
+    /// machine position from this revision's planning order.
+    pub fn axis_preview(
+        &self,
+        operation: &Operation,
+        orientation: Option<Orientation>,
+    ) -> Result<Value, String> {
+        let machine =
+            environment::machine_model(crate::catalogs::machine_profile(&self.job.machine)?)?;
+        let setup = self.plan["setups"]
+            .as_array()
+            .and_then(|setups| setups.iter().find(|setup| setup["id"] == operation.setup))
+            .ok_or("Operation has no resolved mounting")?;
+        let mount = environment::setup_mount(setup)?;
+        let operations = setup["operations"]
+            .as_array()
+            .ok_or("Missing setup operations")?;
+        let at = operations
+            .iter()
+            .position(|op| op["id"] == operation.id)
+            .ok_or("Operation has no resolved geometry in this setup")?;
+        // The planning loop advances only when an operation produces a path.
+        let previous = operations[..at]
+            .iter()
+            .rev()
+            .find_map(|op| op["readouts"]["rotaryIndex"].as_object());
+        let mut near = [0.; 6];
+        if let Some(previous) = previous {
+            for rotary in machine.rotaries() {
+                near[rotary.name.index()] = previous
+                    .get(&rotary.name.as_str().to_ascii_uppercase())
+                    .and_then(Value::as_f64)
+                    .ok_or("Invalid planned rotary index")?;
+            }
+        }
+        let resolve = |request| indexed::resolve(&machine, &mount, request, near);
+        let (axis, index, error, mut codes) = match resolve(orientation) {
+            Ok(index) => (index.axis, index, 0., Vec::new()),
+            Err(indexed::IndexError::Unreachable {
+                axis,
+                nearest,
+                error_rad,
+            }) => {
+                let index = resolve(Some(Orientation::ToolAxis {
+                    axis: nearest.get().to_array(),
+                }))
+                .map_err(|error| error.to_string())?;
+                (axis, index, error_rad.to_degrees(), vec!["unreachable"])
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        if orientation.is_some() && machine.rotaries().is_empty() {
+            codes.push("rotary_required");
+        }
+        let current = if operation.readouts["rotaryIndex"].is_object() {
+            operation.readouts["rotaryIndex"].clone()
+        } else {
+            resolve(operation.orientation)
+                .ok()
+                .map_or(Value::Null, |index| words(&machine, index.joints))
+        };
+        Ok(json!({
+            "orientation": orientation, "axis": axis.get().to_array(),
+            "nearestAxis": index.axis.get().to_array(), "angles": words(&machine, index.joints),
+            "previousAngles": current, "inTravel": codes.is_empty(), "errorDeg": error, "codes": codes,
+        }))
+    }
 }
 
 // Geometry explicitly drawn for an index uses that chart. Generated planar
@@ -88,6 +158,26 @@ pub(crate) fn prepare(
             .geometry
             .as_ref()
             .is_some_and(|geometry| geometry.get("template").is_none());
+    if matches!(
+        operation.kind.as_str(),
+        "spot_drill"
+            | "drilling"
+            | "reaming"
+            | "tapping"
+            | "counterbore"
+            | "bore"
+            | "spot"
+            | "holes"
+            | "tap"
+    ) && (!direct
+        || operation
+            .overrides
+            .contains_key(crate::operation_targets::WORKBENCH_TARGETS))
+    {
+        return Err(invalid(
+            "Supply authored hole geometry in the indexed chart for this selection".into(),
+        ));
+    }
     if !direct {
         match operation.kind.as_str() {
             "facing" => {
@@ -123,7 +213,7 @@ pub(crate) fn prepare(
                 target["top_z"] = json!(top);
                 target["full_depth_z"] = setup["stock"]["min"][2].clone();
             }
-            "parallel_finish" | "waterline_finish" => {
+            "parallel_finish" | "waterline_finish" | "scallop_finish" => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
             }

@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Instant};
 
-use chipwise_camcheck::{Case, Fixture, Operation, ToolDefinition, gate, posted::PostedCase};
+use chipwise_camcheck::{
+    Case, Fixture, Operation, ToolDefinition, benchmark::enforce_plan_budget, gate,
+    posted::PostedCase,
+};
 use chipwise_camcore::chart::{Chart, ChartGeometry};
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::lower::LowerControl;
@@ -47,11 +50,6 @@ const ENGAGEMENT_DENSITY: EngagementDensity = EngagementDensity {
 };
 const WARM_PLAN_BUDGET_MS: f64 = 250.;
 
-/// Wall-clock budgets are only meaningful on a quiet machine, so parallel
-/// cargo runs report them and `CHIPWISE_ENFORCE_PLAN_BUDGET=1` enforces them.
-fn enforce_plan_budget() -> bool {
-    std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1")
-}
 const WARM_PLAN_TRIALS: usize = 3;
 const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 

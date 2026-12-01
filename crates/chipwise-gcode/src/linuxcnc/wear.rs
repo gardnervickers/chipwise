@@ -5,7 +5,98 @@ use std::f64::consts::TAU;
 use crate::contract::{Arc, CutterCompensation, Plane, Segment, SegmentKind, Xyz};
 use crate::geometry::ArcPath;
 
-use super::{finite_point, lex::Problem};
+use super::{Interpreter, MILLIMETERS_PER_INCH, finite_point, lex::Problem};
+
+pub(super) const GUARD_PREFIX: &str = "#<chipwise_wear> = ";
+// Independently pin the verifier's permitted signed diameter change. The post
+// supplies twice the toolpath model's MAX_WEAR_RADIUS_MM to the same grammar.
+const MAX_DIAMETER_MM: f64 = 0.2;
+
+/// LinuxCNC's guard for a loaded tool, in the program's active length units.
+/// Use the first physical line for a unique O-word label on every tool load.
+/// The machine-unit scale comes from HALUI with HAL_PIN_VARS enabled.
+/// An unavailable pin stops interpretation before the compensated lead.
+pub fn wear_guard_blocks(
+    tool: u32,
+    first_line: usize,
+    inches: bool,
+    max_diameter_mm: f64,
+) -> [String; 4] {
+    let (limit, display_limit, unit) = if inches {
+        (
+            format!("[{max_diameter_mm} / 25.4]"),
+            max_diameter_mm / MILLIMETERS_PER_INCH,
+            "in",
+        )
+    } else {
+        (max_diameter_mm.to_string(), max_diameter_mm, "mm")
+    };
+    // #5410 is in machine units. Normalize by the machine-unit limit first
+    // so an entry exactly at either limit converts to exactly ±limit.
+    let scale = "#<_hal[halui.machine.units-per-mm]>";
+    let machine_limit = format!("[{max_diameter_mm} / [1 / {scale}]]");
+    let label = format!("o<chipwise_wear_{first_line}>");
+    [
+        format!("{GUARD_PREFIX}[[#5410 / {machine_limit}] * {limit}]"),
+        format!(
+            "{label} if [[#5400 NE {tool}] OR [{scale} LE 0] OR [#<chipwise_wear> LT [0 - {limit}]] OR [#<chipwise_wear> GT {limit}]]"
+        ),
+        format!(
+            "(ABORT, T{tool} D{tool} wear check: loaded T%d#5400 read %.9f#<chipwise_wear> {unit} allowed -{display_limit} to +{display_limit} {unit})"
+        ),
+        format!("{label} endif"),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuardState {
+    Unloaded,
+    NeedsCheck,
+    Checked,
+}
+
+impl Interpreter<'_> {
+    pub(super) fn check_wear_guard(
+        &mut self,
+        lines: &[&str],
+        line: usize,
+    ) -> Result<usize, (usize, Problem)> {
+        let Some(tool) = self
+            .tool
+            .filter(|_| self.wear_guard == GuardState::NeedsCheck)
+        else {
+            return Err((
+                line,
+                invalid("Wear check requires a new M6 with a positive tool number"),
+            ));
+        };
+        let guard = wear_guard_blocks(tool, line, self.inches, MAX_DIAMETER_MM);
+        for (offset, expected) in guard.iter().enumerate() {
+            if lines.get(offset).copied() != Some(expected.as_str()) {
+                return Err((line + offset, invalid("Invalid LinuxCNC wear guard")));
+            }
+        }
+        let diameter_mm = self
+            .machine
+            .wear_diameters_mm
+            .get(&tool)
+            .copied()
+            .unwrap_or(0.0);
+        let limit = MAX_DIAMETER_MM / self.scale();
+        let diameter = (diameter_mm / MAX_DIAMETER_MM) * limit;
+        if !(-limit..=limit).contains(&diameter) {
+            let unit = if self.inches { "in" } else { "mm" };
+            return Err((
+                line + 2,
+                invalid(format!(
+                    "T{tool} D{tool} wear diameter {diameter} {unit} outside -{limit} to +{limit} {unit}"
+                )),
+            ));
+        }
+        self.wear_guard = GuardState::Checked;
+        Ok(guard.len())
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Active {
