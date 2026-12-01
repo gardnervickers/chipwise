@@ -19,7 +19,7 @@ export function targetRow(s, op, kind) {
   let value;
   if (surface) {
     value = Array.isArray(op.planFaces) ? targetSummary(key,{faces:op.planFaces})
-      : op.targetsAuthored ? 'Picks unresolved' : 'Automatic · unresolved';
+      : s.planning ? 'Updating…' : op.targetsAuthored ? 'Picks unresolved' : 'Automatic · unresolved';
   } else {
     const names = targetFilters(targets.filter).map((filter) => filters.find(([id]) => id === filter)?.[1] || filter);
     if (categories.some((category) => targets[category]?.length)) names.push(targetSummary(key,targets));

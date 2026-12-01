@@ -221,6 +221,7 @@ fn scallop_mold_preview_plan_budget() {
             tolerance,
             stock: &stock,
             link_options: link_options.clone(),
+            cancellation: Default::default(),
         },
     );
     let elapsed = started.elapsed().as_secs_f64();

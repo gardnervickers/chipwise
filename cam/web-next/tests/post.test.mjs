@@ -62,6 +62,24 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   assert.equal(canDownload(state), false);
 });
 
+test('a ready job names the operations the planner switched off', () => {
+  const ops = [{...makeOp(1,'contour'),status:'generated'},
+    {...makeOp(2,'slot'),enabled:false,status:'disabled',switchedOff:'No strategy available yet.'},
+    {...makeOp(3,'facing'),enabled:false,status:'disabled'}];
+  const state = {step:'paths',selected:{},verified:true,blocked:false,verification:{rev:2,problems:[]},
+    job:{rev:2,settings:{},file:{},setups:[{id:'top',ops}],
+      readiness:{blockers:[],notes:[{kind:'switchedOff',text:'1 operation switched off',severity:'warning'}]}}};
+  const [status,html] = readiness(state);
+  assert.equal(status,'ready');
+  assert.match(html,/Ready to post · 1 operation switched off</);
+  const details = readinessDetails(state);
+  assert.match(details,/Switched off <span>1<[\s\S]*No strategy available yet\./);
+  assert.match(details,/Notes and warnings <span>0</);
+  ops[1].switchedOff = undefined;
+  assert.match(readiness(state)[1],/Ready to post · 1 operation verified</);
+  assert.doesNotMatch(readinessDetails(state),/Switched off/);
+});
+
 test('stock display and job review are independent of the focused operation', () => {
   const top = {id:'top',ops:[{id:'face',n:1}]};
   const bottom = {id:'bottom',ops:[{id:'drill',n:2}]};

@@ -1,6 +1,9 @@
 SETUP SHEET  mold (mold.step, part 110.0 x 80.0 x 35.0 mm)
 Programs - | job rev 1 | model sha256 55aa...b96c | generated 2026-11-27 14:02
-STATUS: READY TO RUN (Native post checked 10073 motion blocks. 1 note and 0 accepted items below.)
+STATUS: POSTED - PART INCOMPLETE
+  - The program leaves part of the job undone: 32 places with material left. Native post checked 10073 motion
+    blocks.
+  - 1 note and 0 accepted items below.
 
 Material    aluminum
 Machine     generic-vmc-linuxcnc
@@ -29,7 +32,7 @@ CHECKS AND NOTES
   NOTE      stock remains above the part mesh target surface by 1.78 mm at X 0.1 Y 0.1 Z -35.2, near 3D
             roughing.
 
-mold | - | rev 1 | Page 1 of 2
+mold | - | rev 1 | POSTED - PART INCOMPLETE | Page 1 of 2
 
 ==============================================================================================================
 SETUP 1/1 Top (vise)
@@ -47,14 +50,14 @@ HOLDING AND ORIGIN
   Clamps       None
   Keep-outs    None
   Clearance    Z 10.0 mm
-  Deepest cut  Z -35.2 mm (op 2, rough3d)
+  Deepest cut  Z -35.219 mm (op 2, rough3d)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
     1  Face stock                           T31      5093    1528   1.0 / 12.5      -1.0  25-42           0:44
          DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
          NOTE      Calculator limits: feed, rpm, torque.
-    2  3D roughing                          T7       8092    2549    4.1 / 6.0     -35.2  49-1877        10:47
+    2  3D roughing                          T7       8092    2549    4.1 / 6.0   -35.219  49-1877        10:47
          DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
          NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
                    Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
@@ -64,7 +67,7 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
          NOTE      clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin
                    where vise jaws on the stock would be, so hold the stock from below or by the web.
          NOTE      Estimated power is 100 % of the machine limit.
-    3  Parallel finish | plunge 297 mm/min  T9      24000    3407    0.3 / 0.7     -13.0  1884-10112      9:15
+    3  Parallel finish | plunge 297 mm/min  T9      24000    3407    0.3 / 0.7    -12.99  1884-10112      9:15
          NOTE      Spindle maximum 24000 rpm limits cutting speed to 197.2 m/min, below the profile range
                    340.0-680.1 m/min; chipload is kept within its profile range.
          NOTE      Calculator limits: rpm, feed, deflection.
@@ -73,4 +76,4 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________
 
-mold | - | rev 1 | Page 2 of 2
+mold | - | rev 1 | POSTED - PART INCOMPLETE | Page 2 of 2

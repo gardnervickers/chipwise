@@ -6,7 +6,7 @@ use chipwise_camcore::{
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
-use chipwise_geom::{Rigid, Unit3, Vec3};
+use chipwise_geom::{Region2, Rigid, Unit3, Vec3};
 use chipwise_ops_prismatic::{
     adaptive::{Adaptive, LevelFamily, PlanarLevels, RoughingParams, link_options},
     facing::CutDirection,
@@ -84,19 +84,42 @@ impl NextPlanner for Planner {
             max_engagement: 2.0 * (engagement_pct / 100.0).sqrt().asin(),
             cut_direction,
         };
-        if op.targets.as_ref().is_some_and(|targets| {
-            !targets.faces.is_empty()
-                || !targets.edges.is_empty()
-                || !targets.features.is_empty()
-                || targets.filter.is_some()
-        }) || op.overrides.contains_key(WORKBENCH_TARGETS)
-            || op
-                .overrides
-                .get("containment")
-                .is_some_and(|value| !value.is_null())
+        let region: Option<Region2> = input
+            .geometry
+            .get("roughing_region")
+            .map(|region| {
+                serde_json::from_value(region.clone())
+                    .map_err(|error| invalid(format!("Invalid roughing footprint: {error}")))
+            })
+            .transpose()?;
+        if region.is_none()
+            && (op.targets.as_ref().is_some_and(|targets| {
+                !targets.faces.is_empty()
+                    || !targets.edges.is_empty()
+                    || !targets.features.is_empty()
+                    || targets.filter.is_some()
+            }) || op.overrides.contains_key(WORKBENCH_TARGETS))
         {
             return Err(invalid(
-                "Stock-aware roughing currently requires the whole setup region.".into(),
+                "Selected roughing targets require a resolved floor footprint.".into(),
+            ));
+        }
+        if op
+            .overrides
+            .get("containment")
+            .is_some_and(|value| !value.is_null())
+        {
+            return Err(invalid(
+                "Roughing containment requires selected pocket features or floor faces.".into(),
+            ));
+        }
+        if region.is_some()
+            && ["rotation", "origin_model"]
+                .iter()
+                .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])
+        {
+            return Err(invalid(
+                "Selected roughing floors require the setup work frame.".into(),
             ));
         }
         let pocket = match parameter(op, "strategy").and_then(Value::as_str) {
@@ -150,7 +173,7 @@ impl NextPlanner for Planner {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool_id.into()),
                 chart: &chart,
-                region: None,
+                region: region.as_ref(),
                 pattern,
                 policy: &axis,
                 projection: Projection::CheckOnly,

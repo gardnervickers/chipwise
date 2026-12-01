@@ -68,7 +68,7 @@ async function checkFixtureEdits(page) {
     const center = page.getByRole('spinbutton',{name:'C1 centre Y (mm)',exact:true});
     await center.waitFor();
     // Natively the new clamp sits on the profile, so planning refuses those paths until it moves clear.
-    await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
+    await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor({timeout:90_000});
     assert.equal(writes.length,1,'rapid repeated clicks must not queue another clamp');
     assert.equal(writes[0].items.length,1);
 

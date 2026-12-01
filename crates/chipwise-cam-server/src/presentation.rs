@@ -5,7 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
-use chipwise_cam::{NO_TOOLPATHS, Operation, Part, Planned, cutting};
+use chipwise_cam::{NO_TOOLPATHS, Operation, Part, Planned, cutting, engine::NextRegistry};
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde_json::{Map, Value, json};
 
@@ -164,6 +164,10 @@ fn operation_kinds() -> Vec<Value> {
                         choice[key] = values.clone();
                     }
                 }
+                if !NextRegistry::production().supports(kind) {
+                    choice["available"] = json!(false);
+                    choice["reason"] = json!("No strategy available yet.");
+                }
                 choice
             })
         })
@@ -177,6 +181,8 @@ pub(crate) fn snapshot(
     draft: &Draft,
     part: Option<&Part>,
     planned: Option<&Planned>,
+    // The plan is of an earlier revision and its settings may differ.
+    stale: bool,
     reused_plan: bool,
     motion_summary: &MotionSummary,
     verification: Option<&Value>,
@@ -213,7 +219,7 @@ pub(crate) fn snapshot(
             let native = planned
                 .and_then(|plan| rows(&plan.plan["setups"]).find(|value| value["id"] == setup.id))
                 .unwrap_or(&empty);
-            let workholding_setting = native.get("workholding").cloned().unwrap_or_else(|| {
+            let workholding_setting = native.get("workholding").filter(|_| !stale).cloned().unwrap_or_else(|| {
                 let (value, source) = job.workholding_setting(Some(setup));
                 json!({"value":value,"source":source})
             });
@@ -259,7 +265,11 @@ pub(crate) fn snapshot(
                             outcome.planning
                         }
                     });
-                    view["planning"] = json!(planning);
+                    view["planning"] = json!(planning.filter(|_| !working));
+                    if stale {
+                        // The edit being planned may have picked other faces.
+                        view.as_object_mut().expect("operation view").remove("planFaces");
+                    }
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
@@ -394,6 +404,20 @@ pub(crate) fn snapshot(
                     blockers.push(issue("plan", &labels.text(reason), json!({})));
                 }
             }
+            for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
+                let (Some(name), Some(reason)) =
+                    (view["name"].as_str(), view["switchedOff"].as_str())
+                else {
+                    continue;
+                };
+                let mut note = issue(
+                    "switchedOff",
+                    &format!("{name}: {reason}"),
+                    json!({"op":view["id"], "name":name}),
+                );
+                note["severity"] = json!("warning");
+                notes.push(note);
+            }
             let mut skipped_warnings = HashSet::new();
             for skipped in rows(&plan.plan["skipped"]) {
                 let (Some(feature), Some(reason)) =
@@ -444,13 +468,14 @@ pub(crate) fn snapshot(
                     notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
-            if verification.is_none() {
-                notes.extend(
-                    rows(&plan.readiness["notes"])
-                        .filter(|note| note["target"]["fixture"].is_string())
-                        .cloned(),
-                );
-            }
+            notes.extend(
+                rows(&plan.readiness["notes"])
+                    .filter(|note| {
+                        note["kind"] == "coolant_fallback"
+                            || (verification.is_none() && note["target"]["fixture"].is_string())
+                    })
+                    .cloned(),
+            );
         }
         if let Some(verification) = verification {
             for problem in
@@ -522,7 +547,7 @@ pub(crate) fn snapshot(
         blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
     }
 
-    let program_empty = planned.is_some_and(|plan| !plan.has_toolpaths());
+    let program_empty = !working && planned.is_some_and(|plan| !plan.has_toolpaths());
     let state = if working || (verification.is_none() && error.is_none() && !program_empty) {
         "working"
     } else if blockers.is_empty() {
@@ -537,7 +562,8 @@ pub(crate) fn snapshot(
         .zip(planned)
         .and_then(|(part, plan)| geometry::display_bounds(part, plan).ok());
     let mut settings = draft.settings.clone();
-    let workholding = planned
+    let current = planned.filter(|_| !stale);
+    let workholding = current
         .and_then(|plan| plan.plan["job_settings"].get("workholding"))
         .cloned()
         .unwrap_or_else(|| {
@@ -548,7 +574,7 @@ pub(crate) fn snapshot(
         settings["workholding"] = workholding["value"].clone();
     }
     settings["workholdingStatus"] = workholding;
-    let post_options = planned.map_or(&job.post_options, |plan| &plan.effective_post_options);
+    let post_options = current.map_or(&job.post_options, |plan| &plan.effective_post_options);
     settings["postPathOptions"] = json!({
         "pathMode":post_options.path_mode,
         "blendTolerance":post_options.blend_tolerance,
@@ -605,6 +631,14 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             let text = match (kind.as_str(), count, same_reason) {
                 ("chamfer", count, true) if first_text.starts_with("chamfer: no operation") => {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
+                }
+                ("switchedOff", 1, _) => format!("1 operation switched off: {first_text}"),
+                ("switchedOff", count, _) => {
+                    let names = entries
+                        .iter()
+                        .filter_map(|entry| entry["target"]["name"].as_str())
+                        .collect::<Vec<_>>();
+                    format!("{count} operations switched off: {}", names.join(", "))
                 }
                 (_, 1, _) => first_text.to_owned(),
                 ("left", _, true) if fixture.is_some() => first_text.to_owned(),
@@ -1005,6 +1039,14 @@ fn operation_view(
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
     }
+    if !working
+        && !op.enabled
+        && !edit.is_some_and(|edit| edit.enabled_edited)
+        && !draft.is_deleted(&op.id)
+        && let Some(reason) = reason
+    {
+        view["switchedOff"] = json!(switched_off_reason(&labels.text(reason), &name));
+    }
     if let Some(orientation) = &op.orientation {
         view["orientation"] = json!(orientation);
     }
@@ -1363,11 +1405,13 @@ pub(crate) fn operation_motion_summary(
             let z = |joints: chipwise_kinematics::Joints| {
                 frame.work([joints[0], joints[1], joints[2]])[2]
             };
+            if movement.semantic.is_cutting() {
+                let low = z(movement.from).min(z(movement.to));
+                summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
+            }
             match movement.semantic {
                 MoveKind::Cut => {
                     summary.cutting += movement.achievable_duration_s();
-                    let low = z(movement.from).min(z(movement.to));
-                    summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
                 }
                 MoveKind::Ramp | MoveKind::Plunge => {
                     summary.ramps += movement.achievable_duration_s();
@@ -1550,6 +1594,32 @@ pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     }
 }
 
+/// The cause without the operation name and planning stages that precede it.
+fn switched_off_reason(reason: &str, name: &str) -> String {
+    if reason.starts_with("no strategy available yet for ") {
+        return "No strategy available yet.".into();
+    }
+    let mut text = reason;
+    while let Some((_, rest)) = text
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(" (")?.split_once(')'))
+    {
+        let Some(cause) = rest
+            .strip_prefix(": ")
+            .or_else(|| rest.strip_prefix(" — "))
+            .or_else(|| {
+                rest.strip_prefix(" at [")?
+                    .split_once(" — ")
+                    .map(|(_, cause)| cause)
+            })
+        else {
+            break;
+        };
+        text = cause;
+    }
+    text.to_owned()
+}
+
 fn issue(kind: &str, text: &str, target: Value) -> Value {
     json!({"kind":kind, "text":text, "target":target})
 }
@@ -1569,6 +1639,7 @@ fn unit(key: &str) -> &'static str {
         "stepoverPct" | "radialEngagementPct" => "%",
         "finishPasses" | "passes" | "springPasses" | "radialPasses" => "passes",
         "tabCount" => "tabs",
+        "boreFinishAllowance" => "mm",
         "stickout" | "clearance" | "retract" | "lead" | "stepdown" | "stepover" | "peck"
         | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
         | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"
@@ -1664,6 +1735,31 @@ pub fn changed(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switched_off_reasons_drop_the_operation_and_stages() {
+        for (reason, expected) in [
+            (
+                "Face stock (Plan): Face stock (Clearance) at [1, 2, 3] mm — A chord hit.",
+                "A chord hit.",
+            ),
+            (
+                "Face stock (Pattern) — No pass reaches material.",
+                "No pass reaches material.",
+            ),
+            (
+                "no strategy available yet for slot",
+                "No strategy available yet.",
+            ),
+            (
+                "No rest cuts in the selected region.",
+                "No rest cuts in the selected region.",
+            ),
+            ("Face stock (Plan) stopped", "Face stock (Plan) stopped"),
+        ] {
+            assert_eq!(switched_off_reason(reason, "Face stock"), expected);
+        }
+    }
 
     #[test]
     fn rotary_machine_picker_exposes_joint_addresses() {

@@ -1258,10 +1258,10 @@ impl<'a> Checks<'a, '_, '_> {
         if cut_here
             && ordinary
             && is_withdrawal
-            && stock_top + margin < flute
             && flute <= self.env.assembly.profile().z_range().1
             && flute <= self.env.assembly.stickout()
-            && self.above_stock(motion, margin, true)
+            && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
+            && self.stock_enclosure_clear(motion, true, margin)
         {
             if !self.line_clear(motion)? {
                 return Ok(None);
@@ -1328,6 +1328,42 @@ impl<'a> Checks<'a, '_, '_> {
             (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
                 .then(|| vec![motion]),
         )
+    }
+
+    fn withdrawal_above_flutes_is_clear(
+        &self,
+        from: ToolPose,
+        stock_top: f64,
+        margin: f64,
+    ) -> bool {
+        let cutter = self.env.assembly.cutter();
+        let flute = cutter.flute_length();
+        if stock_top + margin < flute {
+            return true;
+        }
+        let Some(stock) = self
+            .local_stock
+            .as_ref()
+            .filter(|stock| stock.allows_boundary_fallback())
+        else {
+            return false;
+        };
+        // Stock outside the bore can keep the blank's global enclosure high
+        // after facing. Look for material above the flute end only over the
+        // terminal cutter's footprint. The full cutter radius also covers
+        // a relieved neck that might be narrower than the flutes.
+        let axis = from.axis.get();
+        let bottom = from.tip + axis * (flute - margin);
+        let top = from.tip + axis * (stock_top + margin);
+        let radial = Vec3::new(
+            axis.y.hypot(axis.z),
+            axis.x.hypot(axis.z),
+            axis.x.hypot(axis.y),
+        ) * (cutter.profile().max_radius() + margin);
+        stock.excludes(Aabb3 {
+            min: bottom.min(top) - radial,
+            max: bottom.max(top) + radial,
+        })
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
@@ -1586,6 +1622,61 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     fn curve_stock_clear(&self, pass: &ResolvedPass, bounds: Aabb3) -> Result<bool, PlanError> {
+        // Most fixed-axis cutting passes keep the shank and holder above
+        // the blank for the entire pass. Project its tips onto the axis
+        // once before falling back to individual swept stock checks.
+        if let Some(first) = pass.samples.first()
+            && [Vec3::X, Vec3::Y, Vec3::Z].contains(&first.axis.get().abs())
+        {
+            let origin = at(first);
+            let axis = origin.axis.get();
+            let top = self.stock_top(origin);
+            let noncutting_start = self
+                .bands
+                .iter()
+                .filter(|band| band.role == SegmentRole::NonCutting)
+                .map(|band| band.z_low)
+                .fold(f64::INFINITY, f64::min);
+            let scale = bounds
+                .min
+                .abs()
+                .max(bounds.max.abs())
+                .max(origin.tip.abs())
+                .max_element()
+                .max(self.radius);
+            if pass
+                .curves
+                .iter()
+                .zip(pass.samples.windows(2))
+                .all(|(curve, pair)| {
+                    if !pair[1].kind.is_cutting() {
+                        return true;
+                    }
+                    if pair[0].axis != origin.axis || pair[1].axis != origin.axis {
+                        return false;
+                    }
+                    let center_scale = match *curve {
+                        Curve3::Line { .. } => 0.0,
+                        Curve3::Arc { center, normal, .. }
+                        | Curve3::Helix { center, normal, .. }
+                            if normal == origin.axis || normal.get() == -axis =>
+                        {
+                            center.abs().max_element()
+                        }
+                        _ => return false,
+                    };
+                    let scale = scale
+                        .max(center_scale)
+                        .max(curve.start().abs().max(curve.end().abs()).max_element());
+                    let pad = 4.0 * CURVE_EPS + 128.0 * f64::EPSILON * scale;
+                    let from = (curve.start() - origin.tip).dot(axis);
+                    let to = (curve.end() - origin.tip).dot(axis);
+                    from.min(to) + noncutting_start - top > pad
+                })
+            {
+                return Ok(true);
+            }
+        }
         for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
             if !pair[1].kind.is_cutting()
                 || !curve.bounds().expanded(self.radius).intersects(&bounds)

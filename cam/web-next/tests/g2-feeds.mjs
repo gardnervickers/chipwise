@@ -48,12 +48,18 @@ export async function checkFeeds(page) {
     await button('+ Add operation…').first().click();
     const add = page.getByRole('dialog',{name:'Add operation',exact:true});
     const catalog = await (await page.request.get(new URL('/api/operation-kinds',page.url()).href)).json();
+    const choice = (id) => add.locator(`[data-action="new-op"][data-value="${id}"]`);
     for (const id of ['pencil','restRough','rest']) {
-      const {name,reason,available} = catalog.find((kind) => kind.id === id) || {};
-      assert.equal(available,false);
+      assert.notEqual(catalog.find((kind) => kind.id === id)?.available,false,id);
+      assert.equal(await choice(id).isEnabled(),true,id);
+    }
+    const unavailable = catalog.filter(({available}) => available === false);
+    assert.ok(unavailable.length,'Kinds without a strategy must be listed as unavailable');
+    for (const {id,reason} of unavailable) {
       assert.ok(reason);
-      assert.equal(await add.getByRole('button',{name:`${name} (unavailable)`,exact:true}).isDisabled(),true);
-      assert.equal(await add.getByText(reason,{exact:false}).isVisible(),true);
+      assert.equal(await choice(id).isDisabled(),true,id);
+      assert.match(await choice(id).textContent(),/\(unavailable\)/);
+      assert.equal(await add.locator(`#why-op-${id}`).isVisible(),true,id);
     }
     await add.getByRole('button',{name:'Parallel',exact:true}).click();
     const pick = page.getByRole('dialog',{name:'Pick targets for Parallel'});

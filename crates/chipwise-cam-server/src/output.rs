@@ -34,8 +34,7 @@ pub fn posts() -> Value {
 }
 
 pub(crate) fn lookup(id: &str) -> Result<Box<dyn tcp::Dialect>, String> {
-    let dialect = if id == "linuxcnc" { "linuxcnc-tcp" } else { id };
-    tcp::lookup(dialect).ok_or_else(|| format!("Unknown postprocessor {id}"))
+    tcp::lookup(id).ok_or_else(|| format!("Unknown postprocessor {id}"))
 }
 
 #[path = "output/verification.rs"]
@@ -271,10 +270,14 @@ pub(crate) fn tcp_options(
     if saved.tool_change_policy == chipwise_post::ToolChangePolicy::Preloaded {
         return Err("TCP posting requires controller-managed tool changes".into());
     }
-    let Some(options) = options else {
-        return Ok(tcp::Options::default());
+    let mut options: tcp::Options = match options {
+        Some(options) => {
+            serde_json::from_value(options.clone()).map_err(|error| error.to_string())?
+        }
+        None => tcp::Options::default(),
     };
-    serde_json::from_value(options.clone()).map_err(|error| error.to_string())
+    options.air_via_m7 = saved.air_via_m7;
+    Ok(options)
 }
 
 pub(crate) fn post_setup(
