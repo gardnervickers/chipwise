@@ -16,6 +16,40 @@ fn number(value: &Value) -> f64 {
         .unwrap_or_else(|| panic!("expected a number, got {value}"))
 }
 
+#[test]
+fn fitted_bore_uses_axial_feed_with_no_tool_center_orbit() {
+    let library = default_library();
+    let tool = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "em4")
+        .unwrap();
+    for diameter in [4.0, 4.05] {
+        let cut = calculate(
+            "aluminum",
+            "generic-mill",
+            tool,
+            &json!({
+                "kind": "bore",
+                "diameter_mm": diameter,
+                "engagement_doc_mm": 1.0,
+                "bore_finish_allowance_mm": 0.0,
+                "bore_fit_tolerance_mm": 0.1,
+            }),
+        )
+        .unwrap();
+        let plunge = number(&cut["plunge_mm_min"]);
+        assert!(plunge > 0.0);
+        compare(
+            "fitted bore",
+            "axial feed",
+            number(&cut["feed_mm_min"]),
+            plunge,
+        );
+    }
+}
+
 fn compare(relative_to: &str, field: &str, actual: f64, expected: f64) {
     let tolerance = 1e-9 * expected.abs();
     assert!(

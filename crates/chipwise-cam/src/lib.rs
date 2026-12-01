@@ -440,6 +440,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "bore_finish_allowance_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
             ],
         ),
         (
@@ -450,6 +453,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "bore_finish_allowance_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
                 "dwell_s",
                 "floor_z_mm",
             ],
@@ -917,6 +923,7 @@ fn plan_with_assemblies(
             shortest_stickout,
             setup_stickouts: None,
             preferences: &job.prefs,
+            finish_tolerance_mm: job.finish_tolerance_mm,
             roughing_full_depth: false,
         };
         let mut toolpaths = Vec::new();

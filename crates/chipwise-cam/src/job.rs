@@ -130,24 +130,29 @@ use crate::{
     settings,
 };
 use chipwise_feeds::{CoolantMode, MachineProfile, surface_finish::FinishSurface};
+use chipwise_ops_prismatic::holes::BoreOrbits;
 use chipwise_post::PostCoolant;
 use serde_json::json;
 
 impl<'a> Library<'a> {
     fn drilling_depth(
-        &self,
         target: &Value,
         tool: &Value,
         stock_bottom: f64,
+        part_bottom: Option<f64>,
+        breakthrough: f64,
     ) -> Result<(f64, &'static str), String> {
         let bottom = num(target, "bottom_z")?;
         let tip = cutting::drill_tip_length(tool)?;
-        if target["bottom"] == "through" {
-            let room = target["exit_clear_mm"]
-                .as_f64()
-                .map_or(f64::INFINITY, |clear| clear - 0.2);
+        if target["bottom"] == "through" || target["through"] == true {
+            let room = cutting::through_drill_room(
+                bottom,
+                target["exit_clear_mm"].as_f64(),
+                stock_bottom,
+                part_bottom,
+            );
             return Ok(if room >= tip {
-                (bottom - self.breakthrough.min(room - tip), "full_diameter")
+                (bottom - breakthrough.min(room - tip), "full_diameter")
             } else {
                 (bottom - room.max(0.), "tip")
             });
@@ -204,23 +209,38 @@ impl<'a> Library<'a> {
                         .as_f64()
                         .is_some_and(|pilot| (pilot - diameter(tool)).abs() <= 1e-6)
         };
-        let bore = |tool: &Value| diameter(tool) < diameter(target) - 0.05;
+        let bore_diameter = diameter(target) - 2.0 * bore_wall_stock(wanted);
+        let bore = |tool: &Value| diameter(tool) < bore_diameter - 0.05;
         let flat_floor = target["bottom"] == "flat";
         let bore_depth = target["bore_top_z"]
             .as_f64()
             .or_else(|| target["top_z"].as_f64())
-            .zip(target["bottom_z"].as_f64())
-            .map_or(0., |(top, bottom)| (top - bottom).max(0.));
-        let flat_bore = |tool: &Value| {
-            bore(tool)
-                && tool["flute_length"]
+            .zip(
+                wanted["floor_z_mm"]
                     .as_f64()
-                    .is_some_and(|length| length > bore_depth + 0.001)
-                && tool["stickout"].as_f64().is_some_and(|stickout| {
-                    stickout + 1e-7
-                        >= bore_depth
-                            + (tool["flute_length"].as_f64().unwrap_or(0.) - bore_depth).max(1.)
-                })
+                    .or_else(|| target["bottom_z"].as_f64())
+                    .or_else(|| target["floor_z"].as_f64()),
+            )
+            .map_or(0., |(top, bottom)| (top - bottom).max(0.));
+        let mill_reaches_bore = |tool: &Value| {
+            tool["flute_length"].as_f64().is_some_and(|length| {
+                length > bore_depth + 0.001
+                    && tool["stickout"].as_f64().is_some_and(|stickout| {
+                        stickout + 1e-7 >= bore_depth + (length - bore_depth).max(1.)
+                    })
+            })
+        };
+        let flat_bore = |tool: &Value| bore(tool) && mill_reaches_bore(tool);
+        let bore_mill = |fallback: &dyn Fn(&Value) -> bool| {
+            self.preferred(&["end_mill"], |tool| {
+                // A cutter above 80% of bore diameter has an orbit diameter
+                // at or below 25% of its own diameter. Prefer room to orbit
+                // when a smaller cutter still reaches the bottom.
+                bore(tool)
+                    && bore_diameter > 1.25 * diameter(tool) + 1e-9
+                    && mill_reaches_bore(tool)
+            })
+            .or_else(|| self.preferred(&["end_mill"], fallback))
         };
         let slot = |tool: &Value| {
             target["width"]
@@ -409,9 +429,9 @@ impl<'a> Library<'a> {
                 "swarf_finish" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "holes" => {
                     let mill = if flat_floor {
-                        self.preferred(&["end_mill"], flat_bore)
+                        bore_mill(&flat_bore)
                     } else {
-                        self.preferred(&["end_mill"], bore)
+                        bore_mill(&bore)
                     };
                     if thread_pilot && wanted["hole_method"] != "bore" {
                         self.preferred(&["drill"], drill)
@@ -429,10 +449,10 @@ impl<'a> Library<'a> {
                 "reaming" => self.preferred(&["reamer"], drill),
                 "bore" => self
                     .preferred(&["boring_bar"], drill)
-                    .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
+                    .or_else(|| bore_mill(&|tool| bore(tool) || drill(tool))),
                 "counterbore" => self
                     .preferred(&["counterbore"], drill)
-                    .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
+                    .or_else(|| bore_mill(&|tool| bore(tool) || drill(tool))),
                 "spot" | "spot_drill" => self
                     .preferred(&["spot_drill"], |tool| {
                         let top = target["top_z"].as_f64().unwrap_or(stock_top);
@@ -472,6 +492,13 @@ impl<'a> Library<'a> {
 
 fn diameter(tool: &Value) -> f64 {
     tool["diameter"].as_f64().unwrap_or(0.)
+}
+
+fn bore_wall_stock(wanted: &Value) -> f64 {
+    wanted["radial_allowance_mm"]
+        .as_f64()
+        .or_else(|| wanted["stock_to_leave_mm"].as_f64())
+        .unwrap_or(0.0)
 }
 
 fn chamfer_width(target: &Value, wanted: &Value) -> f64 {
@@ -530,6 +557,7 @@ pub(crate) struct CutContext<'a> {
     pub shortest_stickout: bool,
     pub setup_stickouts: Option<&'a HashMap<String, f64>>,
     pub preferences: &'a JobPreferences,
+    pub finish_tolerance_mm: f64,
     pub roughing_full_depth: bool,
 }
 
@@ -675,6 +703,9 @@ impl CutContext<'_> {
         let stock_bottom = self.setup["stock"]["min"][2]
             .as_f64()
             .ok_or("missing setup stock bottom")?;
+        let breakthrough = wanted["breakthrough_mm"]
+            .as_f64()
+            .unwrap_or(self.tools.breakthrough);
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
         let floor = target["selected_floor_z"]
             .as_f64()
@@ -702,7 +733,13 @@ impl CutContext<'_> {
             let half_angle = num(tool, "point_angle")?.to_radians() / 2.;
             (Some(top - width / 2. / half_angle.tan()), "tip")
         } else if kind == "drilling" {
-            let (z, reference) = self.tools.drilling_depth(target, tool, stock_bottom)?;
+            let (z, reference) = Library::drilling_depth(
+                target,
+                tool,
+                stock_bottom,
+                self.setup["part_bounds"]["min"][2].as_f64(),
+                breakthrough,
+            )?;
             (Some(z), reference)
         } else if matches!(kind, "reaming" | "boring_cycle" | "tapping") {
             (floor, "tip")
@@ -742,6 +779,14 @@ impl CutContext<'_> {
         let mut vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
         let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
+        if kind == "drilling" {
+            settings.resolve(
+                "breakthrough_mm",
+                wanted,
+                &Value::Null,
+                json!(self.tools.breakthrough),
+            );
+        }
         if let Some(requested) = wanted["floor_z_mm"].as_f64() {
             cut["floor_z_mm"] = json!(requested);
             cut["bottom_z_mm"] = json!(requested);
@@ -817,6 +862,25 @@ impl CutContext<'_> {
             };
             settings.resolve("thread_direction", wanted, &Value::Null, json!(direction));
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
+        }
+        if kind == "bore" {
+            let radial_stock = bore_wall_stock(wanted);
+            let diameter_gap =
+                diameter_mm.unwrap_or_default() - 2.0 * radial_stock - diameter(tool);
+            let default_allowance = if diameter_gap.abs() <= self.finish_tolerance_mm {
+                0.0
+            } else {
+                BoreOrbits::default_finish_allowance(diameter_gap / 2.0)
+            };
+            settings.resolve(
+                "bore_finish_allowance_mm",
+                wanted,
+                &Value::Null,
+                json!(default_allowance),
+            );
+            cut["bore_finish_allowance_mm"] = settings.values["bore_finish_allowance_mm"].clone();
+            cut["bore_fit_tolerance_mm"] = json!(self.finish_tolerance_mm);
+            cut["radial_allowance_mm"] = json!(radial_stock);
         }
         if kind == "roughing" {
             // Entry into solid stock favors the existing shallow roughing
@@ -958,5 +1022,50 @@ impl CutContext<'_> {
         values["effective"]["tool"] = tool["id"].clone();
         values["params"] = settings.report(&values, wanted);
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod bore_tools {
+    use super::*;
+
+    #[test]
+    fn automatic_bore_tool_leaves_orbit_room_when_a_smaller_mill_reaches() {
+        let library = cutting::default_library();
+        let library = Library::new(&library).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let tool = |operation_kind: &str, diameter: f64, depth: f64, wanted: Value| {
+            let operation = Operation {
+                kind: operation_kind.into(),
+                ..Default::default()
+            };
+            let geometry = json!({
+                "diameter": diameter,
+                "top_z": 0.0,
+                "bottom_z": -depth,
+                "bottom": "flat"
+            });
+            let (selected, kind) = library
+                .select(
+                    &operation,
+                    &geometry,
+                    &wanted,
+                    0.0,
+                    cutting::DEFAULT_MATERIAL,
+                    &machine,
+                    CoolantMode::Flood,
+                )
+                .unwrap();
+            assert_eq!(kind, "bore");
+            id(selected)
+        };
+
+        assert_eq!(tool("counterbore", 15.0, 8.0, json!({})), "em10");
+        assert_eq!(tool("holes", 20.0, 8.0, json!({})), "em12");
+        assert_eq!(tool("holes", 5.0, 11.0, json!({})), "em4");
+        assert_eq!(
+            tool("counterbore", 15.0, 8.0, json!({"tool":"em12"})),
+            "em12"
+        );
     }
 }
