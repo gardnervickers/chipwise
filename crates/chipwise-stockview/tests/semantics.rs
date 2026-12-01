@@ -472,7 +472,16 @@ fn deterministic_queries_and_invalid_or_empty_inputs() {
                 EngagementDensity::default(),
             )
             .unwrap();
-        serde_json::to_vec(&(&*section, &*cylindrical, &*heights, rest, engagement)).unwrap()
+        serde_json::to_vec(&(
+            stock.remaining_mm3().to_bits(),
+            stock.history(),
+            &*section,
+            &*cylindrical,
+            &*heights,
+            rest,
+            engagement,
+        ))
+        .unwrap()
     };
     let bytes = ThreadPoolBuilder::new()
         .num_threads(1)
