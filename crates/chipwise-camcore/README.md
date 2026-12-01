@@ -272,6 +272,55 @@ axes through shared references. `TiltAway` uses the same clearance scene.
 | `Ruled` | Request the source's unit ruling at the original lifted guide distance. The ruling is exact. |
 | `Interpolated` | Slerp on the shortest arc between keyed axes at constant angle per mm of original lifted guide distance. The end keys extend outward. The constructor rejects non-increasing parameters and consecutive antipodes. In-range keys become guide vertices. |
 
+### Accessible orientation
+
+Set `OpInput::policy` to `Accessible { primary: &lead_lean, options }` to
+search for another cutting axis when the primary field cannot clear the
+assembly or satisfy the orientation constraints. Use
+`MachineAdmissible { model, setup }` in `PlanEnv` to include the mounted
+machine's rotary travel and inverse branches. The standalone
+`intersect_access_map` and `Accessible::solve` APIs also accept geometric
+`Admissible` sets, including fixed axes and single rotary circles.
+
+The resolver locates the primary guide as usual. It preserves the original
+field and output when all sampled primary poses are clear and reachable
+and the primary transitions satisfy the accessibility limits. Otherwise
+it builds maps at the located contact points with the original relative
+tip offsets. A direction enters the graph after a map cap or exact sample
+certifies it, or after a direct check certifies the unchanged primary pose.
+Any machine projection must itself be certified at the projected
+direction. The resolver re-locates each proposed direction and checks its
+resulting pose against the full clearance scene and any physical avoids.
+The pipeline checks the changed chords again for contact deviation, gouge,
+machine admissibility and swept clearance before linking. Optional
+smoothing re-locates and rechecks its changed poses and chords.
+
+Each layer contains candidate directions from the map's centres and their
+projections. The graph also tries the exact requested axis when certified.
+Node cost is angular deviation from the primary request. Edge cost combines
+tool-axis turn and rotary-joint travel from the machine's inverse branches.
+The hard turn limit uses both guide arc length and tip chord length. The
+dynamic program minimizes this cost within each uninterrupted run and
+restarts after a refused sample or edge. Stable candidate ordering resolves
+equal costs. The default search considers up to 32 directions per sample
+within 60 degrees of the primary request and limits turn to 0.25 radians per
+mm. `AccessibleOptions::map` configures the separate normal cone, angular
+resolution and numerical tolerance. Exact policies constrain the search to
+their requested axis.
+
+The certificates assume a fixed part-frame scene and assembly during
+planning. The finite candidate set and sampled reachability checks can miss
+a narrow free passage. Joint costs guide the choice of field. Continuous
+joint winding, travel and timed joint-rate checks apply through the
+machine's lowering and the optional rate-aware smoother. The range of
+certified cutting pieces and the located reasons for gaps are available in
+`ResolvedOperation::access_refusals`. Refusals distinguish no clearance
+certificate, no reachable candidate or transition, and a turn-rate gap.
+`PlanErrorKind::AccessiblePath` carries the first refusal when no cutting
+piece survives. `resolve_with_stats` records map work and stage time.
+
+### Contact-normal references
+
 `PassPoint.contact_normal` normally uses a Phong-style reference on the
 mesh. The resolver prepares angle-weighted vertex normals once for the
 operation and shares them across the passes. Each corner belongs to a fan
