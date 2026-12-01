@@ -567,7 +567,7 @@ impl AxisPolicy for ChartLeadLean {
 }
 
 #[test]
-#[ignore = "prepared finish takes 2353.62 s against the 1800 s achievable cycle-time limit"]
+#[ignore = "prepared AC/ISO finish exceeds 1800 s at 2353.62 s exact-stop and 2973.02 s jerk-limited"]
 fn scallop_blade_lead_lean_posts_and_replays() {
     let mut case = prepared_ball_case().unwrap();
     // The authored Ball4 finish is replaced by the scallop under test.
