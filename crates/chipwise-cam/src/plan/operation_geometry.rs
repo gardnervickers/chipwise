@@ -62,7 +62,7 @@ impl Section<'_> {
                 .flatten()
                 .map(|p| p[2])
                 .fold(f64::MIN, f64::max);
-            if z <= floor + LEVEL_EPS
+            if z < floor - LEVEL_EPS
                 || triangles
                     .iter()
                     .flatten()
