@@ -7,16 +7,20 @@ mod cycle;
 use std::collections::BTreeMap;
 
 use chipwise_gcode::contract::{
-    Coolant, EventKind, MachineConfig, Plane, RotaryAxis, SpindleDirection as DecodedDirection,
-    TcpCodes, Tool,
+    Coolant, Cubic, EventKind, MachineConfig, MoveSemantic, Plane, RotaryAxis,
+    SpindleDirection as DecodedDirection, TcpCodes, Tool,
 };
-use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
+use chipwise_geom::{
+    Point3,
+    tolerance::{ToleranceBudget, ToleranceStage},
+};
 use chipwise_kinematics::{
-    IDENTITY, Joints, Kinematics, LoweredItem, Point, Setup, TcpMotion, TcpMove, add, norm, sub,
+    IDENTITY, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion, TcpMove,
+    add, norm, sub,
 };
 use chipwise_toolpath::{
-    CompensationChange, CoolantMode, Feed, MAX_WEAR_RADIUS_MM, MachineEvent, MoveKind,
-    SpindleDirection,
+    CompensationChange, CompensationSide, CoolantMode, CubicSpline, Feed, MAX_WEAR_RADIUS_MM,
+    MachineEvent, MoveKind, SpindleDirection,
 };
 
 use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
@@ -42,6 +46,7 @@ pub(super) struct Piece {
     pub rate: Rate,
     pub arc_plane: Option<Plane>,
     pub cycle_code: Option<&'static str>,
+    pub spline: Option<Cubic>,
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +116,7 @@ struct Writer<'a> {
     line: usize,
     move_index: usize,
     at: Option<At<'a>>,
+    native_splines: BTreeMap<(usize, u32, u32), &'a LoweredSpline>,
 }
 
 pub(super) fn error(
@@ -280,6 +286,17 @@ pub(super) fn emit<'a>(
         ));
     }
     let config = machine_config(request, switch, desc, start, tools);
+    let native_splines = if options.native_splines && !multi && dialect.supports_xy_cubic_splines()
+    {
+        request
+            .lowered
+            .splines
+            .iter()
+            .map(|s| ((s.op, s.source.span, s.source.index), s))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let mut writer = Writer {
         request,
         desc,
@@ -300,6 +317,7 @@ pub(super) fn emit<'a>(
         line: 0,
         move_index: 0,
         at: first.map(|(item, motion)| At { item, motion }),
+        native_splines,
         plan: Plan {
             frame,
             kin,
@@ -459,6 +477,39 @@ const XYZ: &[u8; 3] = b"XYZ";
 const IJK: &[u8; 3] = b"IJK";
 const WEAR_NUMERICAL_MM: f64 = 1e-10;
 
+fn linuxcnc_biarc_tangents(curve: CubicSpline) -> bool {
+    // LinuxCNC 2.9 NURBS_FEED fits 16 biarcs to a G5 cubic. Its quadratic
+    // solver divides by 2*(dot(t0, t1)-1), so use G1 at parallel or
+    // nearly parallel tangent pairs rather than submitting a singular fit.
+    const INTERVALS: u32 = 16;
+    const PARALLEL_MARGIN: f64 = 1e-10;
+    let tangent = |i| {
+        let d = curve.derivative(f64::from(i) / f64::from(INTERVALS));
+        d / norm(d.to_array())
+    };
+    let mut previous = tangent(0);
+    for i in 1..=INTERVALS {
+        let next = tangent(i);
+        if previous.dot(next) >= 1.0 - PARALLEL_MARGIN {
+            return false;
+        }
+        previous = next;
+    }
+    true
+}
+
+pub(super) fn move_semantic(kind: MoveKind) -> (MoveSemantic, &'static str) {
+    match kind {
+        MoveKind::Rapid => (MoveSemantic::Rapid, "rapid"),
+        MoveKind::Lead => (MoveSemantic::Lead, "lead"),
+        MoveKind::Plunge => (MoveSemantic::Plunge, "plunge"),
+        MoveKind::Ramp => (MoveSemantic::Ramp, "ramp"),
+        MoveKind::Cut => (MoveSemantic::Cut, "cut"),
+        MoveKind::Link => (MoveSemantic::Link, "link"),
+        MoveKind::Retract => (MoveSemantic::Retract, "retract"),
+    }
+}
+
 impl<'a> Writer<'a> {
     fn bad(&self, message: impl Into<String>) -> Error {
         error(
@@ -530,13 +581,28 @@ impl<'a> Writer<'a> {
                 &format!("T{} H{} {info}", tool.number, tool.length_register),
             )?;
         }
+        let mut path_control = Vec::new();
         for block in self.desc.start {
-            self.block(block)?;
+            let line = self.block(block)?;
+            if !self.native_splines.is_empty() {
+                path_control.extend(
+                    block
+                        .split_ascii_whitespace()
+                        .filter(|word| matches!(*word, "G61" | "G61.1" | "G64"))
+                        .map(|word| ModalEvent::new(line, EventKind::PathControl, word)),
+                );
+            }
+        }
+        if path_control.len() != 1 || path_control[0].code != "G61" {
+            self.native_splines.clear();
+        } else {
+            self.plan.events.extend(path_control);
         }
         self.plan.work_offset_line = self.block(self.request.work_offset.code())?;
         let mut prior_op = None;
         let mut spindle = None;
-        for (i, item) in self.request.lowered.items.iter().enumerate() {
+        let mut items = self.request.lowered.items.iter().enumerate();
+        while let Some((i, item)) = items.next() {
             let start = self.line + 1;
             let here = self.plan.moves.get(self.move_index).copied().or_else(|| {
                 self.move_index
@@ -563,8 +629,14 @@ impl<'a> Writer<'a> {
                 self.comment(&format!("OP {}:", motion.op + 1), name)?;
                 prior_op = Some(motion.op);
             }
+            let mut spline = None;
             match item {
-                LoweredItem::Move(motion) => self.motion(motion)?,
+                LoweredItem::Move(motion) => {
+                    spline = self.spline(i, motion)?;
+                    if spline.is_none() {
+                        self.motion(motion)?;
+                    }
+                }
                 LoweredItem::Reposition(reposition) => {
                     for motion in &reposition.expanded {
                         self.motion(motion)?;
@@ -589,9 +661,23 @@ impl<'a> Writer<'a> {
                 }
             }
             self.plan.posted.item_lines.push(self.range(start));
+            if let Some((count, lines)) = spline {
+                for (_, item) in items.by_ref().take(count - 1) {
+                    let LoweredItem::Move(motion) = item else {
+                        unreachable!("spline run contains only individual moves");
+                    };
+                    self.plan.item_context.push(Some(motion));
+                    self.plan.posted.item_lines.push(Some(lines));
+                }
+            }
         }
         if self.wear_active.is_some() {
             return Err(self.bad_wear("Cancel wear compensation with G40 before program end"));
+        }
+        if self.plan.posted.checks.splines == 0 {
+            self.plan
+                .events
+                .retain(|event| event.kind != EventKind::PathControl);
         }
         self.plan.posted.wear_registers.sort_unstable();
         self.plan.posted.wear_registers.dedup();
@@ -1053,6 +1139,129 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn spline(&mut self, item: usize, first: &'a TcpMove) -> Result<Option<(usize, Lines)>, Error> {
+        let key = (first.op, first.source.span, first.source.index);
+        let Some(spline) = self
+            .native_splines
+            .remove(&key)
+            .filter(|span| span.native_travel_checked && self.wear_active.is_none())
+        else {
+            return Ok(None);
+        };
+        let Feed::PerMinute(feed) = first.feed else {
+            return Ok(None);
+        };
+        let controls = spline.curve.control_points().map(|p| p.to_array());
+        if controls[0] != xyz(first.from) {
+            return Ok(None);
+        }
+        let controls_work = controls.map(|p| self.plan.frame.work_point(p));
+        let [start, p1, p2, end] = controls_work;
+        if controls_work.iter().any(|p| p[2] != start[2]) {
+            return Ok(None);
+        }
+        let incoming = sub(p1, start);
+        let outgoing = sub(p2, end);
+        let [
+            Ok(start_grid),
+            Ok(incoming_grid),
+            Ok(outgoing_grid),
+            Ok(end_grid),
+        ] = [start, incoming, outgoing, end].map(|p| grid(self.linear, p))
+        else {
+            return Ok(None);
+        };
+        // Quantization must preserve regular motion and nonzero endpoint
+        // tangents for the controller's cubic-to-biarc planner.
+        let Ok(rounded) = CubicSpline::new(
+            [
+                start_grid,
+                add(start_grid, incoming_grid),
+                add(end_grid, outgoing_grid),
+                end_grid,
+            ]
+            .map(Point3::from_array),
+        ) else {
+            return Ok(None);
+        };
+        if !linuxcnc_biarc_tangents(rounded) {
+            return Ok(None);
+        }
+        let mut count = 0;
+        let mut prior = first.from;
+        for entry in &self.request.lowered.items[item..] {
+            let LoweredItem::Move(motion) = entry else {
+                break;
+            };
+            if motion.op != first.op || motion.source != first.source {
+                break;
+            }
+            if motion.motion != TcpMotion::Linear
+                || motion.from != prior
+                || abc(motion.from) != abc(motion.to)
+                || motion.feed != first.feed
+                || motion.semantic != first.semantic
+                || motion.tool != first.tool
+                || motion.spindle_rpm != first.spindle_rpm
+                || motion.tag.as_ref().is_some_and(|tag| {
+                    tag.wear.is_some() || tag.compensation != CompensationSide::Off
+                })
+                || motion.flags.rewind
+                || !motion.to.into_iter().all(f64::is_finite)
+                || !motion.duration_s.is_finite()
+                || motion.duration_s < 0.0
+            {
+                return Ok(None);
+            }
+            prior = motion.to;
+            count += 1;
+        }
+        if count == 0 || xyz(prior) != controls[3] {
+            return Ok(None);
+        }
+        let mut words = vec!["G17".into(), "G5".into()];
+        for (letter, value) in ['X', 'Y', 'I', 'J', 'P', 'Q'].into_iter().zip([
+            end[0],
+            end[1],
+            incoming[0],
+            incoming[1],
+            outgoing[0],
+            outgoing[1],
+        ]) {
+            let Ok(word) = self.linear.word(letter, value) else {
+                return Ok(None);
+            };
+            words.push(word);
+        }
+        let rate = Rate::Linear(feed);
+        self.feed_words(&mut words, rate)?;
+        words.push(format!("(CAM move: {})", move_semantic(first.semantic).1));
+        let block = words.join(" ");
+        if block.len() > self.desc.max_line_bytes {
+            return Ok(None);
+        }
+        self.prepare(first)?;
+        let line = self.block(block)?;
+        self.plan.pieces.push(Piece {
+            line,
+            move_index: self.move_index,
+            fraction: [0.0, 1.0],
+            rate,
+            arc_plane: None,
+            cycle_code: None,
+            spline: Some(Cubic { controls_work }),
+        });
+        let lines = Lines {
+            first: line,
+            last: line,
+        };
+        for _ in 0..count {
+            self.remember(self.plan.moves[self.move_index].1, Some(lines));
+        }
+        self.plan.posted.checks.splines += 1;
+        Ok(Some((count, lines)))
+    }
+
     fn arc(&mut self, motion: &TcpMove, to: Point, arc: ArcBlock) -> Result<(), Error> {
         let rate = self.rate(motion, None)?;
         let mut words = vec![
@@ -1080,6 +1289,7 @@ impl<'a> Writer<'a> {
             rate,
             arc_plane: Some(arc.plane),
             cycle_code: None,
+            spline: None,
         });
         Ok(())
     }
@@ -1162,6 +1372,7 @@ impl<'a> Writer<'a> {
             rate,
             arc_plane: None,
             cycle_code: None,
+            spline: None,
         });
         Ok(())
     }

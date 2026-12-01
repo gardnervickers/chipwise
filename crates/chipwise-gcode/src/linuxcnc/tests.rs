@@ -45,6 +45,65 @@ fn near(actual: f64, expected: f64) {
 }
 
 #[test]
+fn g5_cubic_preserves_commanded_geometry_and_continuation() {
+    let report = program(
+        "G17 G90 G90.1 G94\nM3 S1000\nG0 X2 Y3 Z5\nG5 X8 Y3 I0 J4 P0 Q4 F60\nG5 X14 Y3 P-2 Q0\nM2",
+    );
+    let [_, first, second] = report.segments.as_slice() else {
+        panic!("Expected a rapid and two cubic feeds");
+    };
+    let spline = first.spline.unwrap();
+    assert_eq!(
+        spline.controls_work,
+        [
+            [2.0, 3.0, 5.0],
+            [2.0, 7.0, 5.0],
+            [8.0, 7.0, 5.0],
+            [8.0, 3.0, 5.0]
+        ]
+    );
+    assert_eq!(spline.point(0.5), [5.0, 6.0, 5.0]);
+    assert_eq!(spline.range(1).1, (6.0, 0.5));
+    assert!(spline.length() > 6.0);
+    assert_eq!(second.spline.unwrap().controls_work[1], [8.0, -1.0, 5.0]);
+    assert!(report.totals.estimated_seconds > 12.0);
+
+    let findings = crate::check::check(
+        &report,
+        &Limits {
+            travel_max: Some([20.0, 5.5, 10.0]),
+            ..Limits::default()
+        },
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.line == Some(4) && finding.xyz == Some([5.0, 6.0, 5.0]))
+    );
+}
+
+#[test]
+fn g5_rejects_unsupported_modal_context_or_missing_words() {
+    for block in [
+        "G18 G5 X8 I0 J4 P0 Q4",
+        "G5 X8 I0 J4 P0 Q4 Z0",
+        "G5 X8 I0 J4 Q4",
+        "G5 X8 I0 P0 Q4",
+        "G5 X8 P0 Q4",
+        "G95 G5 X8 I0 J4 P0 Q4",
+        "G64 G5 X8 I0 J4 P0 Q4",
+        "G5.2 X8",
+    ] {
+        let report = interpret(
+            &format!("G17 G90 G94 F60\n{block}"),
+            &MachineConfig::default(),
+        );
+        assert!(report.segments.is_empty(), "{block}");
+        assert_eq!(report.diagnostics[0].severity, Severity::Error, "{block}");
+    }
+}
+
+#[test]
 fn units_and_feed_follow_linuxcnc_block_order() {
     let report = program("N10 G20 G0 X1 Z.25 F10\n N20 g1 y - . 5\nN30 F 1 0 X 2\n G21 G1 Y0\nM30");
     assert_eq!(report.segments[0].end_machine, [25.4, 0.0, 6.35]);

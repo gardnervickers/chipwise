@@ -17,7 +17,12 @@ function timelineFor(moves, {
 } = {}) {
   const column = (name) => moves.map((move) => move[name]);
   const arc = { index:[], center:[], normal:[], sweep:[] };
+  const spline = { index:[], controls:[] };
   moves.forEach((move, index) => {
+    if (move.spline) {
+      spline.index.push(index);
+      spline.controls.push(...move.spline);
+    }
     if (!move.arc) return;
     arc.index.push(index);
     arc.center.push(...move.arc.center);
@@ -32,6 +37,7 @@ function timelineFor(moves, {
       t0:column('t0'), t1:column('t1'), kind:column('kind'), op:column('op'),
       tool:column('tool'), line:column('line'), from:column('from').flat(), to:column('to').flat(),
       ...(moves.some(({interp}) => interp != null) ? {interp:column('interp')} : {}),
+      ...(spline.index.length ? {spline} : {}),
     },
   });
 }
@@ -109,6 +115,18 @@ test('signed arcs and helices replace XYZ interpolation while preserving named r
   point(jointsAt(timeline, atTime(timeline, 3)), [180,0,4,4.5]);
   point(jointsAt(timeline, atTime(timeline, 4)), [270,-4,0,6]);
   point(jointsAt(timeline, atTime(timeline, 6)), [450,4,0,9]);
+});
+
+test('native cubic spline playback evaluates its interior with named joints', () => {
+  const timeline = timelineFor([
+    segment(0, 2, [0,0,0], [0,10,0], {
+      kind:4, spline:[0,0,0, 0,8,0, 10,8,0, 10,0,0],
+    }),
+  ], {joints:['z','x','y']});
+  point(jointsAt(timeline,atTime(timeline,0)),[0,0,0]);
+  point(jointsAt(timeline,atTime(timeline,1)),[0,5,6]);
+  point(jointsAt(timeline,atTime(timeline,2)),[0,10,0]);
+  assert.ok(timeline.splineSteps[0] > 1);
 });
 
 test('machine view applies the signed rotation about a work-space pivot and part view applies its inverse', () => {

@@ -156,6 +156,8 @@ pub struct L4Options<'a> {
     pub dialect: &'a str,
     /// Named case transform to use as the initial part-to-work mounting.
     pub setup: Option<&'a str>,
+    /// Enable native spline output on a capable post and machine.
+    pub native_splines: bool,
 }
 
 impl<'a> L4Options<'a> {
@@ -165,6 +167,7 @@ impl<'a> L4Options<'a> {
             machine,
             dialect: "iso-tcp",
             setup: None,
+            native_splines: false,
         }
     }
 }
@@ -223,8 +226,15 @@ pub(crate) fn post_with_setup(
         header_comments: std::slice::from_ref(&case.title),
         lowering_options: Some(&lower_options),
     };
-    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
-        .map_err(|e| Error::Oracle(e.to_string()))?;
+    let program = tcp::post(
+        &request,
+        dialect.as_ref(),
+        &tcp::Options {
+            native_splines: options.native_splines,
+            ..tcp::Options::default()
+        },
+    )
+    .map_err(|e| Error::Oracle(e.to_string()))?;
     Ok(PostedCase {
         machine,
         setup,

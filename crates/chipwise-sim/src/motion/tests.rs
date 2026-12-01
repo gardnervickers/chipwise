@@ -103,6 +103,51 @@ fn helix_rotates_xyz_in_plane_and_a_interpolates_in_degrees() {
 }
 
 #[test]
+fn spline_decode_samples_the_interior_and_checks_joint_extrema() {
+    let mut joints = names();
+    joints[1].max = Some(4.0);
+    let machine = Xyz::with_joints(IDENTITY, joints).unwrap();
+    let result = decode(
+        "G21 G17 G90 G94\nG5 X10 Y0 I0 J8 P0 Q8 F300\nM2",
+        &MachineConfig::default(),
+        &machine,
+        &[],
+        None,
+    );
+    let [motion] = result.moves.as_slice() else {
+        panic!("expected a spline: {:?}", result.findings)
+    };
+    assert!(matches!(motion.kind, MoveKind::Spline(_)));
+    assert!(!motion.is_constant_axis_linear());
+    assert_eq!(motion.pose(&machine, 0.5).tip, [5.0, 6.0, 0.0]);
+    let violation = result
+        .findings
+        .iter()
+        .find(|f| f.code == "joint_limit")
+        .unwrap();
+    assert_eq!(violation.location, Some([5.0, 6.0, 0.0]));
+
+    let tolerance = 0.001;
+    let samples = motion
+        .samples_with_chord_tolerance(&machine, 4.0, tolerance)
+        .unwrap();
+    for [a, b] in samples.array_windows() {
+        let exact = motion.pose(&machine, a.f.midpoint(b.f)).tip;
+        let line = scale(add(a.pose.tip, b.pose.tip), 0.5);
+        assert!(norm(sub(exact, line)) <= tolerance);
+        assert!(a.time < b.time);
+    }
+    let playback =
+        crate::playback::segments(&result.moves, &[JointName::X, JointName::Y, JointName::Z]);
+    let json = serde_json::to_value(playback).unwrap();
+    assert_eq!(json["spline"]["index"], serde_json::json!([0]));
+    assert_eq!(
+        json["spline"]["controls"],
+        serde_json::json!([0.0, 0.0, 0.0, 0.0, 8.0, 0.0, 10.0, 8.0, 0.0, 10.0, 0.0, 0.0])
+    );
+}
+
+#[test]
 fn catches_inverse_time_and_travel_failures_on_physical_lines() {
     let config = MachineConfig {
         rotary_a: Some(ReadbackRotary::default()),

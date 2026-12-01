@@ -63,6 +63,7 @@ impl<'a> Writer<'a> {
                         rate,
                         arc_plane: None,
                         cycle_code: explicit_return.is_none().then_some(code),
+                        spline: None,
                     });
                     self.remember(
                         motion,

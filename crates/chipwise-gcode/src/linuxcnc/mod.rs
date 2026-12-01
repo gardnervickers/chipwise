@@ -135,6 +135,7 @@ struct Interpreter<'a> {
     spindle_direction: SpindleDirection,
     coolant: Coolant,
     motion: u16,
+    spline_end_offset: [f64; 2],
     cycle: Option<cycle::Cycle>,
     cycle_dwell_seconds: f64,
     plane: Plane,
@@ -184,6 +185,7 @@ impl<'a> Interpreter<'a> {
                 flood: false,
             },
             motion: 800,
+            spline_end_offset: [0.0; 2],
             cycle: None,
             cycle_dwell_seconds: 0.0,
             plane: Plane::Xy,
@@ -673,6 +675,7 @@ impl<'a> Interpreter<'a> {
 
     fn validate_words(&self, block: &Block, motion: Option<u16>) -> Result<(), Problem> {
         let arc = motion.is_some_and(is_arc);
+        let spline = motion == Some(50);
         let tool_vector = self.is_tool_vector(block, motion);
         let cycle = motion.is_some_and(is_cycle);
         let peck = matches!(motion, Some(730 | 830));
@@ -733,7 +736,7 @@ impl<'a> Interpreter<'a> {
         }
         let digital_output = block.m(DIGITAL_OUTPUT).is_some();
         if digital_output {
-            if dwell || arc || cycle_dwell || blend {
+            if dwell || arc || spline || cycle_dwell || blend {
                 return Err(Problem::invalid(
                     "M64/M65 cannot share a P word with another command",
                 ));
@@ -751,6 +754,13 @@ impl<'a> Interpreter<'a> {
                 "G4 and an arc cannot share P in one block",
             ));
         }
+        if spline
+            && (dwell || blend || next_tcp || block.word(b'Z').is_some() || block.has_rotaries())
+        {
+            return Err(Problem::invalid(
+                "G5 readback requires an XY spline with TCP off and dedicated P/Q words",
+            ));
+        }
         for (word, accepted) in [
             (
                 b'D',
@@ -762,12 +772,15 @@ impl<'a> Interpreter<'a> {
                     code == 430 || self.tcp_mode(code) == Some(Interpolation::Tcp)
                 }),
             ),
-            (b'I', arc || tool_vector),
-            (b'J', arc || tool_vector),
+            (b'I', arc || spline || tool_vector),
+            (b'J', arc || spline || tool_vector),
             (b'K', arc || tool_vector || motion == Some(331)),
             (b'L', cycle),
-            (b'P', dwell || arc || cycle_dwell || blend || digital_output),
-            (b'Q', peck || blend),
+            (
+                b'P',
+                dwell || arc || spline || cycle_dwell || blend || digital_output,
+            ),
+            (b'Q', peck || spline || blend),
             (b'R', cycle || arc),
         ] {
             if block.word(word).is_some() && !accepted {
@@ -1129,6 +1142,7 @@ impl<'a> Interpreter<'a> {
                 }
             }
             20 | 30 => self.arc(block, motion == 20, line)?,
+            50 => self.spline(block, line)?,
             331 => self.rigid_tap(block, line)?,
             800 => {}
             _ => self.run_cycle(block, motion, line)?,
@@ -1212,6 +1226,7 @@ impl<'a> Interpreter<'a> {
             semantic: None,
             compensation: None,
             arc: None,
+            spline: None,
             feed_mm_min: None,
             feed_deg_min: None,
             inverse_time: None,
@@ -1386,6 +1401,50 @@ impl<'a> Interpreter<'a> {
         self.append(segment, path.length())
     }
 
+    fn spline(&mut self, block: &Block, line: usize) -> Result<(), Problem> {
+        if self.plane != Plane::Xy || self.feed_mode != FeedMode::PerMin || self.wear.is_some() {
+            return Err(Problem::invalid(
+                "G5 readback requires G17, G94 and cutter compensation off",
+            ));
+        }
+        let scale = self.scale();
+        let incoming = match (block.word(b'I'), block.word(b'J')) {
+            (Some(i), Some(j)) => [finite(i * scale)?, finite(j * scale)?],
+            (None, None) if self.motion == 50 => self.spline_end_offset.map(|x| -x),
+            _ => {
+                return Err(Problem::invalid(
+                    "Specify I and J together on the first G5 block",
+                ));
+            }
+        };
+        let outgoing = [
+            finite(required(block.word(b'P'), "G5 requires P")? * scale)?,
+            finite(required(block.word(b'Q'), "G5 requires Q")? * scale)?,
+        ];
+        let end_machine = self.target(block.axes(), false)?;
+        let start = self.work(self.xyz)?;
+        let end = self.work(end_machine)?;
+        let spline = Cubic {
+            controls_work: [
+                start,
+                finite_point([start[0] + incoming[0], start[1] + incoming[1], start[2]])?,
+                finite_point([end[0] + outgoing[0], end[1] + outgoing[1], end[2]])?,
+                end,
+            ],
+        };
+        let length = spline.length();
+        if !length.is_finite() || length <= 0.0 {
+            return Err(Problem::invalid("G5 must trace a finite, nonzero curve"));
+        }
+        let mut segment = self.segment(SegmentKind::Feed, line);
+        segment.end_machine = end_machine;
+        segment.spline = Some(spline);
+        self.feed(block, length, 0.0)?.record(&mut segment);
+        self.append(segment, length)?;
+        self.spline_end_offset = outgoing;
+        Ok(())
+    }
+
     fn append(&mut self, mut segment: Segment, length: f64) -> Result<(), Problem> {
         finite(length)?;
         let start_rotary = segment.start_machine_rotary();
@@ -1453,23 +1512,27 @@ impl<'a> Interpreter<'a> {
             })
         });
         for segment in &self.report.segments {
-            let length = segment
-                .arc
-                .as_ref()
-                .and_then(|arc| {
-                    ArcPath::new(
-                        segment.start_work,
-                        segment.end_work,
-                        arc.center_work,
-                        arc.plane,
-                        matches!(segment.kind, SegmentKind::ArcCw),
-                        arc.turns,
+            let length = if let Some(spline) = segment.spline {
+                spline.length()
+            } else {
+                segment
+                    .arc
+                    .as_ref()
+                    .and_then(|arc| {
+                        ArcPath::new(
+                            segment.start_work,
+                            segment.end_work,
+                            arc.center_work,
+                            arc.plane,
+                            matches!(segment.kind, SegmentKind::ArcCw),
+                            arc.turns,
+                        )
+                    })
+                    .map_or_else(
+                        || distance(segment.start_machine, segment.end_machine),
+                        |path| path.length(),
                     )
-                })
-                .map_or_else(
-                    || distance(segment.start_machine, segment.end_machine),
-                    |path| path.length(),
-                );
+            };
             let seconds = estimated_seconds + self.duration(segment, length);
             let tool_totals = by_tool.entry(segment.tool).or_insert(ToolTotals {
                 tool: segment.tool,

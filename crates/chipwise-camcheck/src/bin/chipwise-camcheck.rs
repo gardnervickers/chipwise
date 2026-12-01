@@ -38,6 +38,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
     let mut machine = None;
     let mut dialect = None;
     let mut setup = None;
+    let mut native_splines = false;
     let mut selected = BTreeSet::new();
     let mut out = None;
     let mut baseline = false;
@@ -61,6 +62,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
             ("run" | "post", "--machine") => machine = Some(args.next().ok_or_else(usage)?),
             ("run" | "post", "--dialect") => dialect = Some(args.next().ok_or_else(usage)?),
             ("run" | "post", "--setup") => setup = Some(args.next().ok_or_else(usage)?),
+            ("run" | "post", "--native-splines") => native_splines = true,
             ("run" | "export" | "post" | "lab" | "stl", "--case") => {
                 if !selected.insert(args.next().ok_or_else(usage)?) {
                     return Err(usage());
@@ -72,10 +74,14 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
             _ => return Err(usage()),
         }
     }
+    if native_splines && (machine.is_none() || cmd == "run" && options.level != Level::L4) {
+        return Err("--native-splines requires a posted run and a machine profile".into());
+    }
     let l4 = machine.as_deref().map(|machine| L4Options {
         machine,
         dialect: dialect.as_deref().unwrap_or("iso-tcp"),
         setup: setup.as_deref(),
+        native_splines,
     });
     let mut cases = cases();
     match cmd.as_str() {
@@ -143,7 +149,7 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--case ID]... [--out DIR] [--baseline] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] --out FILE | lab --out DIR [--case ID]... [--tier fast|full] | stl --case ID --out FILE".into()
+    "usage: chipwise-camcheck list | run [--tier fast|full] [--level l3|l4] [--machine PROFILE] [--dialect ID] [--setup NAME] [--native-splines] [--case ID]... [--out DIR] [--baseline] | export --case ID --out DIR | post --case ID --machine PROFILE [--dialect ID] [--setup NAME] [--native-splines] --out FILE | lab --out DIR [--case ID]... [--tier fast|full] | stl --case ID --out FILE".into()
 }
 
 #[derive(Serialize)]

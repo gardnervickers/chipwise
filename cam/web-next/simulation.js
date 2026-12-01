@@ -6,6 +6,7 @@ const identity = Object.freeze([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 const linearAxes = {x:[1,0,0],y:[0,1,0],z:[0,0,1]};
 const arcStride = 13;
 const sweepColumn = 12;
+const splineStride = 12;
 export const volumeBrickSize = 8;
 const littleEndianHost = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
@@ -16,7 +17,7 @@ function segmentPoint(column, offset, { x, y, z }) {
 function prepareTimeline(manifest) {
   const { joints, kinematics, segments, total, ops, tools, problems } = manifest;
   const jointIndex = Object.fromEntries(joints.map((name, index) => [name.toLowerCase(), index]));
-  const { count, arc } = segments;
+  const { count, arc, spline } = segments;
   const from = Float64Array.from(segments.from);
   const to = Float64Array.from(segments.to);
   // The worker transfers the lookup and all curve coefficients as two buffers.
@@ -46,6 +47,18 @@ function prepareTimeline(manifest) {
     curves[base+sweepColumn] = arc.sweep[slot];
     arcSlots[index] = slot+1;
   }
+  const splineSlots = new Uint32Array(spline ? count : 0);
+  const splineSteps = new Uint16Array(spline ? count : 0);
+  const splineControls = Float64Array.from(spline?.controls ?? []);
+  for (const [slot, index] of (spline?.index ?? []).entries()) {
+    const base = slot*splineStride;
+    const [a,b,c,d] = Array.from({length:4},(_,i) => new Vector3().fromArray(splineControls,base+i*3));
+    const first = a.addScaledVector(b,-2).add(c).length();
+    const last = b.addScaledVector(c,-2).add(d).length();
+    // Maximum chord error is bounded by the second derivative times h²/8.
+    splineSlots[index] = slot+1;
+    splineSteps[index] = clamp(Math.ceil(Math.sqrt(.75*Math.max(first,last)/.05)),1,4096);
+  }
   return {
     joints, jointIndex, kinematics, ops, tools, problems, count, total,
     t0:Float64Array.from(segments.t0),
@@ -55,7 +68,7 @@ function prepareTimeline(manifest) {
     op:Int32Array.from(segments.op),
     tool:Int32Array.from(segments.tool),
     line:Uint32Array.from(segments.line),
-    from, to, arcSlots, curves,
+    from, to, arcSlots, curves, splineSlots, splineSteps, splineControls,
   };
 }
 
@@ -104,7 +117,7 @@ export function atTime({ count, t0, t1, total }, value) {
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {
   if (index < 0) return result.fill(0);
   const { length } = timeline.joints;
-  const { from, to, jointIndex, arcSlots, curves } = timeline;
+  const { from, to, jointIndex, arcSlots, curves, splineSlots, splineControls } = timeline;
   const offset = index * length;
   if (fraction === 0 || fraction === 1) {
     const column = fraction === 0 ? from : to;
@@ -121,6 +134,16 @@ export function jointsAt(timeline, { index, fraction }, result = new Float64Arra
     const angle = curves[base+sweepColumn]*fraction;
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const coordinate = (i) => curves[base+i] + cos*curves[base+i+3] + sin*curves[base+i+6] + fraction*curves[base+i+9];
+    result[jointIndex.x] = coordinate(0);
+    result[jointIndex.y] = coordinate(1);
+    result[jointIndex.z] = coordinate(2);
+  }
+  const splineSlot = splineSlots?.[index];
+  if (splineSlot) {
+    const base = (splineSlot-1)*splineStride;
+    const t = fraction, u = 1-t;
+    const coordinate = (i) => u*u*u*splineControls[base+i] + 3*u*u*t*splineControls[base+i+3] +
+      3*u*t*t*splineControls[base+i+6] + t*t*t*splineControls[base+i+9];
     result[jointIndex.x] = coordinate(0);
     result[jointIndex.y] = coordinate(1);
     result[jointIndex.z] = coordinate(2);
