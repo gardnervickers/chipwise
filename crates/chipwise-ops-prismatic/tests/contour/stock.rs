@@ -1,0 +1,198 @@
+use chipwise_camcheck::{Case, Tier};
+use chipwise_camcore::{axis::Fixed, link::EntryStyle};
+use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_ops_prismatic::contour::StockCutting;
+use chipwise_sim::stock::StockShape;
+use chipwise_stockview::{
+    CommitOptions, DexelSettings, DexelStock, EngagementDensity, StockBlank, ToolTable,
+};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+
+use super::{
+    coupons,
+    oracle::{self, Run, cuts, plan, verify},
+};
+
+const STOCK_CUTTING: StockCutting = StockCutting {
+    finish_stepover: 0.3,
+    rough_stepover: 0.8,
+    rough_stepdown: 2.0,
+    rough_feed: 180.0,
+    slot_stepdown: 0.5,
+    slot_feed: 120.0,
+};
+
+#[test]
+fn stock_roughing_caps_engagement_and_preserves_the_wall_and_floor() {
+    let (mut case, contour) = coupons::roughing_boss(10.0);
+    let mut run = Run::xyz();
+    run.entry[0] = EntryStyle::FromOutsideStock { max_distance: 30.0 };
+    let (path, elapsed) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &run).unwrap();
+    engagement_gate(&case, &path).unwrap();
+    let report = verify(&mut case, path, &run, &["wall"], Tier::Fast, elapsed);
+    oracle::baseline("stock-roughing", &report);
+
+    let finish_only = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
+    let error = engagement_gate(&case, &finish_only).expect_err("skipping roughing must fail");
+    assert!(error.contains("slot depth"), "{error}");
+    eprintln!("stock-roughing mutation: {error}");
+}
+
+#[test]
+fn stock_within_finishing_stepover_keeps_the_finishing_only_path() {
+    let (case, contour) = coupons::roughing_boss(0.2);
+    let run = Run::xyz();
+    let (path, _) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &run).unwrap();
+    let finish_only = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
+    assert!(
+        serde_json::to_vec(&path).unwrap() == serde_json::to_vec(&finish_only).unwrap(),
+        "near-net blank changed the finishing-only path ({} vs {} cuts)",
+        cuts(&path).count(),
+        cuts(&finish_only).count()
+    );
+}
+
+#[test]
+fn in_process_stock_within_finishing_stepover_needs_no_roughing() {
+    let (case, contour) = coupons::roughing_boss(10.0);
+    // Independently sweep away the outer collar to leave 0.15 mm on the boss.
+    let mut clearing = case.tools[0].clone();
+    clearing.definition.id = "clearing-tool".into();
+    clearing.definition.geometry.diameter = Some(12.0);
+    clearing.definition.geometry.shank_diameter = Some(12.0);
+    let tool = ToolId(clearing.definition.id.clone());
+    let radius = 11.15;
+    let depth = contour.floor - 0.1;
+    let a = Point3::new(radius, 0.0, depth);
+    let b = Point3::new(-radius, 0.0, depth);
+    let path = Toolpath {
+        op: OpId("prior-roughing".into()),
+        tool: tool.clone(),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: [(a, radius, b), (b, -radius, a)]
+                .into_iter()
+                .map(|(from, y, to)| Move {
+                    curve: Curve3::arc_through(from, Point3::new(0.0, y, depth), to, 1e-8).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(180.0),
+                    tag: Default::default(),
+                })
+                .collect(),
+        }],
+        tolerance: Default::default(),
+    };
+    let mut tools = ToolTable::new();
+    tools.insert(tool, clearing.assembly().unwrap());
+    let stock = incoming_cylinder(&case, 0.1)
+        .commit(&path, &tools, CommitOptions::default())
+        .unwrap();
+    let run = Run::xyz();
+    let finish_only = oracle::plan_in_process(&case, &contour, &contour, &run, &stock).unwrap();
+    let stock_aware = oracle::plan_in_process(
+        &case,
+        &contour,
+        &contour.from_stock(STOCK_CUTTING),
+        &run,
+        &stock,
+    )
+    .unwrap();
+    assert!(
+        stock_aware == finish_only,
+        "near-net in-process stock changed the finishing-only path ({} vs {} cuts)",
+        cuts(&stock_aware).count(),
+        cuts(&finish_only).count()
+    );
+}
+
+fn incoming_cylinder(case: &Case, spacing: f64) -> DexelStock {
+    let StockShape::Cylinder { start, end, radius } = case.stock else {
+        panic!("expected cylindrical stock");
+    };
+    DexelStock::new(
+        StockBlank::Cylinder {
+            start: start.into(),
+            end: end.into(),
+            radius,
+        },
+        DexelSettings {
+            spacing: Some(spacing),
+            finish_tolerance: case.tolerance_mm,
+        },
+    )
+    .unwrap()
+}
+
+fn engagement_gate(case: &Case, path: &Toolpath) -> Result<(), String> {
+    let spacing = 0.10;
+    let density = EngagementDensity {
+        angular_samples: 24,
+        axial_step_mm: 0.125,
+        path_step_mm: Some(0.6),
+    };
+    let incoming = incoming_cylinder(case, spacing);
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), case.tools[0].assembly().unwrap());
+    let (_, samples) = incoming
+        .commit_with_engagement(path, &tools, CommitOptions::default(), density)
+        .unwrap();
+    // For this circular coupon the first ring is the outermost cutting radius.
+    let first_ring = cuts(path)
+        .map(|cut| cut.curve.start().truncate().length())
+        .max_by(f64::total_cmp)
+        .unwrap();
+    let radial_limit = STOCK_CUTTING.rough_stepover + case.tolerance_mm;
+    let slot_limit = STOCK_CUTTING.slot_stepdown + density.axial_step_mm / 2.0;
+    let mut max_radial_after_first = 0.0_f64;
+    let mut max_slot_depth = 0.0_f64;
+    for sample in samples {
+        if sample.engagement.ae_mm.is_none() {
+            continue;
+        }
+        let tip = sample.pose.tip;
+        let on_first_ring = tip.truncate().length() >= first_ring - spacing;
+        let mut ae = 0.0_f64;
+        let mut deepest = f64::INFINITY;
+        let mut shallowest = f64::NEG_INFINITY;
+        for band in sample.engagement.bands {
+            // Face bands describe axial cutting on a ramp. Radial immersion
+            // is measured on the cylindrical flank.
+            if band.axial_mm[0] == band.axial_mm[1] {
+                continue;
+            }
+            let angle = band
+                .angles
+                .iter()
+                .map(|interval| interval.end_rad - interval.start_rad)
+                .sum::<f64>()
+                .min(std::f64::consts::PI);
+            let width = band.radius_mm * (1.0 - angle.cos());
+            ae = ae.max(width);
+            if width > radial_limit {
+                deepest = deepest.min(band.axial_mm[0]);
+                shallowest = shallowest.max(band.axial_mm[1]);
+            }
+        }
+        if !on_first_ring {
+            max_radial_after_first = max_radial_after_first.max(ae);
+        }
+        if ae > radial_limit {
+            let ap = shallowest - deepest;
+            if ap > slot_limit {
+                return Err(format!(
+                    "slot depth {ap:.3} mm > {slot_limit:.3} mm at {tip} (ae {ae:.3} mm)"
+                ));
+            }
+            if !on_first_ring {
+                return Err(format!(
+                    "radial engagement {ae:.3} mm > {radial_limit:.3} mm after the first ring at {tip}"
+                ));
+            }
+            max_slot_depth = max_slot_depth.max(ap);
+        }
+    }
+    eprintln!(
+        "stock-roughing: maximum radial engagement after first ring {max_radial_after_first:.3} mm, maximum slot depth {max_slot_depth:.3} mm"
+    );
+    Ok(())
+}

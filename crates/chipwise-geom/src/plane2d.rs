@@ -23,7 +23,10 @@ mod tabs;
 
 pub use boolean::{Boolean2, BooleanOp};
 pub use contour::{Contour2, Flattened2, Seg2};
-pub use edges::{ClassifiedEdge2, EdgeKind, StockBandWidth, classify_open_edges, stock_band_width};
+pub use edges::{
+    ClassifiedEdge2, EdgeKind, StockBandWidth, classify_open_contour, classify_open_edges,
+    stock_band_width,
+};
 pub use leads::{
     LeadBoundarySide, LeadCandidate, LeadConstraint, LeadEnd, LeadGeometry, LeadLine,
     LeadRejection, LeadRejectionReason, LeadRequest, LeadResult, lead_at,

@@ -7,7 +7,8 @@ use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model, render_text};
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{MoveKind, Span, ValidateOptions};
+use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, EngagementDensity, ToolTable};
+use chipwise_toolpath::{Feed, MoveKind, Span, ValidateOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -38,6 +39,12 @@ const CASES: [(&str, &[u8]); 3] = [
     ),
 ];
 const SPACING: f64 = 0.5;
+const ENGAGEMENT_PITCH_MM: f64 = 0.25;
+const ENGAGEMENT_DENSITY: EngagementDensity = EngagementDensity {
+    angular_samples: 16,
+    axial_step_mm: 0.25,
+    path_step_mm: Some(1.25),
+};
 const WARM_PLAN_BUDGET_MS: f64 = 250.;
 const WARM_PLAN_TRIALS: usize = 3;
 const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
@@ -212,7 +219,7 @@ fn samples_profile_through_the_app() {
     if let Some(directory) = directory {
         fs::write(
             Path::new(&directory).join("workbench-samples.json"),
-            serde_json::to_vec_pretty(&json!({"schema_version":2,"samples":evidence})).unwrap(),
+            serde_json::to_vec_pretty(&json!({"schema_version":3,"samples":evidence})).unwrap(),
         )
         .unwrap();
     }
@@ -324,6 +331,26 @@ fn replay_program(
             (floor_reached - floor).abs() <= 1e-8,
             "{name} {operation:?}"
         );
+        let readouts = operation.readouts["contourPasses"].as_object().unwrap();
+        let mut reported_feeds = readouts
+            .values()
+            .map(|class| {
+                assert!(class["stepdownMm"].as_f64().unwrap() > 0.0);
+                class["feedMmMin"].as_f64().unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut cutting_feeds = cuts
+            .iter()
+            .map(|m| match m.feed {
+                Feed::PerMinute(feed) => feed,
+                other => panic!("{name}: unexpected cutting feed {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        for rates in [&mut reported_feeds, &mut cutting_feeds] {
+            rates.sort_by(f64::total_cmp);
+            rates.dedup();
+        }
+        assert_eq!(reported_feeds, cutting_feeds, "{name}: inspector feeds");
         let target_has_arcs = boundaries(target, &Value::Null, env.tolerance.total())
             .unwrap()
             .iter()
@@ -444,6 +471,8 @@ fn replay_program(
     assert!(posted.text.contains("M3"));
     assert_setup_sheet(name, program, &posted, &names);
 
+    let (engagement_mm, full_width_depth_mm, engagement_by_operation) =
+        replay_engagement(name, planned, program, &env, &tools);
     let post = PostedCase::from_program(
         lowering.machine,
         setup,
@@ -545,6 +574,13 @@ fn replay_program(
         "posted_bytes":post.program.text.len(),
         "posted_sha256":format!("{:x}", Sha256::digest(post.program.text.as_bytes())),
         "cycle_time_s":post.lowered.total_time_s,
+        "engagement_pitch_mm":ENGAGEMENT_PITCH_MM,
+        "engagement_angular_samples":ENGAGEMENT_DENSITY.angular_samples,
+        "engagement_axial_step_mm":ENGAGEMENT_DENSITY.axial_step_mm,
+        "engagement_path_step_mm":ENGAGEMENT_DENSITY.path_step_mm,
+        "max_radial_engagement_mm":engagement_mm,
+        "max_full_width_depth_mm":full_width_depth_mm,
+        "engagement_by_operation":engagement_by_operation,
         "gouge_max_mm":metrics.gouge_max_mm,
         "gouge_volume_mm3":metrics.gouge_volume_mm3,
         "removed_volume_mm3":metrics.removed_volume_mm3,
@@ -554,6 +590,98 @@ fn replay_program(
         "wall_and_floor_probes":probes,
         "gates":gates,
     })
+}
+
+fn replay_engagement(
+    name: &str,
+    planned: &Planned,
+    program: &SetupProgram,
+    env: &ProgramGeometry,
+    assemblies: &BTreeMap<String, chipwise_cutter::Assembly>,
+) -> (f64, f64, Vec<Value>) {
+    let mut stock = DexelStock::from_analytic(
+        &env.stock,
+        DexelSettings {
+            spacing: Some(ENGAGEMENT_PITCH_MM),
+            finish_tolerance: env.tolerance.total(),
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    let mut max_radial = 0.0_f64;
+    let mut max_full_width_depth = 0.0_f64;
+    let mut reports = Vec::new();
+    for path in &program.toolpaths {
+        let operation = planned
+            .job
+            .operations
+            .iter()
+            .find(|operation| operation.id == path.op.0)
+            .unwrap();
+        let cutting = operation.calculated.as_ref().unwrap();
+        let slotting_stepdown = cutting["slotting_stepdown_mm"].as_f64().unwrap();
+        let limit = slotting_stepdown + ENGAGEMENT_DENSITY.axial_step_mm / 2.0;
+        let assembly = &assemblies[&path.tool.0];
+        let diameter = assembly.cutter().profile().max_radius() * 2.0;
+        let full_width = diameter - env.tolerance.total();
+        tools.insert(path.tool.clone(), assembly.clone());
+        let (next, samples) = stock
+            .commit_with_engagement(
+                path,
+                &tools,
+                CommitOptions {
+                    budget: env.tolerance,
+                    ..CommitOptions::default()
+                },
+                ENGAGEMENT_DENSITY,
+            )
+            .unwrap();
+        stock = next;
+        let mut radial = 0.0_f64;
+        let mut depth = 0.0_f64;
+        for sample in &samples {
+            if sample.engagement.ae_mm.is_none() {
+                continue;
+            }
+            for band in &sample.engagement.bands {
+                if band.axial_mm[0] == band.axial_mm[1] {
+                    continue;
+                }
+                let angle = band
+                    .angles
+                    .iter()
+                    .map(|interval| interval.end_rad - interval.start_rad)
+                    .sum::<f64>()
+                    .min(std::f64::consts::PI);
+                let ae = band.radius_mm * (1.0 - angle.cos());
+                radial = radial.max(ae);
+                if ae >= full_width {
+                    depth = depth.max(band.axial_mm[1]);
+                    assert!(
+                        band.axial_mm[1] <= limit,
+                        "{name}: full-width engagement {ae:.3} mm at {} extends to {:.3} mm (slotting limit {slotting_stepdown:.3} mm)",
+                        sample.pose.tip,
+                        band.axial_mm[1]
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "{name}/{}: maximum radial engagement {radial:.3} mm, maximum full-width depth {depth:.3} mm (slotting limit {slotting_stepdown:.3} mm)",
+            operation.id,
+        );
+        max_radial = max_radial.max(radial);
+        max_full_width_depth = max_full_width_depth.max(depth);
+        reports.push(json!({
+            "operation": operation.id,
+            "sample_count": samples.len(),
+            "radial_mm": radial,
+            "full_width_depth_mm": depth,
+            "slotting_stepdown_mm": slotting_stepdown,
+            "pass_readouts": operation.readouts["contourPasses"],
+        }));
+    }
+    (max_radial, max_full_width_depth, reports)
 }
 
 fn chart_for_setup(resolved: &Value) -> chipwise_camcore::chart::PlaneChart {

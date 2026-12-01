@@ -1367,7 +1367,7 @@ fn parameter(value: Value, source: &str, unit: &str) -> Value {
 
 fn unit(key: &str) -> &'static str {
     match key {
-        "feed" | "plunge" => "mm/min",
+        "feed" | "plunge" | "roughingFeed" => "mm/min",
         "rpm" => "rpm",
         "dwell" => "s",
         "ra" => "µm",
@@ -1381,7 +1381,8 @@ fn unit(key: &str) -> &'static str {
         | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" | "depthZ" | "pitch"
         | "leadInSize" | "leadOutSize" | "profileStart" | "holeEntryZ" | "boreEntryZ"
         | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ" | "drillTipLength"
-        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" => "mm",
+        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" | "roughingStepdown"
+        | "roughingStepover" => "mm",
         _ => "",
     }
 }

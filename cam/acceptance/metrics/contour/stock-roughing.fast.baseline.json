@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "case_id": "contour/stock-roughing",
+  "tier": "fast",
+  "level": "l4",
+  "spacing_mm": 0.06,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.000735,
+    "leftover_p95_mm": 0.018894,
+    "leftover_volume_mm3": 0.2304,
+    "faces": {
+      "wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.000735,
+        "leftover_p95_mm": 0.023071,
+        "leftover_volume_mm3": 0.2304,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            3.93,
+            3.09,
+            -3.970149
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "profile": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.000735,
+          "leftover_p95_mm": 0.018894,
+          "leftover_volume_mm3": 0.2304,
+          "leftover_location": {
+            "op_id": "profile",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              3.93,
+              3.09,
+              -3.970149
+            ]
+          }
+        },
+        "faces": {
+          "wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.000735,
+            "leftover_p95_mm": 0.023071,
+            "leftover_volume_mm3": 0.2304,
+            "leftover_location": {
+              "op_id": "profile",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                3.93,
+                3.09,
+                -3.970149
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 1398.218725
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 16,
+      "gouge_count": 0,
+      "max_mm": 0.000735,
+      "volume_mm3": 0.2304
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 2513.421035,
+    "cycle_time_s": 1398.218725,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": 483.135298,
+    "tolerance_used": {
+      "profile": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": 222,
+    "sweep_move_count": 153371,
+    "sim_spacing_mm": 0.06,
+    "validation": [],
+    "expectations": {
+      "cleared-outer-collar": {
+        "value": 0.0,
+        "location": {
+          "op_id": "profile",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            14.5,
+            0.0,
+            -4.0
+          ]
+        }
+      },
+      "floor-through-cut": {
+        "value": 0.0,
+        "location": {
+          "op_id": "profile",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            7.0,
+            0.0,
+            -4.0
+          ]
+        }
+      },
+      "wall-round": {
+        "value": -0.02,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            4.98,
+            0.0,
+            -2.0
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.17,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/profile/wall",
+      "metric": "leftover_max_mm",
+      "value": 0.000735,
+      "limit": 0.17,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "wall-round",
+      "metric": "absolute_error",
+      "value": 0.02,
+      "limit": 0.17,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "floor-through-cut",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.11,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cleared-outer-collar",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.11,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/tip",
+      "metric": "tip_deviation_mm",
+      "value": 6.5e-05,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis",
+      "metric": "axis_lever_deviation_mm",
+      "value": 0.0,
+      "limit": 0.005,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/axis_angle",
+      "metric": "axis_deviation_rad",
+      "value": 0.0,
+      "limit": 0.000625,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/removed_volume_mm3",
+      "metric": "removed_volume_mm3",
+      "value": 0.970014,
+      "limit": 35.333153,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_volume_mm3",
+      "metric": "leftover_volume_mm3",
+      "value": 0.2304,
+      "limit": 35.333153,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "l5/leftover_max_mm",
+      "metric": "leftover_max_mm",
+      "value": 0.000735,
+      "limit": 0.125,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge/tolerance",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.05,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "stock_removed",
+      "metric": "removed_volume_mm3",
+      "value": 2513.421035,
+      "limit": 0.000216,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [],
+  "transforms": [],
+  "passed": true,
+  "timing": {
+    "plan_time_s": 0.212427,
+    "sim_time_s": 10.572586,
+    "elapsed_s": 18.121612
+  }
+}

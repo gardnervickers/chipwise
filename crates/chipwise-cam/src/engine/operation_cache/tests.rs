@@ -66,6 +66,7 @@ impl NextPlanner for CountingPlanner {
                 tolerance: Default::default(),
             },
             allowance: 0.0,
+            execution: None,
         })
     }
 }

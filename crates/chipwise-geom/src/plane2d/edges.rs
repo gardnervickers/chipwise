@@ -86,6 +86,38 @@ pub fn classify_open_edges(
     Ok(result)
 }
 
+/// Classify a single directed contour without normalizing its seam or winding.
+/// Negative clearance asks for air outside stock by at least that distance.
+pub fn classify_open_contour(
+    contour: &super::Contour2,
+    stock: &Region2,
+    clearance_mm: f64,
+) -> Result<Vec<ClassifiedEdge2>> {
+    if !clearance_mm.is_finite() {
+        return Err(Plane2dError::Resolution("invalid stock clearance"));
+    }
+    let partition = ClearancePartition::new(stock);
+    let mut result = Vec::new();
+    for (segment_index, &segment) in contour.segments().iter().enumerate() {
+        let query = QuerySegment::new(segment)?;
+        for (fraction, open) in partition.intervals_for(&query, clearance_mm)? {
+            result.push(ClassifiedEdge2 {
+                component_index: 0,
+                boundary_index: 0,
+                segment_index,
+                segment,
+                fraction,
+                kind: if open {
+                    EdgeKind::Open
+                } else {
+                    EdgeKind::Closed
+                },
+            });
+        }
+    }
+    Ok(result)
+}
+
 /// Bounds on the largest wall-to-part gap on a physical stock edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StockBandWidth {

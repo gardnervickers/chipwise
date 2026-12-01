@@ -218,6 +218,17 @@ impl<'a> Checks<'a, '_, '_> {
         {
             return Ok(Some(at));
         }
+        self.fixed_scene_blocked_at(path)
+    }
+
+    fn fixed_scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
+        if self
+            .fixed
+            .sweep_bounds_clear(path, self.env.tolerance.total())
+        {
+            stats::record(|work| work.bounded_path_checks += 1);
+            return Ok(None);
+        }
         let map = |err| self.contact(path.pose(0.0).tip, err);
         let clearance = self.sweep();
         self.count.fetch_add(1, Ordering::Relaxed);
@@ -364,11 +375,37 @@ impl<'a> Checks<'a, '_, '_> {
                 let lo = a * band.z_low;
                 let hi = a * band.z_high;
                 let radial = cross * band.r_max + Vec3::splat(margin);
-                let solid = Aabb3 {
-                    min: tip_bounds.min + lo.min(hi) - radial,
-                    max: tip_bounds.max + lo.max(hi) + radial,
+                let centers = Aabb3 {
+                    min: tip_bounds.min + lo.min(hi),
+                    max: tip_bounds.max + lo.max(hi),
                 };
-                !solid.intersects(&stock)
+                let solid = Aabb3 {
+                    min: centers.min - radial,
+                    max: centers.max + radial,
+                };
+                if !solid.intersects(&stock) {
+                    return true;
+                }
+                // Even with overlapping boxes, the cylindrical band may clear
+                // a corner. Project the radius perpendicular to the tool axis
+                // onto the separating direction between the two center boxes.
+                let gap = (stock.min - centers.max).max(Vec3::ZERO)
+                    - (centers.min - stock.max).max(Vec3::ZERO);
+                let distance = gap.length();
+                if distance == 0.0 || !distance.is_finite() {
+                    return false;
+                }
+                let support = band.r_max * (gap / distance).cross(a).length();
+                let scale = centers
+                    .min
+                    .abs()
+                    .max(centers.max.abs())
+                    .max(stock.min.abs())
+                    .max(stock.max.abs())
+                    .max_element()
+                    .max(band.r_max)
+                    .max(margin);
+                distance > support + margin + 64.0 * f64::EPSILON * scale
             })
     }
 
@@ -617,14 +654,21 @@ impl<'a> Checks<'a, '_, '_> {
             .map(|(&curve, pair)| FixedAxisCurve::new(curve, pair[0].axis))
             .collect();
         let check = |curve: &FixedAxisCurve| {
-            if let Some(at) = self.scene_blocked_at(curve)? {
-                Err(self.avoid_error(pass.info.id).unwrap_or_else(|| {
-                    self.error(
-                        at,
-                        PlanErrorKind::CollisionUnresolved,
-                        "A curved cutting move cannot clear the part and fixed obstacles.",
-                    )
-                }))
+            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+            if let Some(avoid) = &self.avoid
+                && let Some(hit) = avoid
+                    .scenes
+                    .sweep_hit(self.env.assembly, curve, self.sweep())
+                    .map_err(|error| self.contact(curve.pose(0.0).tip, error))?
+            {
+                return Err(hit.error(self.job, Stage::Linking, Some(pass.info.id)));
+            }
+            if let Some(at) = self.fixed_scene_blocked_at(curve)? {
+                Err(self.error(
+                    at,
+                    PlanErrorKind::CollisionUnresolved,
+                    "A curved cutting move cannot clear the part and fixed obstacles.",
+                ))
             } else {
                 Ok(())
             }

@@ -397,7 +397,7 @@ impl Draft {
                 if has_explicit_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, &id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, &id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -408,7 +408,7 @@ impl Draft {
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -1285,6 +1285,9 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("plunge", "plunge_mm_min"),
     ("stepdown", "stepdown_mm"),
     ("stepover", "stepover_mm"),
+    ("roughingStepdown", "roughing_stepdown_mm"),
+    ("roughingStepover", "roughing_stepover_mm"),
+    ("roughingFeed", "roughing_feed_mm_min"),
     ("peck", "peck_mm"),
     ("leaveWalls", "radial_allowance_mm"),
     ("leaveFloors", "bottom_allowance_mm"),
@@ -1391,6 +1394,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         }
         return None;
     }
+    if matches!(key, "slopeMin" | "slopeMax") {
+        return (!value.is_null()
+            && !value
+                .as_f64()
+                .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
+        .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
+    }
     if key == "containment" {
         if value.is_null() {
             return None;
@@ -1446,6 +1456,9 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "stepdown_mm"
                 | "stepover"
                 | "stepover_mm"
+                | "roughingStepdown"
+                | "roughingStepover"
+                | "roughingFeed"
                 | "stepoverPct"
                 | "radialEngagementPct"
                 | "radialPasses"
@@ -1505,11 +1518,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     let profile = machine["profileId"]
         .as_str()
         .and_then(|id| cutting::machine_profile(id).ok());
-    if matches!(key, "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min")
-        && machine["maxFeed"]
-            .as_f64()
-            .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
-            .is_some_and(|max| value > max)
+    if matches!(
+        key,
+        "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min" | "roughingFeed"
+    ) && machine["maxFeed"]
+        .as_f64()
+        .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
+        .is_some_and(|max| value > max)
     {
         return Some("The requested feed exceeds the machine's maximum feed.".into());
     }

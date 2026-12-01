@@ -207,6 +207,11 @@ pub trait AxisPolicy: Send + Sync {
         &[]
     }
 
+    /// Whether the policy makes the same request at every guide location.
+    fn is_constant(&self) -> bool {
+        false
+    }
+
     /// Optional operation tilt constraint, applied after collision avoidance.
     fn tilt_limit(&self) -> Option<Admissible> {
         None
@@ -323,6 +328,10 @@ impl AxisPolicy for Fixed {
 
     fn axis(&self, _: &PassPoint, _: &AxisCtx<'_>) -> AxisRequest {
         AxisRequest::new(self.0, AxisFreedom::Exact)
+    }
+
+    fn is_constant(&self) -> bool {
+        true
     }
 }
 

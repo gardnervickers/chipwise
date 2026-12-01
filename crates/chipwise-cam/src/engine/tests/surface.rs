@@ -16,6 +16,7 @@ use chipwise_camcore::{
         CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, PlanStats, Projection,
         ResolvedOperation, resolve_with_stats,
     },
+    select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_gate::{
@@ -26,11 +27,12 @@ use chipwise_geom::{
     Aabb2, Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
     Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
     glam::DQuat,
+    plane2d::Region2,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_surface::{
-    parallel::{CuttingDirection, ParallelFinish, SlopeRange},
+    parallel::{CuttingDirection, ParallelFinish},
     waterline::Waterline,
 };
 use chipwise_sim::stock::StockShape;
@@ -343,14 +345,11 @@ fn cuts(path: &Toolpath) -> impl Iterator<Item = (&Unit3, &Move)> {
         })
 }
 
-fn parallel<'a>(part: &'a Bvh<'a>, slope: Option<SlopeRange>) -> ParallelFinish<'a> {
+fn parallel() -> ParallelFinish {
     ParallelFinish {
         angle: 0.0,
         stepover: STEPOVER,
         direction: CuttingDirection::Zigzag,
-        slope,
-        part: Some(part),
-        allowance: 0.0,
     }
 }
 
@@ -382,8 +381,8 @@ fn parallel_dome_cusp_and_cutter_profiles() {
                 },
             });
         }
-        let bvh = Bvh::new(&case.part);
-        let raster = parallel(&bvh, None);
+
+        let raster = parallel();
         let op = operation(&case, "parallel", &chart, &raster, &Fixed(Unit3::Z), 0.1);
         if kind == ToolKind::BallEndmill {
             timed_plan(&case, &op, OrderingMode::AsGiven, "xyz");
@@ -403,16 +402,10 @@ fn parallel_dome_cusp_and_cutter_profiles() {
 #[test]
 fn parallel_slope_limit_is_checked_against_the_sphere_normal() {
     let case = dome(ToolKind::BallEndmill);
-    let bvh = Bvh::new(&case.part);
+
     let chart = chart(DQuat::IDENTITY, 1.62);
     let limit = 30.0_f64.to_radians();
-    let raster = parallel(
-        &bvh,
-        Some(SlopeRange {
-            min: 0.0,
-            max: limit,
-        }),
-    );
+    let raster = parallel();
     let op = operation(
         &case,
         "parallel-slope",
@@ -421,9 +414,14 @@ fn parallel_slope_limit_is_checked_against_the_sphere_normal() {
         &Fixed(Unit3::Z),
         0.12,
     );
+    let selection = Selection {
+        slope: Some((0.0, limit)),
+        ..Selection::default()
+    };
+    let selected = op.with_selection(&selection);
     let path = verified(run(
         &case,
-        &op,
+        &selected.as_input(),
         "xyz",
         Setup::default(),
         &[DOME_FACE],
@@ -436,6 +434,7 @@ fn parallel_slope_limit_is_checked_against_the_sphere_normal() {
         })
     });
     let max = slopes.reduce(f64::max).expect("slope-limited cut motion");
+    eprintln!("parallel slope maximum {:.3} degrees", max.to_degrees());
     assert!(
         max > 20.0_f64.to_radians() && max <= limit + 1.0_f64.to_radians(),
         "{max}"
@@ -456,8 +455,8 @@ fn parallel_fixed_is_rigid_equivariant() {
     ] {
         let chart = chart(frame, limit);
         let axis = Fixed(Unit3::new(frame * Vec3::Z).unwrap());
-        let bvh = Bvh::new(&case.part);
-        let pattern = parallel(&bvh, None);
+
+        let pattern = parallel();
         let op = operation(case, "parallel", &chart, &pattern, &axis, 0.12);
         paths.push(verified(run(
             case,
@@ -501,9 +500,8 @@ fn parallel_fixed_is_rigid_equivariant() {
 #[test]
 fn parallel_lead_lean_relocates_contact_on_five_axes() {
     let case = plane_coupon("wp26/plane", "Parallel LeadLean on a plane");
-    let bvh = Bvh::new(&case.part);
     let chart = chart(DQuat::IDENTITY, 1.16);
-    let pattern = parallel(&bvh, None);
+    let pattern = parallel();
     let policy = LeadLean {
         lead: 12.0_f64.to_radians(),
         lean: 9.0_f64.to_radians(),
@@ -532,9 +530,8 @@ fn parallel_lead_lean_relocates_contact_on_five_axes() {
 #[ignore = "Posted-stock replay reports retract collisions from post-rounding lateral drift and omitted terminal cutting endpoints. Owners are lowering, post, and linker."]
 fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
-    let bvh = Bvh::new(&case.part);
     let chart = chart(DQuat::IDENTITY, 1.16);
-    let pattern = parallel(&bvh, None);
+    let pattern = parallel();
     let policy = LeadLean {
         lead: 12.0_f64.to_radians(),
         lean: 9.0_f64.to_radians(),
@@ -572,9 +569,8 @@ fn parallel_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
 }
 
 fn assert_parallel_dome_lead_lean(case: &Case, use_sphere_normal: bool) {
-    let bvh = Bvh::new(&case.part);
     let chart = chart(DQuat::IDENTITY, 1.16);
-    let pattern = parallel(&bvh, None);
+    let pattern = parallel();
     let (fixed, lead_lean, policy) = compare_dome_lead_lean(case, &chart, &pattern, 0.45);
     assert!(lead_lean.passes.len() <= fixed.passes.len() + 1);
     let reach = case.tools[0].assembly().unwrap().reach();
@@ -908,7 +904,6 @@ fn waterline<'a>(part: &'a Bvh<'a>, stepdown: f64) -> Waterline<'a> {
         flat_angle_tolerance: 0.02,
         stepover: 0.20,
         max_scallop: None,
-        slope: None,
     }
 }
 
@@ -1189,6 +1184,153 @@ fn waterline_finds_exact_step_heights_and_flat_replay_rejects_disabling_them() {
         "{:?}",
         report.gates
     );
+}
+
+fn rectangle(min: [f64; 2], max: [f64; 2]) -> chipwise_geom::plane2d::Contour2 {
+    Region2::rectangle(min.into(), max.into())
+        .unwrap()
+        .components()[0]
+        .outer
+        .clone()
+}
+
+#[test]
+fn waterline_contains_both_level_loops_and_flat_cleanup() {
+    let case = coupon("coupon/stepped-block/flat0.5");
+    let chart = chart(DQuat::IDENTITY, 1.4);
+    let axis = Fixed(Unit3::Z);
+    let bvh = Bvh::new(&case.part);
+    let mut waterline = waterline(&bvh, 0.30);
+    waterline.detect_flats = true;
+    let pattern = waterline.fixed(axis.0, FEED);
+    let op = operation(&case, "waterline-contained", &chart, &pattern, &axis, 0.15);
+    let selection = Selection {
+        containment: vec![Boundary {
+            geometry: BoundaryGeometry::Chart(rectangle([-0.86, -1.4], [0.86, 1.4])),
+            tool: ToolContainment::Center,
+            offset: 0.0,
+        }],
+        ..Selection::default()
+    };
+    let selected = op.with_selection(&selection);
+    let path = verified(run(
+        &case,
+        &selected.as_input(),
+        "xyz",
+        Setup::default(),
+        &["ledge", "top"],
+        OrderingMode::ByRegion,
+    ));
+    for height in [0.17, 0.23, 0.47, 0.77] {
+        let at_height = cuts(&path)
+            .filter(|(_, motion)| (motion.curve.start().z - height).abs() < 1e-8)
+            .count();
+        assert!(at_height > 0, "no cuts at {height:.2} mm");
+    }
+    for (_, motion) in cuts(&path) {
+        for tip in [motion.curve.start(), motion.curve.end()] {
+            assert!(
+                tip.x.abs() <= 0.86 + 1e-8 && tip.y.abs() <= 1.4 + 1e-8,
+                "{tip}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fixed_waterline_applies_face_and_slope_selection_to_flat_witnesses() {
+    let mut case = plane_coupon("wp26/waterline-flat", "Scoped waterline flat");
+    case.stock = StockShape::Box {
+        min: [-1.1, -1.1, -0.4],
+        max: [1.1, 1.1, 0.14],
+    };
+    let chart = chart(DQuat::IDENTITY, 1.4);
+    let axis = Fixed(Unit3::Z);
+    let bvh = Bvh::new(&case.part);
+    let mut waterline = waterline(&bvh, 0.30);
+    waterline.detect_flats = true;
+    let pattern = waterline.fixed(axis.0, FEED);
+    let region = Region2::rectangle(Point2::splat(-1.2), Point2::splat(1.2)).unwrap();
+    let mut op = operation(
+        &case,
+        "waterline-flat-slope",
+        &chart,
+        &pattern,
+        &axis,
+        -0.31,
+    );
+    op.region = Some(&region);
+    let selection = Selection {
+        target: chipwise_camcore::select::Target::Faces(vec![FaceId(1)]),
+        slope: Some((0.0, 15.0_f64.to_radians())),
+        ..Selection::default()
+    };
+    let selected = op.with_selection(&selection);
+    let path = verified(run(
+        &case,
+        &selected.as_input(),
+        "xyz",
+        Setup::default(),
+        &["top"],
+        OrderingMode::ByRegion,
+    ));
+    for (_, motion) in cuts(&path) {
+        for tip in [motion.curve.start(), motion.curve.end()] {
+            assert!(
+                tip.z.abs() < 1e-8 && tip.x.abs() <= 1.2 && tip.y.abs() <= 1.2,
+                "{tip}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parallel_keep_out_does_not_bridge_the_excluded_area() {
+    let case = dome(ToolKind::BallEndmill);
+    let chart = chart(DQuat::IDENTITY, 1.50);
+    let pattern = parallel();
+    let op = operation(
+        &case,
+        "parallel-avoid",
+        &chart,
+        &pattern,
+        &Fixed(Unit3::Z),
+        0.1,
+    );
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "right edge".into(),
+            geometry: AvoidGeometry::Boundary {
+                contour: rectangle([1.07, -0.30], [1.23, 0.30]),
+                tool: ToolContainment::Center,
+            },
+            clearance: 0.0,
+        }],
+        ..Selection::default()
+    };
+    let selected = op.with_selection(&selection);
+    let path = verified(run(
+        &case,
+        &selected.as_input(),
+        "xyz",
+        Setup::default(),
+        &[DOME_FACE],
+        OrderingMode::AsGiven,
+    ));
+    assert!(cuts(&path).any(|(_, motion)| motion.curve.end().x > 1.2));
+    assert!(cuts(&path).any(|(_, motion)| motion.curve.end().x < -1.0));
+    for (_, motion) in cuts(&path) {
+        // Check the entire line so a chord through the gap fails even if
+        // both ends are clear. The boundary offset tolerance is 0.00001 mm.
+        let from = motion.curve.start();
+        let to = motion.curve.end();
+        if from.y.abs() < 0.30 - 1e-5 {
+            assert!(
+                from.x.max(to.x) <= 1.07 + 1e-5 || from.x.min(to.x) >= 1.23 - 1e-5,
+                "{from} to {to}"
+            );
+        }
+    }
 }
 
 #[test]

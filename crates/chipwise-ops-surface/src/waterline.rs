@@ -3,21 +3,20 @@
 mod flats;
 mod levels;
 
-use std::ops::RangeInclusive;
-
 use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
+    select::{Selection, Target},
 };
 use chipwise_contact::{
-    ContactError, LocateContact, LocateQuery, Locator,
+    ContactError, LocateQuery, Locator,
     level::{LevelContact, LevelOptions, PlanarLevel, build_level_stack},
 };
 use chipwise_geom::{
     Aabb2, Bvh, Chart, Part, Point2, Point3, PointIn, Polyline3, Rigid, Unit2, Unit3,
-    tolerance::ToleranceStage,
+    plane2d::Region2, tolerance::ToleranceStage,
 };
-use chipwise_toolpath::{Feed, MoveKind, PoseSample};
+use chipwise_toolpath::{Contact, Feed, MoveKind, PoseSample};
 
 /// Waterline pattern with an independent tool-axis policy supplied through
 /// [`chipwise_camcore::pipeline::OpInput`]. The caller's chart defines the
@@ -29,6 +28,8 @@ use chipwise_toolpath::{Feed, MoveKind, PoseSample};
 /// Set the operation's depth to the lowest allowed level. Select the standard
 /// linker's `OrderingMode::ByRegion` for region-first, top-down ordering.
 /// Use [`Self::fixed`] when the tool follows the reference axis exactly.
+/// Attach an operation Selection to trim level loops and flat cleanup using
+/// the shared resolver.
 pub struct Waterline<'a> {
     /// Finished-part acceleration structure, shared across all levels.
     pub part: &'a Bvh<'a>,
@@ -46,8 +47,6 @@ pub struct Waterline<'a> {
     /// uses its meridional cusp envelope. Other surfaces use a local planar
     /// estimate from tessellated slopes and the cutter's rounded portion.
     pub max_scallop: Option<f64>,
-    /// Optional included surface slopes relative to the reference axis, in radians.
-    pub slope: Option<RangeInclusive<f64>>,
 }
 
 impl<'a> Waterline<'a> {
@@ -83,13 +82,33 @@ impl FixedWaterline<'_, '_> {
 
 impl Pattern for Waterline<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        self.generate_passes(ctx, None)
+        self.generate_passes(ctx, None, None, ctx.region)
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.generate_passes(ctx, None, Some(selection), region)
     }
 }
 
 impl Pattern for FixedWaterline<'_, '_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        self.waterline.generate_passes(ctx, Some(self))
+        self.waterline
+            .generate_passes(ctx, Some(self), None, ctx.region)
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.waterline
+            .generate_passes(ctx, Some(self), Some(selection), region)
     }
 }
 
@@ -98,6 +117,8 @@ impl Waterline<'_> {
         &self,
         ctx: &PatternCtx<'_>,
         fixed: Option<&FixedWaterline<'_, '_>>,
+        selection: Option<&Selection>,
+        legacy_region: Option<&Region2>,
     ) -> Result<Vec<Pass>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         self.validate(ctx)?;
@@ -128,12 +149,27 @@ impl Waterline<'_> {
             initial_spacing: 0.5 * feature,
             min_feature: feature,
         };
-        let flats =
-            if self.detect_flats && self.slope.as_ref().is_none_or(|range| range.contains(&0.0)) {
-                flats::detect(self, ctx, &frame, &local, bottom)?
-            } else {
-                Vec::new()
-            };
+        // A reference-aligned cutter can skip flat cleanup when the
+        // requested slopes exclude the entire flat-detection band.
+        let flat_band_selected = selection
+            .and_then(|selection| selection.slope)
+            .is_none_or(|(min, _)| min <= self.flat_angle_tolerance);
+        let flats = if self.detect_flats && (fixed.is_none() || flat_band_selected) {
+            flats::detect(self, ctx, &frame, &local, bottom)?
+        } else {
+            Vec::new()
+        };
+        let needs_witness = selection.is_some_and(|selection| {
+            matches!(selection.target, Target::Faces(_))
+                || selection.slope.is_some()
+                || selection.height.is_some()
+        });
+        let sample_fixed_loops = fixed.is_some() && needs_witness;
+        let mode = match (fixed, selection, needs_witness) {
+            (Some(_), Some(_), false) => PassMode::CheckOnly,
+            (Some(fixed), _, _) => PassMode::Exact(fixed),
+            (None, _, _) => PassMode::Locate,
+        };
         let schedule = levels::schedule(self, ctx, &frame, &flats, [bottom, top])?;
         // Small level loops can meet a positional budget with corners too
         // broad for a continuously varying lead/lean tangent. Reserve most
@@ -147,7 +183,7 @@ impl Waterline<'_> {
         };
         let contact = LevelContact::new(self.part, ctx.cutter, self.allowance, &level_budget)
             .map_err(|error| contact_error(ctx, None, error))?;
-        let locator = (fixed.is_none() || self.slope.is_some())
+        let locator = (fixed.is_none() || needs_witness)
             .then(|| Locator::new(self.part, ctx.cutter, self.allowance, budget))
             .transpose()
             .map_err(|error| contact_error(ctx, None, error))?;
@@ -181,56 +217,65 @@ impl Waterline<'_> {
                     ));
                 }
                 for boundary in result.loops {
-                    let tips = boundary.tips.points();
+                    let points = boundary.tips.points();
+                    let dense;
+                    let tips = if sample_fixed_loops {
+                        dense = sample_chords(ctx, points)?;
+                        dense.as_slice()
+                    } else {
+                        points
+                    };
                     let witnesses = locator
                         .as_ref()
-                        .map(|locator| contacts(ctx, locator, &frame, tips))
+                        .map(|locator| contacts(ctx, locator, &frame, tips, fixed.is_some()))
                         .transpose()?;
-                    let selected = |i: usize| {
-                        self.slope.as_ref().is_none_or(|range| {
-                            witnesses
-                                .as_ref()
-                                .and_then(|points| points[i].cc_normal)
-                                .is_some_and(|normal| range.contains(&normal.angle_to(&frame.axis)))
-                        })
-                    };
-                    let direction = |i: usize| {
-                        witnesses
-                            .as_ref()
-                            .and_then(|points| points[i].cc_normal)
-                            .unwrap_or(frame.axis)
-                    };
                     append_passes(
                         ctx,
                         &mut passes,
                         level.height,
                         tips,
-                        direction,
-                        fixed,
-                        selected,
+                        frame.axis,
+                        mode,
+                        legacy_region,
+                        witnesses.as_deref(),
                     )?;
                 }
                 for &index in &level.flats {
                     let Some(free) = &result.free else {
                         continue;
                     };
-                    let clipped_ctx = PatternCtx {
-                        region: None,
+                    let row_ctx = PatternCtx {
+                        region: legacy_region,
                         ..*ctx
                     };
-                    for row in flats::rows(self, ctx, &frame, level.height, &flats[index], free)? {
-                        let guides = [row.from(), row.to()]
-                            .into_iter()
-                            .map(|p| frame.point(p, level.height))
-                            .collect::<Vec<_>>();
+                    for row in
+                        flats::rows(self, &row_ctx, &frame, level.height, &flats[index], free)?
+                    {
+                        let ends = [row.from(), row.to()].map(|q| frame.point(q, level.height));
+                        let (guides, witnesses) =
+                            if let Some(locator) = locator.as_ref().filter(|_| fixed.is_some()) {
+                                let guides = sample_chords(ctx, &ends)?;
+                                let witnesses = probe_contacts(
+                                    ctx,
+                                    locator,
+                                    frame.axis,
+                                    &guides,
+                                    std::iter::repeat(frame.axis),
+                                    true,
+                                )?;
+                                (guides, Some(witnesses))
+                            } else {
+                                (ends.to_vec(), None)
+                            };
                         append_passes(
-                            &clipped_ctx,
+                            ctx,
                             &mut passes,
                             level.height,
                             &guides,
-                            |_| frame.axis,
-                            fixed,
-                            |_| true,
+                            frame.axis,
+                            mode,
+                            None,
+                            witnesses.as_deref(),
                         )?;
                     }
                 }
@@ -255,13 +300,10 @@ impl Waterline<'_> {
             || !positive(self.stepover)
             || !(0.0..std::f64::consts::FRAC_PI_2).contains(&self.flat_angle_tolerance)
             || self.max_scallop.is_some_and(|value| !positive(value))
-            || self.slope.as_ref().is_some_and(|range| {
-                range.is_empty() || *range.start() < 0.0 || *range.end() > std::f64::consts::PI
-            })
         {
             return Err(invalid(
                 ctx,
-                "Supply a nonempty part, finite bottom and allowance, positive waterline spacing, and valid slope and flat angles.",
+                "Supply a nonempty part, finite bottom and allowance, positive waterline spacing, and a valid flat angle.",
             ));
         }
         Ok(())
@@ -335,65 +377,118 @@ fn contacts(
     locator: &Locator<'_>,
     frame: &LevelFrame,
     tips: &[Point3],
-) -> Result<Vec<LocateContact>, PlanError> {
-    let probe = 2.0 * ctx.tolerance.share(ToleranceStage::Contact);
+    trim_blocked: bool,
+) -> Result<Vec<Option<Contact>>, PlanError> {
     let unique = &tips[..tips.len() - 1];
     let n = unique.len();
-    let queries = unique
+    let directions = unique
         .iter()
         .enumerate()
         .map(|(i, &tip)| {
             let next = unique[(i + 1) % n];
             let prior = unique[(i + n - 1) % n];
-            let direction = Unit3::new((next - prior).cross(frame.axis.get()))
+            Unit3::new((next - prior).cross(frame.axis.get()))
                 .or_else(|| Unit3::new((next - tip).cross(frame.axis.get())))
-                .ok_or_else(|| {
-                    invalid(ctx, "Waterline boundary contains a zero-length tangent.")
-                })?;
-            Ok(LocateQuery {
-                guide: tip,
-                axis: frame.axis,
-                direction,
-                t_min: -probe,
-                t_max: probe,
-            })
+                .ok_or_else(|| invalid(ctx, "Waterline boundary contains a zero-length tangent."))
         })
-        .collect::<Result<Vec<_>, PlanError>>()?;
-    let mut points = locator
-        .locate_batch(&queries)
-        .into_iter()
-        .zip(queries)
-        .map(|(result, query)| result.map_err(|error| contact_error(ctx, Some(query.guide), error)))
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(first) = points.first().copied() {
-        points.push(first);
+    let mut witnesses = probe_contacts(ctx, locator, frame.axis, unique, directions, trim_blocked)?;
+    if let Some(first) = witnesses.first().copied() {
+        witnesses.push(first);
     }
-    Ok(points)
+    Ok(witnesses)
 }
 
-// TODO(WP-14d): Move slope and containment restrictions to shared selection
-// and clip guide segments at the exact selection boundaries.
+fn probe_contacts(
+    ctx: &PatternCtx<'_>,
+    locator: &Locator<'_>,
+    axis: Unit3,
+    tips: &[Point3],
+    directions: impl IntoIterator<Item = Unit3>,
+    trim_blocked: bool,
+) -> Result<Vec<Option<Contact>>, PlanError> {
+    let probe = 2.0 * ctx.tolerance.share(ToleranceStage::Contact);
+    let queries: Vec<_> = tips
+        .iter()
+        .zip(directions)
+        .map(|(&guide, direction)| LocateQuery {
+            guide,
+            axis,
+            direction,
+            t_min: -probe,
+            t_max: probe,
+        })
+        .collect();
+    locator
+        .locate_batch(&queries)
+        .into_iter()
+        .zip(tips)
+        .map(|(result, &tip)| match result {
+            Ok(witness) => Ok(witness.cc_normal.map(|normal| Contact {
+                point: witness.cc_point,
+                normal,
+            })),
+            // A probe can remain tangent to another face along its entire
+            // cast. A fixed tip without a witness cannot qualify for contact
+            // selection and is omitted before the resolver checks clearance.
+            Err(ContactError::StartInCollision { .. }) if trim_blocked => Ok(None),
+            Err(error) => Err(contact_error(ctx, Some(tip), error)),
+        })
+        .collect()
+}
+
+fn sample_chords(ctx: &PatternCtx<'_>, points: &[Point3]) -> Result<Vec<Point3>, PlanError> {
+    // Explicit poses bypass resolver guide sampling. Bound the witness
+    // spacing without changing the level-solver geometry.
+    let mut samples = vec![points[0]];
+    for ends in points.windows(2) {
+        let [a, b] = [ends[0], ends[1]];
+        let count = (a.distance(b) / 0.25).ceil().max(1.0) as usize;
+        samples
+            .try_reserve(count)
+            .map_err(|_| invalid(ctx, "Too many waterline witness samples."))?;
+        for i in 1..count {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            samples.push(a.lerp(b, i as f64 / count as f64));
+        }
+        samples.push(b);
+    }
+    Ok(samples)
+}
+
+#[derive(Clone, Copy)]
+enum PassMode<'a, 'p, 'm> {
+    Exact(&'a FixedWaterline<'p, 'm>),
+    CheckOnly,
+    Locate,
+}
+
 fn append_passes(
     ctx: &PatternCtx<'_>,
     passes: &mut Vec<Pass>,
     height: f64,
     points: &[Point3],
-    direction: impl Fn(usize) -> Unit3,
-    fixed: Option<&FixedWaterline<'_, '_>>,
-    selected: impl Fn(usize) -> bool,
+    reference_axis: Unit3,
+    mode: PassMode<'_, '_, '_>,
+    legacy_region: Option<&Region2>,
+    witnesses: Option<&[Option<Contact>]>,
 ) -> Result<(), PlanError> {
     let contained = |p: Point3| {
-        ctx.region.is_none_or(|region| {
+        legacy_region.is_none_or(|region| {
             ctx.chart
                 .to_chart(p)
                 .is_ok_and(|q| region.signed_clearance(q) >= 0.0)
         })
     };
+    let contact = |i: usize| witnesses.and_then(|points| points[i]);
+    let has_witness = |i: usize| {
+        !matches!(mode, PassMode::Exact(_)) || witnesses.is_none() || contact(i).is_some()
+    };
     let mut start = None;
     for i in 1..=points.len() {
         let next_is_selected = i < points.len()
-            && selected(i - 1)
-            && selected(i)
+            && has_witness(i - 1)
+            && has_witness(i)
             && contained(points[i - 1])
             && contained(points[i])
             && contained(points[i - 1].midpoint(points[i]));
@@ -405,20 +500,26 @@ fn append_passes(
                     .map_err(|_| invalid(ctx, "Too many waterline passes."))?,
                 height,
             );
-            passes.push(if let Some(fixed) = fixed {
+            passes.push(if let PassMode::Exact(fixed) = mode {
                 Pass::Poses {
                     info,
-                    samples: points[start..i]
-                        .iter()
-                        .map(|&tip| PoseSample {
-                            tip,
+                    samples: (start..i)
+                        .map(|j| PoseSample {
+                            tip: points[j],
                             axis: fixed.axis,
                             kind: MoveKind::Cut,
                             feed: Feed::PerMinute(fixed.cut_feed),
-                            contact: None,
+                            contact: contact(j),
                             tag: Default::default(),
                         })
                         .collect(),
+                }
+            } else if matches!(mode, PassMode::CheckOnly) {
+                Pass::Guide {
+                    info,
+                    path: Polyline3::new(points[start..i].to_vec())
+                        .map_err(|error| invalid(ctx, error.to_string()))?,
+                    projection: Some(Projection::CheckOnly),
                 }
             } else {
                 // Every locate starts at a nonnegative parameter. Back up from
@@ -426,7 +527,9 @@ fn append_passes(
                 // direction along the projection ray.
                 let inset = ctx.cutter.profile().max_radius()
                     + 2.0 * ctx.tolerance.share(ToleranceStage::Contact);
-                let directions: Vec<_> = (start..i).map(&direction).collect();
+                let directions: Vec<_> = (start..i)
+                    .map(|j| contact(j).map_or(reference_axis, |witness| witness.normal))
+                    .collect();
                 let path = Polyline3::new(
                     points[start..i]
                         .iter()

@@ -34,6 +34,22 @@ test('the machine power explanation appears next to the spindle power reading', 
   assert.equal(markup.split(powerNote).length,2);
 });
 
+test('the contour inspector shows the feeds and stepdowns of the generated passes', () => {
+  const op = makeOp(1,'contour');
+  op.readouts.contourPasses = {
+    slotting:{stepdownMm:2.1,feedMmMin:1200},
+    roughing:{stepdownMm:6,feedMmMin:2400},
+    finishing:{stepdownMm:29,feedMmMin:5000},
+  };
+  op.readouts.operationNotes = ['Consider adaptive roughing for this stock.'];
+
+  const visible = opPanel(jobState(op)).split('More parameters')[0];
+  assert.match(visible,/<dt>Slotting<\/dt><dd>2.1 mm at 1200 mm\/min<\/dd>/);
+  assert.match(visible,/<dt>Roughing<\/dt><dd>6 mm at 2400 mm\/min<\/dd>/);
+  assert.match(visible,/<dt>Finishing<\/dt><dd>29 mm at 5000 mm\/min<\/dd>/);
+  assert.match(visible,/Consider adaptive roughing for this stock\./);
+});
+
 test('Job setup exposes the planner’s operation ordering preference', () => {
   const op = makeOp(1,'adaptive');
   const automatic = setupPanel(jobState(op));
