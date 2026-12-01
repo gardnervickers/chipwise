@@ -740,7 +740,12 @@ fn prepare(
                 && matches!(job.chart.standard(), Some(StandardChart::Plane(_)))
                 && matches!(job.collision_response, CollisionResponse::Trim)
                 && job.selection().height.is_none()
-                && job.selection().avoid.is_empty();
+                && job.selection().avoid.is_empty()
+                // A fixture trim can rebuild the sample indices on a pass.
+                && !env
+                    .scene
+                    .obstacles()
+                    .any(|body| body.kind == chipwise_contact::ObstacleKind::Fixture);
             let lifted = path.lift(
                 job.chart,
                 info.depth,
