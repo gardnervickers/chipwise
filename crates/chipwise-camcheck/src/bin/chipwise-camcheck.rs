@@ -11,8 +11,8 @@ use std::{
 };
 
 use chipwise_camcheck::{
-    Case, Error, L4Options, RunOptions, Tier, cases, lab, posted::post_case, run_case,
-    run_case_with_l4, sweep::Level,
+    Case, Error, L4Options, RunOptions, Tier, cases, coupon::selectable_cases, lab,
+    posted::post_case, run_case, run_case_with_l4, sweep::Level,
 };
 use serde::Serialize;
 
@@ -77,7 +77,11 @@ fn execute(mut args: impl Iterator<Item = String>) -> CliResult<bool> {
         dialect: dialect.as_deref().unwrap_or("iso-tcp"),
         setup: setup.as_deref(),
     });
-    let mut cases = cases();
+    let mut cases = if selected.is_empty() && cmd != "lab" {
+        cases()
+    } else {
+        selectable_cases()
+    };
     match cmd.as_str() {
         "list" => {
             for case in cases {

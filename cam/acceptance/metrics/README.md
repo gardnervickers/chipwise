@@ -97,6 +97,19 @@ compares this evidence using the time, degree, fraction and count bands.
 
 [blade-motion]: reference/coupon/turbine-blade/ball4.motion.fast.baseline.json
 
+The [circle-segment evidence](barrel/README.md) includes the prepared blade
+comparison on both machine profiles and both TCP dialects.
+
+The barrel coupon baseline compares the curvature-derived pass spacing with
+an exact Ball4 cross section at the same 0.040 mm crest. It tracks the largest reconstructed crest, maximum
+gouge, planner point count and replay move count at 0.020 mm stock pitch.
+The fine pitch is also used in the registered coupon reports so both tiers
+resolve the gouge and inter-pass ridge mutations. [Fast coupon baseline](barrel/coupons.fast.baseline.json)
+
+The prepared barrel blade is available for explicit Camcheck replay and in
+the Lab. Its Fast L3 metrics include the common stock preparation and the
+finishing operation. [Canonical blade baseline](barrel/turbine-blade.l3.fast.baseline.json)
+
 The [swarf strategy baseline](swarf/strategy.fast.baseline.json) records the
 generated passes alongside the authored coupon reports. The gate measures
 predicted deviation on the sampled flute envelope and simulates posted motion
