@@ -10,13 +10,14 @@ use crate::{
 };
 
 use super::{
-    PassInfo, PassResolver, PlanError, PlanErrorKind, ResolveCtx, SplitReason, Stage, WorkGuide,
-    guide_parameters, level_key, pose, slerp,
+    FixedAxisCurve, PassInfo, PassResolver, PlanError, PlanErrorKind, ResolveCtx, SplitReason,
+    Stage, WorkGuide, guide_parameters, level_key, pose, slerp,
 };
 use crate::pipeline::stats;
 
 pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
 const MAX_CHORD_DEPTH: u8 = 24;
+type CheckOnlySamples = (Vec<PoseSample>, Vec<f64>, Vec<usize>);
 
 impl PassResolver<'_, '_, '_> {
     pub(super) fn contact_selection(&self) -> bool {
@@ -112,7 +113,7 @@ impl PassResolver<'_, '_, '_> {
         &self,
         guide: &WorkGuide,
         info: PassInfo,
-    ) -> Result<(Vec<PoseSample>, Vec<f64>), PlanError> {
+    ) -> Result<CheckOnlySamples, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
         let parameters = guide_parameters(guide, job)?;
         let points = guide.path.points();
@@ -141,13 +142,39 @@ impl PassResolver<'_, '_, '_> {
                     .map(|(&tip, &axis)| sample(tip, axis))
                     .collect(),
                 parameters,
+                Vec::new(),
             ));
         }
         let mut samples = vec![sample(points[0], guide.axes[0])];
         let mut distances = vec![parameters[0]];
+        let mut certified_chords = Vec::new();
         for (i, pair) in parameters.windows(2).enumerate() {
             let [from, to] = [pair[0], pair[1]];
-            let segments = ((to - from) / CONTACT_SPACING_MM).ceil().max(1.0);
+            let mut segments = ((to - from) / CONTACT_SPACING_MM).ceil().max(1.0);
+            if guide.certify_sparse && segments >= 4.0 && guide.axes[i] == guide.axes[i + 1] {
+                env.cancellation.check(&job.op, Stage::Chart)?;
+                let tips = [points[i], points[i + 1]];
+                let curve = guide
+                    .field
+                    .curve_at(from - guide.original_start, to - guide.original_start, tips)
+                    .unwrap_or(chipwise_geom::Curve3::Line {
+                        from: tips[0],
+                        to: tips[1],
+                    });
+                let motion = FixedAxisCurve::new(curve, guide.axes[i]);
+                // Keep the dense trim stations whenever the entire motion
+                // is inconclusive. Record the sweep on the original adjacent
+                // pair. The resolver still checks selection and any new
+                // chord created by a split or changed pose.
+                if self.selection_chord(&motion, info.depth, true).is_none()
+                    && self
+                        .motion_gouge_bound(&motion, Stage::Clearance, env.tolerance.total())
+                        .is_ok_and(|bound| bound.is_some())
+                {
+                    segments = 1.0;
+                    certified_chords.push(samples.len());
+                }
+            }
             let cannot_sample = || {
                 PlanError::new(
                     &job.op,
@@ -178,7 +205,7 @@ impl PassResolver<'_, '_, '_> {
             samples.push(sample(points[i + 1], guide.axes[i + 1]));
             distances.push(to);
         }
-        Ok((samples, distances))
+        Ok((samples, distances, certified_chords))
     }
 
     pub(super) fn selection_chord(

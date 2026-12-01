@@ -1591,6 +1591,61 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     fn curve_stock_clear(&self, pass: &ResolvedPass, bounds: Aabb3) -> Result<bool, PlanError> {
+        // Most fixed-axis cutting passes keep the shank and holder above
+        // the blank for the entire pass. Project its tips onto the axis
+        // once before falling back to individual swept stock checks.
+        if let Some(first) = pass.samples.first()
+            && [Vec3::X, Vec3::Y, Vec3::Z].contains(&first.axis.get().abs())
+        {
+            let origin = at(first);
+            let axis = origin.axis.get();
+            let top = self.stock_top(origin);
+            let noncutting_start = self
+                .bands
+                .iter()
+                .filter(|band| band.role == SegmentRole::NonCutting)
+                .map(|band| band.z_low)
+                .fold(f64::INFINITY, f64::min);
+            let scale = bounds
+                .min
+                .abs()
+                .max(bounds.max.abs())
+                .max(origin.tip.abs())
+                .max_element()
+                .max(self.radius);
+            if pass
+                .curves
+                .iter()
+                .zip(pass.samples.windows(2))
+                .all(|(curve, pair)| {
+                    if !pair[1].kind.is_cutting() {
+                        return true;
+                    }
+                    if pair[0].axis != origin.axis || pair[1].axis != origin.axis {
+                        return false;
+                    }
+                    let center_scale = match *curve {
+                        Curve3::Line { .. } => 0.0,
+                        Curve3::Arc { center, normal, .. }
+                        | Curve3::Helix { center, normal, .. }
+                            if normal == origin.axis || normal.get() == -axis =>
+                        {
+                            center.abs().max_element()
+                        }
+                        _ => return false,
+                    };
+                    let scale = scale
+                        .max(center_scale)
+                        .max(curve.start().abs().max(curve.end().abs()).max_element());
+                    let pad = 4.0 * CURVE_EPS + 128.0 * f64::EPSILON * scale;
+                    let from = (curve.start() - origin.tip).dot(axis);
+                    let to = (curve.end() - origin.tip).dot(axis);
+                    from.min(to) + noncutting_start - top > pad
+                })
+            {
+                return Ok(true);
+            }
+        }
         for (&curve, pair) in pass.curves.iter().zip(pass.samples.windows(2)) {
             if !pair[1].kind.is_cutting()
                 || !curve.bounds().expanded(self.radius).intersects(&bounds)

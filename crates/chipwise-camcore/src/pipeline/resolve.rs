@@ -728,6 +728,7 @@ struct PreparedGuide {
     chart: Option<LiftedChartPath>,
     intent: Option<Vec<SegmentIntent>>,
     projection: Projection,
+    certify_sparse: bool,
 }
 
 struct PreparedPass {
@@ -778,6 +779,17 @@ fn prepare(
             let exact = projection == Projection::CheckOnlyAnalytic
                 && job.policy.is_constant()
                 && matches!(job.collision_response, CollisionResponse::Fail);
+            let certify_sparse = projection == Projection::CheckOnlyAnalytic
+                && job.policy.is_constant()
+                && matches!(job.chart.standard(), Some(StandardChart::Plane(_)))
+                && matches!(job.collision_response, CollisionResponse::Trim)
+                && job.selection().height.is_none()
+                && job.selection().avoid.is_empty()
+                // A fixture trim can rebuild the sample indices on a pass.
+                && !env
+                    .scene
+                    .obstacles()
+                    .any(|body| body.kind == chipwise_contact::ObstacleKind::Fixture);
             let lifted = path.lift(
                 job.chart,
                 info.depth,
@@ -818,6 +830,7 @@ fn prepare(
                 } else {
                     projection
                 },
+                certify_sparse,
             })
         }
         Pass::Guide {
@@ -830,6 +843,7 @@ fn prepare(
                 Projection::CheckOnlyAnalytic => Projection::CheckOnly,
                 projection => projection,
             },
+            certify_sparse: false,
         }),
         Pass::Poses { mut samples, .. } => {
             for (index, sample) in samples.iter_mut().enumerate() {
@@ -889,6 +903,7 @@ struct WorkGuide {
     field: PolicyField,
     projection: Projection,
     intent: Option<Vec<SegmentIntent>>,
+    certify_sparse: bool,
 }
 
 impl WorkGuide {
@@ -979,6 +994,7 @@ struct Located {
     samples: Vec<PoseSample>,
     policy_normals: Vec<Option<Unit3>>,
     guide_parameters: Option<Vec<f64>>,
+    certified_chords: Vec<usize>,
     splits: Vec<Option<SplitReason>>,
     tolerance: ToleranceUse,
     explicit: bool,
@@ -986,7 +1002,8 @@ struct Located {
 }
 
 struct PrefetchedChecks {
-    pose: (Result<PoseReport, PlanError>, PlanWork),
+    pose: Option<(Result<PoseReport, PlanError>, PlanWork)>,
+    pose_certified: bool,
     sweep: Option<(Result<Option<f64>, PlanError>, PlanWork)>,
 }
 
@@ -1081,6 +1098,7 @@ impl PassResolver<'_, '_, '_> {
                             field: piece.field,
                             projection: guide.projection.clone(),
                             intent: guide.intent.clone(),
+                            certify_sparse: guide.certify_sparse,
                         }),
                         orientation_mm,
                         max_projection_rad,
@@ -1115,13 +1133,15 @@ impl PassResolver<'_, '_, '_> {
                     samples,
                     policy_normals: Vec::new(),
                     guide_parameters: None,
+                    certified_chords: Vec::new(),
                     tolerance: ToleranceUse::default(),
                     explicit: true,
                     access: None,
                 }
             }
             WorkGeometry::Guide(guide) if guide.projection == Projection::CheckOnly => {
-                let (samples, guide_parameters) = self.check_only_samples(guide, work.info)?;
+                let (samples, guide_parameters, certified_chords) =
+                    self.check_only_samples(guide, work.info)?;
                 let mut tolerance = ToleranceUse::default();
                 record(
                     job,
@@ -1136,6 +1156,7 @@ impl PassResolver<'_, '_, '_> {
                     samples,
                     policy_normals: Vec::new(),
                     guide_parameters: Some(guide_parameters),
+                    certified_chords,
                     tolerance,
                     explicit: false,
                     access: None,
@@ -1374,6 +1395,7 @@ impl PassResolver<'_, '_, '_> {
                     policy_normals,
                     splits,
                     guide_parameters,
+                    certified_chords: Vec::new(),
                     tolerance,
                     explicit: false,
                     access: None,
@@ -1497,6 +1519,17 @@ impl PassResolver<'_, '_, '_> {
         let mut open_probes_clear = self.checker.open_probe_checker(path_axis);
         let mut unresolved_policy = None;
         let mut clearance_anchor: Option<PoseMargins> = None;
+        // On open meshes the endpoint-margin shortcut is unavailable.
+        // An unmodified fixed-axis sweep can prove both of its endpoint
+        // poses using the same clearance and gouge limits.
+        let certify_endpoints = check_only
+            && !self.reuse_clearance_margins
+            && !AVOID
+            && located.access.is_none()
+            && located
+                .samples
+                .windows(2)
+                .all(|pair| pair[0].axis == pair[1].axis);
         let mut prefetched = guide
             .filter(|_| {
                 planar_guide.is_none()
@@ -1506,9 +1539,9 @@ impl PassResolver<'_, '_, '_> {
                         CollisionResponse::Fail | CollisionResponse::Trim
                     )
                     && located.samples.len() >= 8
-                    && rayon::current_num_threads() > 1
+                    && (certify_endpoints || rayon::current_num_threads() > 1)
             })
-            .map(|guide| self.prefetch_checks(&located, guide))
+            .map(|guide| self.prefetch_checks(&located, guide, certify_endpoints))
             .unwrap_or_default()
             .into_iter();
         let mut previous_index = None;
@@ -1719,8 +1752,10 @@ impl PassResolver<'_, '_, '_> {
                         !level.has_open_boundary || open_probes_clear(midpoint, travel)
                     })
                 });
-            let (prefetched_pose, prefetched_sweep) =
-                prefetched.map_or((None, None), |checks| (Some(checks.pose), checks.sweep));
+            let (prefetched_pose, prefetched_sweep, pose_certified) = prefetched
+                .map_or((None, None, false), |checks| {
+                    (checks.pose, checks.sweep, checks.pose_certified)
+                });
             let avoid = if AVOID {
                 self.avoid_pose(&sample, Stage::Clearance)?
             } else {
@@ -1729,33 +1764,34 @@ impl PassResolver<'_, '_, '_> {
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
-            let (mut clearance_margin, report) = if guide_certified {
-                // The planar proof supplies no endpoint margin for another chord.
-                (f64::NEG_INFINITY, None)
-            } else {
-                match clearance_anchor
-                    .filter(|_| avoid.is_none())
-                    .and_then(|anchor| anchor.clear_at(pose(&sample), env))
-                {
-                    Some(margin) => (margin, None),
-                    None => {
-                        let report = if let Some((result, work)) = prefetched_pose {
-                            stats::record(|total| total.merge(work));
-                            result?
-                        } else {
-                            self.pose_report(&sample, Stage::Clearance)?
-                        };
-                        if self.reuse_clearance_margins && self.pose_clear(&report) {
-                            clearance_anchor = Some(PoseMargins {
-                                pose: pose(&sample),
-                                clearance: report.clearance.lower_bound,
-                                gouge: report.gouge.lower_bound,
-                            });
+            let (mut clearance_margin, report) =
+                if guide_certified || (pose_certified && !graph_changed) {
+                    // The planar proof supplies no endpoint margin for another chord.
+                    (f64::NEG_INFINITY, None)
+                } else {
+                    match clearance_anchor
+                        .filter(|_| avoid.is_none())
+                        .and_then(|anchor| anchor.clear_at(pose(&sample), env))
+                    {
+                        Some(margin) => (margin, None),
+                        None => {
+                            let report = if let Some((result, work)) = prefetched_pose {
+                                stats::record(|total| total.merge(work));
+                                result?
+                            } else {
+                                self.pose_report(&sample, Stage::Clearance)?
+                            };
+                            if self.reuse_clearance_margins && self.pose_clear(&report) {
+                                clearance_anchor = Some(PoseMargins {
+                                    pose: pose(&sample),
+                                    clearance: report.clearance.lower_bound,
+                                    gouge: report.gouge.lower_bound,
+                                });
+                            }
+                            (report.clearance.lower_bound, Some(report))
                         }
-                        (report.clearance.lower_bound, Some(report))
                     }
-                }
-            };
+                };
             if let Some(report) = report
                 .as_ref()
                 .filter(|report| avoid.is_some() || !self.pose_clear(report))
@@ -1876,12 +1912,15 @@ impl PassResolver<'_, '_, '_> {
                     };
                 // A prefetched result includes the clearance check for the
                 // original chord. Reuse it only when that check is needed.
+                let adjacent = previous_index == i.checked_sub(1) && !modified;
+                let certified = adjacent && located.certified_chords.binary_search(&i).is_ok();
                 let blocked = if guide_certified && !modified {
                     stats::record(|work| work.planar_path_chords += 1);
                     None
+                } else if certified {
+                    None
                 } else if !clearance_certified
-                    && previous_index == i.checked_sub(1)
-                    && !modified
+                    && adjacent
                     && let Some((result, work)) = prefetched_sweep
                 {
                     stats::record(|total| total.merge(work));
@@ -1923,6 +1962,7 @@ impl PassResolver<'_, '_, '_> {
                         pieces.split(SplitReason::SweepCollision);
                     }
                 } else if FILTER
+                    && !certified
                     && let Some(reason) = self.selection_chord(
                         motion,
                         work.info.depth,
@@ -2043,76 +2083,104 @@ impl PassResolver<'_, '_, '_> {
     // Fail and Trim preserve each accepted pose. Selection and avoid
     // predicates still run in order. Consume cached chords only when both
     // poses are adjacent in the current piece after trimming.
-    fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
+    fn prefetch_checks(
+        &self,
+        located: &Located,
+        guide: &WorkGuide,
+        certify_endpoints: bool,
+    ) -> Vec<PrefetchedChecks> {
         let ResolveCtx { job, env, sweep } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();
         let measure = stats::enabled();
         const PACKET: usize = 16;
         let canceled = || env.cancellation.check(&job.op, Stage::Clearance).is_err();
-        let mut reports = Vec::with_capacity(located.samples.len());
-        let mut poses = Vec::with_capacity(PACKET);
-        for samples in located.samples.chunks(PACKET) {
-            if canceled() {
-                return Vec::new();
-            }
-            poses.clear();
-            poses.extend(samples.iter().map(pose));
-            reports.extend(self.checker.pose_report_batch(&poses));
-        }
-        let mut pending = Vec::new();
-        let mut results: Vec<_> = reports
-            .into_iter()
-            .zip(&located.samples)
-            .enumerate()
-            .map(|(i, (report, to))| {
-                let pose_check = self.prefetched_pose(to, report, measure);
-                let sweep = i.checked_sub(1).and_then(|prior| {
-                    if canceled()
-                        || located.splits[prior].is_some()
-                        || !pose_check
-                            .0
-                            .as_ref()
-                            .is_ok_and(|report| self.pose_clear(report))
-                    {
-                        return None;
-                    }
-                    let from = &located.samples[prior];
-                    let curve = parameters
-                        .get(prior)
-                        .zip(parameters.get(i))
-                        .and_then(|(&a, &b)| chart_curve(guide, a, b, from, to));
-                    if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
-                        return None;
-                    }
-                    let motion = match curve {
-                        Some(curve) => KnownMotion::Fixed(FixedAxisCurve::new(curve, to.axis)),
-                        None => match linear_move(job, env, Stage::Clearance, pose(from), pose(to))
-                        {
-                            Ok(motion) => KnownMotion::Linear(motion),
-                            Err(error) => return Some((Err(error), PlanWork::default())),
-                        },
-                    };
-                    if self
-                        .checker
-                        .sweep_bounds_clear(motion.curve(), env.tolerance.total())
-                    {
-                        return Some((
-                            Ok(None),
-                            PlanWork {
-                                bounded_path_checks: usize::from(measure),
-                                ..PlanWork::default()
-                            },
-                        ));
-                    }
-                    pending.push((i, motion));
-                    None
-                });
-                PrefetchedChecks {
-                    pose: pose_check,
-                    sweep,
-                }
+        let mut results: Vec<_> = located
+            .samples
+            .iter()
+            .map(|_| PrefetchedChecks {
+                pose: None,
+                pose_certified: false,
+                sweep: None,
             })
             .collect();
+        let mut poses = Vec::with_capacity(PACKET);
+        let mut prefetch_poses = |results: &mut [PrefetchedChecks]| {
+            let mut indices = Vec::with_capacity(PACKET);
+            for (packet, checks) in results.chunks_mut(PACKET).enumerate() {
+                if canceled() {
+                    return false;
+                }
+                poses.clear();
+                indices.clear();
+                for (i, check) in checks.iter().enumerate() {
+                    if !check.pose_certified {
+                        indices.push(i);
+                        poses.push(pose(&located.samples[packet * PACKET + i]));
+                    }
+                }
+                for (&i, report) in indices.iter().zip(self.checker.pose_report_batch(&poses)) {
+                    checks[i].pose = Some(self.prefetched_pose(
+                        &located.samples[packet * PACKET + i],
+                        report,
+                        measure,
+                    ));
+                }
+            }
+            true
+        };
+        if !certify_endpoints && !prefetch_poses(&mut results) {
+            return Vec::new();
+        }
+        let mut pending = Vec::new();
+        for (i, to) in located.samples.iter().enumerate().skip(1) {
+            let prior = i - 1;
+            if located.certified_chords.binary_search(&i).is_ok() {
+                if certify_endpoints {
+                    results[prior].pose_certified = true;
+                    results[i].pose_certified = true;
+                }
+                continue;
+            }
+            results[i].sweep = (|| {
+                if canceled()
+                    || located.splits[prior].is_some()
+                    || results[i].pose.as_ref().is_some_and(|(report, _)| {
+                        !report.as_ref().is_ok_and(|report| self.pose_clear(report))
+                    })
+                {
+                    return None;
+                }
+                let from = &located.samples[prior];
+                let curve = parameters
+                    .get(prior)
+                    .zip(parameters.get(i))
+                    .and_then(|(&a, &b)| chart_curve(guide, a, b, from, to));
+                if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
+                    return None;
+                }
+                let motion = match curve {
+                    Some(curve) => KnownMotion::Fixed(FixedAxisCurve::new(curve, to.axis)),
+                    None => match linear_move(job, env, Stage::Clearance, pose(from), pose(to)) {
+                        Ok(motion) => KnownMotion::Linear(motion),
+                        Err(error) => return Some((Err(error), PlanWork::default())),
+                    },
+                };
+                if self
+                    .checker
+                    .sweep_bounds_clear(motion.curve(), env.tolerance.total())
+                {
+                    return Some((
+                        Ok(None),
+                        PlanWork {
+                            bounded_path_checks: usize::from(measure),
+                            ..PlanWork::default()
+                        },
+                    ));
+                }
+                pending.push((i, motion));
+                None
+            })();
+        }
         for packet in pending.chunks(PACKET) {
             if canceled() {
                 return Vec::new();
@@ -2128,6 +2196,10 @@ impl PassResolver<'_, '_, '_> {
                 env.tolerance.total(),
             );
             for (&(i, _), (result, work)) in packet.iter().zip(checked) {
+                if certify_endpoints && matches!(result, Ok(None)) {
+                    results[i - 1].pose_certified = true;
+                    results[i].pose_certified = true;
+                }
                 let error = |error| {
                     PlanError::contact(
                         &job.op,
@@ -2143,6 +2215,9 @@ impl PassResolver<'_, '_, '_> {
                     if measure { work } else { PlanWork::default() },
                 ));
             }
+        }
+        if certify_endpoints && !prefetch_poses(&mut results) {
+            return Vec::new();
         }
         results
     }
