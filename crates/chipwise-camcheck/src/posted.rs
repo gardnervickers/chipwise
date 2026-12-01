@@ -156,10 +156,10 @@ impl PostedCase {
         &self,
         case: &Case,
         spacing_mm: f64,
-        removal: RemovalAuthorization,
+        removal: impl Into<RemovalAuthorization>,
     ) -> Result<PostedReplay, Error> {
         self.decode(spacing_mm)?
-            .simulate_program(case, None, Some(removal))
+            .simulate_program(case, None, Some(removal.into()))
     }
 }
 

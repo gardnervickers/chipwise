@@ -219,6 +219,7 @@ impl Linker for DirectRetractLinker {
             env,
             avoid_meshes: avoid_meshes.as_ref(),
             avoids: avoids.as_ref(),
+            include_fixture_support: passes.iter().any(ResolvedPass::has_fixture_split),
             pass: None,
             spans: Vec::new(),
         };
@@ -239,6 +240,18 @@ impl Linker for DirectRetractLinker {
                 ));
             };
             validate_resolved_curves(pass, job, env)?;
+            if let Some(sample) = pass
+                .samples
+                .iter()
+                .skip(1)
+                .find(|sample| !sample.kind.is_cutting())
+            {
+                return Err(linker.error(
+                    Some(sample.tip),
+                    PlanErrorKind::InvalidInput,
+                    "Use the standard linker to certify supplied links against stock.",
+                ));
+            }
             let fixed = pass
                 .samples
                 .iter()
@@ -326,6 +339,7 @@ struct Direct<'a, 'job, 'env> {
     stock_bounds: Option<Aabb3>,
     avoid_meshes: Option<&'a AvoidMeshes<'a>>,
     avoids: Option<&'a AvoidScenes<'a>>,
+    include_fixture_support: bool,
     pass: Option<u32>,
     spans: Vec<Span>,
 }
@@ -542,10 +556,18 @@ impl Direct<'_, '_, '_> {
     }
 
     fn support(&self, origin: Point3, axis: Unit3) -> f64 {
+        let direction = axis.get();
+        let fixtures = self.include_fixture_support.then(|| {
+            self.env.fixture_bounds().map(|bounds| {
+                let corner = Point3::select(direction.cmplt(Vec3::ZERO), bounds.min, bounds.max);
+                (corner - origin).dot(direction)
+            })
+        });
         self.env
             .bound_vertices(self.stock_bounds)
             .chain(self.avoid_meshes.into_iter().flat_map(AvoidMeshes::support))
-            .map(|p| (p - origin).dot(axis.get()))
+            .map(|p| (p - origin).dot(direction))
+            .chain(fixtures.into_iter().flatten())
             .fold(f64::NEG_INFINITY, f64::max)
     }
 

@@ -308,6 +308,10 @@
         "designation": "M5×0.8",
         "basis": "tap_drill_diameter",
         "confidence": "medium",
+        "pitch_mm": 0.8,
+        "major_diameter_mm": 5.0,
+        "tap_drill_diameter_mm": 4.2,
+        "thread_depth_mm": 9.5,
         "note": "Matches a common metric coarse tap drill. Check the drawing for thread and usable depth."
       },
       "fit_hint": null,
@@ -364,6 +368,10 @@
         "designation": "M6×1",
         "basis": "nominal_major_diameter",
         "confidence": "low",
+        "pitch_mm": 1.0,
+        "major_diameter_mm": 6.0,
+        "tap_drill_diameter_mm": 5.0,
+        "thread_depth_mm": 8.0,
         "note": "Matches a nominal major diameter. It may be a plain bore or represent a modelled or cosmetic thread."
       },
       "fit_hint": "Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.",
@@ -425,7 +433,16 @@
           }
         }
       ],
-      "thread_guess": null,
+      "thread_guess": {
+        "designation": "M10×1",
+        "basis": "tap_drill_diameter",
+        "confidence": "medium",
+        "pitch_mm": 1.0,
+        "major_diameter_mm": 10.0,
+        "tap_drill_diameter_mm": 9.0,
+        "thread_depth_mm": 17.0,
+        "note": "Matches a standard metric fine or Unified tap drill. Check the drawing for thread and usable depth."
+      },
       "fit_hint": null,
       "circular_pocket": false
     },
@@ -1876,7 +1893,7 @@
           "best_tool_id": "flat-12"
         }
       ],
-      "note": "Tool fits the measured diameter or width and axial reach.",
+      "note": "Drill fits. Tap candidates apply if the drawing confirms the inferred thread.",
       "evidence": {
         "location": {
           "xyz_mm": [
@@ -1918,7 +1935,7 @@
           "best_tool_id": "flat-12"
         }
       ],
-      "note": "Tool fits the measured diameter or width and axial reach.",
+      "note": "Drill fits. Tap candidates apply if the drawing confirms the inferred thread.",
       "evidence": {
         "location": {
           "xyz_mm": [

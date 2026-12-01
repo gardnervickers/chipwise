@@ -1046,6 +1046,25 @@
         "confidence": {
           "$ref": "#/$defs/Confidence"
         },
+        "pitch_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "major_diameter_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "tap_drill_diameter_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "thread_depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "left_hand": {
+          "type": "boolean"
+        },
         "note": {
           "type": "string"
         }

@@ -7,12 +7,6 @@ pub(super) struct Probes<Point, Batch> {
     pub(super) batch: Option<Batch>,
 }
 
-impl<Point> Probes<Point, fn(&[Point3], &mut [bool])> {
-    pub(super) fn scalar(point: Point) -> Self {
-        Self { point, batch: None }
-    }
-}
-
 pub(super) struct Scratch {
     points: [Point3; 64],
     indices: [u8; 64],
@@ -61,4 +55,24 @@ impl Scratch {
             }
         }
     }
+}
+
+/// Sector indices that differ from the preceding sector, excluding the seam.
+pub(super) fn transitions(masks: &[u64], len: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut previous = masks.first().copied().unwrap_or_default() & 1;
+    masks.iter().enumerate().flat_map(move |(word, &mask)| {
+        let mut changes = mask ^ ((mask << 1) | previous);
+        previous = mask >> 63;
+        if word + 1 == masks.len() && !len.is_multiple_of(64) {
+            changes &= (1 << (len % 64)) - 1;
+        }
+        std::iter::from_fn(move || {
+            if changes == 0 {
+                return None;
+            }
+            let sector = changes.trailing_zeros() as usize;
+            changes &= changes - 1;
+            Some(word * 64 + sector)
+        })
+    })
 }

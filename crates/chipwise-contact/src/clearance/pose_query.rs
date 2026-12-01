@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     extended,
-    narrow::{self, OpenProbe, Precision, Witness},
-    removal,
+    narrow::{self, OpenProbe, Precision, Separation, Witness},
+    removal, removal_cylinder,
     scene::{ClearanceScene, Obstacle, ObstacleKind},
     solid::{
         Exclusion, Feature, MAX_COORDINATE, PlacedTool, Prepared, Solid, prepare_assembly,
@@ -316,7 +316,7 @@ pub(super) fn query(
     evaluate(scene, tool, pose, tol, mode, None, threshold::enabled())
 }
 
-pub(super) fn intersects_removal(
+pub(super) fn intersects_convex_removal(
     scene: &ClearanceScene<'_>,
     placed: &PlacedTool,
     solid: &Solid,
@@ -329,7 +329,6 @@ pub(super) fn intersects_removal(
     scene
         .authorized_removal
         .cells()
-        .iter()
         .any(|cell| cell.bounds().intersects(&bounds))
 }
 
@@ -357,10 +356,20 @@ pub(super) fn evaluate(
         open_probes: Vec::new(),
     };
     let mut complete = true;
+    let simd = scene.backend() == crate::ContactBackend::Simd;
     for obstacle in &scene.obstacles {
         let mut summary = Summary::default();
         let source = obstacle.source.as_ref();
-        let axial = motion_margin.and_then(|_| obstacle.axial_cache.get(source, &placed));
+        let permits_cut =
+            obstacle.kind == ObstacleKind::Part && !scene.removal_cylinders.is_empty();
+        let axial = (motion_margin.is_some() || permits_cut)
+            .then(|| obstacle.axial_cache.get(source, &placed))
+            .flatten();
+        let separation = Separation {
+            axial: axial.as_ref(),
+            cartesian,
+            simd,
+        };
         for (solid, is_gouge) in mode
             .solids(tool, obstacle.kind)
             .into_iter()
@@ -382,19 +391,51 @@ pub(super) fn evaluate(
                 cutoff: threshold + motion_margin.unwrap_or(0.0),
                 motion: motion_margin.is_some(),
             };
-            let distance = if is_gouge && intersects_removal(scene, &placed, solid, tol) {
-                removal::distance(source, &scene.authorized_removal, &placed, solid, precision)
+            let pilot_margin = if !is_gouge {
+                removal_cylinder::pilot_margin(&obstacle.pilot_columns, &placed, solid)
             } else {
-                narrow::query_distance(
+                f64::NEG_INFINITY
+            };
+            let overlaps_convex = || intersects_convex_removal(scene, &placed, solid, tol);
+            let distance = if pilot_margin >= precision.cutoff {
+                narrow::Distance {
+                    witness: None,
+                    lower: pilot_margin,
+                    continuous_lower: pilot_margin,
+                    open_probe: None,
+                    legacy_lower_range: None,
+                }
+            } else if is_gouge && exclusion.is_none() && permits_cut {
+                let mut distance = removal_cylinder::distance(
                     source,
                     &placed,
                     solid,
-                    exclusion,
                     precision,
-                    axial.as_ref(),
-                    cartesian,
-                    scene.backend() == crate::ContactBackend::Simd,
-                )?
+                    separation,
+                    &scene.removal_cylinders,
+                    &obstacle.headroom_columns,
+                )?;
+                if distance.lower < precision.cutoff && overlaps_convex() {
+                    let convex = removal::distance(
+                        source,
+                        &scene.authorized_removal,
+                        &placed,
+                        solid,
+                        precision,
+                    );
+                    if convex.lower > distance.lower {
+                        distance = convex;
+                    }
+                    // Either proof can certify the original part minus its
+                    // subset. An individual failure cannot witness a gouge
+                    // in the part minus the union.
+                    distance.witness = None;
+                }
+                distance
+            } else if is_gouge && overlaps_convex() {
+                removal::distance(source, &scene.authorized_removal, &placed, solid, precision)
+            } else {
+                narrow::query_distance(source, &placed, solid, exclusion, precision, separation)?
             };
             let lower = distance.lower - debit;
             let sampled = distance

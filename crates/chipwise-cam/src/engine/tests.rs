@@ -14,7 +14,8 @@ use serde_json::json;
 use super::*;
 use crate::{NO_TOOLPATHS, OperationTargets, Planner, analyse_step};
 
-mod stock_timing;
+mod rest;
+pub(super) mod stock_timing;
 mod surface;
 mod timing;
 

@@ -10,7 +10,9 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Bvh, Curve3, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Bvh, Curve3, Point3, TriMesh, Unit3, removal::RemovalVolumes, tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
@@ -52,6 +54,8 @@ pub struct PlanInput<'a, 'scene> {
 pub struct Planned<'scene> {
     /// Canonical toolpath in the part frame.
     pub path: Toolpath,
+    /// Setup fixture IDs where planned cutting motion was trimmed.
+    pub fixture_leftovers: Vec<String>,
     /// Part and fixtures with the operation's allowance applied to the part.
     pub scene: ClearanceScene<'scene>,
 }
@@ -73,11 +77,30 @@ pub fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, Failure> {
-    let (path, scene, _) =
-        with_environment(operation, input, backend, false, |job, env, linker| {
-            pipeline::plan(job, env, linker)
-        })?;
-    Ok(Planned { path, scene })
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..planning_options(&input.link_options)
+    };
+    let ((path, fixture_leftovers), scene, _) = with_environment(
+        operation,
+        input,
+        backend,
+        Authorization::None,
+        |job, env, linker| pipeline::plan_with_fixture_leftovers(job, env, linker, &options),
+    )?;
+    Ok(Planned {
+        path,
+        fixture_leftovers,
+        scene,
+    })
+}
+
+/// Pipeline options for a standard linker's stock model.
+pub fn planning_options(links: &LinkOptions) -> pipeline::PlanOptions {
+    pipeline::PlanOptions {
+        local_stock_bounds: links.local_stock_clearance,
+        ..pipeline::PlanOptions::default()
+    }
 }
 
 /// Use the standard planning environment and linker with an operation-specific
@@ -97,7 +120,8 @@ pub fn with_planning_environment_with_backend<'scene, T>(
     backend: ContactBackend,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
-    with_environment(operation, input, backend, false, plan).map(|(value, scene, _)| (value, scene))
+    with_environment(operation, input, backend, Authorization::None, plan)
+        .map(|(value, scene, _)| (value, scene))
 }
 
 /// Supply the pattern's operation-local authorization to the standard scene.
@@ -105,7 +129,7 @@ pub fn with_authorized_removal<'scene, T>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
-) -> Result<(T, chipwise_geom::removal::RemovalVolumes), Failure> {
+) -> Result<(T, RemovalVolumes), Failure> {
     with_authorized_removal_with_backend(operation, input, ContactBackend::default(), plan)
 }
 
@@ -115,25 +139,52 @@ pub fn with_authorized_removal_with_backend<'scene, T>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
-) -> Result<(T, chipwise_geom::removal::RemovalVolumes), Failure> {
-    with_environment(operation, input, backend, true, plan)
+) -> Result<(T, RemovalVolumes), Failure> {
+    with_environment(operation, input, backend, Authorization::Pattern, plan)
         .map(|(value, _, removal)| (value, removal))
+}
+
+/// Apply already resolved operation-local removal volumes to the standard scene.
+pub fn with_permitted_removal<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    removal: &RemovalVolumes,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_permitted_removal_with_backend(operation, input, removal, ContactBackend::default(), plan)
+}
+
+/// Apply resolved removal volumes with the selected contact backend.
+pub fn with_permitted_removal_with_backend<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    removal: &RemovalVolumes,
+    backend: ContactBackend,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_environment(
+        operation,
+        input,
+        backend,
+        Authorization::Resolved(removal),
+        plan,
+    )
+    .map(|(value, scene, _)| (value, scene))
+}
+
+enum Authorization<'a> {
+    None,
+    Pattern,
+    Resolved(&'a RemovalVolumes),
 }
 
 fn with_environment<'scene, T>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
-    authorize: bool,
+    authorization: Authorization<'_>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
-) -> Result<
-    (
-        T,
-        ClearanceScene<'scene>,
-        chipwise_geom::removal::RemovalVolumes,
-    ),
-    Failure,
-> {
+) -> Result<(T, ClearanceScene<'scene>, RemovalVolumes), Failure> {
     let mut scene = ClearanceScene::with_backend(backend);
     scene
         .add_part("target", input.part, 0.0, operation.allowance)
@@ -173,14 +224,15 @@ fn with_environment<'scene, T>(
             }
         };
     }
-    let removal = if authorize {
-        pipeline::authorized_removal(operation, &environment!())
-            .map_err(|error| failure(Stage::Plan, error))?
-    } else {
-        Default::default()
+    let removal = match authorization {
+        Authorization::None => RemovalVolumes::default(),
+        Authorization::Pattern => pipeline::authorized_removal(operation, &environment!())
+            .map_err(|error| failure(Stage::Plan, error))?,
+        Authorization::Resolved(removal) => removal.clone(),
     };
     if !removal.is_empty() {
         scene.set_authorized_removal(removal.clone());
+        scene.prepare_removal_clearance(input.assembly, input.tolerance.total());
     }
     let mut env = environment!();
     let linker = StandardLinker::new(input.link_options, Some(input.stock));

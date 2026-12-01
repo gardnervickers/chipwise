@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use chipwise_contact::{ClearanceScene, DistanceSource};
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
     Aabb3, Bvh, Point3, TriMesh, Unit3, plane2d::Region2, tolerance::ToleranceBudget,
@@ -95,14 +95,26 @@ pub struct PlanEnv<'a> {
 }
 
 impl PlanEnv<'_> {
+    pub(crate) fn fixture_bounds(&self) -> impl Iterator<Item = Aabb3> + '_ {
+        self.scene
+            .obstacles()
+            .filter(|obstacle| obstacle.kind == ObstacleKind::Fixture)
+            .filter_map(|obstacle| {
+                obstacle
+                    .source
+                    .bounds()
+                    .map(|bounds| bounds.expanded(obstacle.required_clearance))
+            })
+    }
+
     pub(super) fn progress(&self, fraction: f64, stage: Stage) {
         if let Some(progress) = self.progress {
             progress.report(fraction, stage);
         }
     }
 
-    // Read this once per stage. Constructing a stock distance source can
-    // build a BVH, whereas support tests only need its conservative bounds.
+    // A support plane needs only the material enclosure. Defer contouring
+    // until the linker needs detailed swept clearance.
     pub(crate) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
         self.stock_bounds_with(op, stage, false)
     }
@@ -119,7 +131,7 @@ impl PlanEnv<'_> {
         let bounds = if local {
             stock.clearance_bounds()
         } else {
-            stock.distance_source().map(|source| source.bounds())
+            stock.conservative_bounds()
         };
         bounds.map_err(|error| {
             PlanError::new(

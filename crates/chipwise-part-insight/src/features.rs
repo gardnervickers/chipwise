@@ -22,6 +22,7 @@ pub(crate) struct Face {
 
 #[derive(Deserialize)]
 pub(crate) struct Recognized {
+    pub id: String,
     pub family: String,
     pub faces: Vec<usize>,
     pub record: Value,
@@ -45,7 +46,7 @@ pub(crate) struct Inventory {
     pub sharp_recesses: BTreeSet<String>,
 }
 
-fn numeric(value: &Value, key: &str) -> Option<f64> {
+pub(crate) fn numeric(value: &Value, key: &str) -> Option<f64> {
     value
         .get(key)?
         .as_f64()
@@ -363,7 +364,12 @@ fn hole_mouth(raw: &Value, kind: MouthKind) -> Option<HoleMouth> {
     })
 }
 
-fn read_hole(loaded: &LoadedPart, analysis: &Analysis, raw: &Recognized) -> Option<Bore> {
+fn read_hole(
+    loaded: &LoadedPart,
+    analysis: &Analysis,
+    raw: &Recognized,
+    guess: Option<&ThreadGuess>,
+) -> Option<Bore> {
     let r = &raw.record;
     let axis = point(&r["axis"])?;
     let opening = point(&r["location"])?;
@@ -468,25 +474,14 @@ fn read_hole(loaded: &LoadedPart, analysis: &Analysis, raw: &Recognized) -> Opti
     });
     mouths.dedup();
     let dir = Direction::aligned(axis.map(|v| -v));
-    let authored = analysis.existing.iter().any(|pmi| {
-        pmi["type"] == "internal thread"
-            && pmi["faces"].as_array().is_some_and(|faces| {
-                faces
-                    .iter()
-                    .any(|face| face.as_u64().is_some_and(|i| ids.contains(&(i as usize))))
-            })
-    });
+    let authored = guess.is_some_and(|thread| thread.basis == ThreadBasis::AuthoredThread);
     let circular_pocket = r["bottom"] == "flat"
         && diameter >= 12.0
         && depth / diameter <= 0.5
         && mouths.is_empty()
         && !authored;
-    let thread = if circular_pocket {
-        None
-    } else {
-        thread_guess(diameter, authored)
-    };
-    let hint = (!circular_pocket && near_nominal(diameter).is_some()).then(||
+    let thread = guess.filter(|_| !circular_pocket).cloned();
+    let hint = (!circular_pocket && crate::threads::near_nominal_metric(diameter)).then(||
         "Near a nominal metric size. Check the drawing for reaming, a pin fit, or an interference fit.".into());
     let mut dirs = through_directions(dir, end == HoleEnd::Through && mouths.is_empty());
     // A counterbore or seat has a preferred entry side.
@@ -538,65 +533,6 @@ fn read_hole(loaded: &LoadedPart, analysis: &Analysis, raw: &Recognized) -> Opti
         thread,
         hint,
         circular_pocket,
-    })
-}
-
-const METRIC_COARSE: &[(f64, f64, &str)] = &[
-    (2.0, 1.6, "M2×0.4"),
-    (2.5, 2.05, "M2.5×0.45"),
-    (3.0, 2.5, "M3×0.5"),
-    (4.0, 3.3, "M4×0.7"),
-    (5.0, 4.2, "M5×0.8"),
-    (6.0, 5.0, "M6×1"),
-    (8.0, 6.8, "M8×1.25"),
-    (10.0, 8.5, "M10×1.5"),
-    (12.0, 10.2, "M12×1.75"),
-    (14.0, 12.0, "M14×2"),
-    (16.0, 14.0, "M16×2"),
-    (20.0, 17.5, "M20×2.5"),
-];
-
-fn near_nominal(diameter: f64) -> Option<&'static str> {
-    METRIC_COARSE
-        .iter()
-        .find(|(major, _, _)| (diameter - major).abs() <= 0.035)
-        .map(|&(_, _, text)| text)
-}
-
-pub(crate) fn thread_guess(diameter: f64, authored: bool) -> Option<ThreadGuess> {
-    let drill = METRIC_COARSE
-        .iter()
-        .find(|(_, drill, _)| (diameter - drill).abs() <= 0.035);
-    let major = near_nominal(diameter);
-    let (designation, basis, confidence, note) = if authored {
-        (
-            major
-                .or(drill.map(|(_, _, d)| *d))
-                .unwrap_or("Unspecified internal thread"),
-            ThreadBasis::AuthoredThread,
-            Confidence::Medium,
-            "STEP PMI identifies an internal thread; any size and pitch shown are inferred from the diameter.",
-        )
-    } else if let Some(&(_, _, designation)) = drill {
-        (
-            designation,
-            ThreadBasis::TapDrillDiameter,
-            Confidence::Medium,
-            "Matches a common metric coarse tap drill. Check the drawing for thread and usable depth.",
-        )
-    } else {
-        (
-            major?,
-            ThreadBasis::NominalMajorDiameter,
-            Confidence::Low,
-            "Matches a nominal major diameter. It may be a plain bore or represent a modelled or cosmetic thread.",
-        )
-    };
-    Some(ThreadGuess {
-        designation: designation.into(),
-        basis,
-        confidence,
-        note: note.into(),
     })
 }
 
@@ -781,11 +717,12 @@ pub(crate) fn inventory(
         }
     }
 
+    let thread_guesses = crate::threads::recognize(loaded, &analysis.features, &analysis.existing);
     let mut bores: Vec<_> = analysis
         .features
         .iter()
         .filter(|r| r.family == "holes")
-        .filter_map(|raw| read_hole(loaded, analysis, raw))
+        .filter_map(|raw| read_hole(loaded, analysis, raw, thread_guesses.get(&raw.id)))
         .collect();
     let hole_faces: BTreeSet<_> = bores
         .iter()
@@ -1122,33 +1059,4 @@ pub(crate) fn finishing_summary(loaded: &LoadedPart, features: &[Feature]) -> Op
         );
     }
     Some(message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn metric_drill_matches_and_major_diameter_is_tentative() {
-        for (diameter, name) in [
-            (4.2, "M5"),
-            (6.8, "M8"),
-            (3.3, "M4"),
-            (5.0, "M6"),
-            (8.5, "M10"),
-        ] {
-            let guess = thread_guess(diameter, false).unwrap();
-            assert_eq!(guess.basis, ThreadBasis::TapDrillDiameter);
-            assert_eq!(guess.designation.split('×').next(), Some(name));
-        }
-        assert_eq!(
-            thread_guess(8.0, false).unwrap().confidence,
-            Confidence::Low
-        );
-        assert_eq!(
-            thread_guess(8.0, true).unwrap().basis,
-            ThreadBasis::AuthoredThread
-        );
-        assert!(thread_guess(7.1, false).is_none());
-    }
 }

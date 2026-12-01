@@ -6,10 +6,10 @@ import { wearControls, wearPatch, wearSummary } from './wear.js';
 import { isTargetPanel, matchesFilter, targetControls, targetDraft, targetPatch, targetRow, targetSummary } from './target-panel.js';
 
 export const operationGroups = {
-  '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
+  '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['contour','Contour'],
     ['slot','Slot'],['chamfer','Chamfer/deburr'],['flatFinish','Flat finish'],['wallFinish','Wall finish']),
   Holes: choices(['spot','Spot drill'],['drill','Drill'],['peck','Peck drill'],['tap','Tap'],['threadMill','Thread mill'],['bore','Bore/Helical'],['counterbore','Counterbore']),
-  '3D': choices(['rough3d','3D rough'],['restRough','Rest rough'],['parallel','Parallel'],['waterline','Waterline'],['scallop','Scallop'],['pencil','Pencil']),
+  '3D': choices(['rough3d','3D rough'],['restRough','Rest roughing'],['rest','Rest finishing'],['parallel','Parallel'],['waterline','Waterline'],['scallop','Scallop'],['pencil','Pencil']),
 };
 const options = (...values) => choices(...values.map((value) => [value,titleCase(value)]));
 const num = (key, label, unit, defaultValue) => [key,label,{ type:'number', unit },defaultValue];
@@ -30,6 +30,11 @@ const lead = num('lead','Lead in/out','mm');
 const profileLeads = choices(['line','Line'],['arc','Arc'],['arc_with_line','Arc with line'],['none','None']);
 const entry = select('entry','Entry',options('helix','ramp','plunge'));
 const pocket = [engagement,stepdown,direction,walls,floors,entry,['restFrom','Rest from',{}]];
+const restSource = select('restSource','Rest source',choices(['in_process','In-process stock'],['reference_tool','Reference tool']));
+const restFields = [restSource,num('referenceDiameter','Reference diameter','mm'),
+  num('referenceCornerRadius','Reference corner radius','mm'),num('referenceAllowance','Reference allowance','mm'),
+  num('restTolerance','Rest tolerance','mm'),num('minRestVolume','Minimum residue volume','mm³'),
+  num('restOverlap','Overlap','mm'),num('stockToLeave','Stock to leave','mm')];
 const rough = [engagement,stepdown,stepover,direction,walls,floors];
 const finish3d = [stepover,stepdown,num('floorZ','Finish depth limit Z','mm'),ra,num('slopeMin','Slope limits minimum','°'),num('slopeMax','Slope limits maximum','°'),direction];
 const drill = [select('cycle','Cycle',choices(['G81','G81'],['G83','G83 peck'],['G73','G73 chipbreak'],['G82','G82 dwell'])),
@@ -38,12 +43,17 @@ const drill = [select('cycle','Cycle',choices(['G81','G81'],['G83','G83 peck'],[
   num('modelBoreDepth','Modeled bore depth','mm'),num('drillTipZ','Drill tip Z','mm'),num('drillDepth','Drill tip travel','mm'),num('fullDiameterDepth','Full-diameter depth','mm')];
 const tapModes = choices(['rigid','Rigid tapping (G33.1)'],['floating','Floating holder (G84)'],['threadMill','Thread mill'],['manual','Manual']);
 const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('pitch','Thread pitch','mm'),num('depth','Depth','mm')];
+const threadMill = [...threads, select('threadDirection','Milling direction',choices(['bottom_up','Bottom-up'],['top_down','Top-down'])),
+  select('threadHand','Thread hand',choices(['right','Right-hand'],['left','Left-hand'])),
+  num('radialPasses','Radial passes','passes',1),num('springPasses','Spring passes','passes',0)];
 const bore = [num('depth','Depth','mm'),stepdown,stepover];
 
 const strategies = {
   facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),floorZ,pattern,passAngle,linking,direction],
-  adaptive:pocket, pocket, rest:pocket, slot:pocket,
-  rough3d:rough, restRough:rough,
+  adaptive:pocket, pocket, slot:pocket,
+  rough3d:rough, restRough:[stepdown,stepover,...restFields],
+  rest:[stepover,stepdown,passAngle,select('finishStrategy','Finishing pattern',options('automatic','parallel','waterline')),
+    num('restSlope','Steep slope threshold','°'),...restFields],
   contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
     num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
@@ -55,8 +65,8 @@ const strategies = {
   wallFinish:[direction,stepdown,ra],
   flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
     num('passes','Passes','passes',1),num('springPasses','Spring passes','passes',0)],
-  parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:finish3d, finish3d,
-  drill, peck:drill, spot:drill, tap:threads, threadMill:threads, bore, counterbore:bore,
+  parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:[stepover,num('offsetPasses','Offsets per side','passes'),...restFields], finish3d,
+  drill, peck:drill, spot:drill, tap:threads, threadMill, bore, counterbore:bore,
   chamfer:[num('chamferWidth','Chamfer width','mm'),num('angle','Angle','°'),num('tipOffset','Tool tip offset','mm'),direction],
 };
 const aliases = {
@@ -255,11 +265,13 @@ export function opPanel(s) {
   const catalog = operationKind(s,kind);
   const canEdit = (key) => catalog ? catalog.editableParams?.includes(key) : kind !== 'tap' || !['feed','plunge'].includes(key);
   const param = (definition) => parameter(op,definition,canEdit(definition[0]));
+  const selectedThreadMill = kind === 'tap' && op.params?.tapMode?.value === 'threadMill';
+  const definitions = selectedThreadMill ? threadMill : strategies[kind];
   const readouts = op.readouts || {};
   const contourPasses = kind === 'contour' ? readouts.contourPasses : null;
   const roughs = contourPasses?.roughing || contourPasses?.slotting;
   const feedFields = roughs ? [common[0],num('feed','Finish feed','mm/min')] : common.slice(0,2);
-  const strategy = (strategies[kind] || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
+  const strategy = (definitions || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
     if (roughs && definition[0] === 'stepdown') return num('stepdown','Finish stepdown','mm');
     if (definition[0] === 'tapMode' && !op.params?.tapMode && op.params?.mode) return select('mode','Mode',tapModes);
     if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
@@ -269,7 +281,7 @@ export function opPanel(s) {
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
@@ -333,6 +345,13 @@ export function opPanel(s) {
   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
+  const restNotes = (readouts.restNotes || []).map(({kind,location,volumeMm3,levelZMm}) => {
+    const point = location.map((axis) => fmt(axis)).join(', ');
+    if (kind === 'open_part_section')
+      return `Skipped a region at chart Z ${fmt(levelZMm,' mm')} because the part section is open near part coordinates (${point}) mm.`;
+    const reason = kind === 'below_minimum_volume' ? 'Residue below minimum volume' : 'No reachable pass found';
+    return `${reason}. ${fmt(volumeMm3,' mm³')} near part coordinates (${point}) mm.`;
+  });
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
   const findings = s.step === 'paths' ? selectionProblems(s).filter((p) => !(op.refusal && p.source === 'operationOutcome')) : [];
   const openFindings = findings.filter((p) => !p.accepted);
@@ -355,7 +374,7 @@ export function opPanel(s) {
       ${section('Cutting parameters',toolField + strategyFields(true) + (op.params?.ra?.overriddenBy
         ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by ${op.params.ra.overriddenBy})`) : ''),{extra:link('Tool library…','tools')})}
       ${section('Feeds & speeds',feedFields.map(param).join('') + contourCutReadouts(contourPasses) +
-        feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || [])].map(hint).join(''),
+        feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || []),...restNotes].map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
       ${s.planning || s.job.planRevision === null ? '' : cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>

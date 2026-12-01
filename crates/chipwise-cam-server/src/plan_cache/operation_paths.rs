@@ -55,7 +55,7 @@ mod tests {
     };
 
     use chipwise_cam::{Job, Planner, analyse_step};
-    use chipwise_geom::{Curve3, Point3, Unit3};
+    use chipwise_geom::{Curve3, Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
     use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
     use serde_json::json;
 
@@ -98,6 +98,9 @@ mod tests {
         let without_metadata = json!({"path": path, "allowance": 0.0});
         let mut with_metadata = without_metadata.clone();
         with_metadata["hole_notes"] = json!([{"AlreadyCleared": {"mouth": [1., 2., 3.]}}]);
+        with_metadata["authorized_removal"] = json!(RemovalVolumes::from_cylinders(vec![
+            RemovalCylinder::new(Point3::Z, Unit3::Z, 3., 2.).unwrap(),
+        ]));
         with_metadata["execution"] = json!({
             "readouts": {"depthMm": 1.0},
             "notes": ["Stock permits a shorter drill move."]
@@ -113,8 +116,9 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The default manifold produces two facing, one contour, and five hole paths.
-        const EXPECTED_PATHS: usize = 8;
+        // The default manifold produces two facings, one roughing operation,
+        // one profile, six hole-making paths and one thread mill.
+        const EXPECTED_PATHS: usize = 11;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -127,20 +131,36 @@ mod tests {
             let plan = Planner::with_operation_paths(store)
                 .plan_preview(&part, Job::default())
                 .unwrap();
-            assert_eq!(
-                plan.programs
-                    .iter()
-                    .map(|setup| setup.toolpaths.len())
-                    .sum::<usize>(),
-                EXPECTED_PATHS,
-                "{:?}",
-                plan.operation_outcomes
-            );
-            serde_json::to_vec(&plan).unwrap()
+            let paths: usize = plan
+                .programs
+                .iter()
+                .map(|setup| setup.toolpaths.len())
+                .sum();
+            assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
+            for (setup, kind) in [
+                ("top", "roughing"),
+                ("top", "outside_profile"),
+                ("bottom", "facing"),
+            ] {
+                assert!(plan.job.operations.iter().any(|operation| {
+                    operation.setup == setup
+                        && operation.kind == kind
+                        && operation.status.as_deref() == Some("planned")
+                }));
+            }
+            let threaded: Vec<_> = plan
+                .programs
+                .iter()
+                .flat_map(|setup| &setup.authorized_removal)
+                .filter(|(_, volumes)| volumes.cylinders().next().is_some())
+                .collect();
+            assert_eq!(threaded.len(), 1);
+            assert_eq!(threaded[0].1.cylinders().count(), 4);
+            (paths, serde_json::to_vec(&plan).unwrap())
         };
         let cold = store();
         let expected = run(cold.clone());
-        assert_eq!(cold.writes.load(Ordering::Relaxed), EXPECTED_PATHS);
+        assert_eq!(cold.writes.load(Ordering::Relaxed), expected.0);
 
         let restart = store();
         assert_eq!(run(restart.clone()), expected);

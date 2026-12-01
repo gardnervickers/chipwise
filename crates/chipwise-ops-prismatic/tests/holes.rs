@@ -1,5 +1,7 @@
 #[path = "holes/coupon.rs"]
 mod coupon;
+#[path = "holes/threads.rs"]
+mod threads;
 
 use std::collections::BTreeMap;
 

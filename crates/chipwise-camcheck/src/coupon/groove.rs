@@ -99,6 +99,7 @@ pub(super) fn build() -> Result<Case, Error> {
             6.5,
             Some((8.0, 4.0)),
         )],
+        authorized_removal: Default::default(),
         operations: vec![Operation {
             path: Toolpath {
                 op: OpId(OP.into()),

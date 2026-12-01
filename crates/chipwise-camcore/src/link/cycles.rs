@@ -138,6 +138,9 @@ impl StandardLinker<'_> {
             job,
             env,
             options: &self.options,
+            // Hole cycles are not resolved chart curves, so check every motion.
+            scene_checked: false,
+            fixture_relink: false,
             bands: &env.assembly.bounding_cylinders(),
             stock_support: support.as_slice().as_flattened(),
             support_cache: &SupportCache::default(),

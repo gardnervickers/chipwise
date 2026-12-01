@@ -14,18 +14,18 @@ use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{
     Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
 };
-use chipwise_stockview::{Grid2, StockView, swept_stock_clear};
-use chipwise_toolpath::{CubicSpline, MoveKind, PoseSample};
+use chipwise_stockview::{Grid2, LocalStockClearance, StockView, swept_stock_clear};
+use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
 use crate::pipeline::{
     FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, ResolvedPass, Stage,
-    resolved_curve, stats, sweeps::scene_sweeps,
+    resolved_curve, stats, sweeps::scene_sweeps, validation_options,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
-    LinkOptions,
+    ClearedPlane, LinkOptions,
     stock::{LocalStock, StockScenes, corners},
 };
 
@@ -154,13 +154,48 @@ impl SupportCache {
     }
 }
 
-// Geometry on env.scene is fixed for this operation. This cache contains
-// only exact, certified chords. It survives stock commits because stock is
-// checked independently, and is used only on the serial connector path.
 type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
 
+fn line_key(from: Point3, to: Point3, axis: Unit3) -> LineKey {
+    let key = |point: Point3| {
+        point.to_array().map(|coordinate| {
+            if coordinate == 0.0 {
+                0
+            } else {
+                coordinate.to_bits()
+            }
+        })
+    };
+    let mut ends = [key(from), key(to)];
+    ends.sort_unstable();
+    (ends[0], ends[1], key(axis.get()))
+}
+
+// Geometry on env.scene is fixed for this operation. This cache contains
+// only exact, certified chords. It survives stock commits because stock is
+// checked independently.
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
+
+impl LineCertificates {
+    fn key(motion: Motion) -> Option<LineKey> {
+        let Curve3::Line { from, to } = motion.curve else {
+            return None;
+        };
+        Some(line_key(from, to, motion.axis))
+    }
+
+    fn contains(&self, key: LineKey) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+    }
+
+    fn insert(&self, key: LineKey) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    }
+}
 
 pub(super) struct LinkAvoids<'a> {
     scenes: &'a AvoidScenes<'a>,
@@ -196,6 +231,8 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
     pub(super) options: &'a LinkOptions,
+    pub(super) scene_checked: bool,
+    pub(super) fixture_relink: bool,
     pub(super) bands: &'a [BoundingCylinder],
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
@@ -341,29 +378,25 @@ impl<'a> Checks<'a, '_, '_> {
         if motion.curve.validate(CURVE_EPS).is_err() {
             return Ok(false);
         }
-        let Curve3::Line { from, to } = motion.curve else {
+        self.certified_line(motion, true)
+    }
+
+    fn certified_line(&self, motion: Motion, exterior: bool) -> Result<bool, PlanError> {
+        let Some(key) = LineCertificates::key(motion) else {
             return self.scene_clear(&motion.path());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        let key = |point: Point3| point.to_array().map(f64::to_bits);
-        let mut ends = [key(from), key(to)];
-        ends.sort_unstable();
-        let key = (ends[0], ends[1], key(motion.axis.get()));
-        let mut cache = self
-            .line_certificates
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if cache.contains(&key) {
+        if self.line_certificates.contains(key) {
             return Ok(true);
         }
         let path = motion.path();
-        let clear = if self
-            .local_stock
-            .as_ref()
-            .is_some_and(LocalStock::allows_boundary_fallback)
-            && self.fixed_bands_disjoint(motion)
-            || self.exterior_scene(motion)
+        let clear = if exterior
+            && (self
+                .local_stock
+                .as_ref()
+                .is_some_and(LocalStock::allows_boundary_fallback)
+                && self.fixed_bands_disjoint(motion)
+                || self.exterior_scene(motion))
         {
             match &self.avoid {
                 Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
@@ -373,7 +406,7 @@ impl<'a> Checks<'a, '_, '_> {
             self.scene_clear(&path)?
         };
         if clear {
-            cache.insert(key);
+            self.line_certificates.insert(key);
         }
         Ok(clear)
     }
@@ -426,7 +459,25 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn stock_top(&self, pose: ToolPose) -> f64 {
-        self.support_cache.height(self.stock_support, pose)
+        self.stock
+            .and_then(|stock| stock.source.cylinder_support(pose.tip, pose.axis))
+            .unwrap_or_else(|| self.support_cache.height(self.stock_support, pose))
+    }
+
+    pub(super) fn entry_stock_top(&self, pose: ToolPose) -> f64 {
+        let box_height = self.stock_top(pose);
+        self.scoped_stock()
+            .and_then(|stock| stock.entry_support_height(pose.axis))
+            .or_else(|| {
+                self.incoming_stock
+                    .and_then(|stock| stock.entry_support_height(pose.axis))
+            })
+            .map_or(box_height, |support| {
+                // The lower proposal lies close to the stock boundary. Give
+                // the existing air-station certificate a contact-scale reserve.
+                let reserve = self.env.tolerance.share(ToleranceStage::Contact);
+                box_height.min(support - pose.tip.dot(pose.axis.get()) + reserve)
+            })
     }
 
     fn bands_disjoint(
@@ -614,7 +665,65 @@ impl<'a> Checks<'a, '_, '_> {
 
     fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
         self.above_stock(motion, margin, cutting)
+            || cutting
+                && self.env.scene.authorized_removal().has_cylinders()
+                && self.circular_stock_clear(motion, margin)
             || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
+    }
+
+    fn circular_stock_clear(&self, motion: Motion, margin: f64) -> bool {
+        let (Some(stock), Some(stock_bounds)) = (&self.local_stock, self.stock_bounds) else {
+            return false;
+        };
+        let (from, to, center, normal) = match motion.curve {
+            Curve3::Arc {
+                from,
+                to,
+                center,
+                normal,
+            }
+            | Curve3::Helix {
+                from,
+                to,
+                center,
+                normal,
+                ..
+            } => (from, to, center, normal),
+            Curve3::Line { .. } => return false,
+        };
+        let axis = motion.axis.get();
+        let coordinate = axis.abs().max_position();
+        if axis.abs() != Vec3::AXES[coordinate] || normal.get().abs() != axis.abs() {
+            return false;
+        }
+        // Enclose the transverse cutter orbit before adding each neck or
+        // shank radius. The nominal circle uses the smaller endpoint radius.
+        // The shift of its centre and the affine endpoint residual each
+        // contribute at most the radii mismatch, plus coordinate roundoff.
+        let a = (from - center).cross(axis).length();
+        let b = (to - center).cross(axis).length();
+        let guard = 64.0
+            * f64::EPSILON
+            * (1.0
+                + from.abs().max(to.abs()).max(center.abs()).max_element()
+                + self.radius
+                + margin);
+        let radius = a.max(b) + (a - b).abs();
+        let bounds = motion.curve.bounds();
+        self.bands
+            .iter()
+            .filter(|band| band.role == SegmentRole::NonCutting)
+            .all(|band| {
+                let a = band.z_low * axis[coordinate];
+                let b = band.z_high * axis[coordinate];
+                let mut min = center;
+                let mut max = center;
+                min[coordinate] = bounds.min[coordinate] + a.min(b) - margin - guard;
+                max[coordinate] = bounds.max[coordinate] + a.max(b) + margin + guard;
+                max[coordinate] < stock_bounds.min[coordinate]
+                    || min[coordinate] > stock_bounds.max[coordinate]
+                    || stock.excludes_axial_cylinder(min, max, radius + band.r_max + margin + guard)
+            })
     }
 
     fn stock_sweep(
@@ -630,6 +739,10 @@ impl<'a> Checks<'a, '_, '_> {
             super::TestFault::IgnoreStockMargin => 0.0,
             _ => margin,
         };
+        if let Some(stock) = self.scoped_stock() {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            return Ok(stock.swept_clear(path, self.env.assembly, cutting, margin));
+        }
         if let Some(stock) = self.local_sweep_stock() {
             self.count.fetch_add(1, Ordering::Relaxed);
             return Ok(swept_stock_clear(
@@ -663,6 +776,10 @@ impl<'a> Checks<'a, '_, '_> {
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
         stats::sweep_evaluations(result.evaluations);
         Ok(matches!(result.status, SweepStatus::Clear))
+    }
+
+    fn scoped_stock(&self) -> Option<&LocalStockClearance<'_>> {
+        self.local_stock.as_ref().and_then(|stock| stock.scoped)
     }
 
     fn local_sweep_stock(&self) -> Option<&dyn StockView> {
@@ -717,9 +834,16 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        Ok(motion.curve.validate(CURVE_EPS).is_ok()
-            && self.stock_clear(motion, cutting, margin)?
-            && self.scene_clear(&motion.path())?)
+        if motion.curve.validate(CURVE_EPS).is_err()
+            || !self.stock_clear(motion, cutting, margin)?
+        {
+            return Ok(false);
+        }
+        if self.options.prefer_local_link && self.avoid.is_none() {
+            self.certified_line(motion, false)
+        } else {
+            self.scene_clear(&motion.path())
+        }
     }
 
     /// Reserve downstream deviation around the analytic pose curve so exact
@@ -776,7 +900,28 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        let check = |motion: &Motion| self.checked(*motion, cutting, margin);
+        let stock_clear = motions.len() >= 4
+            && self.scoped_stock().is_some()
+            && motions.iter().all(|motion| motion.axis == motions[0].axis)
+            && self.swept_box_clear(
+                motions
+                    .iter()
+                    .map(|motion| motion.curve.bounds())
+                    .reduce(|a, b| a.union(&b)),
+                motions[0].axis,
+                cutting,
+                margin,
+            );
+        if motions.len() >= 4 && self.options.prefer_local_link && self.avoid.is_none() {
+            return self.batched_path(motions, cutting, margin, stock_clear);
+        }
+        let check = |motion: &Motion| {
+            if stock_clear {
+                Ok(motion.curve.validate(CURVE_EPS).is_ok() && self.scene_clear(&motion.path())?)
+            } else {
+                self.checked(*motion, cutting, margin)
+            }
+        };
         if motions.len() < 4 {
             for motion in motions {
                 if !check(motion)? {
@@ -807,6 +952,145 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         Ok(true)
+    }
+
+    fn batched_path(
+        &self,
+        motions: &[Motion],
+        cutting: bool,
+        margin: f64,
+        stock_clear: bool,
+    ) -> Result<bool, PlanError> {
+        let enabled = stats::enabled();
+        let stock: Vec<_> = motions
+            .par_iter()
+            .map(|motion| {
+                stats::measure(enabled, || {
+                    if motion.curve.validate(CURVE_EPS).is_err() {
+                        return Ok(false);
+                    }
+                    if !stock_clear && !self.stock_clear(*motion, cutting, margin)? {
+                        return Ok(false);
+                    }
+                    self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+                    Ok(true)
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(motions.len());
+        let mut pending = Vec::new();
+        for (&motion, (ready, work)) in motions.iter().zip(stock) {
+            stats::record(|total| total.merge(work));
+            let key = LineCertificates::key(motion);
+            if matches!(ready, Ok(true))
+                && !key.is_some_and(|key| self.line_certificates.contains(key))
+            {
+                pending.push((results.len(), motion.path(), key));
+            }
+            results.push(ready);
+        }
+        let paths: Vec<_> = pending.iter().map(|(_, path, _)| path).collect();
+        let checked = self.fixed_scene_batch(&paths);
+        for ((index, _, key), (outcome, work)) in pending.into_iter().zip(checked) {
+            stats::record(|total| total.merge(work));
+            results[index] = outcome.map(|blocked| blocked.is_none());
+            if matches!(results[index], Ok(true))
+                && let Some(key) = key
+            {
+                self.line_certificates.insert(key);
+            }
+        }
+        for result in results {
+            if !result? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn fixed_scene_batch(
+        &self,
+        paths: &[&FixedAxisCurve],
+    ) -> Vec<(Result<Option<Point3>, PlanError>, PlanWork)> {
+        let tolerance = self.env.tolerance.total();
+        let mut results = Vec::with_capacity(paths.len());
+        let mut pending = Vec::new();
+        for (index, &path) in paths.iter().enumerate() {
+            let bounded = self.fixed.sweep_bounds_clear(path, tolerance);
+            if !bounded {
+                pending.push((index, path));
+            }
+            results.push((
+                Ok(None),
+                PlanWork {
+                    bounded_path_checks: usize::from(bounded),
+                    ..PlanWork::default()
+                },
+            ));
+        }
+        let paths: Vec<_> = pending.iter().map(|&(_, path)| path).collect();
+        let checked = scene_sweeps(
+            self.env.scene,
+            self.env.assembly,
+            &paths,
+            self.sweep(),
+            tolerance,
+        );
+        for ((index, path), (outcome, work)) in pending.into_iter().zip(checked) {
+            self.count.fetch_add(
+                work.swept_checks + usize::from(outcome.is_err()),
+                Ordering::Relaxed,
+            );
+            results[index] = (
+                outcome
+                    .map(|block| block.map(|block| path.pose(block.parameter()).tip))
+                    .map_err(|error| self.contact(path.pose(0.0).tip, error)),
+                work,
+            );
+        }
+        results
+    }
+
+    // A single swept enclosure can certify the stock side of a fixed-axis
+    // batch. Keep the per-motion narrow-phase fallback and scene checks.
+    fn swept_box_clear(
+        &self,
+        tips: Option<Aabb3>,
+        axis: Unit3,
+        cutting: bool,
+        margin: f64,
+    ) -> bool {
+        let (Some(tips), Some(stock)) = (tips, self.scoped_stock()) else {
+            return false;
+        };
+        if !tips.min.is_finite() || !tips.max.is_finite() {
+            return false;
+        }
+        let axis = axis.get();
+        let cross = Vec3::new(
+            axis.y.hypot(axis.z),
+            axis.x.hypot(axis.z),
+            axis.x.hypot(axis.y),
+        );
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.bands
+            .iter()
+            .filter(|band| !cutting || band.role == SegmentRole::NonCutting)
+            .all(|band| {
+                let low = axis * band.z_low;
+                let high = axis * band.z_high;
+                let pad = 128.0
+                    * f64::EPSILON
+                    * (1.0
+                        + tips.min.abs().max(tips.max.abs()).max_element()
+                        + band.z_low.abs().max(band.z_high.abs())
+                        + band.r_max);
+                let r = cross * band.r_max + Vec3::splat(margin + pad);
+                stock.excludes_box(Aabb3 {
+                    min: tips.min + low.min(high) - r,
+                    max: tips.max + low.max(high) + r,
+                })
+            })
     }
 
     pub(super) fn release(
@@ -892,16 +1176,24 @@ impl<'a> Checks<'a, '_, '_> {
                 let tip_in_air = self
                     .stock
                     .is_some_and(|stock| !stock.source.contains(from.tip))
-                    || self.local_sweep_stock().is_some_and(|stock| {
-                        stock.occupied(from.tip).is_ok_and(|point| !point.inside)
-                    });
+                    || self.scoped_stock().map_or_else(
+                        || {
+                            self.local_sweep_stock().is_some_and(|stock| {
+                                stock.occupied(from.tip).is_ok_and(|point| !point.inside)
+                            })
+                        },
+                        |stock| stock.point_is_air(from.tip),
+                    );
                 tip_in_air && self.stock_clear(motion, false, execution_margin)?
             };
             if clear_rapid {
                 return Ok(Some(vec![motion]));
             }
             let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
-            let clear = if rise >= axial - CURVE_EPS {
+            let continuity = validation_options(self.env).continuity;
+            // Keep a valid fed withdrawal if the split would leave a move
+            // below canonical coordinate resolution at either endpoint.
+            let clear = if rise <= continuity || rise >= axial - continuity {
                 to
             } else {
                 raised(from, rise)
@@ -991,6 +1283,11 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
+        if self.scene_checked && self.avoid.is_none() {
+            // Resolution checked chart curves and fitted replacements in
+            // this same fixed scene. Stock is checked separately below.
+            return Ok(());
+        }
         let curves: Vec<_> = pass
             .curves
             .iter()
@@ -1051,33 +1348,14 @@ impl<'a> Checks<'a, '_, '_> {
                 };
             }
         }
-        let tolerance = self.env.tolerance.total();
-        pending.retain(|&(i, curve)| {
-            if results[i].0.is_err() {
-                return false;
-            }
-            let bounded = self.fixed.sweep_bounds_clear(curve, tolerance);
-            results[i].1.bounded_path_checks += usize::from(bounded);
-            !bounded
-        });
+        pending.retain(|&(i, _)| results[i].0.is_ok());
         let motions: Vec<_> = pending.iter().map(|&(_, curve)| curve).collect();
-        let checked = scene_sweeps(
-            self.env.scene,
-            self.env.assembly,
-            &motions,
-            self.sweep(),
-            tolerance,
-        );
-        for ((i, curve), (outcome, work)) in pending.into_iter().zip(checked) {
-            self.count.fetch_add(
-                work.swept_checks + usize::from(outcome.is_err()),
-                Ordering::Relaxed,
-            );
+        for ((i, _), (outcome, work)) in pending.into_iter().zip(self.fixed_scene_batch(&motions)) {
             results[i].1.merge(work);
             results[i].0 = match outcome {
-                Err(error) => Err(self.contact(curve.pose(0.0).tip, error)),
-                Ok(Some(block)) => Err(self.error(
-                    curve.pose(block.parameter()).tip,
+                Err(error) => Err(error),
+                Ok(Some(at)) => Err(self.error(
+                    at,
                     PlanErrorKind::CollisionUnresolved,
                     "A curved cutting move cannot clear the part and fixed obstacles.",
                 )),
@@ -1092,14 +1370,52 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn explicit_links_clear(&self, pass: &ResolvedPass) -> Result<bool, PlanError> {
-        for (index, pair) in pass
+        if pass
             .samples
-            .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| !pair[1].kind.is_cutting())
+            .iter()
+            .skip(1)
+            .all(|sample| sample.kind.is_cutting())
         {
+            return Ok(true);
+        }
+        // A retrace is usable only after the identical line has been cut in
+        // this piece. The current stock snapshot predates those cuts.
+        let mut cut_chords = BTreeSet::new();
+        let mut planes = BTreeMap::new();
+        let flat_radius = match self.env.assembly.cutter().shape() {
+            CutterShape::Flat { diameter } if self.options.stock_margin == 0.0 => {
+                Some(diameter / 2.0)
+            }
+            _ => None,
+        };
+        for (index, pair) in pass.samples.windows(2).enumerate() {
             let [from, to] = [at(&pair[0]), at(&pair[1])];
             let curve = resolved_curve(pass, index, pair);
+            let chord = (from.axis == to.axis
+                && from.tip != to.tip
+                && pair[1].tag.compensation == CompensationSide::Off
+                && curve
+                    == (Curve3::Line {
+                        from: from.tip,
+                        to: to.tip,
+                    }))
+            .then(|| line_key(from.tip, to.tip, from.axis));
+            let plane = flat_radius.zip(chord).and_then(|(radius, _)| {
+                ((from.axis == Unit3::Z || from.axis == -Unit3::Z) && from.tip.z == to.tip.z)
+                    .then(|| ((from.axis == Unit3::Z, from.tip.z.to_bits()), radius))
+            });
+            if pair[1].kind.is_cutting() {
+                if let Some(chord) = chord {
+                    cut_chords.insert(chord);
+                }
+                if let Some((plane, radius)) = plane {
+                    planes
+                        .entry(plane)
+                        .or_insert_with(|| ClearedPlane::new(radius))
+                        .cut(from.tip.truncate(), to.tip.truncate());
+                }
+                continue;
+            }
             if pair[1].kind == MoveKind::Rapid
                 && !self.options.allow_rapids_inside_stock_bound
                 && self
@@ -1114,9 +1430,24 @@ impl<'a> Checks<'a, '_, '_> {
                     curve,
                     kind: pair[1].kind,
                 };
+                let retrace = motion.kind == MoveKind::Link
+                    && pair[1].feed != Feed::Rapid
+                    && chord.is_some_and(|key| cut_chords.contains(&key));
+                let covered = motion.kind == MoveKind::Link
+                    && pair[1].feed != Feed::Rapid
+                    && (retrace
+                        || plane.is_some_and(|(key, _)| {
+                            planes.get(&key).is_some_and(|footprint| {
+                                footprint.contains(from.tip.truncate(), to.tip.truncate())
+                            })
+                        }));
+                // A resolver-checked retrace already cleared the fixed scene
+                // as a cut or a link. Match the exact swept line and require
+                // the prior cutting move here to certify stock in this piece.
+                let fixed_certified = covered && self.scene_checked && self.avoid.is_none();
                 if curve.length() == 0.0
-                    || !self.stock_clear(motion, false, self.options.stock_margin)?
-                    || !self.scene_clear(&motion.path())?
+                    || (!covered && !self.stock_clear(motion, false, self.options.stock_margin)?)
+                    || (!fixed_certified && !self.line_clear(motion)?)
                 {
                     return Ok(false);
                 }
@@ -1131,7 +1462,8 @@ impl<'a> Checks<'a, '_, '_> {
         let Some(bounds) = self.stock_bounds else {
             return Ok(true);
         };
-        if self.local_sweep_stock().is_some() && !pass.curves.is_empty()
+        if (self.scoped_stock().is_some() || self.local_sweep_stock().is_some())
+            && !pass.curves.is_empty()
             || pass
                 .curves
                 .iter()
@@ -1253,11 +1585,13 @@ impl<'a> Checks<'a, '_, '_> {
         }) {
             return Ok(true);
         }
+        let parked = Aabb3::from_points([pose.tip])
+            .expanded(self.radius + self.options.stock_margin + CURVE_EPS);
+        if let Some(stock) = self.scoped_stock() {
+            return Ok(stock.excludes_box(parked));
+        }
         if let Some(stock) = self.local_sweep_stock() {
-            return Ok(stock.excludes_clearance_box(
-                Aabb3::from_points([pose.tip])
-                    .expanded(self.radius + self.options.stock_margin + CURVE_EPS),
-            ));
+            return Ok(stock.excludes_clearance_box(parked));
         }
         let fallback = self.fallback_stock(pose.tip)?;
         let Some(stock) = self.stock.or(fallback) else {

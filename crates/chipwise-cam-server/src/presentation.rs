@@ -444,6 +444,13 @@ pub(crate) fn snapshot(
                     notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
+            if verification.is_none() {
+                notes.extend(
+                    rows(&plan.readiness["notes"])
+                        .filter(|note| note["target"]["fixture"].is_string())
+                        .cloned(),
+                );
+            }
         }
         if let Some(verification) = verification {
             for problem in
@@ -467,6 +474,10 @@ pub(crate) fn snapshot(
                 }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
+                }
+                if let Some(fixture) = problem.get("fixture") {
+                    target.insert("fixture".into(), fixture.clone());
+                    target.insert("setup".into(), problem["setup"].clone());
                 }
                 if let Some(fix) = problem
                     .get("fix")
@@ -547,6 +558,19 @@ pub(crate) fn snapshot(
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
+    let leftover_count = verification.map_or_else(
+        || {
+            planned
+                .filter(|_| !working)
+                .and_then(|plan| plan.readiness.get("leftoverCount").cloned())
+                .unwrap_or(Value::Null)
+        },
+        |report| {
+            json!(chipwise_cam::verification::leftover_count(rows(
+                &report["problems"]
+            )))
+        },
+    );
     json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
@@ -555,7 +579,7 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
-            "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
+            "leftoverCount":leftover_count}})
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -565,11 +589,15 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         let region = (kind == "left")
             .then(|| note["target"]["problem"].as_u64())
             .flatten();
-        groups.entry((kind, region)).or_default().push(note);
+        let fixture = note["target"]["fixture"].as_str().map(str::to_owned);
+        groups
+            .entry((kind, region, fixture))
+            .or_default()
+            .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _), entries)| {
+        .map(|((kind, _, fixture), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -579,6 +607,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
                 (_, 1, _) => first_text.to_owned(),
+                ("left", _, true) if fixture.is_some() => first_text.to_owned(),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
             let targets = entries
@@ -956,14 +985,15 @@ fn operation_view(
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
-    if chipwise_cam::finish_selection::supports_kind(&op.kind)
+    let rest = matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil");
+    if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
-        // next_surface::selection uses the resolved floor marker to distinguish
-        // an authored contact mask from automatic target_faces used for display.
+        // Rest target_faces are already authored contact masks. Other finish
+        // templates also use target_faces for automatic display geometry.
         let faces: Vec<_> = rows(&geometry["target_faces"])
-            .filter(|_| geometry["selected_floor_z"].is_number())
+            .filter(|_| rest || geometry["selected_floor_z"].is_number())
             .filter_map(Value::as_u64)
             .map(|id| format!("face-{id}"))
             .collect();
@@ -981,7 +1011,7 @@ fn operation_view(
     view
 }
 
-fn missing_tool(reason: &str) -> bool {
+pub(crate) fn missing_tool(reason: &str) -> bool {
     [
         "no tool",
         "no end mill",
@@ -1076,7 +1106,13 @@ fn calculated_params(
         }
     }
     if matches!(op.kind.as_str(), "tap" | "thread") {
-        add("thread", &geometry["spec"], "auto");
+        add(
+            "thread",
+            geometry.get("designation").unwrap_or(&geometry["spec"]),
+            "auto",
+        );
+        add("pitch", &geometry["pitch"], "auto");
+        add("depth", &geometry["thread_depth_mm"], "auto");
     }
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
@@ -1487,6 +1523,9 @@ pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     match kind {
         "facing" => "Face stock".into(),
         "rough3d" => "3D roughing".into(),
+        "rest" => "Rest finishing".into(),
+        "restRough" => "Rest roughing".into(),
+        "pencil" => "Pencil finishing".into(),
         "parallel" => "Parallel finish".into(),
         "waterline" => "Waterline finish".into(),
         "swarf" => "Swarf flank finish".into(),
@@ -1668,6 +1707,30 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    #[test]
+    fn rest_limits_preview_uses_resolved_contact_faces() {
+        let draft = Draft::new("part.step", "");
+        for kind in ["rest_rough", "rest", "pencil"] {
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &Operation {
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+                &Value::Null,
+                &json!({"target_faces":[7]}),
+                &Value::Null,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            );
+            assert_eq!(view["planFaces"], json!(["face-7"]), "{kind}");
+        }
     }
 
     #[test]

@@ -196,18 +196,29 @@ impl Cutter {
                 width: flute_length,
                 neck_diameter: required_positive(geometry.neck_diameter, "geometry.neck_diameter")?,
             },
+            ToolKind::ThreadMill => {
+                note(
+                    &mut notes,
+                    "kind",
+                    "Thread mill modeled by its cylindrical cutting head. Thread form and individual teeth are omitted.",
+                );
+                // The upper edge of a thread mill head also cuts. A flat
+                // cylinder would assign the exposed step back to the neck
+                // to the non-cutting profile and collide on the first orbit.
+                match geometry.neck_diameter {
+                    Some(neck_diameter) if neck_diameter < diameter => CutterShape::TSlot {
+                        diameter,
+                        width: flute_length,
+                        neck_diameter,
+                    },
+                    _ => CutterShape::Flat { diameter },
+                }
+            }
             ToolKind::FaceMill | ToolKind::Counterbore => CutterShape::Flat { diameter },
-            ToolKind::Reamer
-            | ToolKind::ThreadMill
-            | ToolKind::Tap
-            | ToolKind::BoringBar
-            | ToolKind::Other => {
+            ToolKind::Reamer | ToolKind::Tap | ToolKind::BoringBar | ToolKind::Other => {
                 let message = match tool.kind {
                     ToolKind::Reamer => {
                         "Reamer modeled by its cylindrical envelope. Lead and flute relief are omitted."
-                    }
-                    ToolKind::ThreadMill => {
-                        "Thread mill modeled by its cylindrical envelope. Thread form and individual teeth are omitted."
                     }
                     ToolKind::Tap => {
                         "Tap modeled by its outer cylindrical envelope. Thread form and lead are omitted."

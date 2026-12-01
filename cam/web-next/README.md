@@ -18,6 +18,10 @@ The local Rust server serves this workbench at `http://127.0.0.1:8737/`. The [wo
 - Playback runs on the segment times in seconds and holds the preceding pose across gaps. On TCP segments, the XYZ values are the programmed tool tip in the part frame. Table rotaries move the part, stock and fixtures, while head rotaries tilt the tool. Joint-mode head motion uses the spindle gauge point and the configured pivots. In Part view the work origin and the tool are expressed in the fixed part frame.
 - A worker fetches and parses the manifest, prepares the timeline, and decodes the removal-time, operation and final-class planes. The renderer uploads the planes to WebGL2 in slabs across animation frames. Playback uses a 192-voxel longest side, and pause uses 384. Display provides stock colouring, deviation tolerance, tool and trail controls. The cache retains stock by plan revision and keeps the high-resolution volume for the selected setup. When 3D textures are unavailable, playback shows the path and tool over the part.
 
+## Diagnostic events
+
+When the server enables the event log, the workbench batches plan state changes, visible operation refusals, seek outcomes and load or render failures by job revision. It reports one stuck-pending event after 15 seconds of continuous pending work, planning or verification. Seeks record setup-clock seconds and a zero-based move index. A successful draw completes the seek, a newer seek can supersede it, and an outstanding seek expires after 3 seconds. Live Lab sessions use the same seek events with their active replay clock. See the [local API contract](../API.md) for log configuration and schema.
+
 ## Run locally
 
 The UI has no build step. The repository Nix shell supplies Node. Playwright is a test dependency.

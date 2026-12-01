@@ -102,7 +102,6 @@ fn blocked(
     }
     let candidates: Vec<_> = removal
         .cells()
-        .iter()
         .filter(|cell| cell.bounds().intersects(&region))
         .collect();
     Check {

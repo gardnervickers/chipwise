@@ -89,7 +89,7 @@ test('a saved unsupported rectangle can only be cleared, in the Boundary panel',
 });
 
 test('depth-limit actions reach the staged field before a floor override exists', () => {
-  for (const kind of ['contour','facing','parallel','waterline']) {
+  for (const kind of ['contour','facing','parallel','waterline','restRough','rest','pencil']) {
     const op = makeOp(1,kind);
     const state = jobState(op);
     state.operationKinds = [{id:kind,editableParams:['floorZ']}];
@@ -101,6 +101,30 @@ test('depth-limit actions reach the staged field before a floor override exists'
     const row = selectionRows(state,op).find(({key}) => key === (kind === 'contour' ? 'depth' : 'limits'));
     state.panel = startPanel(state,op,row);
     assert.match(opPanel(state),/id="param-floorZ"[^>]+data-bind="panel-field:floorZ"/);
+  }
+});
+
+test('rest strategies can author a centre rectangle in the shared Boundary panel', () => {
+  const rectangle = {minX:-5,maxX:14,minY:-3,maxY:9};
+  for (const kind of ['restRough','rest','pencil']) {
+    const op = makeOp(1,kind);
+    const state = jobState(op);
+    state.operationKinds = [{id:kind,editableParams:['containment','avoid','height']}];
+    const row = selectionRows(state,op).find(({key}) => key === 'boundary');
+    assert.equal(row.editable,true);
+    const panel = startPanel(state,op,row,[[-5,-3,-10],[14,9,0]]);
+    assert.equal(panelPatch(state,op,panel),null);
+    panel.draft.mode = 'rectangle';
+    state.panel = panel;
+    assert.match(opPanel(state),/data-bind="panel-field:minX"/);
+    assert.doesNotMatch(opPanel(state),/Offset \(\+ outward\)|Follow line/);
+    assert.deepEqual(panelPatch(state,op,panel),{params:{containment:rectangle}});
+    assert.equal(panelPatch(state,op,{...panel,draft:{...panel.draft,cutter:'on'}}),null);
+    op.params.containment = {source:'override',value:rectangle};
+    const saved = startPanel(state,op,row);
+    assert.equal(panelPatch(state,op,saved),null);
+    saved.draft.mode = 'whole';
+    assert.deepEqual(panelPatch(state,op,saved),{reset:['containment']});
   }
 });
 

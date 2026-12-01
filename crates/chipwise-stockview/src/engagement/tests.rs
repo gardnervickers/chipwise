@@ -82,7 +82,7 @@ fn chronological_fixture(count: usize, tilted: bool) -> (PlanningStock, Vec<Moti
     (sim, moves)
 }
 
-fn bits(engagement: &Engagement) -> Vec<u64> {
+fn summary_bits(engagement: EngagementSummary) -> Vec<u64> {
     let mut result = vec![
         engagement.max_angle_rad.to_bits(),
         engagement.ap_mm.to_bits(),
@@ -106,6 +106,12 @@ fn bits(engagement: &Engagement) -> Vec<u64> {
         .into_iter()
         .flatten()
         .for_each(&mut emit);
+    result
+}
+
+fn bits(engagement: &Engagement) -> Vec<u64> {
+    let mut result = summary_bits(EngagementSummary::from(engagement));
+    let mut emit = |value: f64| result.push(value.to_bits());
     for band in &engagement.bands {
         band.axial_mm.into_iter().for_each(&mut emit);
         emit(band.sample_z_mm);
@@ -116,6 +122,120 @@ fn bits(engagement: &Engagement) -> Vec<u64> {
         }
     }
     result
+}
+
+#[test]
+fn mask_transitions_match_adjacent_sectors_across_word_boundaries() {
+    for len in [1, 8, 63, 64, 65, 127, 128, 129] {
+        let occupied: Vec<_> = (0..len).map(|i| (i % 7 < 3) ^ (i >= 64)).collect();
+        let masks: Vec<_> = occupied
+            .chunks(64)
+            .map(|word| {
+                word.iter()
+                    .enumerate()
+                    .fold(0, |mask, (i, &inside)| mask | (u64::from(inside) << i))
+            })
+            .collect();
+        let expected: Vec<_> = (1..len)
+            .filter(|&i| occupied[i - 1] != occupied[i])
+            .collect();
+        assert_eq!(
+            probes::transitions(&masks, len).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+// Frozen from the full evaluator before adding the summary-only path.
+#[test]
+fn full_engagement_matches_original_intervals_and_summary() {
+    let blank = StockBlank::Box(bounds(p(-6.0, 0.5, -2.0), p(6.0, 4.0, 1.0)));
+    let stock = DexelStock::new(blank, settings(0.25)).unwrap();
+    let tool = flat(1.0, 2.0);
+    let tools = table(&[("t", tool.clone())]);
+    let density = EngagementDensity {
+        angular_samples: 8,
+        axial_step_mm: 1.0,
+        path_step_mm: None,
+    };
+    let pose = Pose {
+        tip: Point3::ZERO,
+        axis: Unit3::Z,
+    };
+    let static_wall = stock
+        .engagement(tool.profile(), pose, Unit3::X, density)
+        .unwrap();
+    let job = path(
+        "reverse",
+        "t",
+        vec![lines(
+            Unit3::Z,
+            &[p(-3.0, 0.0, 0.0), p(3.0, 0.0, 0.0), p(-3.0, 0.0, 0.0)],
+        )],
+    );
+    let (_, samples) = stock
+        .commit_with_engagement(&job, &tools, crate::CommitOptions::default(), density)
+        .unwrap();
+    let side = EngagementBand {
+        axial_mm: [0.0, 1.0],
+        sample_z_mm: 0.5,
+        radius_mm: 1.0,
+        resolution: BandResolution::Resolved,
+        angles: vec![AngleInterval {
+            start_rad: f64::from_bits(0x3fe0_b090_e5f5_45ee),
+            end_rad: f64::from_bits(0x3ff9_08d9_58ef_e8ed),
+        }],
+    };
+    let angle = f64::from_bits(0x3ff0_b090_e5f5_45f6);
+    let wall = Engagement {
+        heading: EngagementHeading::Lateral {
+            forward: Unit3::X,
+            axial_fraction: 0.0,
+        },
+        bands: vec![
+            EngagementBand {
+                axial_mm: [0.0, 0.0],
+                sample_z_mm: 0.0,
+                radius_mm: 0.5,
+                resolution: BandResolution::Unresolved,
+                angles: vec![],
+            },
+            side,
+            EngagementBand {
+                axial_mm: [1.0, 2.0],
+                sample_z_mm: 1.5,
+                radius_mm: 1.0,
+                resolution: BandResolution::Resolved,
+                angles: vec![],
+            },
+        ],
+        max_angle_rad: angle,
+        summary_uses_unresolved: false,
+        axial_extent_mm: Some([0.0, 1.0]),
+        ap_mm: 1.0,
+        // Compute cosine on this platform's libm from the frozen immersion bits.
+        ae_mm: Some(1.0 - angle.cos()),
+    };
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0].time_s.to_bits(), 0.3_f64.to_bits());
+    assert_eq!(samples[1].time_s.to_bits(), (0.6 + 0.6 * 0.5_f64).to_bits());
+    for full in [&static_wall, &samples[0].engagement] {
+        assert_eq!(full, &wall);
+        assert_eq!(bits(full), bits(&wall));
+    }
+    let mut air = wall;
+    air.heading = EngagementHeading::Lateral {
+        forward: -Unit3::X,
+        axial_fraction: 0.0,
+    };
+    air.bands[1].angles.clear();
+    air.max_angle_rad = 0.0;
+    air.ae_mm = Some(0.0);
+    air.ap_mm = 0.0;
+    air.axial_extent_mm = None;
+    assert_eq!(samples[1].engagement, air);
+    // The heading's perpendicular zero components can be signed by the math backend.
+    assert_eq!(&bits(&samples[1].engagement)[6..], &bits(&air)[6..]);
 }
 
 #[test]
@@ -147,17 +267,12 @@ fn engagement_batches_match_point_probes() {
         let view: &dyn StockView = &stock;
         let results = view.engagement_batch(profile, &queries, density);
         assert_eq!(results.len(), queries.len());
-        for ((pose, heading), batched) in queries.iter().zip(results) {
-            let scalar = prepared.evaluate::<false>(
-                *pose,
-                heading.get(),
-                Vec3::ZERO,
-                None,
-                Some((stock.pitch() / 2.0_f64.sqrt(), stock.blank())),
-                Probes::scalar(|point| stock.contains(point)),
-            );
-            assert_eq!(scalar, batched);
-            if let (Ok(scalar), Ok(batched)) = (scalar, batched) {
+        for (&(pose, heading), batched) in queries.iter().zip(results) {
+            let packet = prepared
+                .at_with::<true, true>(&stock, pose, heading)
+                .map(Evaluated::into_full);
+            assert_eq!(packet, batched);
+            if let (Ok(scalar), Ok(batched)) = (batched, packet) {
                 assert_eq!(bits(&scalar), bits(&batched));
             }
         }
@@ -177,6 +292,51 @@ fn engagement_batches_match_point_probes() {
 }
 
 #[test]
+fn snapshot_summaries_match_single_pose_bits_across_thread_counts() {
+    let blank = StockBlank::Box(BLANK);
+    let analytic = AnalyticStock::new(blank, 0.01).unwrap();
+    let stock = DexelStock::new(blank, settings(0.25)).unwrap();
+    let tool = ball(2.0, 4.0);
+    let profile = tool.cutter().profile();
+    let queries: Vec<_> = (0..48)
+        .map(|i| {
+            let (sin, cos) = (TAU * f64::from(i) / 48.0).sin_cos();
+            let pose = Pose {
+                tip: p(8.2 * cos, 8.2 * sin, if i == 11 { f64::NAN } else { -0.25 }),
+                axis: if i % 2 == 0 {
+                    Unit3::Z
+                } else {
+                    axis(p(0.25, -0.1, 1.0))
+                },
+            };
+            (pose, [Unit3::X, -Unit3::Y, -pose.axis][i as usize % 3])
+        })
+        .collect();
+    for view in [&analytic as &dyn StockView, &stock] {
+        let single: Vec<_> = queries
+            .iter()
+            .map(|&(pose, heading)| {
+                view.engagement(profile, pose, heading, DENSITY)
+                    .map(|full| EngagementSummary::from(&full))
+            })
+            .collect();
+        for threads in [1, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let batch = pool.install(|| view.engagement_summary_batch(profile, &queries, DENSITY));
+            assert_eq!(batch, single);
+            for (batch, single) in batch.into_iter().zip(&single) {
+                if let (Ok(batch), Ok(single)) = (batch, single) {
+                    assert_eq!(summary_bits(batch), summary_bits(*single));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn chronological_packets_match_point_probes_across_thread_counts() {
     let (sim, moves) = chronological_fixture(64, true);
     let replay = sim.engagement_replay();
@@ -184,8 +344,16 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
     let profile = tool.cutter().profile();
     let blank = StockBlank::Box(BLANK);
     let axial_resolution = 0.25 / 2.0_f64.sqrt();
-    let scalar =
-        along_with::<false>(&sim, blank, &moves, profile, DENSITY, axial_resolution).unwrap();
+    let scalar = along_with::<false, true, _>(
+        &sim,
+        blank,
+        &moves,
+        profile,
+        DENSITY,
+        axial_resolution,
+        full_sample,
+    )
+    .unwrap();
     for threads in [1, 2, 8] {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -198,6 +366,20 @@ fn chronological_packets_match_point_probes_across_thread_counts() {
         for (scalar, batched) in scalar.iter().zip(&batched) {
             assert_eq!(scalar.time_s.to_bits(), batched.time_s.to_bits());
             assert_eq!(bits(&scalar.engagement), bits(&batched.engagement));
+        }
+        let summaries = pool
+            .install(|| along_summary(&sim, blank, &moves, profile, DENSITY, axial_resolution))
+            .unwrap();
+        assert_eq!(summaries.samples().len(), scalar.len());
+        for (summary, original) in summaries.samples().iter().zip(&scalar) {
+            assert_eq!(
+                (summary.span, summary.item, summary.lowered_move),
+                (original.span, original.item, original.lowered_move)
+            );
+            assert_eq!(summary.time_s.to_bits(), original.time_s.to_bits());
+            let expected = EngagementSummary::from(&original.engagement);
+            assert_eq!(summary.engagement, expected);
+            assert_eq!(summary_bits(summary.engagement), summary_bits(expected));
         }
     }
     let mut points = vec![
@@ -259,7 +441,7 @@ fn stock_batch_timing() {
         .build()
         .unwrap();
     pool.install(|| {
-        let scalar = || along_with::<false>(&sim, blank, &moves, profile, DENSITY, axial_resolution).unwrap();
+        let scalar = || along_with::<false, true, _>(&sim, blank, &moves, profile, DENSITY, axial_resolution, full_sample).unwrap();
         let batch = || along(&sim, blank, &moves, profile, DENSITY, axial_resolution).unwrap();
         assert_eq!(scalar(), batch());
         let mut trials = [[0.0; 7]; 2];
@@ -332,4 +514,54 @@ fn stock_pose_backend_timing() {
         durations[durations.len() / 2]
     });
     println!("stock snapshot engagement (600): scalar {scalar:.3} ms, batch {batch:.3} ms");
+}
+
+#[test]
+#[ignore = "release timing of full and summary-only snapshot queries"]
+fn stock_summary_batch_timing() {
+    let stock = DexelStock::new(StockBlank::Box(BLANK), settings(0.25)).unwrap();
+    let tool = flat(2.0, 4.0);
+    let profile = tool.cutter().profile();
+    let queries: Vec<_> = (0..600)
+        .map(|i| {
+            let (sin, cos) = (TAU * f64::from(i) / 600.0).sin_cos();
+            (
+                Pose {
+                    tip: p(8.2 * cos, 8.2 * sin, -0.25),
+                    axis: Unit3::Z,
+                },
+                Unit3::X,
+            )
+        })
+        .collect();
+    rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(|| {
+        let full = || stock.engagement_batch(profile, &queries, DENSITY);
+        let summary = || stock.engagement_summary_batch(profile, &queries, DENSITY);
+        let packet_full = || Prepared::batch(&stock, profile, &queries, DENSITY, |prepared, pose, heading| {
+            prepared.at_with::<true, true>(&stock, pose, heading).map(Evaluated::into_full)
+        });
+        let expected: Vec<_> = full().into_iter().map(|full| full.map(|full| EngagementSummary::from(&full))).collect();
+        assert_eq!(summary(), expected);
+        assert_eq!(packet_full(), full());
+        let run = |index| match index {
+            0 => drop(black_box(full())),
+            1 => drop(black_box(summary())),
+            _ => drop(black_box(packet_full())),
+        };
+        let mut trials = [[0.0; 9]; 3];
+        for trial in 0..trials[0].len() {
+            for index in [trial % 3, (trial + 1) % 3, (trial + 2) % 3] {
+                let start = Instant::now();
+                for _ in 0..4 {
+                    run(index);
+                }
+                trials[index][trial] = start.elapsed().as_secs_f64() * 1000.0 / 4.0;
+            }
+        }
+        let [full, summary, packet_full] = trials.map(|mut durations| {
+            durations.sort_unstable_by(f64::total_cmp);
+            durations[durations.len() / 2]
+        });
+        println!("snapshot engagement (600 poses, 1 thread, median of 9 alternating runs): engagement_batch {full:.3} ms, summary {summary:.3} ms, full with batched probes {packet_full:.3} ms");
+    });
 }
