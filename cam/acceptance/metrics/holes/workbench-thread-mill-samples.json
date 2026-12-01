@@ -1,0 +1,88 @@
+{
+  "schema_version": 2,
+  "job_tolerance_mm": 0.1,
+  "spacing_mm": 0.25,
+  "samples": [
+    {
+      "sample": "bracket",
+      "cold_job_ms": 1679.891643,
+      "operations": [
+        {
+          "id": "top-spot-f0fad318c0566cea",
+          "kind": "spot",
+          "cold_plan_ms": 428.50222199999996
+        },
+        {
+          "id": "top-holes-f0fad318c0566cea",
+          "kind": "holes",
+          "cold_plan_ms": 584.1515019999999
+        },
+        {
+          "id": "top-thread-c0128579c13ab368",
+          "kind": "thread",
+          "cold_plan_ms": 253.802677
+        }
+      ],
+      "replay": {
+        "selected_holes": 6,
+        "posted_bytes": 3010,
+        "cycle_words": {
+          "G80": 6,
+          "G81": 6
+        },
+        "posted_helical_blocks": 42,
+        "max_diameter_error_mm": 0.19999999999998863,
+        "max_depth_error_mm": 0.0,
+        "thread_holes": 3,
+        "max_thread_diameter_error_mm": 0.0,
+        "max_thread_depth_error_mm": 0.0,
+        "gouge_max_mm": 0.0,
+        "collisions": 0,
+        "removed_volume_mm3": 1455.1614521131269
+      }
+    },
+    {
+      "sample": "manifold",
+      "cold_job_ms": 1072.160803,
+      "operations": [
+        {
+          "id": "top-spot-d1a0092190b0e66c",
+          "kind": "spot",
+          "cold_plan_ms": 243.804447
+        },
+        {
+          "id": "top-holes-d1a0092190b0e66c",
+          "kind": "holes",
+          "cold_plan_ms": 470.664704
+        },
+        {
+          "id": "top-thread-cb6c76a1863773bc",
+          "kind": "thread",
+          "cold_plan_ms": 104.118175
+        }
+      ],
+      "replay": {
+        "selected_holes": 8,
+        "posted_bytes": 3774,
+        "cycle_words": {
+          "G80": 8,
+          "G81": 8
+        },
+        "posted_helical_blocks": 60,
+        "max_diameter_error_mm": 0.20000000000000284,
+        "max_depth_error_mm": 0.0,
+        "thread_holes": 4,
+        "max_thread_diameter_error_mm": 0.0,
+        "max_thread_depth_error_mm": 0.0,
+        "gouge_max_mm": 0.0064187324682702515,
+        "collisions": 0,
+        "removed_volume_mm3": 3594.494330705551
+      }
+    },
+    {
+      "sample": "mold",
+      "selected_holes": 0,
+      "operations": []
+    }
+  ]
+}

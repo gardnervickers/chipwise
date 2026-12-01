@@ -1106,7 +1106,13 @@ fn calculated_params(
         }
     }
     if matches!(op.kind.as_str(), "tap" | "thread") {
-        add("thread", &geometry["spec"], "auto");
+        add(
+            "thread",
+            geometry.get("designation").unwrap_or(&geometry["spec"]),
+            "auto",
+        );
+        add("pitch", &geometry["pitch"], "auto");
+        add("depth", &geometry["thread_depth_mm"], "auto");
     }
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{
-    Case, Operation as CheckedOperation, ToolDefinition, benchmark::enforce_plan_budget, gate,
+    Case, Operation as CheckedOperation, ToolDefinition, benchmark::report_plan_budget, gate,
     posted::PostedCase,
 };
 use chipwise_kinematics::lower::LowerControl;
@@ -24,7 +24,7 @@ use crate::{
 const BRACKET: &[u8] = include_bytes!("../../../../../cam/samples/bracket.step");
 const MANIFOLD: &[u8] = include_bytes!("../../../../../cam/samples/manifold.step");
 const MOLD: &[u8] = include_bytes!("../../../../../cam/samples/mold.step");
-const SPACING: f64 = 0.5;
+const SPACING: f64 = 0.25;
 const COLD_PLAN_BUDGET_MS: f64 = 1_000.0;
 
 #[test]
@@ -76,6 +76,45 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
     assert_eq!(through.tip_depth, Some(10.3));
 }
 
+#[test]
+fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = JobPlanner::default();
+    let registry = NextRegistry::default();
+    let rigid = Job {
+        rigid_tap: true,
+        ..Job::default()
+    };
+    let mut job = planner
+        .plan_preview_with_registry(&part, rigid, &registry)
+        .unwrap()
+        .job;
+    assert!(
+        job.operations
+            .iter()
+            .any(|operation| operation.kind == "tap")
+    );
+    job.rigid_tap = false;
+
+    let fallback = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    assert!(
+        fallback
+            .job
+            .operations
+            .iter()
+            .all(|operation| operation.kind != "tap")
+    );
+    assert!(
+        fallback
+            .job
+            .operations
+            .iter()
+            .any(|operation| { operation.kind == "thread" && operation.name.contains("M5×0.8") })
+    );
+}
+
 fn sample_job(name: &str) -> Job {
     let mut job = Job {
         setups: vec![Setup::default()],
@@ -94,44 +133,66 @@ fn sample_job(name: &str) -> Job {
 #[test]
 #[ignore = "STEP sample import and independent posted stock replay"]
 fn production_hole_samples() {
+    production_samples(false);
+}
+
+#[test]
+#[ignore = "STEP sample import and independent posted stock replay"]
+fn production_thread_mill_samples() {
+    production_samples(true);
+}
+
+fn production_samples(thread_mill: bool) {
     let output = std::env::var_os("CHIPWISE_HOLES_SAMPLE_OUT");
     let mut samples = Vec::new();
     for (name, step) in [("bracket", BRACKET), ("manifold", MANIFOLD), ("mold", MOLD)] {
         let part = analyse_step(step).unwrap();
+        let mut requested = sample_job(name);
+        requested.rigid_tap = !thread_mill;
+        let thread_kind = if thread_mill { "thread" } else { "tap" };
         let recognised = JobPlanner::default()
-            .plan_preview_with_registry(&part, sample_job(name), &NextRegistry::default())
+            .plan_preview_with_registry(&part, requested, &NextRegistry::default())
             .unwrap();
-        let tap_target = recognised.plan["setups"][0]["operations"]
+        let targets = recognised.plan["setups"][0]["operations"]
             .as_array()
-            .unwrap()
-            .iter()
-            .find(|target| target["kind"] == "holes" && target["diameter"] == 6.0)
-            .cloned();
-        let tap_spot = tap_target.as_ref().and_then(|tap| {
-            recognised.plan["setups"][0]["operations"]
-                    .as_array()?
-                    .iter()
-                    .find(|target| {
-                        target["kind"] == "spot" && target["features"] == tap["features"]
-                    })?["id"]
-                    .as_str()
-        });
+            .unwrap();
+        let target = targets.iter().find(|target| target["kind"] == thread_kind);
+        let expected = match name {
+            "bracket" => Some((5.0, 0.8, 4.2, 3)),
+            "manifold" => Some((8.0, 1.25, 6.8, 4)),
+            _ => None,
+        };
+        if let Some((major, pitch, pilot, count)) = expected {
+            let target = target.expect("default job has a recognized thread");
+            assert_eq!(target["major"], major);
+            assert_eq!(target["pitch"], pitch);
+            assert_eq!(target["start_diameter"], pilot);
+            assert_eq!(target["centers"].as_array().unwrap().len(), count);
+        } else {
+            assert!(target.is_none());
+        }
         let mut job = recognised.job;
         let mut enabled = 0;
         for operation in &mut job.operations {
-            operation.enabled = matches!(operation.kind.as_str(), "spot" | "holes" | "counterbore");
-            if tap_target
-                .as_ref()
-                .is_some_and(|target| target["id"] == operation.id)
-                || tap_spot == Some(operation.id.as_str())
-            {
-                operation.enabled = false;
+            let row = targets
+                .iter()
+                .find(|row| row["id"] == operation.id)
+                .unwrap();
+            let on_thread = target.is_some_and(|thread| thread["features"] == row["features"]);
+            operation.enabled = matches!(
+                operation.kind.as_str(),
+                "spot" | "holes" | "counterbore" | "tap" | "thread"
+            );
+            if thread_mill {
+                operation.enabled &= on_thread;
             }
             if operation.kind == "spot" {
-                operation
-                    .overrides
-                    .insert("tool".into(), json!("spot-long"));
-                if name == "bracket" && operation.name == "Spot drill 1 hole" {
+                if !on_thread {
+                    operation
+                        .overrides
+                        .insert("tool".into(), json!("spot-long"));
+                }
+                if !thread_mill && name == "bracket" && operation.name == "Spot drill 1 hole" {
                     operation.overrides.insert("dwell_s".into(), json!(0.15));
                 }
             }
@@ -168,7 +229,6 @@ fn production_hole_samples() {
             continue;
         }
         assert!(enabled > 0, "{name} has no hole operations");
-        add_pilot_and_tap(&mut job, &tap_target.expect("sample has a nominal Ø6 hole"));
         let mut planner = JobPlanner::default();
         let started = Instant::now();
         let cold = planner.plan_preview(&part, job.clone()).unwrap();
@@ -211,16 +271,11 @@ fn production_hole_samples() {
             assert_eq!(fresh.source, crate::OperationPlanningSource::Planned);
             assert_eq!(cached.source, crate::OperationPlanningSource::Reused);
             let ms = fresh.time_ms;
-            if !(ms > 0.0 && ms < COLD_PLAN_BUDGET_MS) {
-                let message = format!(
-                    "{name}: {} planned cold in {ms:.3} ms (limit {COLD_PLAN_BUDGET_MS} ms)",
-                    op.name
-                );
-                eprintln!("{message}");
-                assert!(!enforce_plan_budget(), "{message}");
-            } else if ms > 250.0 {
-                eprintln!("warning: {name}: {} planned cold in {ms:.3} ms", op.name);
-            }
+            report_plan_budget(
+                &format!("{name}: {} cold plan", op.name),
+                ms,
+                COLD_PLAN_BUDGET_MS,
+            );
             operations.push(json!({"id":op.id, "kind":op.kind, "cold_plan_ms":ms}));
         }
         let program = cold
@@ -228,15 +283,19 @@ fn production_hole_samples() {
             .iter()
             .find(|program| !program.toolpaths.is_empty())
             .unwrap();
-        let evidence = replay(name, &part, &cold, program);
+        let evidence = replay(name, &part, &cold, program, thread_mill);
         samples.push(json!({"sample":name, "cold_job_ms":cold_total_ms, "operations":operations, "replay":evidence}));
         if let Some(directory) = &output {
-            save_job(Path::new(directory), name, &part, &cold);
+            save_job(Path::new(directory), name, thread_mill, &part, &cold);
         }
     }
     if let Some(output) = output {
         fs::write(
-            Path::new(&output).join("workbench-samples.json"),
+            Path::new(&output).join(if thread_mill {
+                "workbench-thread-mill-samples.json"
+            } else {
+                "workbench-samples.json"
+            }),
             serde_json::to_vec_pretty(
                 &json!({"schema_version":2, "job_tolerance_mm":crate::DEFAULT_FINISH_TOLERANCE_MM,
                     "spacing_mm":SPACING, "samples":samples}),
@@ -247,64 +306,13 @@ fn production_hole_samples() {
     }
 }
 
-fn add_pilot_and_tap(job: &mut Job, target: &Value) {
-    // The sample's cosmetic M5/M8 threads are drawn at pilot size. Use its
-    // separate nominal Ø6 bores to validate a real pilot and synchronized tap
-    // against retained geometry at the major diameter.
-    let targets = OperationTargets {
-        features: serde_json::from_value(target["features"].clone()).unwrap(),
-        ..Default::default()
-    };
-    let library = crate::catalogs::default_library();
-    let tools = library["tools"].as_array().unwrap();
-    let mut tap = tools
-        .iter()
-        .find(|tool| tool["id"] == "tap-m6")
-        .unwrap()
-        .clone();
-    tap["id"] = json!("sample-m6-tap");
-    tap["number"] = json!(901);
-    tap["name"] = json!("Long reach M6 tap");
-    tap["flute_length"] = json!(30.);
-    tap["stickout"] = json!(40.);
-    tap["overall_length"] = json!(70.);
-    tap["tip_diameter"] = json!(6.);
-    job.tool_library.tools.push(tap);
-    let pilot = tools.iter().find(|tool| tool["id"] == "drill5").unwrap();
-    let pilot_diameter = pilot["diameter"].as_f64().unwrap();
-    let half_angle = pilot["point_angle"].as_f64().unwrap().to_radians() / 2.0;
-    let point_length = pilot_diameter / 2.0 / half_angle.tan();
-    let through = target["bottom"] == "through";
-    // The blind CAD floor limits the drill tip. Leave the conical point
-    // length plus 0.25 mm below the tap so its pilot is full diameter.
-    let tap_lead = if through { 0.0 } else { point_length + 0.25 };
-    for (index, (kind, settings)) in [
-        (
-            "drilling",
-            json!({"tool":"drill5", "pilot_diameter_mm":pilot_diameter, "cycle":"G73", "peck_mm":2.0}),
-        ),
-        (
-            "tapping",
-            json!({"tool":"sample-m6-tap", "tap_drill_mm":pilot_diameter, "tap_lead_mm":tap_lead}),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        job.add_operation(
-            kind,
-            "top",
-            targets.clone(),
-            None,
-            settings.as_object().unwrap().clone(),
-        )
-        .unwrap();
-        job.operations.last_mut().unwrap().id =
-            uuid::Uuid::from_u128(23001 + index as u128).to_string();
-    }
-}
-
-fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Value {
+fn replay(
+    name: &str,
+    part: &Part,
+    plan: &Planned,
+    program: &SetupProgram,
+    thread_mill: bool,
+) -> Value {
     let env = ProgramGeometry::new(part, &plan.job).unwrap();
     let library = import_library(&effective_tool_library(&plan.job).unwrap()).unwrap();
     let resolved = plan.plan["setups"]
@@ -332,6 +340,8 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
         },
     );
     case.tolerance_mm = plan.job.finish_tolerance_mm;
+    case.authorized_removal = program.authorized_removal.clone();
+    assert!(!case.authorized_removal.is_empty());
     for path in &program.toolpaths {
         let operation = plan
             .job
@@ -461,6 +471,37 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
         words.get("G80").copied().unwrap_or(0),
         expected.values().sum::<usize>()
     );
+    let mut helical_blocks = 0;
+    if thread_mill {
+        assert!(!words.contains_key("G33.1"));
+        let text: Vec<_> = posted.text.lines().collect();
+        for (index, path) in program.toolpaths.iter().enumerate() {
+            if !case.authorized_removal.contains_key(&path.op.0) {
+                continue;
+            }
+            assert!(path.spans.iter().any(|span| matches!(
+                span, Span::ConstantAxis { moves, .. } if moves.iter().any(|movement| matches!(
+                    movement.curve, chipwise_geom::Curve3::Helix { .. }
+                ))
+            )));
+            let count = posted
+                .move_lines
+                .iter()
+                .filter(|row| row.operation == index)
+                .filter_map(|row| row.lines)
+                .flat_map(|lines| &text[lines.first - 1..lines.last])
+                .filter(|line| {
+                    line.split_whitespace()
+                        .any(|word| matches!(word, "G2" | "G3"))
+                        && line.split_whitespace().any(|word| word.starts_with('Z'))
+                })
+                .count();
+            assert!(count > 0, "{name}: thread milling must post a G2/G3 with Z");
+            helical_blocks += count;
+        }
+    } else {
+        assert!(words.get("G33.1").is_some_and(|count| *count > 0));
+    }
     assert_setup_sheet(name, program, &posted, &names);
     let posted_bytes = posted.text.len();
     let posted = PostedCase::from_program(
@@ -483,14 +524,14 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
     let mut holes = 0;
     let mut max_diameter_error: f64 = 0.;
     let mut max_depth_error: f64 = 0.;
+    let mut max_thread_diameter_error: f64 = 0.;
+    let mut max_thread_depth_error: f64 = 0.;
+    let mut threads = 0;
     let stock = &replay.sweep.simulation;
     let target_rows = resolved["operations"].as_array().unwrap();
-    for operation in plan
-        .job
-        .operations
-        .iter()
-        .filter(|op| op.enabled && matches!(op.kind.as_str(), "holes" | "counterbore" | "tap"))
-    {
+    for operation in plan.job.operations.iter().filter(|op| {
+        op.enabled && matches!(op.kind.as_str(), "holes" | "counterbore" | "tap" | "thread")
+    }) {
         let target = target_rows
             .iter()
             .find(|target| target["id"] == operation.id)
@@ -509,20 +550,38 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
             for center in group["centers"].as_array().unwrap() {
                 let [x, y]: [f64; 2] = serde_json::from_value(center.clone()).unwrap();
                 let q = Point2::new(x, y);
-                let interior_level = group["bore_top_z"].as_f64().unwrap_or(top).midpoint(floor);
-                let mut wall_errors = [0.; 2];
-                for (index, side) in [-1., 1.].into_iter().enumerate() {
-                    let wall = chart
-                        .lift(q + Point2::new(side * radius, 0.), interior_level)
-                        .unwrap()
-                        .point;
-                    let inward = if side > 0. { Unit3::NEG_X } else { Unit3::X };
-                    wall_errors[index] = gate::signed_thickness(stock, wall, inward)
-                        .unwrap()
-                        .expect("Bore wall intersects the replay stock ray");
+                let is_thread = matches!(operation.kind.as_str(), "tap" | "thread");
+                let thread = &group["thread"];
+                let pilot_level = if operation.kind == "holes" && thread["optional_thread"] == false
+                {
+                    // The finished thread has replaced the pilot wall above
+                    // its floor. Measure the remaining pilot at the tap lead.
+                    Some(thread["bottom_z"].as_f64().unwrap() - thread["pitch"].as_f64().unwrap())
+                } else {
+                    None
+                };
+                let levels: &[f64] = if is_thread { &[0.2, 0.5, 0.8] } else { &[0.5] };
+                for fraction in levels {
+                    let bore_top = group["bore_top_z"].as_f64().unwrap_or(top);
+                    let level = pilot_level.unwrap_or(bore_top + fraction * (floor - bore_top));
+                    let mut wall_errors = [0.; 2];
+                    for (index, side) in [-1., 1.].into_iter().enumerate() {
+                        let wall = chart
+                            .lift(q + Point2::new(side * radius, 0.), level)
+                            .unwrap()
+                            .point;
+                        let inward = if side > 0. { Unit3::NEG_X } else { Unit3::X };
+                        wall_errors[index] = gate::signed_thickness(stock, wall, inward)
+                            .unwrap()
+                            .expect("Bore wall intersects the replay stock ray");
+                    }
+                    let error = (wall_errors[0] + wall_errors[1]).abs();
+                    max_diameter_error = max_diameter_error.max(error);
+                    if is_thread {
+                        max_thread_diameter_error = max_thread_diameter_error.max(error);
+                    }
                 }
-                max_diameter_error =
-                    max_diameter_error.max((wall_errors[0] + wall_errors[1]).abs());
+                threads += usize::from(is_thread);
                 if group["bottom"] != "through" && group["through"] != true {
                     // Probe the annulus where the tap or counterbore leaves
                     // a floor around the deeper open pilot.
@@ -536,13 +595,9 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
                                 .expect("counterbore pilot");
                             (q + Point2::new(radius.midpoint(pilot / 2.0), 0.0), floor)
                         }
-                        "tap" => {
-                            let pilot = operation.overrides["tap_drill_mm"].as_f64().unwrap();
-                            let lead = operation.overrides["tap_lead_mm"].as_f64().unwrap();
-                            (
-                                q + Point2::new(radius.midpoint(pilot / 2.0), 0.0),
-                                floor + lead,
-                            )
+                        "tap" | "thread" => {
+                            let pilot = group["start_diameter"].as_f64().unwrap();
+                            (q + Point2::new(radius.midpoint(pilot / 2.0), 0.0), floor)
                         }
                         _ => (q, floor),
                     };
@@ -553,6 +608,9 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
                             panic!("{}: no retained floor at {bottom:?}", operation.name)
                         });
                     max_depth_error = max_depth_error.max(depth_error.abs());
+                    if is_thread {
+                        max_thread_depth_error = max_thread_depth_error.max(depth_error.abs());
+                    }
                 } else {
                     let exit = chart.lift(q, floor + SPACING).unwrap().point;
                     assert!(
@@ -565,6 +623,15 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
         }
     }
     assert!(holes > 0);
+    assert_eq!(threads, if name == "bracket" { 3 } else { 4 });
+    assert!(
+        max_thread_diameter_error <= 2. * case.tolerance_mm + SPACING,
+        "{name}: {max_thread_diameter_error} mm thread diameter error"
+    );
+    assert!(
+        max_thread_depth_error <= case.tolerance_mm + SPACING,
+        "{name}: {max_thread_depth_error} mm thread depth error"
+    );
     assert!(
         max_diameter_error <= 2. * case.tolerance_mm + 4. * SPACING,
         "{name}: {max_diameter_error} mm diameter error"
@@ -574,11 +641,19 @@ fn replay(name: &str, part: &Part, plan: &Planned, program: &SetupProgram) -> Va
         "{name}: {max_depth_error} mm depth error"
     );
     let metrics = replay.measure(&case, SPACING).unwrap();
+    for operation in case.authorized_removal.keys() {
+        let check = &metrics.per_operation[operation];
+        assert_eq!(check.deviation.gouge_max_mm, 0.0, "{name}: {check:?}");
+        assert_eq!(check.collision_count, 0, "{name}: {check:?}");
+    }
     for verdict in gate::standard_gates(&case, &metrics) {
         assert!(verdict.pass, "{name}: {verdict:?}");
     }
     json!({"selected_holes":holes,"posted_bytes":posted_bytes,"cycle_words":words,
+        "posted_helical_blocks":helical_blocks,
         "max_diameter_error_mm":max_diameter_error,"max_depth_error_mm":max_depth_error,
+        "thread_holes":threads,"max_thread_diameter_error_mm":max_thread_diameter_error,
+        "max_thread_depth_error_mm":max_thread_depth_error,
         "gouge_max_mm":metrics.gouge_max_mm,"collisions":metrics.collisions.len(),
         "removed_volume_mm3":metrics.removed_volume_mm3})
 }
@@ -610,8 +685,13 @@ fn assert_setup_sheet(
     assert_eq!(build_model(&report).total_ops, program.toolpaths.len());
 }
 
-fn save_job(directory: &Path, name: &str, part: &Part, plan: &Planned) {
+fn save_job(directory: &Path, name: &str, thread_mill: bool, part: &Part, plan: &Planned) {
     fs::create_dir_all(directory).unwrap();
+    let label = if thread_mill {
+        format!("{name}-thread-mill")
+    } else {
+        name.into()
+    };
     let job = &plan.job;
     let setup = &plan.plan["setups"][0];
     let stock = job.stock.bounds(part.bbox).unwrap();
@@ -619,7 +699,7 @@ fn save_job(directory: &Path, name: &str, part: &Part, plan: &Planned) {
         "format":"chipwise-workbench","version":1,"sample":name,
         "file":{"name":job.step.filename,"sha256":part.sha256},
         "job":{"engine":job,"settings":{
-            "material":job.material,"machine":{"profileId":job.machine,"rigidTap":true},
+            "material":job.material,"machine":{"profileId":job.machine,"rigidTap":job.rigid_tapping()},
             "post":job.postprocessor,"coolant":job.coolant,"wcs":setup["work_offset"],
             "origin":{"custom":setup["origin_model"]},
             "stock":{"mode":"explicit","min":stock.min,"max":stock.max},"workholding":"none",
@@ -627,12 +707,12 @@ fn save_job(directory: &Path, name: &str, part: &Part, plan: &Planned) {
         },"fixtures":{"items":[]}}
     });
     fs::write(
-        directory.join(format!("{name}.job.json")),
+        directory.join(format!("{label}.job.json")),
         serde_json::to_vec_pretty(job).unwrap(),
     )
     .unwrap();
     fs::write(
-        directory.join(format!("{name}.chipwise.json")),
+        directory.join(format!("{label}.chipwise.json")),
         serde_json::to_vec_pretty(&draft).unwrap(),
     )
     .unwrap();

@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, f64::consts::TAU};
 
+use chipwise_geom::{Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
 use chipwise_kinematics::{IDENTITY, Xyz};
 use chipwise_tools::{
     BarrelGeometry, BarrelKind, Geometry, Holder, HolderSegment, ToolKind as LibraryKind,
@@ -353,6 +354,90 @@ fn caller_supplied_poses_cut_sideways_and_restrict_metrics_by_op_and_face() {
 }
 
 #[test]
+fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
+    let part = target_with_internal_cavity();
+    let moves = [
+        cut([0.0, 0.0, 1.0], [1.0, 2.0, 4.1], [1.0, 2.0, 2.0], 0, 0.0),
+        cut([0.0, 0.0, 1.0], [5.0, 2.0, 4.1], [5.0, 2.0, 2.0], 1, 2.0),
+    ];
+    let scoped = |simulation: &Simulation, op| {
+        simulation
+            .deviation_metrics(DeviationScope {
+                operation: Some(op),
+                faces: None,
+            })
+            .unwrap()
+    };
+    let simulate = |removal| {
+        simulate_poses_with_transfer_and_removal(
+            &moves,
+            SHAPE,
+            &tools(),
+            Some(&part),
+            Settings {
+                spacing: Some(0.10),
+                ..Default::default()
+            },
+            None,
+            removal,
+        )
+        .unwrap()
+    };
+    let baseline = simulate(None);
+    let cylinder =
+        |x, depth| RemovalCylinder::new(Point3::new(x, 2., 4.), Unit3::Z, depth, 0.5).unwrap();
+    let authorize = |cylinders| {
+        let volumes = RemovalVolumes::from_cylinders(cylinders);
+        Some(RemovalAuthorization::distance(move |op, point| {
+            if op == 0 {
+                volumes.deviation_distance(Point3::from_array(point))
+            } else {
+                f64::INFINITY
+            }
+        }))
+    };
+    let short_authorization = authorize(vec![cylinder(1., 1.8)]);
+    let short = simulate(short_authorization.clone());
+    let full = simulate(authorize(vec![cylinder(1., 2.), cylinder(5., 2.)]));
+    assert_eq!(full.summary.remaining_mm3, baseline.summary.remaining_mm3);
+    assert_eq!(
+        serde_json::to_value(&full.collisions).unwrap(),
+        serde_json::to_value(&baseline.collisions).unwrap()
+    );
+    let original = scoped(&baseline, 0).gouge_volume_mm3;
+    let short_metrics = scoped(&short, 0);
+    assert!(short_metrics.gouge_volume_mm3 > 0. && short_metrics.gouge_volume_mm3 < original);
+    assert!(
+        (short_metrics.gouge_max_mm - 0.15).abs() < 1e-9,
+        "{short_metrics:?}"
+    );
+    let mut encoded = simulate(short_authorization);
+    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    encoded
+        .classify_runs(&part, &crossings, encoded.finish_tolerance, &NEVER_CANCELED)
+        .unwrap();
+    assert_eq!(scoped(&encoded, 0), short_metrics);
+    assert_eq!(
+        encoded
+            .deviation_metrics(DeviationScope::default())
+            .unwrap(),
+        short.deviation_metrics(DeviationScope::default()).unwrap(),
+    );
+    assert_eq!(
+        serde_json::to_value(&encoded.regions).unwrap(),
+        serde_json::to_value(&short.regions).unwrap()
+    );
+    assert_eq!(scoped(&full, 0).gouge_volume_mm3, 0.);
+    assert_eq!(scoped(&full, 1), scoped(&baseline, 1));
+    assert!(
+        full.regions
+            .iter()
+            .filter(|r| r.kind == RegionKind::Gouge)
+            .all(|r| r.op == Some(1))
+    );
+}
+
+#[test]
 fn plane_cylinder_and_arbitrary_axis_queries_follow_side_cut() {
     let motion = cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [2.0, 2.0, 2.0], 0, 0.0);
     let sim = simulate_poses(&[motion], SHAPE, &tools(), None, Settings::default()).unwrap();
@@ -530,7 +615,7 @@ fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
         )
         .unwrap()
     };
-    let authorization: RemovalAuthorization = Arc::new(|op, p| op == 1 && p[1] <= 2.0);
+    let authorization = RemovalAuthorization::membership(|op, p| op == 1 && p[1] <= 2.0);
     let baseline = run(&moves, None);
     let authorized = run(&moves, Some(authorization.clone()));
     let metrics = |simulation: &Simulation, op| {
@@ -699,6 +784,53 @@ fn replay_inherits_planning_stock_on_its_native_grid() {
     assert!(replay.contains([4.0, 3.0, 3.0], 0.0));
     assert!(!replay.contains([4.0, 3.0, 3.0], f64::INFINITY));
     assert!(prior.contains([4.0, 3.0, 3.0], f64::INFINITY));
+}
+
+#[test]
+fn cylindrical_stock_continuation_matches_a_single_sweep() {
+    let shape = StockShape::Cylinder {
+        start: [0.0, 0.0, -2.0],
+        end: [0.0, 0.0, 2.0],
+        radius: 3.0,
+    };
+    let settings = Settings {
+        spacing: Some(0.125),
+        ..Settings::default()
+    };
+    let slabs = BTreeMap::from([(
+        1,
+        vec![planning::ProfileSlab {
+            z: [0.0, 6.0],
+            radius: planning::SlabRadius::Linear {
+                low: 0.5,
+                high: 0.5,
+            },
+            component: Component::Cutter,
+        }],
+    )]);
+    let axis = [0.0, 0.0, 1.0];
+    let first = cut(axis, [-4.0, 0.0, -1.0], [4.0, 0.0, -1.0], 0, 0.0);
+    let second = cut(axis, [-4.0, 1.5, -1.0], [4.0, 1.5, -1.0], 1, 4.0);
+    let prior = planning::sweep(&[first], shape, &slabs, settings, None).unwrap();
+    let resumed = planning::sweep(&[second], shape, &slabs, settings, Some(&prior.stock)).unwrap();
+    let combined = planning::sweep(&[first, second], shape, &slabs, settings, None).unwrap();
+    assert_eq!(
+        resumed.stock.remaining_mm3(),
+        combined.stock.remaining_mm3()
+    );
+    assert!((prior.removed_mm3 + resumed.removed_mm3 - combined.removed_mm3).abs() < 1e-9);
+
+    let first_cut = [0.0, 0.0, 0.0];
+    let second_cut = [0.0, 1.5, 0.0];
+    assert!(resumed.stock.contains(first_cut, 0.0));
+    assert!(!resumed.stock.contains(first_cut, 3.0));
+    assert!(resumed.stock.contains(second_cut, 3.0));
+    assert!(!resumed.stock.contains(second_cut, f64::INFINITY));
+    assert!(resumed.stock.contains([0.0, -1.5, 0.0], f64::INFINITY));
+    assert!(!resumed.stock.contains([2.75, 2.75, 0.0], 0.0));
+
+    let replay = simulate_poses(&[first, second], shape, &tools(), None, settings).unwrap();
+    assert_eq!(replay.summary.remaining_mm3, combined.stock.remaining_mm3());
 }
 
 #[test]
