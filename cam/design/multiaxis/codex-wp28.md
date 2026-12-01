@@ -159,3 +159,17 @@ across thread counts):
    (anything blocked on WP-22 adaptive, contact engine or stockview).
 
 ## Status
+
+### Implementation plan
+
+Build a shared residue query in the plane chart. Use incoming stock for
+the material boundary and the reference cutter's contact envelope for the
+optional additional mask. Keep thickness, volume and locations in the
+residue result so strategies can account for skipped material.
+
+Implement level regions and ring clearing, then reuse the WP-26 patterns
+for localized finishing and trace ball bitangencies for pencil. Route
+selection, clearance and linking through camcore. Verify each strategy on
+analytic coupons before registering the app adapters. Then exercise the
+mold stock chain through posting and independent replay, record timing
+breakdowns and load, and run the fast acceptance checks.
