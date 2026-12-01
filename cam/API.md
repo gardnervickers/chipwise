@@ -37,8 +37,8 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
 | `GET /api/jobs/{id}/features` | Optional `setup`. | Array of `{id,kind,name,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
-| `GET /api/next/kinds` | | Array of registered operation kind IDs |
-| `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}`. Unsupported kinds return **422** with `details.kind`. |
+| `GET /api/next/kinds` | | Array of registered operation kind IDs, including `swarf_finish` |
+| `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
@@ -130,6 +130,27 @@ include holes.
 An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, `leadInType`, `leadInSize`, `leadOutType`, `leadOutSize`, `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Pocket and 3D roughing operations accept `strategy` and `radialEngagementPct`. 3D roughing also accepts `floorZ`. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
 
 An operation can include `calculationNotes` with explanations such as the spindle-power limit.
+
+Add a `swarf` operation with `POST /ops` and put the STEP wall face IDs in
+`targets.faces`. For tilted walls, select a capable catalog machine such as
+`generic-tcp-trunnion`. Set `stepdown` for walls taller than the usable flute
+and `leaveWalls` for radial stock to leave. Optional controls include
+`floorOffset` and `maxSegment` in mm, `maxFanning` in degrees per mm,
+`maxTilt` in degrees, `nearRuledTolerance` in mm, and `cutDirection`.
+Set `maxTilt` to zero to retain the two-point placement. The setup supplies
+the spindle-side orientation for the rulings. Use
+`containment` to restrict the cutter center to the setup XY bounds.
+
+After planning, `readouts.swarfDeviation` contains the two-point and refined
+predicted overcut and undercut for each pass, with witness points in STEP
+part coordinates. The operation preview returns the same report before
+posting. The report measures deviation from the requested radial allowance.
+
+A native job can instead supply an authored `geometry` object with
+`lower_guide` and `upper_guide` polylines. Use XYZ triples in part coordinates
+in millimetres. For named STEP faces, an authored operation with `targets`
+can add names to `overrides.face_names`. Use the camcore avoid-zone
+representation in `overrides.avoid`.
 
 Machine IDs come from the shared chipwise-tools catalog. Saved jobs with the `generic-vmc-linuxcnc` profile use `generic-mill`, a 300–24000 RPM mill with a 12-pocket carousel and an 8-second estimated tool change. Saved jobs can retain the `machine.rigidTap` preference.
 

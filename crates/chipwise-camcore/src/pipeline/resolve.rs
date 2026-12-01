@@ -216,40 +216,49 @@ fn resolve_inner(
     let selection = job.selection();
     let has_filters = selection.has_filters();
     let has_selection = has_filters || !selection.avoid.is_empty();
-    let mut regions = BTreeMap::new();
-    if has_selection {
-        regions.insert(
-            level_key(job.depth),
-            selected_level(job, env, job.depth, &mut stats)?,
-        );
-    }
-    let region = regions.get(&level_key(job.depth));
-    let pattern_ctx = PatternCtx {
+    let mut pattern_ctx = PatternCtx {
         op: &job.op,
         chart: job.chart,
-        region: region
-            .and_then(|selection| selection.region.as_ref())
-            .or(job.region),
+        region: job.region,
         cutter: env.assembly.cutter(),
         tolerance: &env.tolerance,
         stock: env.stock,
         depth: job.depth,
         cancellation: &env.cancellation,
     };
-    let passes = measure_stage(
+    let scene_poses = measure_stage(
         &mut stats,
         |times| &mut times.pattern_ms,
-        || {
-            if let Some(region) = region.filter(|region| !region.on.is_empty()) {
-                job.pattern.generate_on(&pattern_ctx, &region.on)
-            } else if has_selection {
-                job.pattern
-                    .generate_selected(&pattern_ctx, selection, job.region)
-            } else {
-                job.pattern.generate(&pattern_ctx)
-            }
-        },
-    )?;
+        || job.pattern.generate_scene_poses(&pattern_ctx, job, env),
+    );
+    let explicit_targets = scene_poses.is_some();
+    let mut regions = BTreeMap::new();
+    if has_selection {
+        regions.insert(
+            level_key(job.depth),
+            selected_level(job, env, job.depth, explicit_targets, &mut stats)?,
+        );
+    }
+    let region = regions.get(&level_key(job.depth));
+    pattern_ctx.region = region
+        .and_then(|selection| selection.region.as_ref())
+        .or(job.region);
+    let passes = scene_poses.unwrap_or_else(|| {
+        measure_stage(
+            &mut stats,
+            |times| &mut times.pattern_ms,
+            || {
+                if let Some(region) = region.filter(|region| !region.on.is_empty()) {
+                    job.pattern.generate_on(&pattern_ctx, &region.on)
+                } else if has_selection {
+                    job.pattern
+                        .generate_selected(&pattern_ctx, selection, job.region)
+                } else {
+                    job.pattern.generate(&pattern_ctx)
+                }
+            },
+        )
+    })?;
     if let Some(stats) = stats.as_deref_mut() {
         stats.work.passes = passes.len();
     }
@@ -273,12 +282,13 @@ fn resolve_inner(
         env.cancellation.check(&job.op, Stage::Chart)?;
         let depth = pass.info().depth;
         let (deviation, footprint) = if has_selection {
-            let pass_region = match regions.entry(level_key(depth)) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(selected_level(job, env, depth, &mut stats)?)
-                }
-            };
+            let pass_region =
+                match regions.entry(level_key(depth)) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                        selected_level(job, env, depth, explicit_targets, &mut stats)?,
+                    ),
+                };
             (
                 pattern_deviation.max(pass_region.deviation_mm),
                 pass_region.has_footprints(),
@@ -523,6 +533,7 @@ fn selected_level(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     depth: f64,
+    explicit_targets: bool,
     stats: &mut Option<&mut PlanStats>,
 ) -> Result<SelectionRegion, PlanError> {
     measure_stage(
@@ -530,7 +541,7 @@ fn selected_level(
         |times| &mut times.selection_ms,
         || {
             stats::record(|work| work.selection_derivations += 1);
-            derive_region(job, env, depth)
+            derive_region(job, env, depth, explicit_targets)
         },
     )
 }

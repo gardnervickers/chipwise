@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chart::Chart,
-    pipeline::{CancellationToken, FingerprintHasher, PlanError, PlanErrorKind, Projection, Stage},
+    pipeline::{
+        CancellationToken, FingerprintHasher, OpInput, PlanEnv, PlanError, PlanErrorKind,
+        Projection, Stage,
+    },
     select::Selection,
 };
 
@@ -148,6 +151,19 @@ impl PatternCtx<'_> {
 pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
+
+    /// Optionally generate exact, already located poses using the part and tool
+    /// assembly. These passes must supply surface witnesses for face filters.
+    /// The resolver still applies containment, avoid, machine, and clearance
+    /// checks. Ordinary patterns use the chart-based generation methods.
+    fn generate_scene_poses(
+        &self,
+        _ctx: &PatternCtx<'_>,
+        _job: &OpInput<'_>,
+        _env: &PlanEnv<'_>,
+    ) -> Option<Result<Vec<Pass>, PlanError>> {
+        None
+    }
 
     /// Require a filled containment selection to overlap the incoming stock,
     /// or the part when no stock is supplied. Surface patterns use this to
