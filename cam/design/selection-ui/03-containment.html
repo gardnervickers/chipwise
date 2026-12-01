@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Boundary</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:5, vp:'vp-contain', ops:{5:{name:'Finish dish',time:'6:55'}}, total:'11:56', 
+ scene: lab(435,292,'Boundary','blue')+lab(385,372,'Centre limit +2.00','blue')+lab(578,246,'T10 Ø6','brown'),
+ review:'today: Centre inside + rectangle · rest is in engine, not HTTP',
+ inspector: taskHead('Finish dish','Boundary')+`<div class="pbody task">
+ <section class="sect"><div class="seg full"><button>Whole part</button><button aria-checked="true">Edge loop</button><button>Rectangle</button></div>
+  <div style="margin-top:9px"><div class="pick"><i class="line"></i><span>Dish rim<small>Ø25.2 · Z −1.00</small></span><button class="rm">Remove</button></div></div>
+  <button class="btn small" style="margin-top:7px">Pick another… ${need('server')}</button></section>
+ <section class="sect"><h3>Cutter at the boundary</h3><div class="modes" role="radiogroup">${modeList('centre')}</div></section>
+ <section class="sect">${field('Offset, + outward '+need('server'),'2','mm','0')}
+ <p class="hintline">Limits cutting passes. Entries and links may start outside it.</p></section></div>`
+ +taskFoot('<s>Whole part</s> → <em>dish rim, centre inside, +2 mm</em>','Apply and plan')});
+</script></body></html>

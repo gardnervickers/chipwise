@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>After planning and checking</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, sel:5, vp:'vp-sim-replan', total:'12:12', summary:'6 operations · 19:14 → 12:12 total',
+ ops:{5:{time:'7:11',meta:'<b class="chg">14:12 → 7:11</b> · T10 · 6 mm corner-radius'},6:{time:'3:55',meta:'<b class="chg">3:56 → 3:55</b> · T7 · 12 mm flat end mill'}}, caption:'<span>Stock before operation 5 · 2–4 not cut</span>',
+ review:'real result: plan 6.6 s, check 0.6 s · operation 1 reused',
+ dock: dockBar({total:423, bands:[['Dome top and dish',0,423,'#45c06f']], time:'0:00 <small>/ 7:03</small>'}),
+ inspector: heading(5,'Dome top and dish','Generated','ok')+`<div class="pbody op-inspector">
+ <div class="sel-rows">${row('Faces','2 picked')}${row('Boundary','Rectangle 45 × 45 mm','')}${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
+ <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}
+ ${field('Stepover','','mm','0.72')}${field('Stepdown','','mm','0.2')}</section>
+ <section class="sect"><h3>Feeds &amp; speeds<button class="btn link">Bulk edit…</button></h3>${field('Spindle','','rpm','24000')}${field('Feed','','mm/min','4455')}
+ <dl class="feed-readouts"><div><dt>Chip load</dt><dd>0.0371 mm/tooth</dd></div><div><dt>Surface speed</dt><dd>392.07 m/min</dd></div></dl></section>
+ <details class="op-cycle"><summary>Cycle time <span>7:11</span></summary></details>
+ <details class="op-more"><summary>More parameters</summary></details></div>`});
+</script></body></html>

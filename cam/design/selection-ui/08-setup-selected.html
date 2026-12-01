@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Setup selected</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({merged:1, setupSel:1, vp:'vp-sim-setup', caption:'<span>Stock before operation 1</span>',
+ review:'real stock at 0:00 · path inside stock is client work',
+ dock: dockBar({time:'0:00 <small>/ 18:49</small>'}),
+ inspector: setupInsp('3 of 6 generated','',problem(2,'Rough stock','No roughing strategy yet')+problem(3,'Parallel surface finish','Stock in the way at entry','warn')+problem(4,'Waterline finish — steep walls','Stock in the way at entry','warn'))});
+</script></body></html>

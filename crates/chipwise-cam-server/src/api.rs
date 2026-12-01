@@ -144,6 +144,9 @@ async fn asset(uri: Uri) -> Response {
         "ui.js",
         "views.js",
         "operations.js",
+        "geometry-panels.js",
+        "target-panel.js",
+        "wear.js",
         "viewport.js",
         "simulation.js",
         "chipwise.css",
@@ -323,6 +326,7 @@ struct MeshQuery {
     #[serde(default = "part_mesh")]
     what: String,
     setup: Option<String>,
+    rev: Option<u64>,
 }
 
 fn part_mesh() -> String {
@@ -337,6 +341,7 @@ async fn mesh(
     let job = app.find(&id)?;
     let (part, planned) = {
         let state = job.lock()?;
+        check_rev(&state, query.rev)?;
         let planned = state.require_plan()?;
         (state.part.clone().expect("planned part"), planned)
     };
@@ -356,6 +361,7 @@ fn glb(bytes: Vec<u8>) -> Response {
 #[derive(Deserialize)]
 struct FeaturesQuery {
     setup: Option<String>,
+    rev: Option<u64>,
 }
 
 async fn features(
@@ -366,6 +372,7 @@ async fn features(
     let job = app.find(&id)?;
     let (part, planned) = {
         let state = job.lock()?;
+        check_rev(&state, query.rev)?;
         (state.part.clone(), state.require_plan()?)
     };
     let result = tokio::task::spawn_blocking(move || {
@@ -385,6 +392,7 @@ async fn features(
 struct PathsQuery {
     ops: Option<String>,
     setup: Option<String>,
+    rev: Option<u64>,
 }
 
 async fn toolpaths(
@@ -395,6 +403,7 @@ async fn toolpaths(
     let job = app.find(&id)?;
     let (planned, setups, display) = {
         let state = job.lock()?;
+        check_rev(&state, query.rev)?;
         let planned = state.require_plan()?;
         let display =
             geometry::display_frame(&planned, query.setup.as_deref()).map_err(ApiError::invalid)?;
@@ -937,6 +946,9 @@ async fn with_simulation<T: Send + 'static>(
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let plan = state.require_plan()?;
+        if include_problems && let Some(error) = &state.verification_error {
+            return Err(ApiError::invalid(error));
+        }
         let setup = simulation_setup(&plan, &query)?.to_owned();
         if !setup_has_toolpaths(&plan, &setup) {
             return Err(ApiError::invalid(NO_TOOLPATHS));

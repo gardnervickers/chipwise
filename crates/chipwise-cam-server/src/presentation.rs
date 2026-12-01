@@ -10,13 +10,14 @@ use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    draft::{Draft, client_param, engine_catalog, native_param, param_error},
+    draft::{Draft, client_param, engine_catalog, has_targets, native_param, param_error},
     geometry, output,
     program::LoweredSetup,
     setup_context::SetupContext,
 };
 
 mod diagnostics;
+mod refusal;
 pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
@@ -176,7 +177,7 @@ pub(crate) fn snapshot(
     part: Option<&Part>,
     planned: Option<&Planned>,
     reused_plan: bool,
-    motion_summary: &HashMap<String, OperationMotionSummary>,
+    motion_summary: &MotionSummary,
     verification: Option<&Value>,
     working: bool,
     error: Option<&str>,
@@ -186,7 +187,7 @@ pub(crate) fn snapshot(
         .find(|item| item["id"] == draft.settings["machine"]["profileId"])
         .unwrap_or(&empty);
     let verification = verification.filter(|value| value["rev"] == rev && value["current"] == true);
-    let empty_summary = HashMap::new();
+    let empty_summary = MotionSummary::default();
     let motion_summary = if planned.is_some() {
         motion_summary
     } else {
@@ -196,7 +197,7 @@ pub(crate) fn snapshot(
         .engine
         .operations
         .iter()
-        .filter_map(|op| motion_summary.get(&op.id))
+        .filter_map(|op| motion_summary.operations.get(&op.id))
         .map(|motion| motion.seconds())
         .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
@@ -224,7 +225,7 @@ pub(crate) fn snapshot(
                 .into_iter()
                 .map(|op| {
                     n += 1;
-                    let motion = motion_summary.get(op.id.as_str());
+                    let motion = motion_summary.operations.get(op.id.as_str());
                     let seconds = motion.map_or(0., OperationMotionSummary::seconds);
                     time += seconds;
                     tool_change_time += motion.map_or(0., |motion| motion.tool_change);
@@ -261,6 +262,7 @@ pub(crate) fn snapshot(
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
+                        view["playbackTime"] = json!(motion.last_move_end - motion.first_move_start.unwrap_or_default());
                         view["timeSharePct"] = json!(share);
                         view["dominatesTime"] = json!(share >= 35.);
                     }
@@ -287,6 +289,7 @@ pub(crate) fn snapshot(
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
+                "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
@@ -310,7 +313,12 @@ pub(crate) fn snapshot(
         .collect::<Vec<_>>();
 
     if let Some(error) = error {
-        blockers.push(issue("plan", &labels.text(error), json!({})));
+        let kind = if planned.is_some() {
+            "verification"
+        } else {
+            "plan"
+        };
+        blockers.push(issue(kind, &labels.text(error), json!({})));
     }
 
     for limitation in draft.limitations_details() {
@@ -326,6 +334,29 @@ pub(crate) fn snapshot(
 
     if !working {
         if let Some(plan) = planned {
+            for outcome in plan
+                .operation_outcomes
+                .iter()
+                .filter(|outcome| outcome["status"] == "refused")
+            {
+                let same_op = |issue: &Value| issue["target"]["op"] == outcome["id"];
+                if let Some(first) = blockers.iter().position(same_op) {
+                    let mut messages = vec![
+                        blockers[first]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ];
+                    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
+                        if let Some(text) = issue["text"].as_str()
+                            && !messages.iter().any(|m| m == text)
+                        {
+                            messages.push(text.to_owned());
+                        }
+                    }
+                    blockers[first]["text"] = json!(messages.join(" "));
+                }
+            }
             for reason in plan
                 .export
                 .blocking_reasons
@@ -417,6 +448,13 @@ pub(crate) fn snapshot(
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
+                if problem["source"] == "operationOutcome"
+                    && blockers
+                        .iter()
+                        .any(|issue| issue["target"]["op"] == problem["op"])
+                {
+                    continue;
+                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -580,9 +618,11 @@ fn operation_view(
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
     let name = operation_display_name(Some(draft), op, geometry);
-    let targets = edit
+    let requested = edit
         .and_then(|edit| edit.targets.clone())
-        .unwrap_or_else(|| geometry_targets(geometry));
+        .or_else(|| saved_targets(op));
+    let targets_authored = requested.as_ref().is_some_and(has_targets);
+    let targets = requested.unwrap_or_else(|| geometry_targets(geometry));
     let resolved_targets = targets
         .get("filter")
         .filter(|_| !geometry.is_null())
@@ -880,9 +920,28 @@ fn operation_view(
     let mut view = json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
-        "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
+    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish")
+        && geometry.is_object()
+        && geometry.get("refusal").is_none()
+    {
+        // next_surface::selection uses the resolved floor marker to distinguish
+        // an authored contact mask from automatic target_faces used for display.
+        let faces: Vec<_> = rows(&geometry["target_faces"])
+            .filter(|_| geometry["selected_floor_z"].is_number())
+            .filter_map(Value::as_u64)
+            .map(|id| format!("face-{id}"))
+            .collect();
+        view["planFaces"] = json!(faces);
+    }
+    if op.enabled
+        && !working
+        && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
+    {
+        view["refusal"] = refusal::refusal(outcome, kind, labels);
+    }
     if let Some(orientation) = &op.orientation {
         view["orientation"] = json!(orientation);
     }
@@ -988,6 +1047,20 @@ fn calculated_params(
     }
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
+    }
+    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish") && geometry.is_object() {
+        for (key, native, fallback) in [
+            ("slopeMin", "slope_from_deg", 0.),
+            ("slopeMax", "slope_to_deg", 90.),
+        ] {
+            let limit = json!(geometry[native].as_f64().unwrap_or(fallback));
+            let param = params
+                .entry(key.to_owned())
+                .or_insert_with(|| parameter(limit.clone(), "auto", unit(key)));
+            if param["source"] == "override" {
+                param["calc"] = limit;
+            }
+        }
     }
     for (key, field) in [
         ("clearance", "clearance_z_mm"),
@@ -1147,8 +1220,16 @@ fn readouts(
         "powerKw":power.map(|value| rounded(value, 100.)), "powerPct":percent})
 }
 
+#[derive(Default)]
+pub(crate) struct MotionSummary {
+    setup_times: HashMap<String, f64>,
+    operations: HashMap<String, OperationMotionSummary>,
+}
+
 #[derive(Clone, Copy, Default)]
-pub(crate) struct OperationMotionSummary {
+struct OperationMotionSummary {
+    first_move_start: Option<f64>,
+    last_move_end: f64,
     cutting: f64,
     rapids: f64,
     ramps: f64,
@@ -1182,9 +1263,9 @@ pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
     profile: &Value,
-) -> HashMap<String, OperationMotionSummary> {
+) -> MotionSummary {
     let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
-    let mut summaries = HashMap::<_, OperationMotionSummary>::new();
+    let mut summaries = MotionSummary::default();
     for setup in &planned.programs {
         if setup.toolpaths.is_empty() {
             continue;
@@ -1196,10 +1277,15 @@ pub(crate) fn operation_motion_summary(
             continue;
         };
         let motion = lowered.lowering.lowered;
+        summaries
+            .setup_times
+            .insert(setup.setup.clone(), motion.total_time_s);
         let mut active = None;
         for movement in motion.moves() {
             let id = &motion.ops[movement.op].0;
-            let summary = summaries.entry(id.clone()).or_default();
+            let summary = summaries.operations.entry(id.clone()).or_default();
+            summary.first_move_start.get_or_insert(movement.start_s);
+            summary.last_move_end = movement.start_s + movement.duration_s;
             if active != Some(movement.tool) {
                 active = Some(movement.tool);
                 summary.tool_changes += 1;
@@ -1229,7 +1315,11 @@ pub(crate) fn operation_motion_summary(
             }
         }
         for path in &setup.toolpaths {
-            summaries.entry(path.op.0.clone()).or_default().dwell += path
+            summaries
+                .operations
+                .entry(path.op.0.clone())
+                .or_default()
+                .dwell += path
                 .spans
                 .iter()
                 .filter_map(|span| match span {
@@ -1240,6 +1330,21 @@ pub(crate) fn operation_motion_summary(
         }
     }
     summaries
+}
+
+// Imported engine jobs can carry picks without a corresponding workbench edit.
+fn saved_targets(op: &Operation) -> Option<Value> {
+    let saved = op.overrides.get("__workbench_targets").and_then(|value| {
+        serde_json::from_value(value.get("selection").unwrap_or(value).clone()).ok()
+    });
+    let targets: &chipwise_cam::OperationTargets = saved.as_ref().or(op.targets.as_ref())?;
+    let mut value = geometry_targets(&json!({
+        "faces":targets.faces, "edge_ids":targets.edges, "features":targets.features
+    }));
+    if let Some(filter) = &targets.filter {
+        value["filter"] = json!(filter);
+    }
+    has_targets(&value).then_some(value)
 }
 
 fn geometry_targets(geometry: &Value) -> Value {
@@ -1501,6 +1606,35 @@ mod tests {
             json!(["A", "C"])
         );
         assert!(machine("generic-mill").get("rotaryAxes").is_none());
+    }
+
+    #[test]
+    fn saved_face_selection_survives_a_target_resolution_failure() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            kind: "parallel_finish".into(),
+            targets: Some(chipwise_cam::OperationTargets {
+                faces: vec![99],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({"refusal":"face 99 is outside this part"}),
+            &json!({"status":"refused"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        assert_eq!(view["targetsAuthored"], true);
+        assert_eq!(view["targets"], json!({"faces":["face-99"]}));
+        assert!(view.get("planFaces").is_none());
     }
 
     #[test]

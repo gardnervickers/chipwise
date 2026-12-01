@@ -50,6 +50,14 @@ pub fn plan_and_link<'scene>(
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, NextPlanError> {
     chipwise_gate::chain::plan_and_link(operation, input).map_err(|failure| {
+        if let Some(source) = failure.plan_error {
+            return NextPlanError::Pipeline {
+                linear_lead_proven: false,
+                source,
+                stage: format!("{:?}", failure.stage),
+                message: failure.detail,
+            };
+        }
         NextPlanError::Strategy {
             operation: operation.op.0.clone(),
             stage: format!("{:?}", failure.stage),
