@@ -104,10 +104,24 @@ impl PlanEnv<'_> {
     // Read this once per stage. Constructing a stock distance source can
     // build a BVH, whereas support tests only need its conservative bounds.
     pub(crate) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
+        self.stock_bounds_with(op, stage, false)
+    }
+
+    pub(super) fn stock_bounds_with(
+        &self,
+        op: &OpId,
+        stage: Stage,
+        local: bool,
+    ) -> Result<Option<Aabb3>, PlanError> {
         let Some(stock) = self.stock else {
             return Ok(None);
         };
-        let source = stock.distance_source().map_err(|error| {
+        let bounds = if local {
+            stock.clearance_bounds()
+        } else {
+            stock.distance_source().map(|source| source.bounds())
+        };
+        bounds.map_err(|error| {
             PlanError::new(
                 op,
                 stage,
@@ -115,8 +129,7 @@ impl PlanEnv<'_> {
                 PlanErrorKind::CollisionUnresolved,
                 format!("Could not bound the incoming stock for clearance. {error}"),
             )
-        })?;
-        Ok(source.bounds())
+        })
     }
 
     /// Part vertices and the corners of the incoming stock's conservative

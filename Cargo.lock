@@ -497,6 +497,7 @@ dependencies = [
  "chipwise-toolpath",
  "chipwise-tools",
  "rayon",
+ "serde",
  "serde_json",
 ]
 
