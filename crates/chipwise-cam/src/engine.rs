@@ -346,21 +346,23 @@ pub(crate) fn run(
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-        let planned = chain::plan_and_link(
-            op,
-            chain::PlanInput {
-                part: &env.part,
-                fixtures: &fixtures,
-                assembly: &assembly,
-                machine: &env.machine,
-                setup: &setup,
-                tolerance: env.tolerance,
-                stock: stock_view
-                    .as_ref()
-                    .map_or(&env.stock as &dyn StockView, |stock| stock),
-                link_options,
-            },
-        )?;
+        let inputs = chain::PlanInput {
+            part: &env.part,
+            fixtures: &fixtures,
+            assembly: &assembly,
+            machine: &env.machine,
+            setup: &setup,
+            tolerance: env.tolerance,
+            stock: stock_view
+                .as_ref()
+                .map_or(&env.stock as &dyn StockView, |stock| stock),
+            link_options,
+        };
+        #[cfg(test)]
+        if tests::stock_timing::measure_rest(op) {
+            return tests::stock_timing::plan_measured(op, inputs);
+        }
+        let planned = chain::plan_and_link(op, inputs)?;
         Ok(PlannedOperation {
             path: planned.path,
             allowance: op.allowance,

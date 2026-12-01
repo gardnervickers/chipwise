@@ -1,8 +1,16 @@
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
+
+use chipwise_camcore::{
+    axis::MachineAdmissible,
+    link::StandardLinker,
+    pipeline::{self, OpInput, PlanEnv, PlanOptions},
+};
 
 use crate::{Job, OperationPlanningSource, Planned, Planner, analyse_step};
 
-use super::super::{NextRegistry, facing};
+use super::super::{NextPlanError, NextRegistry, PlannedOperation, facing};
+use super::rest::{add_mold_rest, mold_rest_prefix};
+use crate::chain;
 use chipwise_toolpath::Toolpath;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -128,4 +136,185 @@ fn time_samples(registry: &NextRegistry) {
         );
         eprintln!("{name} plan SHA-256 {:x}", Sha256::digest(cold_bytes));
     }
+}
+
+#[test]
+#[ignore = "cold mold rest planning budget"]
+fn mold_rest_plan_timings() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
+    let registry = NextRegistry::production();
+    MEASURE_REST.set(true);
+    let (job, first) = mold_rest_prefix(&part);
+    let mut plans = Vec::new();
+    for (kind, tool, budget) in [
+        ("rest_rough", "em3", 3.0),
+        ("rest", "bm3", 3.0),
+        ("pencil", "bm3", 2.0),
+    ] {
+        let (mut job, first) = if kind == "pencil" {
+            mold_pencil_prefix(&job)
+        } else {
+            (job.clone(), first.clone())
+        };
+        let id = add_mold_rest(&mut job, &first, kind, tool);
+        if kind == "pencil" {
+            let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+            op.overrides.extend([
+                ("floor_z_mm".into(), json!(-11.005)),
+                (
+                    "containment".into(),
+                    json!({"minX":50.0,"maxX":58.0,"minY":65.0,"maxY":80.0}),
+                ),
+            ]);
+        }
+        let start = Instant::now();
+        let plan = Planner::default().plan_preview(&part, job).unwrap();
+        let elapsed = start.elapsed().as_secs_f64();
+        let first_op = plan
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == first)
+            .unwrap();
+        let rest_op = plan.job.operations.iter().find(|op| op.id == id).unwrap();
+        let timing = plan
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap()
+            .planning;
+        let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+        eprintln!(
+            "mold {kind}: cold {elapsed:.3}s, operation {timing:?}, first {:?}, rest {:?} {:?}, load {}",
+            first_op.status,
+            rest_op.status,
+            rest_op.reason,
+            load.trim()
+        );
+        if rest_op.status.as_deref() == Some("refused") {
+            eprintln!(
+                "  cutting inputs {:?}",
+                rest_op.calculated.as_ref().map(|v| &v["notes"])
+            );
+        }
+        let operation_s = timing.map_or(f64::INFINITY, |timing| timing.time_ms / 1000.0);
+        plans.push((
+            kind,
+            budget,
+            operation_s,
+            first_op.status.as_deref() == Some("planned"),
+            registry
+                .plan_operation(&plan, &id)
+                .map(|path| path.cutting_length())
+                .map_err(|e| e.to_string()),
+        ));
+    }
+    if std::env::var("CHIPWISE_ENFORCE_PLAN_BUDGET").as_deref() == Ok("1") {
+        for (kind, budget, elapsed, prefix_planned, result) in plans {
+            assert!(
+                prefix_planned,
+                "{kind}: the large-tool predecessor did not plan"
+            );
+            assert!(
+                elapsed <= budget,
+                "{kind}: {elapsed:.3}s exceeds {budget:.3}s"
+            );
+            assert!(
+                matches!(result, Ok(length) if length > 0.0),
+                "{kind}: {result:?}"
+            );
+        }
+    }
+}
+
+// Use the mold's open ledge for pencil. The draft well's 2 mm
+// floor fillet is larger than the 1.5 mm pencil ball in the bundled catalog.
+fn mold_pencil_prefix(job: &Job) -> (Job, String) {
+    let mut job = job.clone();
+    let first = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == "parallel_finish")
+        .unwrap();
+    first.overrides.extend([
+        ("tool".into(), json!("bm6")),
+        ("floor_z_mm".into(), json!(-11.0)),
+        ("stepover_mm".into(), json!(0.5)),
+        ("slope_from_deg".into(), json!(0.0)),
+        ("slope_to_deg".into(), json!(5.0)),
+        ("cut_direction".into(), json!("conventional")),
+        ("pass_angle_deg".into(), json!(0.0)),
+        (
+            "containment".into(),
+            json!({"minX":2.0,"maxX":54.0,"minY":65.0,"maxY":80.0}),
+        ),
+    ]);
+    let id = first.id.clone();
+    for operation in &mut job.operations {
+        operation.enabled = operation.id == id;
+    }
+    (job, id)
+}
+
+thread_local! {
+    static MEASURE_REST: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(in crate::engine) fn measure_rest(op: &OpInput<'_>) -> bool {
+    MEASURE_REST.get()
+        && !op.op.0.contains("waterline_finish")
+        && !op.op.0.contains("parallel_finish")
+}
+
+pub(in crate::engine) fn plan_measured(
+    op: &OpInput<'_>,
+    input: chain::PlanInput<'_, '_>,
+) -> Result<PlannedOperation, NextPlanError> {
+    let failure = |stage, location, message| NextPlanError::Strategy {
+        operation: op.op.0.clone(),
+        stage,
+        location,
+        message,
+    };
+    let scene = chain::clearance_scene(input.part, input.fixtures, op.allowance)
+        .map_err(|error| failure("Configure".into(), None, error.to_string()))?;
+    let local;
+    let part_bvh = if let Some(bvh) = scene.part_bvh(input.part) {
+        bvh
+    } else {
+        local = chipwise_geom::Bvh::new(input.part);
+        &local
+    };
+    let linker = StandardLinker::new(input.link_options, Some(input.stock));
+    let stages = super::timing::StageTiming::default();
+    let mut env = PlanEnv {
+        part: input.part,
+        part_bvh,
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: input.assembly,
+        admissible: &MachineAdmissible {
+            model: input.machine,
+            setup: input.setup,
+        },
+        tolerance: input.tolerance,
+        stock: Some(input.stock),
+        cancellation: Default::default(),
+        progress: Some(&stages),
+    };
+    let result = pipeline::plan_with_stats(op, &mut env, &linker, &PlanOptions::default());
+    stages.advance(None);
+    let (path, stats) = result.map_err(|error| {
+        failure(
+            format!("{:?}", error.stage),
+            error.location.map(|p| p.to_array()),
+            error.to_string(),
+        )
+    })?;
+    eprintln!("{} PlanTimings {:?}", op.op.0, stats.timings);
+    Ok(PlannedOperation {
+        path,
+        allowance: op.allowance,
+        execution: None,
+    })
 }
