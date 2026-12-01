@@ -281,7 +281,12 @@ pub(super) fn axial_approach(
         return Ok(Some(Vec::new()));
     };
     if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
-        Ok(Some(vec![motion]))
+        let kind = if checks.options.rapid_air_links && checks.air_rapid(motion)? {
+            MoveKind::Rapid
+        } else {
+            motion.kind
+        };
+        Ok(Some(vec![Motion { kind, ..motion }]))
     } else {
         Ok(None)
     }

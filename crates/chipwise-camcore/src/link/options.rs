@@ -251,6 +251,10 @@ pub struct LinkOptions {
     pub stock_margin: f64,
     /// Permit rapids within the original stock bound when the stock is proved clear. Default is false.
     pub allow_rapids_inside_stock_bound: bool,
+    /// Use rapid for certified air moves and consider an air transfer for
+    /// long retraces between previously cut flat-tool stations.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rapid_air_links: bool,
 }
 
 impl Default for LinkOptions {
@@ -289,6 +293,7 @@ impl Default for LinkOptions {
             reposition_axis_change: 10.0_f64.to_radians(),
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
+            rapid_air_links: false,
         }
     }
 }

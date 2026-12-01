@@ -446,6 +446,26 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
+    pub(super) fn rapid_margin(&self) -> f64 {
+        let lever = self.env.assembly.reach();
+        let scale = (self.radius / if lever > 0.0 { lever } else { 1.0 }).max(1.0);
+        let tolerance = self.env.tolerance;
+        self.options.stock_margin
+            + scale
+                * (tolerance.share(ToleranceStage::Orientation)
+                    + tolerance.share(ToleranceStage::Post))
+    }
+
+    /// Keep the original stock-bound policy even after proving stock clearance.
+    pub(super) fn air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
+        Ok((self.options.allow_rapids_inside_stock_bound
+            || self
+                .stock_bounds
+                .is_none_or(|bounds| !bounds.intersects(&motion.curve.bounds())))
+            && self.stock_clear(motion, false, self.rapid_margin())?
+            && self.line_clear(motion)?)
+    }
+
     pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
         for &motion in motions {
             if !self.stock_enclosure_clear(motion, false, self.options.stock_margin)
@@ -668,6 +688,10 @@ impl<'a> Checks<'a, '_, '_> {
                 && self.env.scene.authorized_removal().has_cylinders()
                 && self.circular_stock_clear(motion, margin)
             || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
+    }
+
+    pub(super) fn above_stock_with_shank(&self, motion: Motion) -> bool {
+        self.above_stock(motion, 0.0, true)
     }
 
     fn circular_stock_clear(&self, motion: Motion, margin: f64) -> bool {
@@ -1326,7 +1350,14 @@ impl<'a> Checks<'a, '_, '_> {
                 if let Some((plane, radius)) = plane {
                     planes
                         .entry(plane)
-                        .or_insert_with(|| ClearedPlane::new(radius))
+                        .or_insert_with(|| {
+                            ClearedPlane::new(radius).with_stock_bound(self.stock_bounds.map(
+                                |bounds| chipwise_geom::Aabb2 {
+                                    min: bounds.min.truncate(),
+                                    max: bounds.max.truncate(),
+                                },
+                            ))
+                        })
                         .cut(from.tip.truncate(), to.tip.truncate());
                 }
                 continue;

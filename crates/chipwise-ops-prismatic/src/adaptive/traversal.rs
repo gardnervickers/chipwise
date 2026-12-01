@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_geom::{
-    Chart, Part, Point2, PointIn, Region2, Rigid, StandardChart, Unit3, UnitIn,
+    Aabb2, Chart, Part, Point2, PointIn, Region2, Rigid, StandardChart, Unit3, UnitIn,
     plane2d::{EdgeKind, OffsetOptions},
     tolerance::ToleranceStage,
 };
@@ -95,6 +95,16 @@ pub(super) fn clear_level(
         }
         _ => None,
     };
+    let stock_bound = shortcut_frame.and_then(|_| {
+        ctx.stock?
+            .clearance_bounds()
+            .ok()
+            .flatten()
+            .map(|bounds| Aabb2 {
+                min: bounds.min.truncate(),
+                max: bounds.max.truncate(),
+            })
+    });
     for (index, boundary) in section.centre_domain.components().iter().enumerate() {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let component = Region2::from_contours(
@@ -114,7 +124,12 @@ pub(super) fn clear_level(
             trail: Trail::default(),
             cut_count: 0,
             depth: level.depth,
-            shortcut: shortcut_frame.map(|frame| (frame, ClearedPlane::new(radius))),
+            shortcut: shortcut_frame.map(|frame| {
+                (
+                    frame,
+                    ClearedPlane::new(radius).with_stock_bound(stock_bound),
+                )
+            }),
             used_shortcuts: false,
         };
         let mut helical_chart = None;
@@ -468,8 +483,7 @@ impl ComponentPass {
         let mut start = 0;
         while start < route.len() {
             let mut end = start;
-            if route.len() - start >= 8
-                && start.is_multiple_of(8)
+            if route.len() - start >= 2
                 && let Some((frame, swept)) = &self.shortcut
             {
                 let project = |at: Point2| {
@@ -479,12 +493,26 @@ impl ComponentPass {
                         .truncate()
                 };
                 let from = project(station);
-                // Try the destination first. On a long curved retrace, a
-                // bounded lookahead can still cross short, cleared bends.
-                // Keep exact historical chords where the proof fails.
-                let candidates = [route.len() - 1, start + 31, start + 11];
-                if let Some(index) = candidates.into_iter().find(|&index| {
-                    index < route.len() && index >= start + 7 && {
+                // Tree distance and physical distance can differ greatly
+                // when the clearing front loops back on itself. Probe a
+                // nearby station far along the route as well as lookahead
+                // stations spaced by path progress.
+                let stride = ((route.len() - start) / 256).max(8);
+                let nearby = (start + 32..route.len())
+                    .step_by(stride)
+                    .rev()
+                    .find(|&index| {
+                        self.trail.nodes[route[index]].at.distance_squared(station) < 16.0
+                    });
+                let candidates = [
+                    Some(route.len() - 1),
+                    nearby,
+                    Some(start + 63),
+                    Some(start + 15),
+                    Some(start + 3),
+                ];
+                if let Some(index) = candidates.into_iter().flatten().find(|&index| {
+                    index < route.len() && index > start && {
                         let to = self.trail.nodes[route[index]].at;
                         swept.contains(from, project(to)) && stock.legal(station, to)
                     }
@@ -708,13 +736,15 @@ impl ComponentPass {
                 let after = vertices[(seam + 1) % vertices.len()];
                 let mut near = Vec::with_capacity(8);
                 for (id, node) in self.trail.nodes.iter().enumerate().rev() {
-                    if id == self.trail.current {
-                        continue;
-                    }
                     let distance = node.at.distance(to);
                     if distance > radius
                         || distance <= tolerance
                         || !turn_fits(node.at, to, after, radius)
+                    {
+                        continue;
+                    }
+                    if id == self.trail.current
+                        && !turn_fits(self.trail.nodes[node.parent].at, node.at, to, radius)
                     {
                         continue;
                     }
@@ -730,7 +760,8 @@ impl ComponentPass {
                 let source = near
                     .into_iter()
                     .find(|&(_, id)| admissible(stock, self.trail.nodes[id].at, to))?;
-                Some((source.0, source.1, seam))
+                let travel = self.trail.point().distance(self.trail.nodes[source.1].at);
+                Some((source.0 + travel, source.1, seam))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, source, seam)| (source, seam))

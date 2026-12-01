@@ -242,7 +242,11 @@ impl State {
         } else {
             self.spans
                 .extend(lead.motions(true).map(|m| motion_span(m, checks.job, &tag)));
-            cut_spans(pass, checks.job, checks.env, &mut self.spans);
+            if let Some(span) = super::in_piece::air_transfers(checks, pass)? {
+                self.spans.push(span);
+            } else {
+                cut_spans(pass, checks.job, checks.env, &mut self.spans);
+            }
             self.spans
                 .extend(out.motions(false).map(|m| motion_span(m, checks.job, &tag)));
         }
@@ -701,6 +705,15 @@ impl State {
         };
         let mut connection = Connection::new(LinkKind::MinimumLift);
         connection.add(withdrawal, checks, tag);
+        let shift = match shift {
+            Some(motion) if checks.options.rapid_air_links && checks.air_rapid(motion)? => {
+                Some(Motion {
+                    kind: MoveKind::Rapid,
+                    ..motion
+                })
+            }
+            motion => motion,
+        };
         connection.add(shift, checks, tag);
         connection.add(approach, checks, tag);
         connection.add(access.moves.iter().copied(), checks, tag);

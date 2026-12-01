@@ -59,6 +59,7 @@ pub fn link_options() -> LinkOptions {
     LinkOptions {
         entry: Vec::new(),
         stock_margin: 0.0,
+        rapid_air_links: true,
         ..Default::default()
     }
 }
