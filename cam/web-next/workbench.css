@@ -55,6 +55,7 @@ p { margin:6px 0; }
 .ready[data-state="empty"] { display:none; }
 .readiness-mark { width:7px; height:7px; border-radius:50%; background:var(--faint); }
 .ready[data-state="ready"] .readiness-mark { background:var(--ok); }
+.ready[data-state="ready"] .readiness-mark.warn { background:var(--warn); }
 .ready[data-state="blocked"] .readiness-mark { background:var(--warn); }
 .popover { position:relative; margin:0; }
 .popover > summary { display:flex; align-items:center; gap:9px; list-style:none; cursor:pointer; font-size:12px; color:var(--text); }

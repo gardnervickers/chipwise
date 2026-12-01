@@ -53,7 +53,7 @@ function readinessRows(s, issues) {
   }
   const seen = new Set();
   return issues.flatMap((issue,index) => {
-    if (issue.accepted) return [];
+    if (issue.accepted || issue.kind === 'switchedOff') return [];
     const group = groups.get(String(issue.target?.problem));
     if (group && seen.has(group.id)) return [];
     if (group) seen.add(group.id);
@@ -75,16 +75,22 @@ export function readiness(s) {
   const warningCount = activeNotes.filter(({issue}) => issue.severity === 'warning').length;
   const noteCount = activeNotes.length - warningCount;
   const reviews = [warningCount && countLabel(warningCount,'warning'), noteCount && countLabel(noteCount,'note')].filter(Boolean).join(' and ');
+  const offCount = switchedOffOps(s.job).length;
+  const off = offCount && `${countLabel(offCount,'operation')} switched off`;
   const working = s.pending || s.planning || !s.verified;
   const failed = !s.pending && !s.planning && (s.job.verification?.error || s.job.planRevision === null);
   const state = failed ? 'blocked' : working ? 'working' : s.blocked ? 'blocked' : 'ready';
   const blockedLabel = s.verification?.problems?.some((issue) => issue.stockReviewChanged && !issue.accepted) ?
     'Checked stock changed since acceptance' : 'Posting blocked';
   const sentence = working ? verificationStatus(s) :
-    s.blocked ? `${blockedLabel} · ${countLabel(readinessRows(s,blockers).length,'blocker')}${reviews ? ' and '+reviews : ''}` :
-    `Ready to post · ${reviews ? reviews+' to review' : countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
-  return [state,`<span class="readiness-mark" aria-hidden="true"></span><span>${sentence}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
+    s.blocked ? `${blockedLabel} · ${countLabel(readinessRows(s,blockers).length,'blocker')}${reviews ? ' and '+reviews : ''}${off ? ' · '+off : ''}` :
+    `Ready to post · ${[off,reviews && `${reviews} to review`].filter(Boolean).join(' · ') ||
+      countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
+  return [state,`<span class="readiness-mark${off && state === 'ready' ? ' warn' : ''}" aria-hidden="true"></span><span>${sentence}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
 }
+
+// Suggested operations the planner switched off. Operations the user disabled are not listed.
+const switchedOffOps = (job) => allOps(job).filter((op) => op.enabled === false && op.switchedOff);
 
 export function readinessDetails(s) {
   const { blockers = [], notes = [] } = s.job.readiness || {};
@@ -97,11 +103,18 @@ export function readinessDetails(s) {
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
     ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
     </div></li>`).join('');
+  const off = s.pending || s.planning ? [] : switchedOffOps(s.job);
   const unavailable = emptyProgramMessage(s.job);
   const current = s.verified && s.verification?.rev === s.job.rev;
   const status = unavailable || s.job.verification?.error || (current ? `Verified · revision ${s.job.rev}` : verificationStatus(s));
-  return `<div class="readiness-list">${[['Blockers',readinessRows(s,blockers),'blocker'],['Notes and warnings',readinessRows(s,notes),'note']].map(([title,items,action]) =>
-    `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
+  const rows = (title, items, action) =>
+    `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`;
+  return `<div class="readiness-list">${rows('Blockers',readinessRows(s,blockers),'blocker')}
+    ${off.length ? `<section aria-label="Switched-off operations"><h3>Switched off <span>${off.length}</span></h3>
+      <p class="hint">These suggested operations are off and not in the program.</p>
+      <ul>${off.map((op) => `<li><div>${h(op.name)}<small class="issue-summary">${h(op.switchedOff)}</small></div>
+        <div class="actions">${button('Show','op',{value:op.id,name:`Show ${op.name}`})}</div></li>`).join('')}</ul></section>` : ''}
+    ${rows('Notes and warnings',readinessRows(s,notes),'note')}
     <section aria-label="Verification problems"><h3>Problems</h3><p class="hint" role="status">${h(status)}</p>
       ${current ? problemList(s,'readiness',simulationProblems(s)) : ''}
       ${button('Run verification','verify',{disabled:s.pending || s.planning || s.job.planRevision === null || Boolean(unavailable)})}</section>
@@ -142,7 +155,7 @@ export function tree(s) {
       const prior = previousTimes.get(op.id);
       const duration = opDuration(op);
       const change = prior && prior !== duration && `${prior} → ${duration}`;
-      const meta = [change,cause || operationTool(s,op)].filter(Boolean).join(' · ');
+      const meta = [change,op.enabled === false && op.switchedOff || cause || operationTool(s,op)].filter(Boolean).join(' · ');
       const rowStatus = [problem,status,cause ? '' : reason].filter(Boolean).join(' · ');
       return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
         ${replanned ? `aria-description="${h(replanned)}"` : ''}
@@ -447,6 +460,7 @@ export function postPanel(s, previewOpen = false) {
   const files = s.postFiles;
   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
+  const offCount = s.pending || s.planning ? 0 : switchedOffOps(s.job).length;
   const setupCount = s.job.setups.length;
   const programTools = result?.programTools;
   const wear = result?.rev === s.job.rev ? result?.cutterWear : null;
@@ -482,6 +496,7 @@ export function postPanel(s, previewOpen = false) {
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${wear?.registers?.length ? `<div class="export-wear"><strong>Wear registers · ${h(wear.registers.map((n) => `D${n}`).join(', '))}</strong>
         <p>Use a signed tool-table diameter correction within ±${h(wear.maxDiameterMm.toFixed(3))} mm. Enter 0.000 mm for nominal.</p></div>` : ''}
+      ${offCount ? `<div class="note warn export-wear">${h(countLabel(offCount,'operation'))} switched off and not in this program. ${link('Readiness details','readiness-details')}</div>` : ''}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{

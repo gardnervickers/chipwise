@@ -394,6 +394,20 @@ pub(crate) fn snapshot(
                     blockers.push(issue("plan", &labels.text(reason), json!({})));
                 }
             }
+            for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
+                let (Some(name), Some(reason)) =
+                    (view["name"].as_str(), view["switchedOff"].as_str())
+                else {
+                    continue;
+                };
+                let mut note = issue(
+                    "switchedOff",
+                    &format!("{name}: {reason}"),
+                    json!({"op":view["id"], "name":name}),
+                );
+                note["severity"] = json!("warning");
+                notes.push(note);
+            }
             let mut skipped_warnings = HashSet::new();
             for skipped in rows(&plan.plan["skipped"]) {
                 let (Some(feature), Some(reason)) =
@@ -605,6 +619,14 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             let text = match (kind.as_str(), count, same_reason) {
                 ("chamfer", count, true) if first_text.starts_with("chamfer: no operation") => {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
+                }
+                ("switchedOff", 1, _) => format!("1 operation switched off: {first_text}"),
+                ("switchedOff", count, _) => {
+                    let names = entries
+                        .iter()
+                        .filter_map(|entry| entry["target"]["name"].as_str())
+                        .collect::<Vec<_>>();
+                    format!("{count} operations switched off: {}", names.join(", "))
                 }
                 (_, 1, _) => first_text.to_owned(),
                 ("left", _, true) if fixture.is_some() => first_text.to_owned(),
@@ -1004,6 +1026,14 @@ fn operation_view(
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+    }
+    if !working
+        && !op.enabled
+        && !edit.is_some_and(|edit| edit.enabled_edited)
+        && !draft.is_deleted(&op.id)
+        && let Some(reason) = reason
+    {
+        view["switchedOff"] = json!(switched_off_reason(&labels.text(reason), &name));
     }
     if let Some(orientation) = &op.orientation {
         view["orientation"] = json!(orientation);
@@ -1550,6 +1580,32 @@ pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     }
 }
 
+/// The cause without the operation name and planning stages that precede it.
+fn switched_off_reason(reason: &str, name: &str) -> String {
+    if reason.starts_with("no strategy available yet for ") {
+        return "No strategy available yet.".into();
+    }
+    let mut text = reason;
+    while let Some((_, rest)) = text
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(" (")?.split_once(')'))
+    {
+        let Some(cause) = rest
+            .strip_prefix(": ")
+            .or_else(|| rest.strip_prefix(" — "))
+            .or_else(|| {
+                rest.strip_prefix(" at [")?
+                    .split_once(" — ")
+                    .map(|(_, cause)| cause)
+            })
+        else {
+            break;
+        };
+        text = cause;
+    }
+    text.to_owned()
+}
+
 fn issue(kind: &str, text: &str, target: Value) -> Value {
     json!({"kind":kind, "text":text, "target":target})
 }
@@ -1664,6 +1720,31 @@ pub fn changed(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switched_off_reasons_drop_the_operation_and_stages() {
+        for (reason, expected) in [
+            (
+                "Face stock (Plan): Face stock (Clearance) at [1, 2, 3] mm — A chord hit.",
+                "A chord hit.",
+            ),
+            (
+                "Face stock (Pattern) — No pass reaches material.",
+                "No pass reaches material.",
+            ),
+            (
+                "no strategy available yet for slot",
+                "No strategy available yet.",
+            ),
+            (
+                "No rest cuts in the selected region.",
+                "No rest cuts in the selected region.",
+            ),
+            ("Face stock (Plan) stopped", "Face stock (Plan) stopped"),
+        ] {
+            assert_eq!(switched_off_reason(reason, "Face stock"), expected);
+        }
+    }
 
     #[test]
     fn rotary_machine_picker_exposes_joint_addresses() {

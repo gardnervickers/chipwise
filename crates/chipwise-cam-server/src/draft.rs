@@ -52,7 +52,7 @@ pub struct OpEdit {
     pub duplicate_of: Option<String>,
     ordered: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    enabled_edited: bool,
+    pub(crate) enabled_edited: bool,
 }
 
 impl Draft {

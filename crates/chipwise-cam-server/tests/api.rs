@@ -423,6 +423,31 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
+async fn operations_the_user_disables_are_not_reported_as_switched_off() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let off = ops(&initial)
+        .find(|op| op["switchedOff"].is_string())
+        .expect("a suggestion the planner switched off");
+    let id = off["id"].as_str().unwrap();
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled": false}),
+            rev(&initial),
+        )
+        .await;
+    let after = job.plan(rev(&edit)).await;
+    assert_eq!(op_by_id(&after, id)["enabled"], false);
+    assert!(op_by_id(&after, id)["switchedOff"].is_null());
+    for op in ops(&initial).filter(|op| op["id"] != id) {
+        let id = op["id"].as_str().unwrap();
+        assert_eq!(op_by_id(&after, id)["switchedOff"], op["switchedOff"]);
+    }
+}
+
+#[tokio::test]
 async fn default_sample_jobs_generate_every_enabled_operation() {
     for (name, expected_thread) in [
         ("bracket", Some(("M5×0.8", 0.8))),
@@ -439,6 +464,26 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         }
         for op in ops(&snapshot).filter(|op| op["enabled"] == false) {
             assert_eq!(op["status"], "disabled", "{name}: {op}");
+        }
+        let off: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == false).collect();
+        assert!(!off.is_empty(), "{name}");
+        for op in &off {
+            let reason = op["switchedOff"].as_str().unwrap_or_default();
+            assert!(!reason.is_empty(), "{name}: {op}");
+            assert!(!reason.contains(op["name"].as_str().unwrap()), "{reason}");
+        }
+        let notes: Vec<_> = snapshot["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| note["kind"] == "switchedOff")
+            .collect();
+        assert_eq!(notes.len(), 1, "{name}");
+        assert_eq!(notes[0]["severity"], "warning");
+        assert_eq!(notes[0]["targets"].as_array().unwrap().len(), off.len());
+        let text = notes[0]["text"].as_str().unwrap();
+        for op in &off {
+            assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
         }
         let spots: Vec<_> = enabled.iter().filter(|op| op["kind"] == "spot").collect();
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");

@@ -361,6 +361,7 @@ export function opPanel(s) {
     </header>
     <div class="pbody op-inspector">
       ${op.refusal && !s.planning && op.enabled !== false ? refusalPanel(s,op,color) :
+        op.enabled === false && op.switchedOff && !s.planning ? `<div class="sect">${note(`Switched off. ${op.switchedOff}`,'warn')}</div>` :
         status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
         op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
