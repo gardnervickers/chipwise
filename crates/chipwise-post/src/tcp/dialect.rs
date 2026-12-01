@@ -21,12 +21,25 @@ pub enum Orientation {
     Vector,
 }
 
+/// Policy for a requested TCP feed above a configured joint velocity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedLimit {
+    /// Keep the requested feed and record joint velocity warnings.
+    Warn,
+    /// Reduce the emitted feed to fit all joint velocity limits.
+    #[default]
+    Clamp,
+}
+
 /// Settings common to the built-in TCP dialects.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     /// Orientation encoding, when supported by the dialect.
     pub orientation: Orientation,
+    /// Joint velocity policy for TCP blocks.
+    pub feed_limit: FeedLimit,
     /// XYZ and IJK centre decimal places. The dialect supplies the default.
     pub linear_decimals: Option<usize>,
     /// Optional override for LinuxCNC's TCP-engage remap.
@@ -160,6 +173,7 @@ fn schema(vector: bool, remap: bool) -> Value {
         "type": "object", "additionalProperties": false,
         "properties": {
             "orientation": {"enum": orientation, "default": "angles"},
+            "feed_limit": {"enum": ["warn", "clamp"], "default": "clamp"},
             "linear_decimals": {"type": "integer", "minimum": 0, "maximum": 9, "default": 4},
             "g28": {"type": "boolean", "default": false}
         }

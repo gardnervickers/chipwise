@@ -14,10 +14,13 @@ JSON, or `profiles::named` for any of the six generic fixtures listed in
 velocity and acceleration use mm, mm/s and mm/s². Rotary travel, velocity
 and acceleration use degrees, degrees/s and degrees/s². `rotaries` lists
 table stages followed by head stages, innermost first on each side. Each
-stage stores its unit direction at zero angles, sign, side and pivot. The
-optional `continuous_rotaries` array in the machine record names joints with
-no physical travel bounds. Other joints use inclusive `min` and `max`.
-Controller address wrapping is a separate setting.
+stage stores its unit direction at zero angles, sign, side and pivot. Set
+`continuous: true` on a stage that can make full turns. A continuous joint
+with `winding_limit_deg: 720` can command angles in the inclusive range
+from −720° to +720°. Omit the positive `winding_limit_deg` to allow unlimited
+winding. The older `continuous_rotaries` list still declares continuous
+axes. Other joints use inclusive `min` and `max`. Controller address
+wrapping is a separate setting.
 
 Lowering iterates the installed joints. The current `Machine` and simulator
 contract exposes three Cartesian coordinates and up to two installed
@@ -103,17 +106,30 @@ Lowering validates the canonical toolpath and checks rotary reach before
 emission. `lower_with_control` also reports fractions for validation,
 selection and emission, and polls an optional cancellation flag. It
 selects the inverse branch and limited winding over each operation's
-motion graph. The primary cost is the number of rewinds. The
-secondary cost is the sum of absolute rotary travel divided by joint rate.
-Continuous joints use the nearest equivalent winding relative to each
-predecessor and can accumulate turns. Cutting edges stay on a continuous
-inverse branch. A branch may merge through a pole if the swivel stays
-parked. A rewind retracts at the preceding pose, unwinds with its tip
-parked, then returns to that pose before resuming the interrupted move.
+motion graph. Bounded joints enumerate physically admissible windings.
+For a continuous joint with a winding limit, the search favors authored
+clearance repositions and retract or rapid links, then pass boundaries,
+before interrupting between two cutting commands. It minimizes the
+additional rewinds and uses rotary travel divided by joint rate to rank
+equivalent paths. Unlimited joints normally take the equivalent angle
+nearest the preceding command and can accumulate turns. `prefer_unwound`
+adds a small per-sample cost for absolute winding and lets the search
+choose an equivalent angle near zero at a clearance opportunity. The
+preference alone can select a rewind at an existing clearance reposition
+or rapid link. `Lowered::max_winding_deg` gives the maximum absolute angle
+of each installed rotary.
+
+Cutting edges stay on a continuous inverse branch. A branch may merge
+through a pole if the swivel stays parked. A generated rewind retracts at
+the preceding pose, unwinds with its tip parked, then returns to that pose
+before resuming the interrupted move. Winding changes at authored
+repositions use their requested clearance and outgoing pose.
 The retract, unwind and transfer use rapid. The return is a linear
 approach with `Lead` semantic and the interrupted arriving sample's
 unmodified feed. A sample with rapid feed keeps a rapid approach.
-`rewind_by_op` overrides the default `allow_rewind`.
+`rewind_by_op` overrides the default `allow_rewind` for generated
+retracts. Authored clearance moves remain available to winding selection
+when generated retracts are disabled.
 
 Within the pole cone, which defaults to one degree, lowering holds the
 swivel at the incoming angle when the predicted tool direction satisfies
@@ -144,17 +160,27 @@ non-controller curves use straight chords sized by the tessellation share.
 `Lowered` records the maximum certified angular and linear orientation
 deviation and the maximum tessellation deviation.
 
-A move's time is the largest of its tip length divided by programmed tip
-speed, the rotary travel divided by the corresponding rates, and the
-sampled carriage derivative divided by the corresponding linear rates.
-The carriage derivative bound pads the sampled secants using a curvature
-bound. Rapids use available maximum rates. Acceleration is profile
-metadata for later smoothing or controller timing. Absolute linear travel
-uses the shared TCP inverse plus work offset and gauge compensation along
-the zero-angle spindle. The trace checks samples and bounds intervening
-extrema. Lowering records `LinearTravelSkipped` when either absolute
-reference is missing. Without a gauge length, relative carriage timing
-uses a zero gauge. Feed per revolution uses the active spindle event.
+Lowering and the independent simulator use the same exact-stop block model.
+It measures how rapidly the TCP inverse moves each physical joint as the
+block progresses. The trace pads sampled carriage secants using a second
+derivative bound. It intersects the requested feed with joint velocity
+limits, then uses a triangular or trapezoidal progress profile when every
+moving joint has acceleration data. The model reserves part of the
+acceleration budget for carriage curvature. When acceleration data are
+missing it uses constant progress speed with the available rate limits.
+The estimate includes programmed dwells and models a stop between blocks.
+Controller blending, jerk, and controller-managed tool changes are outside
+this estimate. Quantization and arc linearization can change the decoded
+block geometry and time.
+
+Absolute linear travel uses the TCP inverse plus work offset and gauge
+compensation along the zero-angle spindle. Lowering checks samples and
+bounds intervening extrema. It records `LinearTravelSkipped` when either
+absolute reference is missing. Relative carriage timing uses zero gauge
+when no length is supplied. Feed per revolution uses the active spindle
+speed. A lowered move keeps the velocity-only duration for feed audits
+and stationary-tip angular feed words. Its achievable duration drives
+replay and the program total.
 
 ## Cycles, clearance and consumers
 
