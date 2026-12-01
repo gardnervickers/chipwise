@@ -15,6 +15,18 @@ when the required preparation is missing. The empty-program test keeps the
 floor enabled and confirms its refusal after disabling facing. The server,
 app and web-next test audit found no other stale floor availability assertions.
 
+Merged `origin/main` at `c219c0cc` with setup fixture trimming, contact backend
+selection, and the floor's incoming-stock limits and stay-down links. Parallel,
+waterline, scallop, and floor finishing now use the setup trimming policy.
+The shared linker checks the resulting approaches and transfers against the
+setup fixtures. Readiness and verification report each fixture that clipped
+cutting motion through the existing leftover fields.
+
+The cube regressions cover a clamp crossing an authored top face for
+parallel and floor finishing. Both verify the fixture ID in readiness,
+collision-free posted motion, and canonical path equality between a
+fixture-free setup and one with a distant clamp.
+
 ### API and planning
 
 - `FloorFinish::new(FloorOptions)` takes stepover, independent axial and

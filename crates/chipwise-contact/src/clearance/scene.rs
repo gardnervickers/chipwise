@@ -551,6 +551,27 @@ impl<'scene> ClearanceScene<'scene> {
         })
     }
 
+    /// Borrow the sources of the remaining bodies, preserving clearance rules
+    /// and their insertion order.
+    pub fn without_kind(&self, excluded: ObstacleKind) -> ClearanceScene<'_> {
+        ClearanceScene {
+            backend: self.backend,
+            obstacles: self
+                .obstacles()
+                .filter(|body| body.kind != excluded)
+                .map(|body| Obstacle {
+                    name: body.name.to_owned(),
+                    kind: body.kind,
+                    source: Box::new(body.source),
+                    required_clearance: body.required_clearance,
+                    allowance: body.allowance,
+                    axial_cache: AxialCache::default(),
+                })
+                .collect(),
+            authorized_removal: self.authorized_removal.clone(),
+        }
+    }
+
     /// Adds a named mesh with the specified clearance and zero allowance.
     pub fn add_mesh(
         &mut self,

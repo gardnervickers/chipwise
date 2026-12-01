@@ -57,10 +57,7 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    let options = PlanOptions {
-        local_stock_bounds: input.link_options.local_stock_clearance,
-        ..PlanOptions::for_setup()
-    };
+    let options = setup_plan_options(&input);
     chipwise_gate::chain::plan_and_link_with_options(operation, input, backend, &options)
         .map_err(|failure| plan_error(operation, failure))
 }
@@ -70,19 +67,27 @@ pub(crate) fn plan_finishing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
-) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
+) -> Result<(Toolpath, SelectionTrim, Vec<String>), NextPlanError> {
+    let options = setup_plan_options(&input);
     chipwise_gate::chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
         |op, env, linker| {
-            let resolved = pipeline::resolve(op, env)?;
+            let resolved = pipeline::resolve_with_options(op, env, &options)?;
             let path = pipeline::link_resolved(op, env, linker, &resolved)?;
-            Ok((path, resolved.trimmed))
+            Ok((path, resolved.trimmed, resolved.fixture_leftovers))
         },
     )
     .map(|(planned, _)| planned)
     .map_err(|failure| plan_error(operation, failure))
+}
+
+fn setup_plan_options(input: &PlanInput<'_, '_>) -> PlanOptions {
+    PlanOptions {
+        local_stock_bounds: input.link_options.local_stock_clearance,
+        ..PlanOptions::for_setup()
+    }
 }
 
 fn plan_error(operation: &OpInput<'_>, failure: chipwise_gate::Failure) -> NextPlanError {

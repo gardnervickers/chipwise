@@ -433,6 +433,11 @@ pub(super) fn resolve_inner(
         None,
         used_tessellation + normals.deviation_mm,
     )?;
+    let cutter_bands = if regions.values().any(SelectionRegion::has_footprints) {
+        env.assembly.cutter().profile().bounding_cylinders()
+    } else {
+        Vec::new()
+    };
     let context = PassResolver {
         context,
         checker,
@@ -441,18 +446,49 @@ pub(super) fn resolve_inner(
         trim_fixtures: &trim_fixtures,
         has_filters,
         regions: &regions,
-        normals,
+        normals: &normals,
         keep_policy_normals: options.smoothing.is_some() && job.policy.needs_contact_normal(),
         reuse_clearance_margins: env
             .scene
             .obstacles()
             .all(|obstacle| obstacle.source.signed_distance_is_lipschitz()),
-        cutter_bands: if regions.values().any(SelectionRegion::has_footprints) {
-            env.assembly.cutter().profile().bounding_cylinders()
-        } else {
-            Vec::new()
-        },
+        cutter_bands: &cutter_bands,
     };
+    let contact_selection = context.contact_selection();
+    let late_trim_scene = (!trim_fixtures.is_empty()
+        && job.policy.is_constant()
+        && !job.policy.needs_contact()
+        && job.policy.accessible_options().is_none()
+        && (has_located_guides
+            || contact_selection
+                && prepared.iter().any(|work| {
+                    matches!(&work.geometry, PreparedGeometry::Explicit(samples) if samples.iter().any(|sample| sample.contact.is_some()))
+                })))
+    .then(|| env.scene.without_kind(ObstacleKind::Fixture));
+    let late_trim_env = late_trim_scene.as_ref().map(|scene| PlanEnv {
+        scene,
+        cancellation: env.cancellation.clone(),
+        ..*env
+    });
+    let no_trim = fixtures::TrimFixtures::default();
+    let late_trim_context = late_trim_env
+        .as_ref()
+        .map(|env| {
+            let sweep = context.context.sweep;
+            let checker = ClearanceChecker::new(env.scene, env.assembly, sweep)
+                .map_err(|error| PlanError::contact(&job.op, Stage::Clearance, None, error))?;
+            Ok::<_, PlanError>(PassResolver {
+                context: ResolveCtx { job, env, sweep },
+                checker,
+                trim_fixtures: &no_trim,
+                reuse_clearance_margins: env
+                    .scene
+                    .obstacles()
+                    .all(|body| body.source.signed_distance_is_lipschitz()),
+                ..context
+            })
+        })
+        .transpose()?;
     let locator = measure_stage(
         &mut stats,
         |times| &mut times.contact_ms,
@@ -520,7 +556,31 @@ pub(super) fn resolve_inner(
         |times| &mut times.clearance_ms,
         |(work, located)| {
             stats::record(|counters| counters.guide_samples += located.samples.len());
-            let resolved = context.check(&work, located, locator.as_ref())?;
+            // Keep the original contact and selection checks on the chord.
+            // Clipping can then shorten it without inventing a contact witness
+            // for the new endpoint or trimming off-target cuts.
+            let late_trim = late_trim_context.as_ref().filter(|_| {
+                let has_contact = match &work.geometry {
+                    WorkGeometry::Guide(guide) => guide.projection != Projection::CheckOnly,
+                    WorkGeometry::Explicit(_) => {
+                        contact_selection
+                            && located
+                                .samples
+                                .iter()
+                                .any(|sample| sample.contact.is_some())
+                    }
+                };
+                has_contact
+                    && located
+                        .samples
+                        .windows(2)
+                        .all(|pair| pair[0].axis == pair[1].axis)
+            });
+            let mut resolved =
+                late_trim
+                    .unwrap_or(&context)
+                    .check(&work, located, locator.as_ref())?;
+            resolved.trim_fixtures_after_selection = late_trim.is_some();
             Ok::<_, PlanError>((work, resolved))
         },
     );
@@ -533,13 +593,17 @@ pub(super) fn resolve_inner(
             |times| &mut times.smoothing_ms,
             |(work, mut checked)| {
                 for piece in &mut checked.passes {
-                    context.smooth(
-                        &work,
-                        piece,
-                        locator.as_ref(),
-                        options,
-                        &mut checked.tolerance,
-                    )?;
+                    if checked.trim_fixtures_after_selection {
+                        options.validate(&piece.pass.samples, job, env)?;
+                    } else {
+                        context.smooth(
+                            &work,
+                            piece,
+                            locator.as_ref(),
+                            options,
+                            &mut checked.tolerance,
+                        )?;
+                    }
                 }
                 Ok((work, checked))
             },
@@ -599,15 +663,29 @@ pub(super) fn resolve_inner(
             }
         }
         let min_length = context.selection_min_length();
-        passes.extend(
-            checked
-                .passes
-                .into_iter()
-                .map(|piece| piece.pass)
-                .filter(|piece| {
-                    min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length
-                }),
-        );
+        let mut keep = |piece: ResolvedPass| {
+            if min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length {
+                passes.push(piece);
+            }
+        };
+        for piece in checked.passes.into_iter().map(|piece| piece.pass) {
+            if checked.trim_fixtures_after_selection {
+                measure_stage(
+                    &mut stats,
+                    |times| &mut times.clearance_ms,
+                    || {
+                        trim_fixtures.clip_resolved(
+                            context.context,
+                            piece,
+                            &mut fixture_leftovers,
+                            &mut keep,
+                        )
+                    },
+                )?;
+            } else {
+                keep(piece);
+            }
+        }
     }
     if passes.is_empty() {
         if !fixture_leftovers.is_empty() {
@@ -920,6 +998,7 @@ struct Checked {
     explicit_projection_rad: f64,
     fixture_leftovers: BTreeSet<String>,
     access_refusals: Vec<AccessRefusal>,
+    trim_fixtures_after_selection: bool,
 }
 
 struct CheckedPass {
@@ -942,10 +1021,10 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     trim_fixtures: &'a fixtures::TrimFixtures<'a>,
     has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
-    normals: ContactNormals,
+    normals: &'a ContactNormals,
     keep_policy_normals: bool,
     reuse_clearance_margins: bool,
-    cutter_bands: Vec<BoundingCylinder>,
+    cutter_bands: &'a [BoundingCylinder],
 }
 
 impl PassResolver<'_, '_, '_> {
@@ -969,7 +1048,7 @@ impl PassResolver<'_, '_, '_> {
                     job,
                     env,
                     locator,
-                    &self.normals,
+                    self.normals,
                 )?;
                 let orientation_mm =
                     oriented.exact_projection_mm + oriented.policy_interpolation_mm;
@@ -1761,6 +1840,7 @@ impl PassResolver<'_, '_, '_> {
             tolerance: located.tolerance,
             explicit_projection_rad,
             fixture_leftovers: trim.leftovers,
+            trim_fixtures_after_selection: false,
             access_refusals: access.map_or_else(Vec::new, |mut changes| {
                 changes.refusals.sort_by_key(|refusal| refusal.sample);
                 changes.refusals

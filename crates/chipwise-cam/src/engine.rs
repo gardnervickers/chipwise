@@ -446,8 +446,10 @@ pub(crate) fn run(
             if operation.kind == "edge_chamfer" {
                 chamfer::checked_path(op, input, inputs.contact_backend)
             } else if crate::finish_selection::supports_kind(&operation.kind) {
-                let (path, trimmed) = chain::plan_finishing(op, input, inputs.contact_backend)?;
+                let (path, trimmed, fixture_leftovers) =
+                    chain::plan_finishing(op, input, inputs.contact_backend)?;
                 let mut planned = PlannedOperation::with_path(path, op.allowance);
+                planned.fixture_leftovers = fixture_leftovers;
                 planned.execution = Some(OperationExecution {
                     readouts: serde_json::json!({ "trimmed": trimmed }),
                     notes: Vec::new(),
