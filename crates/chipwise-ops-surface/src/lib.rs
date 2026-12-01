@@ -7,4 +7,5 @@
 
 pub mod parallel;
 pub mod rest;
+pub mod rest_rough;
 pub mod waterline;

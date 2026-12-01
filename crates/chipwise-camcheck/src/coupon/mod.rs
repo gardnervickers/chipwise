@@ -4,6 +4,7 @@ pub mod blade;
 mod cone;
 mod groove;
 mod pocket;
+pub mod rest;
 mod sphere;
 mod stepped;
 

@@ -13,4 +13,5 @@ chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 
 [dev-dependencies]
+chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }
