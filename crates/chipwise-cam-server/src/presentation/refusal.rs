@@ -106,6 +106,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             actions.push(field("Review stock…", "stock"));
             "Stock is too large at this tolerance"
         }
+        "stock_section_limit" => {
+            actions.push(field("Select smaller floor regions…", "targets"));
+            "Roughing section is too large at this tolerance"
+        }
         "tool_assembly_conflict" => {
             actions.push(json!({"label":"Use setup stickout","patch":{"reset":["stickout"]}}));
             "Stickout conflicts with the setup assembly"

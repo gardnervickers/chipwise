@@ -32,6 +32,7 @@ impl NextPlanError {
                         ("entry_blocked", detail)
                     }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
+                    PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
                     PlanErrorKind::RegionEmpty
                         if message.starts_with("No part of the selected wall is reachable") =>
                     {

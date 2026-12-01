@@ -1329,8 +1329,13 @@ impl Session {
                     };
                     let reason = match diagnostic["code"].as_str() {
                         Some(
-                            code @ ("invalid_selection" | "entry_blocked" | "wear_lead"
-                            | "stock_too_large" | "empty_region" | "unreachable"),
+                            code @ ("invalid_selection"
+                            | "entry_blocked"
+                            | "wear_lead"
+                            | "stock_too_large"
+                            | "stock_section_limit"
+                            | "empty_region"
+                            | "unreachable"),
                         ) => code,
                         _ if outcome["reason"]
                             .as_str()

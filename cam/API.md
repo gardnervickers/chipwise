@@ -48,7 +48,7 @@ A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featur
 An enabled operation with a planner refusal or an unavailable strategy
 includes `refusal:{code,stage,title,detail,at?,actions}`. The original planner
 message remains in `reason`. Codes are `entry_blocked`, `stock_too_large`,
-`empty_region`, `wear_lead`, `breakthrough_fixture`, `unreachable`, `no_strategy`, and `unspecified`
+`stock_section_limit`, `empty_region`, `wear_lead`, `breakthrough_fixture`, `unreachable`, `no_strategy`, and `unspecified`
 when the planner gives no specific cause. When supplied,
 `at:{frame:"setup",xyz:[x,y,z]}` is in millimetres in the operation's owning
 setup, including for indexed operations. Each action has a `label`. A `field`

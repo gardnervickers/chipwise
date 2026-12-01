@@ -51,6 +51,8 @@ pub enum PlanErrorKind {
     RegionEmpty,
     /// Required tolerance could not be met.
     ToleranceNotAchievable,
+    /// The requested planar stock section exceeds the sampling budget.
+    StockSectionLimit,
     /// The operation was cancelled.
     Cancelled,
     /// The requested orientation cannot be reached.
