@@ -18,7 +18,7 @@ use chipwise_camcore::{
     link::StandardLinker,
     pipeline::{
         self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection,
-        SplitReason,
+        SplitReason, Stage,
     },
     select::{AvoidGeometry, Selection, Target},
 };
@@ -73,6 +73,7 @@ impl NextPlanner for Planner {
                 allowance: 0.0,
                 execution: None,
                 chamfer_notes: Vec::new(),
+                fixture_leftovers: Vec::new(),
                 authorized_removal: Default::default(),
             });
         }
@@ -325,12 +326,15 @@ fn plan(
     };
     let mut resolved = match result {
         Ok(resolved) => resolved,
-        Err(error) if error.kind == PlanErrorKind::RegionEmpty => {
+        Err(error)
+            if error.kind == PlanErrorKind::RegionEmpty && error.stage != Stage::Clearance =>
+        {
             return Ok(PlannedOperation {
                 path: None,
                 allowance: job.allowance,
                 execution: None,
                 chamfer_notes: notes,
+                fixture_leftovers: Vec::new(),
                 authorized_removal: Default::default(),
             });
         }
@@ -366,14 +370,16 @@ fn plan(
                     allowance: job.allowance,
                     execution: None,
                     chamfer_notes: notes,
+                    fixture_leftovers: resolved.fixture_leftovers,
                     authorized_removal: Default::default(),
                 });
             }
             Err(error)
-                if matches!(
-                    error.kind,
-                    PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
-                ) =>
+                if resolved.fixture_leftovers.is_empty()
+                    && matches!(
+                        error.kind,
+                        PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
+                    ) =>
             {
                 let Some(at) = error.location else {
                     return Err(error);
@@ -406,6 +412,7 @@ fn plan(
         allowance: job.allowance,
         execution: None,
         chamfer_notes: notes,
+        fixture_leftovers: Vec::new(),
         authorized_removal: Default::default(),
     })
 }

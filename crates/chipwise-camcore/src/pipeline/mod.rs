@@ -99,6 +99,17 @@ pub fn plan(
     plan_with_options(job, env, linker, &PlanOptions::default())
 }
 
+/// Plan with the standard pipeline and report the fixtures that trimmed cutting motion.
+pub fn plan_with_fixture_leftovers(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+) -> Result<(Toolpath, Vec<String>), PlanError> {
+    let resolved = resolve(job, env)?;
+    let path = link_resolved(job, env, linker, &resolved)?;
+    Ok((path, resolved.fixture_leftovers))
+}
+
 /// Run the standard pipeline and linker with optional smoothing.
 pub fn plan_with_options(
     job: &OpInput<'_>,
