@@ -448,18 +448,26 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 }
 
 fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
-    let error = |message| input_error(input.operation, message);
-    let overrides = &input.operation.overrides;
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
     let target = if input.geometry["selected_floor_z"].is_number() {
         Target::Faces(
-            serde_json::from_value(input.geometry["target_faces"].clone())
-                .map_err(|err| error(format!("Finishing target faces: {err}")))?,
+            serde_json::from_value(input.geometry["target_faces"].clone()).map_err(|err| {
+                input_error(input.operation, format!("Finishing target faces: {err}"))
+            })?,
         )
     } else {
         Target::WholePart
     };
+    selection_for_target(input, target)
+}
+
+pub(super) fn selection_for_target(
+    input: &NextPlanInput<'_>,
+    target: Target,
+) -> Result<Selection, NextPlanError> {
+    let error = |message| input_error(input.operation, message);
+    let overrides = &input.operation.overrides;
     let value = |key: &str| overrides.get(key).filter(|v| !v.is_null());
     let containment = match (value("boundary"), value("containment")) {
         (Some(_), Some(_)) => {

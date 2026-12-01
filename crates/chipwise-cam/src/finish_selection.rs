@@ -23,6 +23,11 @@ const SETTINGS: &[&str] = &[
     "slope_to_deg",
 ];
 
+// Swarf takes a centre rectangle and the native limits, not boundary modes.
+fn supports_setting(kind: &str, key: &str) -> bool {
+    supports_kind(kind) || kind == "swarf_finish" && key != "boundary"
+}
+
 /// Check the saved restrictions before generating any cutting motion. Return
 /// every offending setting so one reset can recover even a multiply-invalid file.
 pub fn issues<'a>(
@@ -50,7 +55,7 @@ pub fn issues<'a>(
                     format!("Conflicting saved values for {alias}.")
                 } else if kind == "outside_profile" && key == "containment" {
                     "Contour containment is unsupported. Contour follows the selected walls.".into()
-                } else if !supports_kind(kind) {
+                } else if !supports_setting(kind, key) {
                     format!("{kind} does not support {key}.")
                 } else if both_boundaries && matches!(key, "boundary" | "containment") {
                     "An operation can have only one boundary.".into()

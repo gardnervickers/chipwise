@@ -111,6 +111,8 @@ struct Preview {
     toolpath: ToolpathDocument,
     gates: Option<Vec<Gate>>,
     gates_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    swarf_deviation: Option<Value>,
 }
 
 async fn plan_operation(
@@ -181,5 +183,6 @@ fn preview(
         toolpath: ToolpathDocument::new(vec![path.clone()]),
         gates,
         gates_reason,
+        swarf_deviation: operation.readouts.get("swarfDeviation").cloned(),
     })
 }

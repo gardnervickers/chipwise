@@ -31,6 +31,7 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
         "flat_finish" | "flatFinish" | "floor_finish" | "finish" => "flat_finish",
         "parallel_finish" | "parallel" | "finish_3d" => "parallel_finish",
         "waterline_finish" | "waterline" => "waterline_finish",
+        "swarf_finish" | "swarf" => "swarf_finish",
         "scallop_finish" | "scallop" => "scallop_finish",
         "wall_finish" => "wall_finish",
         "outside_profile" | "contour" | "profile" => "outside_profile",
@@ -214,6 +215,39 @@ pub(crate) fn geometry(
         .targets
         .as_ref()
         .ok_or("missing operation targets")?;
+    if kind == "swarf_finish" {
+        let mut faces = surface.faces(targets)?;
+        if let Some(names) = operation.overrides.get("face_names") {
+            for name in names
+                .as_array()
+                .ok_or("Swarf face_names must be an array")?
+            {
+                let name = name.as_str().ok_or("Swarf face names must be strings")?;
+                let id = surface.part.analysis["faces"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|face| face["name"] == name)
+                    .and_then(|face| face["id"].as_u64())
+                    .ok_or_else(|| format!("Unknown swarf face {name:?}"))?;
+                faces.push(id);
+            }
+        }
+        faces.sort_unstable();
+        faces.dedup();
+        for &id in &faces {
+            let range = usize::try_from(id)
+                .ok()
+                .and_then(|id| surface.part.mesh["faces"].get(id));
+            if range.and_then(|range| range[1].as_u64()).unwrap_or(0) == 0 {
+                return Err(format!("Face {id} has no machinable STEP surface"));
+            }
+        }
+        if faces.is_empty() {
+            return Err("Select one or more swarf wall faces".into());
+        }
+        return Ok(json!({"faces":faces,"target_faces":faces}));
+    }
     let source_kind = match kind {
         "scallop_finish" | "waterline_finish" => "parallel_finish",
         _ => kind,

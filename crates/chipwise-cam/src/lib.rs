@@ -295,6 +295,23 @@ pub fn operation_catalog() -> Value {
             ],
         ),
         (
+            "swarf_finish",
+            "Swarf flank finishing",
+            &[
+                "tool",
+                "plunge_mm_min",
+                "stepdown_mm",
+                "radial_allowance_mm",
+                "cut_direction",
+                "containment",
+                "floor_offset_mm",
+                "max_segment_mm",
+                "max_fanning_deg_per_mm",
+                "max_tilt_deg",
+                "near_ruled_tolerance_mm",
+            ],
+        ),
+        (
             "scallop_finish",
             "3D scallop finishing",
             &[
@@ -1111,6 +1128,9 @@ fn normalize_operations(
                 operation.kind = kind.into();
             }
         }
+        if operation.kind == "swarf" && operation.geometry.is_some() {
+            operation.kind = "swarf_finish".into();
+        }
         if operation.geometry.is_some() || operation.targets.is_some() {
             if operation.id.is_empty() {
                 operation.id = Uuid::new_v4().to_string();
@@ -1275,6 +1295,12 @@ fn normalize_operations(
                     .is_some_and(|geometry| geometry.get("template").is_some());
             let mut geometry = match if selected {
                 operation_targets::geometry(&operation, &templates, &surface)
+            } else if operation.kind == "swarf_finish" {
+                operation
+                    .geometry
+                    .as_ref()
+                    .ok_or_else(|| "Missing swarf guides".into())
+                    .and_then(|source| user_geometry(&operation.kind, source, roughing))
             } else if operation.orientation.is_some() {
                 user_geometry(
                     &operation.kind,
@@ -1289,7 +1315,10 @@ fn normalize_operations(
                     .and_then(|source| user_geometry(&operation.kind, &source, roughing))
             } {
                 Ok(geometry) => {
-                    if !selected && operation.orientation.is_none() {
+                    if !selected
+                        && operation.orientation.is_none()
+                        && operation.kind != "swarf_finish"
+                    {
                         operation
                             .geometry_frame
                             .get_or_insert_with(|| frame.clone());
@@ -1420,6 +1449,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         ],
         "counterbore" => &["centers", "diameter", "top_z", "floor_z"],
         "slot" => &["a", "b", "width", "top_z", "floor_z", "bottom"],
+        "swarf_finish" => &["lower_guide", "upper_guide"],
         "roughing" | "parallel_finish" => {
             geometry = roughing
                 .filter(|target| target.get("refusal").is_none())

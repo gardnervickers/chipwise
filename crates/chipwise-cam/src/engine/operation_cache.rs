@@ -50,7 +50,15 @@ pub(crate) fn scope(
     if let Some(prefs) = settings.get_mut("prefs").and_then(Value::as_object_mut) {
         prefs.remove("keepOperationOrder");
     }
-    digest((&part.sha256, settings, inputs, machine, registry_revision))
+    // A swarf job can use a different machine model for the entire setup.
+    digest((
+        &part.sha256,
+        settings,
+        inputs,
+        machine,
+        registry_revision,
+        super::uses_swarf(job),
+    ))
 }
 
 struct Lru<K, V> {

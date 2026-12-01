@@ -28,6 +28,7 @@ pub mod environment;
 mod facing;
 pub(crate) mod indexed;
 mod next_surface;
+mod next_swarf;
 pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 pub(crate) mod stock;
@@ -201,6 +202,7 @@ impl NextRegistry {
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("scallop_finish", next_surface::FinishingPlanner);
+            registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
@@ -269,6 +271,12 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
         operation: operation.id.clone(),
         message: message.into(),
     }
+}
+
+fn uses_swarf(job: &Job) -> bool {
+    job.operations
+        .iter()
+        .any(|operation| operation.enabled && operation.kind == "swarf_finish")
 }
 
 pub(crate) type ChainGeometry =

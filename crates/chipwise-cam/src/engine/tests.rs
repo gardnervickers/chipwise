@@ -250,6 +250,70 @@ fn production_registry_plans_the_mold_waterline_finish() {
 }
 
 #[test]
+fn production_registry_plans_swarf_for_a_selected_step_wall() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "plane" && face["direction"] == json!([-1., 0., 0.]))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(
+            &part,
+            Job {
+                machine: "generic-tcp-trunnion".into(),
+                workholding: Some(crate::Workholding::None),
+                setups: vec![Setup::default()],
+                stock: Stock::Offsets {
+                    min: [0.0; 3],
+                    max: [0.0; 3],
+                },
+                ..Job::default()
+            },
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let id = job
+        .add_operation(
+            "swarf",
+            "top",
+            OperationTargets {
+                faces: vec![wall],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"tool":"em10","max_segment_mm":2.0})).unwrap(),
+        )
+        .unwrap();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap();
+    assert!(path.cutting_length() > 20.0);
+    let env = environment::ProgramGeometry::new(&part, &planned.job).unwrap();
+    assert_eq!(env.machine.rotaries().len(), 2);
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == id)
+        .unwrap();
+    let passes = operation.readouts["swarfDeviation"]["passes"]
+        .as_array()
+        .unwrap();
+    assert!(!passes.is_empty());
+    assert!(passes.iter().all(|pass| pass["face"] == wall));
+}
+
+#[test]
 fn parallel_finish_replays_only_the_authored_mold_dome_faces() {
     let part = analyse_step(MOLD).unwrap();
     let mesh = environment::part_mesh(&part).unwrap();

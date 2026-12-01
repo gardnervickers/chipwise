@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "cases": {
+    "coupon/swarf-cone/flat1.5": {
+      "wall": {
+        "predicted": {"overcut_mm": 0.0, "undercut_mm": 0.0},
+        "posted": {"overcut_mm": 0.0, "undercut_mm": 0.0}
+      }
+    },
+    "coupon/swarf-cylinder/flat1.5": {
+      "wall": {
+        "predicted": {"overcut_mm": 0.0, "undercut_mm": 0.0},
+        "posted": {"overcut_mm": 0.0, "undercut_mm": 0.0}
+      }
+    },
+    "coupon/swarf-drafted-boss/flat1.5": {
+      "wall": {
+        "predicted": {"overcut_mm": 0.0, "undercut_mm": 0.0},
+        "posted": {"overcut_mm": 0.0, "undercut_mm": 0.0}
+      }
+    },
+    "coupon/swarf-tilted-plane/flat1.5": {
+      "wall": {
+        "predicted": {"overcut_mm": 0.0, "undercut_mm": 0.0},
+        "posted": {"overcut_mm": 0.0, "undercut_mm": 0.0}
+      }
+    },
+    "coupon/swarf-twisted-wall/flat1.5": {
+      "wall": {
+        "two_point": {"overcut_mm": 0.002101, "undercut_mm": 0.000692},
+        "predicted": {"overcut_mm": 0.001396, "undercut_mm": 0.001394}
+      }
+    },
+    "coupon/turbine-blade/ball4": {
+      "airfoil-pressure": {
+        "predicted": {"overcut_mm": 0.079189, "undercut_mm": 0.779560},
+        "posted": {"overcut_mm": 0.079254, "undercut_mm": 15.171380}
+      },
+      "airfoil-suction": {
+        "predicted": {"overcut_mm": 0.077177, "undercut_mm": 0.679467},
+        "posted": {"overcut_mm": 0.076649, "undercut_mm": 13.790616}
+      }
+    }
+  }
+}
