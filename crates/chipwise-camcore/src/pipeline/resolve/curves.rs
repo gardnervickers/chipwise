@@ -71,31 +71,32 @@ impl PassResolver<'_, '_, '_> {
             return Ok(());
         };
         let curves = &piece.curves;
-        if curves.is_empty() {
-            return Ok(());
-        }
-        let mut runs = Vec::new();
+        let source_at = |i: usize| {
+            guide
+                .field
+                .source_at(parameters[i].midpoint(parameters[i + 1]) - guide.original_start)
+        };
+        let mut candidates = Vec::new();
         let mut start = 0;
         while start < curves.len() {
-            let source_at = |i: usize| {
-                guide
-                    .field
-                    .source_at(parameters[i].midpoint(parameters[i + 1]) - guide.original_start)
+            let Some(mut sweep) = curves[start].sweep().filter(|&sweep| sweep > 0.0) else {
+                start += 1;
+                continue;
             };
             let source = source_at(start);
             let axis = piece.samples[start].axis;
             let mut end = start + 1;
-            let mut sweep = curves[start].sweep().unwrap_or(0.0);
-            if sweep > 0.0 {
-                while end < curves.len()
-                    && source_at(end) == source
-                    && piece.samples[end + 1].axis == axis
-                    && std::mem::discriminant(&curves[end])
-                        == std::mem::discriminant(&curves[start])
-                {
-                    sweep += curves[end].sweep().unwrap_or(0.0);
-                    end += 1;
-                }
+            while end < curves.len()
+                && std::mem::discriminant(&curves[end]) == std::mem::discriminant(&curves[start])
+                && source_at(end) == source
+                && piece.samples[end + 1].axis == axis
+            {
+                sweep += curves[end].sweep().unwrap_or(0.0);
+                end += 1;
+            }
+            if end == start + 1 {
+                start = end;
+                continue;
             }
             let to = piece.samples[end].tip;
             let joined = match curves[start] {
@@ -124,46 +125,41 @@ impl PassResolver<'_, '_, '_> {
                 },
                 line => line,
             };
-            let candidate = (end > start + 1
-                && joined
-                    .sweep()
-                    .is_some_and(|angle| (angle - sweep).abs() <= 1.0e-9))
-            .then_some((joined, axis));
-            runs.push((start..end, candidate));
+            if joined
+                .sweep()
+                .is_some_and(|angle| (angle - sweep).abs() <= 1.0e-9)
+            {
+                candidates.push((start..end, joined, axis));
+            }
             start = end;
         }
+        if candidates.is_empty() {
+            return Ok(());
+        }
         let enabled = stats::enabled();
-        let checked: Vec<_> = runs
+        let checked: Vec<_> = candidates
             .into_par_iter()
-            .map(|(run, candidate)| {
+            .map(|(run, curve, axis)| {
                 stats::measure(enabled, || {
-                    let joined = if let Some((curve, axis)) = candidate
-                        && self.checked_curve(
-                            curve,
-                            axis,
-                            Stage::Clearance,
-                            piece.info.depth,
-                            true,
-                        )? {
-                        Some(curve)
-                    } else {
-                        None
-                    };
-                    Ok((run, joined))
+                    let joined =
+                        self.checked_curve(curve, axis, Stage::Clearance, piece.info.depth, true)?;
+                    Ok((run, joined.then_some(curve)))
                 })
             })
             .collect();
         let mut output = Vec::new();
+        let mut end = 0;
         for (result, work) in checked {
             stats::record(|total| total.merge(work));
             let (run, joined) = result?;
             if let Some(curve) = joined {
+                output.extend((end..run.start).map(|i| (i + 1, curves[i])));
                 output.push((run.end, curve));
-            } else {
-                output.extend(run.map(|i| (i + 1, curves[i])));
+                end = run.end;
             }
         }
-        if output.len() < curves.len() {
+        if end > 0 {
+            output.extend((end..curves.len()).map(|i| (i + 1, curves[i])));
             apply_curves(piece, output);
         }
         Ok(())
