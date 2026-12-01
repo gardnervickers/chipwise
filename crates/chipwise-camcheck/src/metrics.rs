@@ -7,7 +7,7 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceUse},
 };
 use chipwise_sim::{
-    stock::{DeviationScope, RegionKind, Simulation},
+    stock::{DeviationMeasurement, DeviationQuery, DeviationScope, RegionKind, Simulation},
     tool::Component,
 };
 use chipwise_toolpath::{Span, ValidateOptions, ValidationError};
@@ -20,7 +20,7 @@ use crate::{
     case::{geom_error, stock_volume},
     cusp::{self, CuspMetrics},
     gate::{Location, Measurement, measure_expectations},
-    sweep::{Motion, Sweep, simulate},
+    sweep::{Motion, Sweep},
 };
 
 /// Serialized L1 failure and its canonical source.
@@ -272,17 +272,6 @@ pub fn measure(
                 .any(|span| matches!(span, Span::Spline { .. }))
         });
     let whole_samples = samples(&case.part, probe_pitch)?;
-    let whole = deviation(
-        sweep,
-        sim,
-        Scope {
-            ids: None,
-            samples: &whole_samples,
-            operation: None,
-            allowance_mm: 0.0,
-            mean: false,
-        },
-    )?;
     let mut face_inputs = BTreeMap::new();
     for (name, faces) in &case.face_sets {
         let mesh = MeshSubset {
@@ -302,21 +291,67 @@ pub fn measure(
             (face_ids(faces), samples(&mesh, probe_pitch)?),
         );
     }
+    let reuse_final = case.operations.len() == 1
+        && case.operations[0].allowance_mm == 0.0
+        && sweep
+            .motion
+            .moves
+            .iter()
+            .all(|movement| movement.op == Some(0));
+    fn query(
+        operation: Option<usize>,
+        faces: Option<&BTreeSet<usize>>,
+        allowance_mm: f64,
+    ) -> DeviationQuery<'_> {
+        DeviationQuery {
+            scope: DeviationScope { operation, faces },
+            allowance_mm,
+            witness: faces.is_some() || allowance_mm > 0.0,
+        }
+    }
+    let mut queries = vec![query(None, None, 0.0)];
+    queries.extend(
+        face_inputs
+            .values()
+            .map(|(ids, _)| query(None, Some(ids), 0.0)),
+    );
+    if !reuse_final {
+        for (index, op) in case.operations.iter().enumerate() {
+            if !sweep.motion.moves.iter().any(|m| m.op == Some(index)) {
+                continue;
+            }
+            for name in &op.target_faces {
+                let (ids, _) = face_inputs
+                    .get(name.as_str())
+                    .ok_or_else(|| Error::Invalid(format!("Unknown operation face set {name}")))?;
+                queries.push(query(Some(index), Some(ids), op.allowance_mm));
+            }
+            queries.push(query(Some(index), None, op.allowance_mm));
+        }
+    }
+    let measurements = sim
+        .deviation_metrics_batch(&queries)
+        .map_err(Error::Oracle)?;
+    let mut measurements = measurements.into_iter();
+    let mut next = |scope| deviation(sweep, measurements.next().unwrap(), scope);
+    let whole = next(Scope {
+        ids: None,
+        samples: &whole_samples,
+        operation: None,
+        allowance_mm: 0.0,
+        mean: false,
+    })?;
     let mut faces = BTreeMap::new();
     for (&name, (ids, samples)) in &face_inputs {
         faces.insert(
             name.to_owned(),
-            deviation(
-                sweep,
-                sim,
-                Scope {
-                    ids: Some(ids),
-                    samples,
-                    operation: None,
-                    allowance_mm: 0.0,
-                    mean: benchmark,
-                },
-            )?,
+            next(Scope {
+                ids: Some(ids),
+                samples,
+                operation: None,
+                allowance_mm: 0.0,
+                mean: benchmark,
+            })?,
         );
     }
     let collisions = collect_collisions(sweep);
@@ -328,7 +363,6 @@ pub fn measure(
         .map(|r| r.location.clone());
     let mut per_operation = BTreeMap::new();
     let mut tolerance_used = BTreeMap::new();
-    let mut alternate = BTreeMap::new();
     for (index, op) in case.operations.iter().enumerate() {
         let id = &op.path.op.0;
         let mut moves = sweep.motion.moves.iter().filter(|m| m.op == Some(index));
@@ -338,29 +372,7 @@ pub fn measure(
         let end_s = moves.next_back().unwrap_or(first).t1;
         let operation = Some((index, id.as_str(), end_s));
         let allowance = op.allowance_mm;
-        // With only one operation and all removal attributed to it, the
-        // zero-allowance checkpoint is exactly the final stock measurement.
-        let reuse_final = allowance == 0.0
-            && case.operations.len() == 1
-            && sweep
-                .motion
-                .moves
-                .iter()
-                .all(|movement| movement.op == Some(index));
-        let volume_sim = if allowance == 0.0 {
-            sim
-        } else {
-            let key = allowance.to_bits();
-            match alternate.entry(key) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    // This alternate replay supplies only leftover volume,
-                    // which is independent of authorized removal.
-                    entry.insert(simulate(case, &sweep.motion, spacing_mm, allowance, None)?)
-                }
-            }
-        };
-        let checkpoint =
+        let mut checkpoint =
             |final_deviation: &Deviation, ids, samples, mean| -> Result<Deviation, Error> {
                 if reuse_final {
                     let mut observed = final_deviation.clone();
@@ -369,17 +381,13 @@ pub fn measure(
                     }
                     return Ok(observed);
                 }
-                deviation(
-                    sweep,
-                    volume_sim,
-                    Scope {
-                        ids,
-                        samples,
-                        operation,
-                        allowance_mm: allowance,
-                        mean,
-                    },
-                )
+                next(Scope {
+                    ids,
+                    samples,
+                    operation,
+                    allowance_mm: allowance,
+                    mean,
+                })
             };
         let mut op_faces = BTreeMap::new();
         for name in &op.target_faces {
@@ -469,24 +477,15 @@ fn samples(mesh: &chipwise_geom::TriMesh, pitch: f64) -> Result<Vec<SurfaceSampl
     sample_surface(mesh, pitch.max((area / 12_000.0).sqrt()), 0x5eed).map_err(geom_error)
 }
 
-fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result<Deviation, Error> {
+fn deviation(
+    sweep: &Sweep,
+    measurement: DeviationMeasurement,
+    scope: Scope<'_>,
+) -> Result<Deviation, Error> {
+    let started = std::time::Instant::now();
     let sim = &sweep.simulation;
     let op = scope.operation.map(|(index, _, _)| index);
-    let simulator_scope = DeviationScope {
-        operation: op,
-        faces: scope.ids,
-    };
-    let raw = sim
-        .deviation_metrics(simulator_scope)
-        .map_err(Error::Oracle)?;
-    let leftover_volume_mm3 = if scope.allowance_mm == 0.0 {
-        raw.leftover_volume_mm3
-    } else {
-        volume_sim
-            .deviation_metrics(simulator_scope)
-            .map_err(Error::Oracle)?
-            .leftover_volume_mm3
-    };
+    let raw = measurement.raw;
     let leftover_max_mm = (raw.leftover_max_mm - scope.allowance_mm).max(0.0);
     let after_last = scope.operation.is_none_or(|(index, _, _)| {
         sweep
@@ -523,33 +522,27 @@ fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result
     let leftover_p95_mm = ordered.get(rank).copied().unwrap_or(0.0);
     let leftover_mean_mm = (scope.mean && !ordered.is_empty())
         .then(|| ordered.iter().sum::<f64>() / ordered.len() as f64);
+    if std::env::var_os("CHIPWISE_PREVIEW_PROFILE").is_some_and(|value| value == "1") {
+        eprintln!(
+            "preview deviation heights op={op:?} faces={:?} allowance={}: {:.3} ms",
+            scope.ids,
+            scope.allowance_mm,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let mut location = None;
     if leftover_max_mm > 0.0 {
         if after_last {
-            // The replay already grouped the unfiltered final stock. A face
-            // scope or allowance can change which voxels connect.
-            let review;
-            let regions = if scope.ids.is_none() && scope.allowance_mm == 0.0 {
-                &sim.regions
+            let point = if scope.ids.is_none() && scope.allowance_mm == 0.0 {
+                sim.regions
+                    .iter()
+                    .filter(|region| region.kind == RegionKind::Leftover)
+                    .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm))
+                    .map(|region| region.location)
             } else {
-                let keep = |_, nearest: &chipwise_sim::part::SurfaceHit| {
-                    scope.ids.is_none_or(|ids| ids.contains(&nearest.face))
-                        && nearest.distance > scope.allowance_mm
-                };
-                review = sim
-                    .leftover_review_where(
-                        keep,
-                        |_, _| false,
-                        &std::sync::atomic::AtomicBool::new(false),
-                    )
-                    .map_err(Error::Oracle)?;
-                &review.regions
+                measurement.leftover_witness
             };
-            location = regions
-                .iter()
-                .filter(|r| r.kind == RegionKind::Leftover)
-                .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm))
-                .map(|r| Location::at(Point3::from_array(r.location)));
+            location = point.map(|point| Location::at(Point3::from_array(point)));
         } else if let Some((i, height)) =
             heights.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
             && *height > scope.allowance_mm
@@ -565,7 +558,7 @@ fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result
         gouge_max_mm: raw.gouge_max_mm,
         gouge_volume_mm3: raw.gouge_volume_mm3,
         leftover_max_mm,
-        leftover_volume_mm3,
+        leftover_volume_mm3: measurement.leftover_above_allowance_mm3,
         leftover_p95_mm,
         leftover_mean_mm,
         leftover_location: location,

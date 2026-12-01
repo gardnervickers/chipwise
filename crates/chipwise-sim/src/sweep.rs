@@ -112,16 +112,24 @@ impl Sweep {
     }
 
     pub fn ray(&self, p: Point, direction: usize, limits: Range) -> Option<Range> {
+        self.along(direction).at(p, limits)
+    }
+
+    pub(crate) fn along(&self, direction: usize) -> RayIntersection<'_> {
         let mut e = [0.0; 3];
         e[direction] = 1.0;
-        if let Radius::Circular(arc) = self.radius {
-            return circular::ray(self, arc, p, e, limits);
+        RayIntersection {
+            sweep: self,
+            e,
+            terms: DirectionTerms::new(self, e),
         }
-        self.quadratic_ray(p, e, limits)
     }
 
     fn quadratic_ray(&self, p: Point, e: Point, limits: Range) -> Option<Range> {
-        let polynomial = Polynomial::new(self, p, e)?;
+        self.intersect_ray(DirectionTerms::new(self, e)?.at(self, p), limits)
+    }
+
+    fn intersect_ray(&self, polynomial: Polynomial, limits: Range) -> Option<Range> {
         if polynomial.hs.abs() > 1.0 - EPSILON
             && matches!(self.radius, Radius::Linear { slope, .. } if slope.abs() <= EPSILON)
         {
@@ -135,7 +143,7 @@ impl Sweep {
             let mut bounds = Range::new(f64::INFINITY, f64::NEG_INFINITY);
             for hit in hits.into_iter().flatten() {
                 for f in [hit.low, hit.high] {
-                    for cap in [self.slab.low, self.slab.high] {
+                    for cap in [polynomial.slab.low, polynomial.slab.high] {
                         let coordinate = (cap - polynomial.h0 - polynomial.hf * f) / polynomial.hs;
                         bounds.low = bounds.low.min(coordinate);
                         bounds.high = bounds.high.max(coordinate);
@@ -175,7 +183,7 @@ impl Sweep {
         consider(0.0, 0.0);
         consider(1.0, 0.0);
         if polynomial.hf.abs() > EPSILON {
-            for face in [self.slab.low, self.slab.high] {
+            for face in [polynomial.slab.low, polynomial.slab.high] {
                 consider(
                     (face - polynomial.h0) / polynomial.hf,
                     -polynomial.hs / polynomial.hf,
@@ -255,7 +263,7 @@ impl Sweep {
                 0.0,
             );
         }
-        let poly = Polynomial::new(self, point, [0.0; 3])?;
+        let poly = DirectionTerms::new(self, [0.0; 3])?.at(self, point);
         Range::new(0.0, 1.0)
             .affine(poly.h0, poly.hf, self.slab)?
             .quadratic(poly.iff, 2.0 * poly.if0, poly.i00)
@@ -263,6 +271,93 @@ impl Sweep {
             .flatten()
             .map(|range| range.low)
             .reduce(f64::min)
+    }
+}
+
+/// The polynomial terms shared by all parallel rays through a sweep.
+pub(crate) struct RayIntersection<'a> {
+    sweep: &'a Sweep,
+    e: Point,
+    /// Absent for circular-segment sweeps, which intersect rays directly.
+    terms: Option<DirectionTerms>,
+}
+
+impl RayIntersection<'_> {
+    pub(crate) fn at(&self, point: Point, limits: Range) -> Option<Range> {
+        match (&self.terms, self.sweep.radius) {
+            (Some(terms), _) => self
+                .sweep
+                .intersect_ray(terms.at(self.sweep, point), limits),
+            (None, Radius::Circular(arc)) => circular::ray(self.sweep, arc, point, self.e, limits),
+            (None, _) => None,
+        }
+    }
+}
+
+struct DirectionTerms {
+    hs: f64,
+    hf: f64,
+    e: Point,
+    d: Point,
+    rs: f64,
+    rf: f64,
+    iss: f64,
+    isf: f64,
+    iff: f64,
+}
+
+impl DirectionTerms {
+    fn new(sweep: &Sweep, direction: Point) -> Option<Self> {
+        let n = sweep.axis;
+        let d = scale(sweep.delta, -1.0);
+        let hs = dot(direction, n);
+        let hf = dot(d, n);
+        let (e, d, rs, rf) = match sweep.radius {
+            Radius::Linear { slope, .. } => (
+                sub(direction, scale(n, hs)),
+                sub(d, scale(n, hf)),
+                slope * hs,
+                slope * hf,
+            ),
+            Radius::Sphere { .. } => (direction, d, 0.0, 0.0),
+            Radius::Circular(_) => return None,
+        };
+        Some(Self {
+            hs,
+            hf,
+            e,
+            d,
+            rs,
+            rf,
+            iss: dot(e, e) - rs * rs,
+            isf: dot(e, d) - rs * rf,
+            iff: dot(d, d) - rf * rf,
+        })
+    }
+
+    fn at(&self, sweep: &Sweep, point: Point) -> Polynomial {
+        let n = sweep.axis;
+        let p = sub(point, sweep.start);
+        let h0 = dot(p, n);
+        let (p, r0) = match sweep.radius {
+            Radius::Linear { at_low, slope } => {
+                (sub(p, scale(n, h0)), at_low + slope * (h0 - sweep.slab.low))
+            }
+            Radius::Sphere { radius, center } => (sub(p, scale(n, center)), radius),
+            Radius::Circular(_) => unreachable!("circular sweeps have no polynomial terms"),
+        };
+        Polynomial {
+            slab: sweep.slab,
+            h0,
+            hs: self.hs,
+            hf: self.hf,
+            i00: dot(p, p) - r0 * r0,
+            is0: dot(self.e, p) - self.rs * r0,
+            if0: dot(self.d, p) - self.rf * r0,
+            iss: self.iss,
+            isf: self.isf,
+            iff: self.iff,
+        }
     }
 }
 
@@ -280,41 +375,6 @@ struct Polynomial {
 }
 
 impl Polynomial {
-    fn new(sweep: &Sweep, p: Point, direction: Point) -> Option<Self> {
-        let n = sweep.axis;
-        let p = sub(p, sweep.start);
-        let d = scale(sweep.delta, -1.0);
-        let h0 = dot(p, n);
-        let hs = dot(direction, n);
-        let hf = dot(d, n);
-        let (p, e, d, r0, rs, rf) = match sweep.radius {
-            Radius::Linear { at_low, slope } => (
-                sub(p, scale(n, h0)),
-                sub(direction, scale(n, hs)),
-                sub(d, scale(n, hf)),
-                at_low + slope * (h0 - sweep.slab.low),
-                slope * hs,
-                slope * hf,
-            ),
-            Radius::Sphere { radius, center } => {
-                (sub(p, scale(n, center)), direction, d, radius, 0.0, 0.0)
-            }
-            Radius::Circular(_) => return None,
-        };
-        Some(Self {
-            slab: sweep.slab,
-            h0,
-            hs,
-            hf,
-            i00: dot(p, p) - r0 * r0,
-            is0: dot(e, p) - rs * r0,
-            if0: dot(d, p) - rf * r0,
-            iss: dot(e, e) - rs * rs,
-            isf: dot(e, d) - rs * rf,
-            iff: dot(d, d) - rf * rf,
-        })
-    }
-
     fn on_ray(&self, first: f64, slope: f64, limits: Range) -> [Option<Range>; 2] {
         let Some(limits) = limits
             .affine(first, slope, Range::new(0.0, 1.0))

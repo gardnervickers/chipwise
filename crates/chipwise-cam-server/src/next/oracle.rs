@@ -38,6 +38,27 @@ pub(super) fn evaluate(
     operation: &Operation,
     path: &Toolpath,
 ) -> Result<Vec<Gate>, String> {
+    let case = operation_case(part, planned, operation, path)?;
+    // The setup envelope does not capture stock removed by earlier cuts.
+    // A replay starting at that envelope would misstate deviation and collisions.
+    if has_prior_cut(planned, operation) {
+        return Err("Incoming cut stock is unavailable for this operation".into());
+    }
+    let options = RunOptions {
+        run_mutations: false,
+        point_count: Some(point_count(path)),
+        ..RunOptions::default()
+    };
+    let next = run_case(&case, &options).map_err(|error| error.to_string())?;
+    Ok(next.gates)
+}
+
+pub(super) fn operation_case(
+    part: &Part,
+    planned: &Planned,
+    operation: &Operation,
+    path: &Toolpath,
+) -> Result<Case, String> {
     let setup = geometry::display_setup(planned, Some(&operation.setup))?;
     let stock = planned.job.stock.bounds(part.bbox)?;
     let mesh = part_mesh(part)?;
@@ -79,18 +100,7 @@ pub(super) fn evaluate(
             .find_map(|setup| setup.allowances.get(&operation.id).copied())
             .unwrap_or(0.0),
     )];
-    // The setup envelope does not capture stock removed by earlier cuts.
-    // A replay starting at that envelope would misstate deviation and collisions.
-    if has_prior_cut(planned, operation) {
-        return Err("Incoming cut stock is unavailable for this operation".into());
-    }
-    let options = RunOptions {
-        run_mutations: false,
-        point_count: Some(point_count(path)),
-        ..RunOptions::default()
-    };
-    let next = run_case(&case, &options).map_err(|error| error.to_string())?;
-    Ok(next.gates)
+    Ok(case)
 }
 
 fn oracle_operation(
