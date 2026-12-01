@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     extended,
-    narrow::{self, Precision},
-    pose_query::{Contact, Query, contact, intersects_removal, validate_pose},
+    narrow::{self, Precision, Separation},
+    pose_query::{Contact, Query, contact, intersects_convex_removal, validate_pose},
     removal,
     scene::ClearanceScene,
     solid::{Exclusion, MAX_COORDINATE, PlacedTool, Prepared, Solid, prepare_assembly},
@@ -537,6 +537,12 @@ impl PointQuery<'_, '_> {
         let placed = PlacedTool::new(pose);
         let tolerance = self.query.options.tolerance;
         let mode = Query::Access(self.ball);
+        let separation = Separation {
+            threshold_only: false,
+            axial: None,
+            cartesian: super::threshold::enabled(),
+            simd: scene.backend() == crate::ContactBackend::Simd,
+        };
         let mut cap_margin = f64::INFINITY;
         let mut center_margin = f64::INFINITY;
         let mut blocker = None;
@@ -592,7 +598,7 @@ impl PointQuery<'_, '_> {
                         motion: angle > 0.0 && bounded_probes,
                     };
                     let distance =
-                        if cutting && intersects_removal(scene, &placed, solid, tolerance) {
+                        if cutting && intersects_convex_removal(scene, &placed, solid, tolerance) {
                             removal::distance(
                                 obstacle.source.as_ref(),
                                 &scene.authorized_removal,
@@ -607,9 +613,7 @@ impl PointQuery<'_, '_> {
                                 solid,
                                 cutting.then_some(self.ball),
                                 precision,
-                                None,
-                                super::threshold::enabled(),
-                                scene.backend() == crate::ContactBackend::Simd,
+                                separation,
                             )?
                         };
                     let sample_margin = distance.lower - threshold;

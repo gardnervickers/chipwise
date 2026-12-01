@@ -1,6 +1,9 @@
 //! Replay caller-supplied part-frame motions through the same dexel sweep.
 
-use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::atomic::AtomicBool,
+};
 
 use chipwise_kinematics::{Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
 
@@ -16,6 +19,7 @@ pub(super) fn compile(
     let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
     let mut sweeps = Vec::new();
     let mut previous_end = 0.0;
+    let mut traversed = HashSet::new();
     for (index, movement) in moves.iter().enumerate() {
         check_canceled(canceled)?;
         if !movement.t0.is_finite()
@@ -50,6 +54,17 @@ pub(super) fn compile(
             rotary: angle > 0.0,
         };
         if angle <= 1e-14 {
+            // The first identical Cartesian cut owns the removal timestamp.
+            // Repeating its cylindrical bands in either direction only
+            // traverses stock already removed by that first move.
+            if let Some(key) = retrace_key(tool, from, to)
+                && tool_layers.iter().all(|layer| {
+                    matches!(layer.radius, crate::tool::Radius::Linear { slope: 0.0, .. })
+                })
+                && !traversed.insert(key)
+            {
+                continue;
+            }
             append_span(&mut sweeps, tool_layers, grid, meta, [0.0, 1.0], from, to)?;
             continue;
         }
@@ -107,4 +122,37 @@ fn validated_pose(pose: Pose, index: usize) -> Result<Pose, String> {
         tip: pose.tip,
         axis,
     })
+}
+
+type RetraceKey = (u32, [u64; 3], [[u64; 3]; 2]);
+
+fn retrace_key(tool: u32, from: Pose, to: Pose) -> Option<RetraceKey> {
+    if from.axis != to.axis {
+        return None;
+    }
+    let axis = from.axis.iter().position(|value| value.abs() == 1.0)?;
+    if from.tip[axis] != to.tip[axis] || (0..3).any(|i| i != axis && from.axis[i] != 0.0) {
+        return None;
+    }
+    let key = |point: [f64; 3]| point.map(|coordinate| (coordinate + 0.0).to_bits());
+    let a = key(from.tip);
+    let b = key(to.tip);
+    Some((tool, key(from.axis), [a.min(b), a.max(b)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planar_retrace_requires_the_same_tool_axis_and_depth() {
+        let pose = |x, z| Pose {
+            tip: [x, 0.0, z],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let (a, b) = (pose(0.0, 1.0), pose(3.0, 1.0));
+        assert_eq!(retrace_key(1, a, b), retrace_key(1, b, a));
+        assert_ne!(retrace_key(1, a, b), retrace_key(2, a, b));
+        assert!(retrace_key(1, a, pose(3.0, 2.0)).is_none());
+    }
 }

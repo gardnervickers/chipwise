@@ -270,6 +270,7 @@ dependencies = [
  "chipwise-ops-prismatic",
  "chipwise-ops-rotary",
  "chipwise-ops-surface",
+ "chipwise-part-insight",
  "chipwise-post",
  "chipwise-report",
  "chipwise-sim",
@@ -533,7 +534,9 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-stockview",
  "chipwise-toolpath",
+ "rayon",
 ]
 
 [[package]]
@@ -581,6 +584,7 @@ dependencies = [
  "ahash",
  "chipwise-cutter",
  "chipwise-gcode",
+ "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-tools",
  "rayon",

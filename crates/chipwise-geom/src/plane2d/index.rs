@@ -1,14 +1,15 @@
 //! Deterministic broad phase over planar segments and other bounded features.
 
-use super::contour::norm;
+use super::contour::{LineProjection, norm};
 use super::{Region2, Seg2};
 use crate::{Aabb2, Point2, Vec2};
 use std::ops::Range;
 
 const LEAF_SIZE: usize = 8;
 
+/// A deterministic spatial index over caller-supplied planar bounds.
 #[derive(Debug)]
-pub(super) struct BoundsIndex {
+pub struct BoundsIndex {
     entries: Vec<Entry>,
     nodes: Vec<Node>,
 }
@@ -32,7 +33,8 @@ enum Children {
 }
 
 impl BoundsIndex {
-    pub(super) fn new(bounds: impl IntoIterator<Item = Aabb2>) -> Self {
+    /// Indexes planar bounds in input order.
+    pub fn new(bounds: impl IntoIterator<Item = Aabb2>) -> Self {
         let mut entries: Vec<_> = bounds
             .into_iter()
             .enumerate()
@@ -71,7 +73,8 @@ impl BoundsIndex {
         root
     }
 
-    pub(super) fn visit_overlaps(&self, bounds: Aabb2, visit: impl FnMut(usize) -> bool) -> bool {
+    /// Visits the original indices of overlapping entries. Return false to stop.
+    pub fn visit_overlaps(&self, bounds: Aabb2, visit: impl FnMut(usize) -> bool) -> bool {
         self.visit_where(|b| b.intersects(&bounds), visit)
     }
 
@@ -110,8 +113,8 @@ impl BoundsIndex {
         }
     }
 
-    fn nearest_distance(&self, p: Point2, distance: impl Fn(usize) -> f64) -> f64 {
-        let mut best = f64::INFINITY;
+    fn nearest_distance(&self, p: Point2, limit: f64, distance: impl Fn(usize) -> f64) -> f64 {
+        let mut best = limit;
         if let Some(root) = self.nodes.first() {
             self.nearest_node(root, p, &distance, &mut best);
         }
@@ -149,8 +152,18 @@ impl BoundsIndex {
 
 fn lower_bound(bounds: Aabb2, p: Point2) -> f64 {
     let delta = (bounds.min - p).max(p - bounds.max).max(Vec2::ZERO);
-    // Round the bound downward, including subtraction and the platform hypot.
-    norm(delta) * (1.0 - 8.0 * f64::EPSILON)
+    let squared = delta.length_squared();
+    let distance = if delta.min_element() == 0.0 {
+        delta.max_element()
+    } else if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        // Avoid spurious zeroes or infinities at exponent extremes.
+        norm(delta)
+    };
+    // Round the pruning bound downward for subtraction, squaring and
+    // the norm. Winning segment distances still use the original norm.
+    distance * (1.0 - 8.0 * f64::EPSILON)
 }
 
 pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
@@ -177,6 +190,7 @@ pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
 #[derive(Debug)]
 pub(super) struct ClearanceIndex {
     segments: Vec<(Seg2, usize)>,
+    lines: Vec<Option<LineProjection>>,
     rings: Vec<(Aabb2, usize)>,
     index: BoundsIndex,
     components: usize,
@@ -193,18 +207,32 @@ impl ClearanceIndex {
             }
         }
         let index = BoundsIndex::new(segments.iter().map(|&(s, _)| segment_bounds(s)));
+        // Dense polygon queries visit many of the same segments. Prepare their
+        // projection once and retain the exact nearest-point arithmetic.
+        let lines = segments
+            .iter()
+            .map(|&(segment, _)| match segment {
+                Seg2::Line { from, to } => Some(LineProjection::new(from, to)),
+                Seg2::Arc { .. } => None,
+            })
+            .collect();
         Self {
             segments,
+            lines,
             rings,
             index,
             components: region.components().len(),
         }
     }
 
-    pub(super) fn clearance_and_component(&self, p: Point2) -> (f64, Option<usize>) {
-        let distance = self
-            .index
-            .nearest_distance(p, |i| norm(self.segments[i].0.closest_point(p) - p));
+    pub(super) fn clearance_and_component(&self, p: Point2, limit: f64) -> (f64, Option<usize>) {
+        let distance = self.index.nearest_distance(p, limit, |i| {
+            let closest = self.lines[i].map_or_else(
+                || self.segments[i].0.closest_point(p),
+                |line| line.closest(p),
+            );
+            norm(closest - p)
+        });
         let mut local = [0; 8];
         let mut overflow;
         let winding = if self.components <= local.len() {
@@ -225,6 +253,27 @@ impl ClearanceIndex {
             (distance, Some(label))
         } else {
             (-distance, None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_pruning_bound_is_conservative_at_all_scales() {
+        let bounds = Aabb2 {
+            min: Vec2::ZERO,
+            max: Vec2::ZERO,
+        };
+        for scale in [1e-300, 1e-160, 1e-150, 1.0, 1e150, 1e160, 1e300] {
+            for direction in [Vec2::X, Vec2::new(0.75, -1.0)] {
+                let point = direction * scale;
+                let exact = norm(point);
+                let bound = lower_bound(bounds, point);
+                assert!(bound <= exact && bound >= exact * (1.0 - 16.0 * f64::EPSILON));
+            }
         }
     }
 }

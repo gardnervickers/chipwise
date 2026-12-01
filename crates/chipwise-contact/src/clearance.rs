@@ -127,6 +127,7 @@ mod extended;
 mod narrow;
 mod pose_query;
 mod removal;
+mod removal_cylinder;
 mod scene;
 mod solid;
 mod support;

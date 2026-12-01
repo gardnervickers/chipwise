@@ -33,6 +33,7 @@ pub use mesh::sample::{
 pub use mesh::{EdgeAdjacency, EdgeUse, FaceId, FaceInfo, MeshBuildOptions, SurfaceHint, TriMesh};
 pub use polyline::{Polyline2, Polyline3};
 pub use region::{MeshSubset, Silhouette};
+pub use removal::RemovalCylinder;
 pub use vector::{Point2, Point3, Unit2, Unit3, Vec2, Vec3};
 
 pub mod plane2d;

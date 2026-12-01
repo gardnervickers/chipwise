@@ -2,14 +2,15 @@ use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
     ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh};
-use chipwise_stockview::{StockDistance, StockView};
+use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, Unit3};
+use chipwise_stockview::{LocalStockClearance, StockDistance, StockView};
 use std::sync::{Arc, OnceLock};
 
 /// Stock at a fixed-axis operation boundary, with an optional lazy mesh
 /// fallback for hole making.
 pub(super) struct LocalStock<'a> {
     pub(super) view: &'a dyn StockView,
+    pub(super) scoped: Option<&'a LocalStockClearance<'a>>,
     backend: ContactBackend,
     fallback: Option<OnceLock<Result<StockScenes<'a>, String>>>,
 }
@@ -22,9 +23,15 @@ impl<'a> LocalStock<'a> {
     ) -> Self {
         Self {
             view,
+            scoped: None,
             backend,
             fallback: allow_boundary_fallback.then(OnceLock::new),
         }
+    }
+
+    pub(super) fn with_scope(mut self, scoped: Option<&'a LocalStockClearance<'a>>) -> Self {
+        self.scoped = scoped;
+        self
     }
 
     pub(super) fn allows_boundary_fallback(&self) -> bool {
@@ -75,15 +82,23 @@ pub(super) fn corners(bounds: Aabb3) -> [Point3; 8] {
 
 #[derive(Clone)]
 pub(super) enum StockSource<'a> {
-    Borrowed(&'a dyn DistanceSource),
+    Distance(&'a StockDistance<'a>),
     Shared(Arc<StockDistance<'a>>),
 }
 
 impl StockSource<'_> {
     fn source(&self) -> &dyn DistanceSource {
         match self {
-            Self::Borrowed(source) => *source,
+            Self::Distance(source) => *source,
             Self::Shared(source) => source.as_ref(),
+        }
+    }
+
+    /// Analytic support of a cylindrical blank, when the stock model has one.
+    pub(super) fn cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
+        match self {
+            Self::Distance(source) => source.cylinder_support(origin, direction),
+            Self::Shared(source) => source.cylinder_support(origin, direction),
         }
     }
 }
@@ -146,10 +161,10 @@ pub(super) struct StockScenes<'a> {
 
 impl<'a> StockScenes<'a> {
     pub(super) fn new(
-        source: &'a dyn DistanceSource,
+        source: &'a StockDistance<'a>,
         backend: ContactBackend,
     ) -> Result<Self, ContactError> {
-        Self::from_source(StockSource::Borrowed(source), backend)
+        Self::from_source(StockSource::Distance(source), backend)
     }
 
     fn from_source(source: StockSource<'a>, backend: ContactBackend) -> Result<Self, ContactError> {
@@ -170,9 +185,9 @@ impl<'a> StockScenes<'a> {
             0.0,
         )?;
         Ok(Self {
-            source,
             solid,
             cuttable,
+            source,
         })
     }
 }

@@ -77,12 +77,12 @@ pub(super) struct Distance {
     pub legacy_lower_range: Option<[f64; 2]>,
 }
 
-#[derive(Default)]
-struct Separation<'a> {
-    threshold_only: bool,
-    simd: bool,
-    axial: Option<&'a AxialBounds>,
-    cartesian: bool,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Separation<'a> {
+    pub threshold_only: bool,
+    pub simd: bool,
+    pub axial: Option<&'a AxialBounds>,
+    pub cartesian: bool,
 }
 
 pub(super) fn distance(
@@ -109,23 +109,10 @@ pub(super) fn query_distance(
     solid: &Solid,
     exclusion: Option<Exclusion>,
     precision: Precision,
-    axial: Option<&AxialBounds>,
-    cartesian: bool,
-    simd: bool,
+    separation: Separation<'_>,
 ) -> Result<Distance, ContactError> {
     distance_impl(
-        source,
-        placed,
-        solid,
-        exclusion,
-        precision,
-        true,
-        Separation {
-            axial,
-            cartesian,
-            simd,
-            ..Separation::default()
-        },
+        source, placed, solid, exclusion, precision, true, separation,
     )
 }
 

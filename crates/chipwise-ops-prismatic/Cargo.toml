@@ -12,6 +12,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
+rayon.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
@@ -20,5 +21,4 @@ chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-sim = { path = "../chipwise-sim" }
 chipwise-tools = { path = "../chipwise-tools" }
-rayon.workspace = true
 serde_json.workspace = true
