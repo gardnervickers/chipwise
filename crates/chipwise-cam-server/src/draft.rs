@@ -398,7 +398,7 @@ impl Draft {
                 if has_explicit_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, &id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, &id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -409,7 +409,7 @@ impl Draft {
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -1406,6 +1406,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             return Some("Each tab position must contain X and Y.".into());
         }
         return None;
+    }
+    if matches!(key, "slopeMin" | "slopeMax") {
+        return (!value.is_null()
+            && !value
+                .as_f64()
+                .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
+        .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
     }
     if key == "containment" {
         if value.is_null() {

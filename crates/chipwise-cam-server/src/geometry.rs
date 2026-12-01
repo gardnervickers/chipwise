@@ -11,7 +11,7 @@ use chipwise_toolpath::{Feed, MoveKind, Span, Toolpath};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::BTreeSet,
     io::{self, Write},
     sync::atomic::AtomicBool,
 };
@@ -242,8 +242,6 @@ pub(crate) fn features(
     let hole_edge_diameters = &setup["hole_edge_diameters"];
     let outer_top_edges = values(&setup["outer_top_edge_ids"]);
     let vertices = part_positions(part)?;
-    let indices = part_indices(part)?;
-    let face_ranges = face_triangles(part)?;
     let top = vertices
         .iter()
         .map(|point| frame.work(*point)[2])
@@ -294,13 +292,12 @@ pub(crate) fn features(
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,
         }));
     }
-    let incidence = boundary_incidence(&vertices, &indices, &face_ranges)?;
-    for (index, polyline) in edge_polylines(part).enumerate() {
+    let edge_faces = part.edge_faces()?;
+    for (index, (polyline, neighbors)) in edge_polylines(part).zip(edge_faces).enumerate() {
         let polyline = polyline?;
         if polyline.len() < 2 {
             continue;
         }
-        let neighbors = incident_faces(&incidence, &polyline);
         let (min, max) = extent(polyline.iter().map(|point| frame.work(*point)[2]));
         let z = rounded((min + max) / 2., 100.);
         let length = rounded(
@@ -460,65 +457,6 @@ mod tests {
         assert_eq!(notes[2]["status"], "limited");
         assert!(notes[2]["reason"].as_str().unwrap().contains("Workholding"));
     }
-}
-
-// Specify exposes display edge polylines and per-face triangles separately. Use
-// shared boundary samples to associate them for the geometry picker.
-type Incidence = HashMap<[i64; 3], Vec<usize>>;
-
-fn boundary_incidence(
-    vertices: &[Vec3],
-    indices: &[u32],
-    ranges: &[[usize; 2]],
-) -> Result<Incidence, String> {
-    let mut incidence = Incidence::new();
-    for (face, &[start, count]) in ranges.iter().enumerate() {
-        let mut edges: HashMap<[u32; 2], u32> = HashMap::new();
-        for tri in indices
-            .get(start * 3..(start + count) * 3)
-            .ok_or("face range outside STEP mesh")?
-            .chunks_exact(3)
-        {
-            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                *edges.entry([a.min(b), a.max(b)]).or_default() += 1;
-            }
-        }
-        for (edge, uses) in edges {
-            if uses == 1 {
-                for vertex in edge {
-                    let point = vertices
-                        .get(vertex as usize)
-                        .ok_or("invalid vertex index")?;
-                    let faces = incidence.entry(point_key(*point)).or_default();
-                    if faces.last() != Some(&face) {
-                        faces.push(face);
-                    }
-                }
-            }
-        }
-    }
-    Ok(incidence)
-}
-
-fn point_key(point: Vec3) -> [i64; 3] {
-    point.map(|coordinate| (coordinate * 1e5).round() as i64)
-}
-
-fn incident_faces(incidence: &Incidence, polyline: &[Vec3]) -> Vec<usize> {
-    let mut counts = BTreeMap::<usize, usize>::new();
-    let points = polyline
-        .iter()
-        .map(|point| point_key(*point))
-        .collect::<BTreeSet<_>>();
-    for point in points {
-        for face in incidence.get(&point).into_iter().flatten() {
-            *counts.entry(*face).or_default() += 1;
-        }
-    }
-    counts
-        .into_iter()
-        .filter_map(|(face, count)| (count >= 2).then_some(face))
-        .collect()
 }
 
 pub(crate) fn toolpath_selection(ops: Option<&str>) -> Result<Option<BTreeSet<u64>>, &'static str> {

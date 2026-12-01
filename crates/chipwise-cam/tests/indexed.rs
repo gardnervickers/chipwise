@@ -305,7 +305,6 @@ impl Planner<'_> {
     }
 
     fn parallel(&self, top: f64) -> Toolpath {
-        let bvh = Bvh::new(&self.case.part);
         self.run(
             "parallel",
             "ball",
@@ -319,9 +318,6 @@ impl Planner<'_> {
                 angle: 0.0,
                 stepover: 0.28,
                 direction: CuttingDirection::Zigzag,
-                slope: None,
-                part: Some(&bvh),
-                allowance: 0.0,
             },
             top - 0.05,
             Projection::ChartNormal,
@@ -339,7 +335,6 @@ impl Planner<'_> {
             flat_angle_tolerance: 0.02,
             stepover: 0.20,
             max_scallop: None,
-            slope: None,
         };
         self.run(
             "waterline",

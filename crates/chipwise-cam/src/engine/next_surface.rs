@@ -6,16 +6,15 @@ use chipwise_camcore::{
     link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
+    select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
 };
-use chipwise_geom::{Aabb2, Aabb3, Bvh, Point3, PointIn, Rigid};
+use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid, plane2d::Region2};
 use chipwise_ops_surface::{
-    parallel::{CuttingDirection, ParallelFinish, SlopeRange},
+    parallel::{CuttingDirection, ParallelFinish},
     waterline::Waterline,
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
-
-use crate::operation_targets::WORKBENCH_TARGETS;
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment::part_mesh,
@@ -45,24 +44,6 @@ impl NextPlanner for FinishingPlanner {
                 error("Select a finishing cutter that fits this machine and can reach the requested floor.".into())
             })?;
 
-        // TODO(WP-14d): Apply authored face and containment selections in the
-        // shared pipeline, with the full part still available for protection.
-        if operation.targets.as_ref().is_some_and(|targets| {
-            !targets.faces.is_empty()
-                || !targets.edges.is_empty()
-                || !targets.features.is_empty()
-                || targets.filter.is_some()
-        }) || operation.overrides.contains_key(WORKBENCH_TARGETS)
-            || operation
-                .overrides
-                .get("containment")
-                .is_some_and(|value| !value.is_null())
-        {
-            return Err(error(
-                "3D finishing currently requires the whole setup surface".into(),
-            ));
-        }
-
         let waterline = match cut["operation_kind"].as_str() {
             Some("parallel") => false,
             Some("waterline") => true,
@@ -90,7 +71,7 @@ impl NextPlanner for FinishingPlanner {
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
-        let slope = slope_range(&input)?;
+        let selection = selection(&input)?;
 
         let (frame, axis) =
             super::environment::operation_frame(input.operation_setup).map_err(error)?;
@@ -118,25 +99,24 @@ impl NextPlanner for FinishingPlanner {
             rapid: None,
         };
         let run = |pattern: &dyn Pattern, options: LinkOptions| {
-            chain(
-                &OpInput {
-                    op: OpId(operation.id.clone()),
-                    tool: ToolId(tool.into()),
-                    chart: &chart,
-                    region: None,
-                    pattern,
-                    policy: &axis,
-                    projection: Projection::ToolAxis,
-                    fit_located_arcs: false,
-                    collision_response: CollisionResponse::Fail,
-                    allowance,
-                    depth,
-                    feeds,
-                    clearance_margin: options.safe_distance + options.retract_distance,
-                    parameters: Default::default(),
-                },
-                options,
-            )
+            let job = OpInput {
+                op: OpId(operation.id.clone()),
+                tool: ToolId(tool.into()),
+                chart: &chart,
+                region: None,
+                pattern,
+                policy: &axis,
+                projection: Projection::ToolAxis,
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance,
+                depth,
+                feeds,
+                clearance_margin: options.safe_distance + options.retract_distance,
+                parameters: Default::default(),
+            };
+            let selected = job.with_selection(&selection);
+            chain(&selected.as_input(), options)
         };
         let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, limit, options: LinkOptions| {
             let probe = EntryProbe::default();
@@ -166,11 +146,6 @@ impl NextPlanner for FinishingPlanner {
             result.map_err(|error| finishing_error(error, input.stock_bounds, waterline, frame))
         };
 
-        // The current PatternCtx doesn't borrow the chain's part BVH.
-        let mesh = (waterline || slope.is_some())
-            .then(|| part_mesh(input.part).map_err(error))
-            .transpose()?;
-        let part = mesh.as_ref().map(Bvh::new);
         if !waterline {
             let direction = if matches!(
                 operation.overrides.get("linking").and_then(Value::as_str),
@@ -203,24 +178,19 @@ impl NextPlanner for FinishingPlanner {
                 angle: angle.to_radians(),
                 stepover: positive("stepover_mm")?,
                 direction,
-                slope,
-                part: part.as_ref(),
-                allowance,
             };
             submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
         } else {
-            let Some(part) = &part else {
-                return Err(error("Waterline needs a part mesh".into()));
-            };
+            let mesh = part_mesh(input.part).map_err(error)?;
+            let part = Bvh::new(&mesh);
             let pattern = Waterline {
-                part,
+                part: &part,
                 allowance,
                 stepdown: positive("stepdown_mm")?,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
                 stepover: positive("stepover_mm")?,
                 max_scallop: None,
-                slope: slope.map(|range| range.min..=range.max),
             };
             submit(
                 &pattern.fixed(axis.0, feed),
@@ -245,12 +215,33 @@ struct EntryPrefix<'a> {
 
 impl Pattern for EntryPrefix<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.prefix(ctx, || self.pattern.generate(ctx))
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.prefix(ctx, || {
+            self.pattern.generate_selected(ctx, selection, region)
+        })
+    }
+}
+
+impl EntryPrefix<'_> {
+    fn prefix(
+        &self,
+        ctx: &PatternCtx<'_>,
+        generate: impl FnOnce() -> Result<Vec<Pass>, PlanError>,
+    ) -> Result<Vec<Pass>, PlanError> {
         // Probe the case where a prior operation has already changed the
         // stock. Standalone strategies can go directly through the full run.
         if ctx.stock.and_then(|stock| stock.last_commit()).is_none() {
             return Ok(Vec::new());
         }
-        let mut passes = self.pattern.generate(ctx)?;
+        let mut passes = generate()?;
         passes.truncate(self.limit);
         Ok(passes)
     }
@@ -345,7 +336,67 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
     Some((high / std::f64::consts::SQRT_2 * 1000.0).ceil() / 1000.0)
 }
 
-fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<SlopeRange>, NextPlanError> {
+fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
+    let error = |message| input_error(input.operation, message);
+    let overrides = &input.operation.overrides;
+    // Generated finish geometry also carries target_faces for display. Only
+    // the resolver's authored face set restricts cutting contact.
+    let target = if input.geometry["selected_floor_z"].is_number() {
+        Target::Faces(
+            serde_json::from_value(input.geometry["target_faces"].clone())
+                .map_err(|err| error(format!("Finishing target faces: {err}")))?,
+        )
+    } else {
+        Target::WholePart
+    };
+    let containment = overrides
+        .get("containment")
+        .filter(|value| !value.is_null())
+        .map(containment_boundary)
+        .transpose()
+        .map_err(error)?
+        .into_iter()
+        .collect();
+    let avoid = overrides
+        .get("avoid")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|err| error(format!("Finishing avoid zones: {err}")))?;
+    let height = overrides
+        .get("height")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|err| error(format!("Finishing height range: {err}")))?;
+    Ok(Selection {
+        target,
+        containment,
+        avoid: avoid.unwrap_or_default(),
+        slope: slope_range(input)?,
+        height,
+    })
+}
+
+fn containment_boundary(value: &Value) -> Result<Boundary, String> {
+    let bounds = ["minX", "maxX", "minY", "maxY"]
+        .map(|field| value[field].as_f64().filter(|n| n.is_finite()));
+    let [Some(x0), Some(x1), Some(y0), Some(y1)] = bounds else {
+        return Err("Containment needs finite X and Y bounds in setup coordinates".into());
+    };
+    if x0 >= x1 || y0 >= y1 {
+        return Err("Containment needs ordered X and Y bounds".into());
+    }
+    let region = Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
+        .map_err(|err| format!("Finishing containment: {err}"))?;
+    Ok(Boundary {
+        geometry: BoundaryGeometry::Chart(region.components()[0].outer.clone()),
+        tool: ToolContainment::Center,
+        offset: 0.0,
+    })
+}
+
+fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<(f64, f64)>, NextPlanError> {
     let read = |key: &str| {
         input
             .operation
@@ -374,10 +425,7 @@ fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<SlopeRange>, NextPlan
             "The minimum finishing slope exceeds the maximum",
         ));
     }
-    Ok(Some(SlopeRange {
-        min: min.to_radians(),
-        max: max.to_radians(),
-    }))
+    Ok(Some((min.to_radians(), max.to_radians())))
 }
 
 fn bounds_in_chart(

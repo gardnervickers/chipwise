@@ -46,12 +46,14 @@ const ENGAGEMENT_DENSITY: EngagementDensity = EngagementDensity {
     path_step_mm: Some(1.25),
 };
 const WARM_PLAN_BUDGET_MS: f64 = 250.;
-const WARM_PLAN_TRIALS: usize = 3;
-const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
+/// Wall-clock budgets are only meaningful on a quiet machine, so parallel
+/// cargo runs report them and `CHIPWISE_ENFORCE_PLAN_BUDGET=1` enforces them.
 fn enforce_plan_budget() -> bool {
     std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1")
 }
+const WARM_PLAN_TRIALS: usize = 3;
+const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
 fn bulges_and_explicit_start_are_in_the_setup_chart() {
