@@ -46,6 +46,12 @@ pub struct RotaryProfile {
     pub sign: f64,
     /// Physical rotary travel.
     pub travel: RotaryTravel,
+    /// Whether the rotary can make full revolutions independently of address wrapping.
+    pub continuous: bool,
+    /// Inclusive absolute winding limit, in degrees, for a continuous rotary.
+    pub winding_limit_deg: Option<f64>,
+    /// Whether to prefer rotary commands closer to zero.
+    pub prefer_unwound: bool,
     /// Maximum rate in degrees per second, when supplied by the machine.
     pub max_rate: Option<f64>,
     /// Maximum acceleration in degrees per second squared.
@@ -76,6 +82,8 @@ pub enum ProfileError {
     TooManyRotaries,
     /// A continuous rotary declaration is malformed or references an absent rotary.
     ContinuousRotaries,
+    /// A per-axis winding limit is invalid for the installed rotary.
+    InvalidWindingLimit(String),
     /// An unknown bundled machine name was requested.
     UnknownMachine(String),
     /// A JSON machine record failed to decode.
@@ -93,6 +101,10 @@ impl fmt::Display for ProfileError {
             Self::ContinuousRotaries => {
                 f.write_str("continuous_rotaries must list distinct installed rotary addresses.")
             }
+            Self::InvalidWindingLimit(axis) => write!(
+                f,
+                "Rotary {axis} requires continuous travel and a finite positive winding_limit_deg."
+            ),
             Self::UnknownMachine(name) => write!(f, "Unknown bundled machine profile {name:?}."),
             Self::Json(error) => f.write_str(error),
         }
@@ -109,8 +121,7 @@ impl MachineModel {
         Self::from_machine(&machine)
     }
 
-    /// Build from the shared machine model. The optional `continuous_rotaries`
-    /// extension lists unbounded addresses; omitted addresses use min/max.
+    /// Build from the shared machine model, accepting the legacy `continuous_rotaries` list.
     pub fn from_machine(machine: &Machine) -> Result<Self, ProfileError> {
         let tcp = machine.tcp.clone().ok_or(ProfileError::MissingTcp)?;
         if machine.rotary_axes().len() > 2 {
@@ -135,27 +146,38 @@ impl MachineModel {
             .rotary()
             .iter()
             .map(|axis| {
+                let continuous = axis.continuous || continuous.contains(&axis.name.as_str());
+                let travel = match axis.winding_limit_deg {
+                    Some(limit) if continuous && limit.is_finite() && limit > 0.0 => {
+                        RotaryTravel::Limited {
+                            min: -limit,
+                            max: limit,
+                        }
+                    }
+                    Some(_) => return Err(ProfileError::InvalidWindingLimit(axis.name.clone())),
+                    None if continuous => RotaryTravel::Continuous,
+                    None => RotaryTravel::Limited {
+                        min: axis.min,
+                        max: axis.max,
+                    },
+                };
                 Ok(RotaryProfile {
-                    name: JointName::parse(&axis.name).ok_or(Error::InvalidRotary)?,
+                    name: JointName::parse(&axis.name)
+                        .ok_or(ProfileError::Kinematics(Error::InvalidRotary))?,
                     direction: Unit3::new(Vec3::from_array(axis.axis))
-                        .ok_or(Error::InvalidRotary)?,
+                        .ok_or(ProfileError::Kinematics(Error::InvalidRotary))?,
                     side: axis.moves,
                     sign: axis.sign,
-                    travel: if continuous.contains(&axis.name.as_str()) {
-                        RotaryTravel::Continuous
-                    } else {
-                        RotaryTravel::Limited {
-                            min: axis.min,
-                            max: axis.max,
-                        }
-                    },
+                    travel,
+                    continuous,
+                    winding_limit_deg: axis.winding_limit_deg,
+                    prefer_unwound: axis.prefer_unwound,
                     max_rate: axis.max_velocity,
                     max_acceleration: axis.max_acceleration,
                     pivot: axis.center,
                 })
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(ProfileError::Kinematics)?;
+            .collect::<Result<Vec<_>, _>>()?;
         let mut one_turn = machine.clone();
         let mut physical = machine.clone();
         for axis in one_turn
@@ -171,11 +193,11 @@ impl MachineModel {
             .iter_mut()
             .chain(physical.rotary.iter_mut())
         {
-            if continuous.contains(&axis.name.as_str()) {
-                // The legacy kinematics accepts finite limits. Lowering applies real
-                // travel itself and uses this instance only for forward/explicit TCP.
-                axis.min = -1e15;
-                axis.max = 1e15;
+            if axis.continuous || continuous.contains(&axis.name.as_str()) {
+                // The shared inverse accepts finite endpoints for unbounded axes.
+                let limit = axis.winding_limit_deg.unwrap_or(1e15);
+                axis.min = -limit;
+                axis.max = limit;
             }
         }
         Ok(Self {

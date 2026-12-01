@@ -3,7 +3,9 @@
 #![warn(missing_docs)]
 
 use chipwise_gcode::{
-    contract::{Arc, EventKind, Interpolation, Segment, Severity, SpindleDirection},
+    contract::{
+        Arc, EventKind, Interpolation, InterpretedProgram, Segment, Severity, SpindleDirection,
+    },
     linuxcnc::{interpret_with_tcp_kinematics, source_lines},
 };
 use chipwise_kinematics::{Pose, add, cross, dot, norm, rotate, scale, sub};
@@ -18,18 +20,14 @@ use super::{
 const NUMERIC: f64 = 1e-8;
 const ROTARY_SECONDS: f64 = 1e-5;
 
-pub(super) fn verify(
-    request: &Request<'_>,
-    plan: &Plan<'_>,
-    text: &str,
-) -> Result<(Checks, Vec<DecodedMove>), Error> {
+pub(super) fn decode(plan: &Plan<'_>, text: &str) -> InterpretedProgram {
     let config = &plan.posted.machine_config;
     let gauge = |tool: Option<u32>| {
         tool.and_then(|t| plan.posted.gauge_lengths.get(&t))
             .copied()
             .unwrap_or_default()
     };
-    let decoded = interpret_with_tcp_kinematics(
+    interpret_with_tcp_kinematics(
         text,
         config,
         |point, angles, entering, tool| {
@@ -59,7 +57,15 @@ pub(super) fn verify(
                 .map(|result| abc(result.best))
                 .map_err(|err| err.to_string())
         },
-    );
+    )
+}
+
+pub(super) fn verify(
+    request: &Request<'_>,
+    plan: &Plan<'_>,
+    text: &str,
+) -> Result<(Checks, Vec<DecodedMove>), Error> {
+    let decoded = decode(plan, text);
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
     let syntax_error = decoded
         .diagnostics
@@ -245,7 +251,7 @@ fn compare_events(
     })
 }
 
-fn located(
+pub(super) fn located(
     request: &Request<'_>,
     plan: &Plan<'_>,
     line: Option<usize>,

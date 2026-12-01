@@ -7,7 +7,10 @@ use chipwise_tools::RotarySide;
 
 use crate::{JointName, Joints};
 
-use super::{Context, Location, LoweringError, MoveFlags, Source, State, TcpMotion, TcpMove};
+use super::{
+    Context, Location, LoweringError, MoveFlags, Source, State, TcpMotion, TcpMove,
+    timing::{Rates, TcpPath},
+};
 
 const MAX_TESSELLATION: usize = 1_048_576;
 const MAX_REFINEMENT: u8 = 14;
@@ -24,13 +27,6 @@ pub(super) struct Motion<'a> {
 }
 
 impl Motion<'_> {
-    fn length(&self) -> f64 {
-        self.curve.map_or_else(
-            || tip(self.from).distance(tip(self.to)),
-            |curve| curve.length(),
-        )
-    }
-
     fn tcp_motion(&self) -> TcpMotion {
         if let Some(
             curve @ (Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. }),
@@ -317,52 +313,116 @@ impl Context<'_> {
         at: &Location,
     ) -> Result<TcpMove, LoweringError> {
         self.control.check()?;
-        let length = movement.length();
         let error = |message| LoweringError::Timing {
             at: at.clone(),
             message,
         };
-        let nominal = match movement.feed {
-            Feed::Rapid => self
-                .machine
-                .machine()
-                .max_rapid_mm_min
-                .map_or(0.0, |speed| 60.0 * length / speed),
-            Feed::PerMinute(feed) => 60.0 * length / feed,
-            Feed::PerRevolution(feed) => {
-                let rpm = self
-                    .spindle
-                    .ok_or_else(|| error("Per-revolution feed requires an active spindle speed"))?;
-                60.0 * length / (feed * rpm)
+        let frame = self.timing_frame;
+        let work =
+            |command: Joints| with_tip(command, frame.work_point(tip(command).to_array()).into());
+        let motion = movement.tcp_motion();
+        let work_motion = match motion {
+            TcpMotion::Arc {
+                center,
+                normal,
+                sweep,
+            } => TcpMotion::Arc {
+                center: frame.work_point(center),
+                normal: frame.work_vector(normal),
+                sweep,
+            },
+            kind => kind,
+        };
+        let path = TcpPath::new(work(movement.from), work(movement.to), work_motion);
+        let distance = path.commanded_distance();
+        let stationary_tip =
+            movement.from[..3] == movement.to[..3] && !matches!(motion, TcpMotion::Arc { .. });
+        let angular_feed = stationary_tip && movement.feed != Feed::Rapid;
+        let carriage_slopes = if self.offset.is_some() || angular_feed {
+            self.carriage_slopes(&movement, at)?
+        } else {
+            [0.0; 3]
+        };
+        let trace = if self.machine.rotaries().is_empty() {
+            None
+        } else {
+            Some(
+                path.trace(self.timing_kin, self.gauge, [[0.0; 6]; 2], || {
+                    self.control.check().is_err()
+                })
+                .ok_or_else(|| match self.control.check() {
+                    Err(canceled) => canceled,
+                    Ok(()) => LoweringError::WorkLimit { at: at.clone() },
+                })?,
+            )
+        };
+        let mut rates = Rates::default();
+        let mut velocity = f64::INFINITY;
+        let mut rotary_feed_duration_s: f64 = 0.0;
+        for &joint in self.timing_kin.joints() {
+            let i = joint.name.index();
+            let (speed, curvature) = trace.as_ref().map_or_else(
+                || path.joint_derivatives(joint.name),
+                |trace| (trace.speed[i], trace.curvature[i]),
+            );
+            let observed = trace.as_ref().map_or(speed, |trace| trace.velocity[i].0);
+            if observed > 0.0 && joint.max_velocity.is_none() {
+                return Err(error(if joint.name.is_rotary() {
+                    "The profile lacks a rate for a moving rotary"
+                } else {
+                    "The profile lacks a rate for a moving linear joint"
+                }));
+            }
+            rates.constrain(joint, speed, curvature);
+            if let Some(limit) = joint.max_velocity {
+                if speed > 0.0 {
+                    velocity = velocity.min(limit / speed);
+                }
+                if angular_feed {
+                    // Keep the same angular F as velocity-only lowering.
+                    let slope = if i < 3 {
+                        carriage_slopes[i]
+                    } else {
+                        (movement.to[i] - movement.from[i]).abs()
+                    };
+                    rotary_feed_duration_s = rotary_feed_duration_s.max(slope / limit);
+                }
+            }
+        }
+        let rpm = if matches!(movement.feed, Feed::PerRevolution(_)) {
+            self.spindle
+                .ok_or_else(|| error("Per-revolution feed requires an active spindle speed"))?
+        } else {
+            1.0
+        };
+        let requested = if angular_feed {
+            rotary_feed_duration_s.recip()
+        } else {
+            match movement.feed {
+                Feed::Rapid => f64::INFINITY,
+                Feed::PerMinute(feed) | Feed::PerRevolution(feed) => feed * rpm / (60.0 * distance),
             }
         };
-        let mut limited: f64 = 0.0;
-        for rotary in self.machine.rotaries() {
-            let i = rotary.name.index();
-            let delta = (movement.to[i] - movement.from[i]).abs();
-            if let Some(rate) = rotary.max_rate {
-                limited = limited.max(delta / rate);
-            } else if delta > 0.0 {
-                return Err(error("The profile lacks a rate for a moving rotary"));
-            }
-        }
-        let slopes = self.carriage_slopes(&movement, at)?;
-        for linear in self.machine.linear() {
-            if let Some(rate) = linear.max_velocity {
-                limited = limited.max(slopes[linear.name.index()] / rate);
-            } else if slopes[linear.name.index()] > 0.0 {
-                return Err(error("The profile lacks a rate for a moving linear joint"));
-            }
-        }
-        let duration_s = nominal.max(limited);
+        let nominal = if movement.feed == Feed::Rapid {
+            self.machine.machine().max_rapid_mm_min.map(|feed| {
+                if stationary_tip {
+                    f64::INFINITY
+                } else {
+                    feed / (60.0 * distance)
+                }
+            })
+        } else {
+            Some(requested)
+        };
+        let duration_s = rates.profile(requested).duration();
         let start_s = self.result.total_time_s;
         let end = start_s + duration_s;
-        if !nominal.is_finite() || !end.is_finite() || duration_s <= 0.0 || end <= start_s {
+        if !end.is_finite() || duration_s <= 0.0 || end <= start_s {
             return Err(error("Move duration is outside the representable range"));
         }
         self.result.total_time_s = end;
         Ok(TcpMove {
-            motion: movement.tcp_motion(),
+            motion,
             semantic: movement.semantic,
             from: movement.from,
             to: movement.to,
@@ -370,6 +430,7 @@ impl Context<'_> {
             spindle_rpm: self.spindle,
             start_s,
             duration_s,
+            rotary_feed_duration_s: angular_feed.then_some(rotary_feed_duration_s),
             tool: self.tool,
             op: self.op,
             source: Source {
@@ -378,9 +439,7 @@ impl Context<'_> {
             },
             tag: movement.tag.cloned(),
             flags: MoveFlags {
-                rate_limited: (movement.feed != Feed::Rapid
-                    || self.machine.machine().max_rapid_mm_min.is_some())
-                    && limited > nominal + nominal * 1e-12,
+                rate_limited: nominal.is_some_and(|rate| velocity * (1.0 + 1e-12) < rate),
                 ..movement.flags
             },
         })
@@ -404,7 +463,6 @@ impl Context<'_> {
             return Err(LoweringError::WorkLimit { at: at.clone() });
         }
         let steps = (required as usize).max(1);
-        let mut max_slope = [0.0_f64; 3];
         let at_fraction = |fraction| {
             let command = movement.at(fraction);
             let pose = tip(command);
@@ -417,6 +475,7 @@ impl Context<'_> {
                 + crate::profile::zero_spindle().get() * self.gauge;
             (pose, reference)
         };
+        let mut max_slope = [0.0_f64; 3];
         let mut previous = at_fraction(0.0);
         self.check_travel(at, previous)?;
         for i in 1..=steps {
@@ -440,8 +499,8 @@ impl Context<'_> {
             }
             previous = next;
         }
-        // Difference quotients approximate the path derivative. The second
-        // derivative bounds the amount a peak can exceed an interval secant.
+        // Historical velocity-only bound for angular F. Linear feeds and
+        // achievable timing use the shared TCP trace instead.
         let derivative_pad = curvature / (2.0 * steps as f64);
         Ok(max_slope.map(|slope| slope + derivative_pad))
     }

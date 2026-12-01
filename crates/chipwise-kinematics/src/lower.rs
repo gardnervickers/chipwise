@@ -29,6 +29,8 @@ mod links;
 mod motion;
 #[path = "lower_select.rs"]
 mod select;
+#[path = "lower_timing.rs"]
+pub mod timing;
 use select::{Arrival, Node, State};
 
 /// Options for one lowering job. Per-operation rewind policy overrides the default.
@@ -300,6 +302,9 @@ pub struct TcpMove {
     pub start_s: f64,
     /// Rate-capped move duration in seconds.
     pub duration_s: f64,
+    /// Velocity-only duration used to encode a fed move with stationary tip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotary_feed_duration_s: Option<f64>,
     /// Index into [Lowered::tools].
     pub tool: usize,
     /// Index into [Lowered::ops].
@@ -389,6 +394,9 @@ pub struct Lowered {
     pub max_orientation_deviation_mm: f64,
     /// Maximum curve-to-chord bound for emitted tessellation in mm.
     pub max_tessellation_deviation_mm: f64,
+    /// Maximum absolute commanded angle in degrees by installed rotary address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub max_winding_deg: BTreeMap<String, f64>,
     /// Non-fatal diagnostics in execution order.
     pub findings: Vec<LoweringFinding>,
 }
@@ -462,6 +470,14 @@ pub fn lower_with_control(
     let kin = machine
         .kinematics(setup)
         .map_err(LoweringError::Kinematics)?;
+    let timing_frame =
+        crate::math::Frame::new(setup.work_from_part).map_err(LoweringError::Kinematics)?;
+    let timing_kin = machine
+        .kinematics(&Setup {
+            work_from_part: crate::IDENTITY,
+            ..setup.clone()
+        })
+        .map_err(LoweringError::Kinematics)?;
     let principal = machine
         .principal_kinematics(setup)
         .map_err(LoweringError::Kinematics)?;
@@ -517,6 +533,8 @@ pub fn lower_with_control(
             options,
             clearance,
             kin: kin.as_ref(),
+            timing_kin: timing_kin.as_ref(),
+            timing_frame,
             principal: principal.as_ref(),
             admissible: &admissible,
             tool,
@@ -560,11 +578,16 @@ pub fn lower_with_control(
                         .filter(|state| !state.matches(&entry.state))
                     {
                         let via = context.generated_clearance(previous.pose, entry.state.pose);
+                        let reason = if context.changes_winding(previous, &entry.state) {
+                            RepositionReason::Rewind
+                        } else {
+                            RepositionReason::Start
+                        };
                         context.reposition(
                             previous,
                             &entry.state,
                             via,
-                            RepositionReason::Start,
+                            reason,
                             Feed::Rapid,
                             &nodes[0].at,
                         )?;
@@ -600,6 +623,11 @@ pub fn lower_with_control(
                     context.cycle(start, axis, cycle, holes, at)?
                 }
                 Action::Reposition(via, reason) => {
+                    let reason = if context.changes_winding(start, &end.state) {
+                        RepositionReason::Rewind
+                    } else {
+                        reason
+                    };
                     context.reposition(start, &end.state, via, reason, Feed::Rapid, at)?
                 }
                 Action::Event(_) => {}
@@ -610,6 +638,24 @@ pub fn lower_with_control(
         current = prior.or(current);
         spindle = context.spindle;
     }
+    result.max_winding_deg = machine
+        .rotaries()
+        .iter()
+        .map(|axis| {
+            let index = axis.name.index();
+            let initial = setup.start_joints.map_or(0.0, |joints| joints[index].abs());
+            let final_angle = current
+                .as_ref()
+                .map_or(0.0, |state| state.joints[index].abs());
+            let max = result
+                .moves()
+                .fold(initial.max(final_angle), |max, movement| {
+                    max.max(movement.from[index].abs())
+                        .max(movement.to[index].abs())
+                });
+            (axis.name.as_str().to_ascii_uppercase(), max)
+        })
+        .collect();
     Ok(result)
 }
 
@@ -621,6 +667,8 @@ struct Context<'a> {
     options: &'a LowerOptions,
     clearance: Option<&'a dyn PoseClearance>,
     kin: &'a dyn Kinematics,
+    timing_kin: &'a dyn Kinematics,
+    timing_frame: crate::math::Frame,
     principal: &'a dyn Kinematics,
     admissible: &'a Admissible,
     tool: usize,
@@ -687,7 +735,7 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
     let mut actions = Vec::new();
     let mut started = false;
     for (span_index, span) in path.spans.iter().enumerate() {
-        let mut push = |pose: Pose, index: usize, arrival| {
+        let mut push = |pose: Pose, index: usize, arrival, kind, pass| {
             let overflow = |_| LoweringError::InvalidOptions("Canonical source index exceeds u32");
             let at = Location {
                 op,
@@ -696,13 +744,19 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                 index: u32::try_from(index).map_err(overflow)?,
                 tip: pose.tip,
             };
-            nodes.push(Node { pose, at, arrival });
+            nodes.push(Node {
+                pose,
+                at,
+                arrival,
+                kind,
+                pass,
+            });
             Ok(())
         };
         // Events preceding the first geometric span are still emitted before motion.
         if !started {
             if let Some(pose) = span.start_pose() {
-                push(pose, 0, Arrival::Entry)?;
+                push(pose, 0, Arrival::Entry, None, None)?;
                 started = true;
             }
         }
@@ -716,6 +770,8 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                         },
                         index,
                         Arrival::Fixed,
+                        Some(movement.kind),
+                        movement.tag.pass,
                     )?;
                     actions.push(Action::Fixed(movement));
                 }
@@ -729,20 +785,22 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                         },
                         index,
                         Arrival::Simultaneous(sample.kind),
+                        Some(sample.kind),
+                        sample.tag.pass,
                     )?;
                     actions.push(Action::Simultaneous(sample));
                 }
             }
             Span::Cycle { axis, cycle, holes } => {
                 if let Some(pose) = span.end_pose() {
-                    push(pose, 0, Arrival::Fixed)?;
+                    push(pose, 0, Arrival::Fixed, None, None)?;
                     actions.push(Action::Cycle(*axis, cycle, holes));
                 }
             }
             Span::Reposition {
                 to, via, reason, ..
             } => {
-                push(*to, 0, Arrival::Reposition)?;
+                push(*to, 0, Arrival::Reposition(*via), None, None)?;
                 actions.push(Action::Reposition(*via, *reason));
             }
             Span::Event(event) => actions.push(Action::Event(event)),

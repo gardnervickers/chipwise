@@ -74,14 +74,24 @@ format removes trailing decimal zeros and negative zero, and uses fixed
 decimal notation. The post sets mm, absolute positioning, incremental
 IJK arc offsets and exact path mode.
 
-Linear feed remains canonical tip feed. G95 uses mm/rev and an active
-spindle speed. Dialects without G95 convert to G94 and warn once per operation with
-the number of converted blocks.
-On a pure-angular G94 block the feed is the Euclidean length of the
-unwrapped rotary delta in degrees divided by the lowered duration in
-minutes. Readback checks nominal duration to the greater of 10 µs and
-one part per million. Actual move times depend on controller rates and
-acceleration. [LinuxCNC feed-rate semantics](https://linuxcnc.org/docs/devel/html/en/gcode/machining-center.html).
+The canonical linear feed requests a tool-tip speed. Both TCP dialects
+default to `feed_limit: "clamp"`. The post traces independently decoded
+block geometry after coordinate rounding and limits each F word by the
+profile's joint velocities. A reduced feed is rounded down to the dialect's
+feed grid. For canned cycles the limit applies to all fed legs in the
+block. A synchronized tap that needs a lower feed requires lowering the
+spindle speed while retaining the specified thread pitch. XYZ output uses
+the existing feed behavior.
+
+Set `feed_limit: "warn"` to retain the original feed words and collect
+`Posted::joint_velocity_warnings`, with a line, joint, requested velocity,
+and limit. G95 uses feed per revolution and an active spindle speed.
+Dialects without G95 convert to G94 and warn once per operation with the
+number of converted blocks. On a pure-angular G94 block, the feed is the
+Euclidean rotary delta in degrees divided by the velocity-only duration
+in minutes. Readback verifies the resulting nominal duration. Achievable
+duration also accounts for exact-stop acceleration.
+[LinuxCNC feed-rate semantics](https://linuxcnc.org/docs/devel/html/en/gcode/machining-center.html).
 
 A stationary-rotary arc becomes G17, G18 or G19 with G2/G3 when the
 transformed normal is within 10⁻⁷ radians of a supported principal

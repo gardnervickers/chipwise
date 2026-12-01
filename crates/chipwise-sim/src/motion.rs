@@ -13,7 +13,11 @@ use chipwise_gcode::contract::{
     Severity, SpindleDirection,
 };
 pub use chipwise_kinematics::Joints;
-use chipwise_kinematics::{JointName, Kinematics, Point, Pose, add, cross, dot, norm, scale, sub};
+use chipwise_kinematics::{JointName, Kinematics, Point, Pose, add, cross, norm, scale, sub};
+use chipwise_kinematics::{
+    TcpMotion,
+    lower::timing::{ArcGeometry, PathBounds, Profile, Rates, TcpPath, TcpTrace},
+};
 use chipwise_tools::RotarySide;
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +26,6 @@ const CHORD_TOLERANCE: f64 = 0.01;
 const ANGLE_TOLERANCE: f64 = 0.5_f64.to_radians();
 const EPSILON: f64 = 1e-9;
 const PER_REV_SPINDLE_UNKNOWN: &str = "feed_per_rev_missing_spindle";
-const TCP_POSITION_RESOLUTION: f64 = 0.0001;
-const MAX_TCP_SPANS: usize = 65_536;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
 /// Workspace of the commanded XYZ coordinates. Rotaries are linear in
@@ -954,6 +956,23 @@ impl JointMove {
         head
     }
 
+    fn timing_path(&self) -> TcpPath {
+        let motion = match self.kind {
+            MoveKind::Rapid => TcpMotion::Rapid,
+            MoveKind::Linear => TcpMotion::Linear,
+            MoveKind::Arc {
+                center,
+                normal,
+                sweep,
+            } => TcpMotion::Arc {
+                center,
+                normal,
+                sweep,
+            },
+        };
+        TcpPath::new(self.from, self.to, motion)
+    }
+
     fn tcp_trace(
         &self,
         machine: &dyn Kinematics,
@@ -961,94 +980,15 @@ impl JointMove {
         machine_to: Joints,
         canceled: &AtomicBool,
     ) -> Option<TcpTrace> {
-        let arc = self.arc();
-        let mut bounds = self.program_bounds(arc, 0.0, 1.0);
-        let frame = machine.work_from_part();
-        bounds.radius += norm([frame[3], frame[7], frame[11]]);
-        for axis in machine
-            .rotary()
-            .iter()
-            .filter(|axis| axis.moves == RotarySide::Table)
-        {
-            bounds.rotate_about(axis.center, self.axis_span(axis));
-        }
-        bounds.add_offset(self.head_bounds(machine));
-        if !bounds.curvature.is_finite() || !bounds.speed.is_finite() {
-            return None;
-        }
-        let angle = self.angular_span(machine) + arc.map_or(0.0, |arc| arc.sweep.abs());
-        let spans = (angle / ANGLE_TOLERANCE)
-            .max((bounds.curvature / (8.0 * TCP_POSITION_RESOLUTION)).sqrt())
-            .ceil() as usize;
-        if spans > MAX_TCP_SPANS {
-            return None;
-        }
-        let spans = spans.max(1);
-        let step = (spans as f64).recip();
-        let offset_from = sub(xyz(machine_from), xyz(self.from));
-        let offset_to = sub(xyz(machine_to), xyz(self.to));
-        let at = |f| {
-            let commanded = self.joints_at_with_arc(f, arc);
-            let inverse = self.solve_joints(machine, commanded);
-            let position: Joints = std::array::from_fn(|i| {
-                if i < 3 {
-                    inverse[i] + lerp(offset_from[i], offset_to[i], f)
-                } else {
-                    lerp(machine_from[i], machine_to[i], f)
-                }
-            });
-            position
-                .into_iter()
-                .all(f64::is_finite)
-                .then(|| (position, machine.rotary_singular(commanded)))
-        };
-        let (mut previous, initial_singular) = at(0.0)?;
-        let mut trace = TcpTrace {
-            ranges: previous.map(|position| ((position, 0.0), (position, 0.0))),
-            velocity: [(0.0, 0.0); 6],
-            speed: [0.0; 6],
-            curvature: [0.0; 6],
-            first_singular: initial_singular.then_some(0.0),
-            ends_singular: initial_singular,
-        };
-        for i in 1..=spans {
-            if i % 256 == 0 && canceled.load(Ordering::Relaxed) {
-                return None;
-            }
-            let f = i as f64 / spans as f64;
-            let (joints, singular) = at(f)?;
-            if singular {
-                trace.first_singular.get_or_insert(f);
-            }
-            trace.ends_singular = singular;
-            for axis in 0..6 {
-                let value = joints[axis];
-                let (lo, hi) = &mut trace.ranges[axis];
-                if value < lo.0 {
-                    *lo = (value, f);
-                }
-                if value > hi.0 {
-                    *hi = (value, f);
-                }
-                let speed = (value - previous[axis]).abs() / step;
-                if speed > trace.velocity[axis].0 {
-                    trace.velocity[axis] = (speed, f - step * 0.5);
-                }
-            }
-            previous = joints;
-        }
-        for axis in 0..6 {
-            let (lo, hi) = trace.ranges[axis];
-            if hi.0 - lo.0 <= EPSILON {
-                continue;
-            }
-            // The derivative of a chord is the mean derivative over the span.
-            // A Lipschitz derivative differs from that mean by at most M h/2.
-            let curvature = if axis < 3 { bounds.curvature } else { 0.0 };
-            trace.curvature[axis] = curvature;
-            trace.speed[axis] = trace.velocity[axis].0 + curvature * step * 0.5;
-        }
-        Some(trace)
+        self.timing_path().trace(
+            machine,
+            self.gauge_length,
+            [
+                std::array::from_fn(|i| machine_from[i] - self.from[i]),
+                std::array::from_fn(|i| machine_to[i] - self.to[i]),
+            ],
+            || canceled.load(Ordering::Relaxed),
+        )
     }
 
     fn check_tcp(
@@ -1073,18 +1013,24 @@ impl JointMove {
         } else {
             return;
         };
-        for joint in machine.joints() {
-            let Some(limit) = joint.max_velocity else {
-                continue;
-            };
-            let (derivative, f) = trace.velocity[joint.name.index()];
-            let requested = derivative * fraction_rate;
-            if requested > limit + EPSILON {
-                findings.push(self.finding(machine, f, "tcp_joint_velocity",
-                    format!("TCP commands at least {requested:.4} {} on {}, above its {limit:.4} limit.",
-                        if joint.name.is_rotary() { "deg/s" } else { "mm/s" }, joint.name.as_str().to_ascii_uppercase()),
-                    severity));
-            }
+        for warning in trace.velocity_warnings(machine, fraction_rate) {
+            findings.push(self.finding(
+                machine,
+                warning.fraction,
+                "tcp_joint_velocity",
+                format!(
+                    "TCP commands at least {:.4} {} on {}, above its {:.4} limit.",
+                    warning.requested,
+                    if warning.joint.is_rotary() {
+                        "deg/s"
+                    } else {
+                        "mm/s"
+                    },
+                    warning.joint.as_str().to_ascii_uppercase(),
+                    warning.limit
+                ),
+                severity,
+            ));
         }
     }
 
@@ -1094,34 +1040,22 @@ impl JointMove {
         machine: &dyn Kinematics,
         tcp: Option<&TcpTrace>,
     ) -> Rates {
-        let mut rates = Rates {
-            max_fraction_velocity: f64::INFINITY,
-            max_fraction_acceleration: f64::INFINITY,
-            accel_known: true,
-        };
+        let mut rates = Rates::default();
         let delta = std::array::from_fn::<_, 6, _>(|i| (self.to[i] - self.from[i]).abs());
-        let arc = self.arc();
+        let path = self.timing_path();
         let use_rapid_rates = self.kind == MoveKind::Rapid || self.missing_per_rev_speed();
         let mut fallback_xyz = false;
         for joint in machine.joints() {
             let i = joint.name.index();
-            let (speed, curvature) = if let Some(trace) = tcp {
-                (trace.speed[i], trace.curvature[i])
-            } else {
-                arc.filter(|_| i < 3).map_or((delta[i], 0.0), |arc| {
-                    if arc.normal[i].abs() > 0.5 {
-                        (delta[i], 0.0)
-                    } else {
-                        (arc.radial_speed(), arc.curvature())
-                    }
-                })
-            };
+            let (speed, curvature) = tcp.map_or_else(
+                || path.joint_derivatives(joint.name),
+                |trace| (trace.speed[i], trace.curvature[i]),
+            );
             if speed == 0.0 {
                 continue;
             }
-            if let Some(velocity) = joint.max_velocity {
-                rates.max_fraction_velocity = rates.max_fraction_velocity.min(velocity / speed);
-            } else if use_rapid_rates {
+            rates.constrain(*joint, speed, curvature);
+            if joint.max_velocity.is_none() && use_rapid_rates {
                 fallback_xyz |= i < 3;
                 if joint.name.is_rotary() {
                     let rapid = match joint.name {
@@ -1135,27 +1069,13 @@ impl JointMove {
                         rates.max_fraction_velocity.min(rapid / (60.0 * speed));
                 }
             }
-            if let Some(acceleration) = joint.max_acceleration {
-                // Acceleration from the progression profile and the arc's own
-                // curvature add. Reserve half for each when both contribute.
-                let budget = if curvature > 0.0 {
-                    0.5 * acceleration
-                } else {
-                    acceleration
-                };
-                rates.max_fraction_acceleration =
-                    rates.max_fraction_acceleration.min(budget / speed);
-                if curvature > 0.0 {
-                    rates.max_fraction_velocity =
-                        rates.max_fraction_velocity.min((budget / curvature).sqrt());
-                }
-            } else {
-                rates.accel_known = false;
-            }
         }
         if fallback_xyz {
             let linear_span = tcp.map_or_else(
-                || arc.map_or_else(|| norm([delta[0], delta[1], delta[2]]), ArcGeometry::length),
+                || {
+                    self.arc()
+                        .map_or_else(|| norm([delta[0], delta[1], delta[2]]), ArcGeometry::length)
+                },
                 |trace| norm(std::array::from_fn(|i| trace.speed[i])),
             );
             if linear_span > 0.0 {
@@ -1169,18 +1089,10 @@ impl JointMove {
 
     fn timed_profile(&self, rates: &Rates) -> (Profile, bool) {
         let distance = self.commanded_distance();
-        let max_velocity = self
+        let requested = self
             .per_min_feed()
-            .map_or(rates.max_fraction_velocity, |feed| {
-                rates.max_fraction_velocity.min(feed / (60.0 * distance))
-            });
-        let mut profile = if rates.accel_known && rates.max_fraction_acceleration.is_finite() {
-            Profile::trapezoid(max_velocity, rates.max_fraction_acceleration)
-        } else {
-            Profile::Linear {
-                duration: max_velocity.recip(),
-            }
-        };
+            .map_or(f64::INFINITY, |feed| feed / (60.0 * distance));
+        let mut profile = rates.profile(requested);
         if let Some(Feed::InverseTime(feed)) = self.feed {
             let requested = 60.0 / feed;
             let shortest = profile.duration();
@@ -1193,15 +1105,7 @@ impl JointMove {
     }
 
     fn commanded_distance(&self) -> f64 {
-        let length = self.arc().map_or_else(
-            || norm(sub(xyz(self.to), xyz(self.from))),
-            ArcGeometry::length,
-        );
-        if length == 0.0 {
-            norm(std::array::from_fn(|i| self.to[i + 3] - self.from[i + 3]))
-        } else {
-            length
-        }
+        self.timing_path().commanded_distance()
     }
 
     fn motion_bounds(
@@ -1291,8 +1195,7 @@ impl JointMove {
         let rotation = self.table_rotation(machine);
         let generic_rotary =
             self.interp == Interpolation::Joint && self.has_rotary_motion() && rotation.is_none();
-        if !generic_rotary && rotation.is_none() && arc.is_none_or(|arc| arc.radius0 == arc.radius1)
-        {
+        if !generic_rotary && rotation.is_none() && arc.is_none_or(ArcGeometry::constant_radius) {
             let speed = arc.map_or_else(
                 || norm(sub(xyz(self.to), xyz(self.from))),
                 |arc| arc.speed_at(0.0),
@@ -1375,300 +1278,6 @@ impl JointMove {
             location: Some(self.pose(machine, f).tip),
             severity,
         }
-    }
-}
-
-struct Rates {
-    max_fraction_velocity: f64,
-    max_fraction_acceleration: f64,
-    accel_known: bool,
-}
-
-#[derive(Default)]
-struct PathBounds {
-    radius: f64,
-    speed: f64,
-    curvature: f64,
-}
-
-impl PathBounds {
-    fn add_offset(&mut self, offset: Self) {
-        self.radius += offset.radius;
-        self.speed += offset.speed;
-        self.curvature += offset.curvature;
-    }
-
-    fn rotate_about(&mut self, center: Point, omega: f64) {
-        // Norm bounds hold for either sign, with a fixed pivot and a constant
-        // rate in path fraction. A transformed point has acceleration terms
-        // from its input, Coriolis motion, and its own centripetal motion.
-        let center = norm(center);
-        let lever = self.radius + center;
-        self.curvature += 2.0 * omega * self.speed + omega * omega * lever;
-        self.speed += omega * lever;
-        self.radius += 2.0 * center;
-    }
-}
-
-struct TcpTrace {
-    ranges: [((f64, f64), (f64, f64)); 6],
-    velocity: [(f64, f64); 6],
-    speed: [f64; 6],
-    curvature: [f64; 6],
-    first_singular: Option<f64>,
-    ends_singular: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Profile {
-    Linear {
-        duration: f64,
-    },
-    Trapezoid {
-        acceleration: f64,
-        ramp_fraction: f64,
-        peak_speed: f64,
-        duration: f64,
-    },
-}
-
-impl Profile {
-    fn trapezoid(velocity: f64, acceleration: f64) -> Self {
-        let peak_speed = velocity.min(acceleration.sqrt());
-        let ramp_fraction = 0.5 * (peak_speed / acceleration) * peak_speed;
-        let duration = (1.0 + 2.0 * ramp_fraction) / peak_speed;
-        Self::Trapezoid {
-            acceleration,
-            ramp_fraction,
-            peak_speed,
-            duration,
-        }
-    }
-
-    fn duration(self) -> f64 {
-        match self {
-            Self::Linear { duration } | Self::Trapezoid { duration, .. } => duration,
-        }
-    }
-
-    fn slow_to(self, requested: f64) -> Self {
-        if requested <= self.duration() {
-            return self;
-        }
-        match self {
-            Self::Linear { .. } => Self::Linear {
-                duration: requested,
-            },
-            Self::Trapezoid {
-                acceleration,
-                ramp_fraction,
-                peak_speed,
-                duration,
-            } => {
-                let factor = duration / requested;
-                Self::Trapezoid {
-                    acceleration: acceleration * factor * factor,
-                    ramp_fraction,
-                    peak_speed: peak_speed * factor,
-                    duration: requested,
-                }
-            }
-        }
-    }
-
-    fn peak_speed(self) -> f64 {
-        match self {
-            Self::Linear { duration } => duration.recip(),
-            Self::Trapezoid { peak_speed, .. } => peak_speed,
-        }
-    }
-
-    fn ramp_fraction(self) -> f64 {
-        match self {
-            Self::Linear { .. } => 0.0,
-            Self::Trapezoid { ramp_fraction, .. } => ramp_fraction,
-        }
-    }
-
-    fn speed_at(self, f: f64) -> f64 {
-        match self {
-            Self::Linear { duration } => duration.recip(),
-            Self::Trapezoid {
-                acceleration,
-                ramp_fraction,
-                peak_speed,
-                ..
-            } => {
-                let ramp_progress = f.min(1.0 - f);
-                if ramp_progress < ramp_fraction {
-                    (2.0 * ramp_progress * acceleration).sqrt()
-                } else {
-                    peak_speed
-                }
-            }
-        }
-    }
-
-    fn time_at(self, f: f64) -> f64 {
-        match self {
-            Self::Linear { duration } => f * duration,
-            Self::Trapezoid {
-                acceleration,
-                ramp_fraction,
-                peak_speed,
-                duration,
-            } => {
-                if f < ramp_fraction {
-                    (2.0 * f / acceleration).sqrt()
-                } else if f > 1.0 - ramp_fraction {
-                    duration - (2.0 * (1.0 - f) / acceleration).sqrt()
-                } else {
-                    (f + ramp_fraction) / peak_speed
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ArcGeometry {
-    center: Point,
-    normal: Point,
-    start_radial: Point,
-    start_perpendicular: Point,
-    radius0: f64,
-    radius1: f64,
-    rise: f64,
-    sweep: f64,
-}
-
-impl ArcGeometry {
-    fn new(start: Point, end: Point, center: Point, normal: Point, sweep: f64) -> Self {
-        let normal = scale(normal, norm(normal).recip());
-        let start_delta = sub(start, center);
-        let end_delta = sub(end, center);
-        let rise = dot(sub(end, start), normal);
-        let center = add(center, scale(normal, dot(start_delta, normal)));
-        let start_radial = sub(start_delta, scale(normal, dot(start_delta, normal)));
-        let radius0 = norm(start_radial);
-        let radius1 = norm(sub(end_delta, scale(normal, dot(end_delta, normal))));
-        let start_radial = scale(start_radial, radius0.recip());
-        Self {
-            center,
-            normal,
-            start_radial,
-            start_perpendicular: cross(normal, start_radial),
-            radius0,
-            radius1,
-            rise,
-            sweep,
-        }
-    }
-
-    fn radial(self, f: f64) -> (Point, Point) {
-        let (sin, cos) = (f * self.sweep).sin_cos();
-        (
-            add(
-                scale(self.start_radial, cos),
-                scale(self.start_perpendicular, sin),
-            ),
-            add(
-                scale(self.start_radial, -sin),
-                scale(self.start_perpendicular, cos),
-            ),
-        )
-    }
-
-    fn point(self, f: f64) -> Point {
-        let (radial, _) = self.radial(f);
-        add(
-            self.center,
-            add(
-                scale(radial, lerp(self.radius0, self.radius1, f)),
-                scale(self.normal, f * self.rise),
-            ),
-        )
-    }
-
-    fn velocity(self, f: f64) -> Point {
-        let (radial, tangent) = self.radial(f);
-        let radial = scale(radial, self.radius1 - self.radius0);
-        let angular = scale(tangent, lerp(self.radius0, self.radius1, f) * self.sweep);
-        add(add(radial, angular), scale(self.normal, self.rise))
-    }
-
-    fn speed_at(self, f: f64) -> f64 {
-        (lerp(self.radius0, self.radius1, f) * self.sweep)
-            .hypot((self.radius1 - self.radius0).hypot(self.rise))
-    }
-
-    fn radial_speed(self) -> f64 {
-        (self.radius0.max(self.radius1) * self.sweep).hypot(self.radius1 - self.radius0)
-    }
-
-    fn curvature(self) -> f64 {
-        self.curvature_between(0.0, 1.0)
-    }
-
-    fn radius_between(self, first: f64, last: f64) -> f64 {
-        lerp(self.radius0, self.radius1, first).max(lerp(self.radius0, self.radius1, last))
-    }
-
-    fn curvature_between(self, first: f64, last: f64) -> f64 {
-        ((2.0 * (self.radius1 - self.radius0)).hypot(self.radius_between(first, last) * self.sweep))
-            * self.sweep.abs()
-    }
-
-    fn length(self) -> f64 {
-        let offset = (3.0_f64 / 5.0).sqrt() / 2.0;
-        self.speed_at(0.5 - offset) * (5.0 / 18.0)
-            + self.speed_at(0.5) * (4.0 / 9.0)
-            + self.speed_at(0.5 + offset) * (5.0 / 18.0)
-    }
-
-    fn range(self, i: usize) -> ((f64, f64), (f64, f64)) {
-        // At matching angles the outer turn controls both sides' extrema.
-        // For a near-arc spiral only inspect the outer revolution and the
-        // exact endpoints (the latter are merged by the caller).
-        let span = (TAU / self.sweep.abs()).min(1.0);
-        let (start, end) = if self.radius0 > self.radius1 {
-            (0.0, span)
-        } else {
-            (1.0 - span, 1.0)
-        };
-        let mut lo = (self.point(start)[i], start);
-        let mut hi = lo;
-        for step in 0..8 {
-            let left = lerp(start, end, f64::from(step) / 8.0);
-            let right = lerp(start, end, f64::from(step + 1) / 8.0);
-            let left_slope = self.velocity(left)[i];
-            let right_slope = self.velocity(right)[i];
-            let f = if left_slope * right_slope < 0.0 {
-                let mut a = left;
-                let mut b = right;
-                for _ in 0..40 {
-                    let middle = a.midpoint(b);
-                    if self.velocity(middle)[i] * left_slope > 0.0 {
-                        a = middle;
-                    } else {
-                        b = middle;
-                    }
-                }
-                a.midpoint(b)
-            } else {
-                right
-            };
-            for f in [f, right] {
-                let p = self.point(f)[i];
-                if p < lo.0 {
-                    lo = (p, f);
-                }
-                if p > hi.0 {
-                    hi = (p, f);
-                }
-            }
-        }
-        (lo, hi)
     }
 }
 
