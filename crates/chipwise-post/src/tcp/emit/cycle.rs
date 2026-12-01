@@ -4,10 +4,11 @@
 
 use chipwise_gcode::contract::{MachineConfig, Plane};
 use chipwise_kinematics::{LoweredCycle, TcpMotion, TcpMove, norm, sub};
-use chipwise_toolpath::{CycleKind, Feed, SpindleDirection};
+use chipwise_toolpath::{CycleKind, Feed, MoveKind, SpindleDirection};
 
 use super::{
-    At, DecodedDirection, Piece, Rate, Writer, XYZ, abc, grid, joints, plane_axes, plane_word, xyz,
+    At, DecodedDirection, Piece, Rate, SYNC_PITCH_FORMAT, Writer, XYZ, abc, grid, joints,
+    plane_axes, plane_word, xyz,
 };
 use crate::tcp::{Error, Lines, curve::principal};
 
@@ -35,45 +36,27 @@ impl<'a> Writer<'a> {
                         .push((line, cycle.cycle.dwell_s.unwrap_or_default()));
                 }
                 if code == "G84" {
-                    for direction in [
-                        DecodedDirection::Off,
-                        DecodedDirection::Ccw,
-                        DecodedDirection::Off,
-                        DecodedDirection::Cw,
-                    ] {
-                        self.expect_spindle(line, code, None, Some(direction));
-                    }
+                    self.expect_tap_reversals(line, code);
                 }
                 while let Some((i, motion)) =
                     moves.next_if(|(_, m)| m.source.index as usize == hole_index)
                 {
-                    self.at = Some(At {
-                        item: self.plan.moves[self.move_index].0,
-                        motion,
-                    });
-                    self.prepare(motion)?;
-                    let rate = self.rate(motion, None)?;
                     let explicit_return =
                         retract_line.filter(|_| last_hole_leg(&cycle.expanded, i));
                     let line = explicit_return.unwrap_or(line);
-                    self.plan.pieces.push(Piece {
-                        line,
-                        move_index: self.move_index,
-                        fraction: [0.0, 1.0],
-                        rate,
-                        arc_plane: None,
-                        cycle_code: explicit_return.is_none().then_some(code),
-                        spline: None,
-                    });
-                    self.remember(
+                    self.remember_cycle_leg(
                         motion,
-                        Some(Lines {
-                            first: line,
-                            last: line,
-                        }),
-                    );
+                        line,
+                        explicit_return.is_none().then_some(code),
+                    )?;
                 }
             }
+            self.plan.posted.checks.cycles += 1;
+        } else if cycle.cycle.kind == CycleKind::RigidTap
+            && self.desc.synchronized_z_tap
+            && !self.plan.multi
+        {
+            self.rigid_tap(cycle, spindle)?;
             self.plan.posted.checks.cycles += 1;
         } else {
             if matches!(cycle.cycle.kind, CycleKind::RigidTap | CycleKind::FineBore) {
@@ -104,6 +87,140 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn remember_cycle_leg(
+        &mut self,
+        motion: &'a TcpMove,
+        line: usize,
+        code: Option<&'static str>,
+    ) -> Result<(), Error> {
+        self.at = Some(At {
+            item: self.plan.moves[self.move_index].0,
+            motion,
+        });
+        self.prepare(motion)?;
+        let rate = self.rate(motion, None)?;
+        self.plan.pieces.push(Piece {
+            line,
+            move_index: self.move_index,
+            fraction: [0.0, 1.0],
+            rate,
+            arc_plane: None,
+            cycle_code: code,
+            spline: None,
+        });
+        self.remember(
+            motion,
+            Some(Lines {
+                first: line,
+                last: line,
+            }),
+        );
+        Ok(())
+    }
+
+    fn expect_tap_reversals(&mut self, line: usize, code: &str) {
+        for direction in [
+            DecodedDirection::Off,
+            DecodedDirection::Ccw,
+            DecodedDirection::Off,
+            DecodedDirection::Cw,
+        ] {
+            self.expect_spindle(line, code, None, Some(direction));
+        }
+    }
+
+    fn rigid_tap(
+        &mut self,
+        cycle: &'a LoweredCycle,
+        spindle: Option<(f64, SpindleDirection)>,
+    ) -> Result<(), Error> {
+        let code = "G33.1";
+        let axis = self.plan.frame.work_vector(cycle.axis.get().to_array());
+        if !self.request.machine.machine().rigid_tapping
+            || principal(axis, &[Plane::Xy]) != Some((Plane::Xy, 1.0))
+            || cycle.expanded.is_empty()
+        {
+            return Err(
+                self.bad("G33.1 requires a rigid-tapping profile and a positive Z tool axis")
+            );
+        }
+        let (Some((rpm, SpindleDirection::Cw)), Some(pitch)) = (spindle, cycle.cycle.pitch) else {
+            return Err(self.bad("G33.1 requires a clockwise spindle, feed and thread pitch"));
+        };
+        let rounded_rpm = self.feed.rounded(rpm).map_err(|e| self.bad(e))?;
+        // K is distance per revolution. Keep enough digits to reproduce the
+        // nominal feed when readback multiplies it by the posted spindle speed.
+        let rounded_pitch = SYNC_PITCH_FORMAT.rounded(pitch).map_err(|e| self.bad(e))?;
+        let feed_matches = match cycle.cycle.feed {
+            Feed::PerRevolution(feed) => feed == pitch,
+            Feed::PerMinute(feed) => {
+                ((rounded_rpm * rounded_pitch) - feed).abs() <= self.plan.feed_epsilon
+            }
+            Feed::Rapid => false,
+        };
+        if rounded_pitch <= 0.0 || !feed_matches {
+            return Err(
+                self.bad("G33.1 feed must match the posted spindle speed times thread pitch")
+            );
+        }
+        let pitch_word = SYNC_PITCH_FORMAT
+            .word('K', pitch)
+            .map_err(|e| self.bad(e))?;
+
+        for hole in cycle
+            .expanded
+            .chunk_by(|a, b| a.source.index == b.source.index)
+        {
+            let lead = hole
+                .iter()
+                .take_while(|motion| motion.motion == TcpMotion::Rapid)
+                .count();
+            let [down, up, retract @ ..] = &hole[lead..] else {
+                return Err(self.bad("G33.1 requires a feed down and a synchronized withdrawal"));
+            };
+            if down.motion != TcpMotion::Linear
+                || up.motion != TcpMotion::Linear
+                || down.semantic != MoveKind::Plunge
+                || up.semantic != MoveKind::Retract
+                || down.feed != cycle.cycle.feed
+                || up.feed != cycle.cycle.feed
+                || down.from != up.to
+                || down.to != up.from
+                || down.tool != up.tool
+                || retract
+                    .iter()
+                    .any(|motion| motion.motion != TcpMotion::Rapid)
+            {
+                return Err(self.bad("G33.1 legs differ from the synchronized cycle"));
+            }
+
+            let from = grid(self.linear, self.plan.frame.work_point(xyz(down.from)))
+                .map_err(|e| self.bad(e))?;
+            let to = grid(self.linear, self.plan.frame.work_point(xyz(down.to)))
+                .map_err(|e| self.bad(e))?;
+            if from[..2] != to[..2] || to[2] >= from[2] {
+                return Err(self.bad("G33.1 travel must be straight down along Z"));
+            }
+            for rapid in &hole[..lead] {
+                self.motion(rapid)?;
+            }
+            self.prepare(down)?;
+            let depth_word = self.linear.word('Z', to[2]).map_err(|e| self.bad(e))?;
+            let line = self.block(format!("G94 {code} {depth_word} {pitch_word}"))?;
+            self.block("G80")?;
+            self.expect_tap_reversals(line, code);
+            self.remember_cycle_leg(down, line, Some(code))?;
+            self.remember_cycle_leg(up, line, Some(code))?;
+            self.plan.posted.warnings.push(format!(
+                "Line {line}: G33.1 reversal overtravel requires controller and setup data."
+            ));
+            for rapid in retract {
+                self.motion(rapid)?;
+            }
+        }
+        Ok(())
+    }
+
     fn canned(
         &self,
         cycle: &LoweredCycle,
@@ -111,14 +228,32 @@ impl<'a> Writer<'a> {
     ) -> Option<(&'static str, Vec<CannedHole>)> {
         use chipwise_gcode::linuxcnc::PECK_BACKOFF_MM;
         let intent = cycle.cycle;
-        if !self.desc.cycles.contains(&intent.kind)
+        let canned_cycles = self
+            .request
+            .machine
+            .machine()
+            .additional_fields
+            .get("canned_cycles")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        if !canned_cycles
+            || !self.desc.cycles.contains(&intent.kind)
             || cycle.holes.is_empty()
             || cycle.expanded.is_empty()
         {
             return None;
         }
-        let Feed::PerMinute(feed) = intent.feed else {
-            return None;
+        let rate = match intent.feed {
+            Feed::PerMinute(feed) => Rate::Linear(feed),
+            Feed::PerRevolution(feed)
+                if intent.kind == CycleKind::RigidTap && self.desc.per_rev =>
+            {
+                Rate::PerRev {
+                    feed,
+                    rpm: spindle?.0,
+                }
+            }
+            _ => return None,
         };
         let first = cycle.expanded.first()?;
         if cycle.expanded.iter().any(|m| {
@@ -162,8 +297,12 @@ impl<'a> Writer<'a> {
                 if self.request.machine.machine().rigid_tapping
                     && spindle.is_some_and(|(rpm, dir)| {
                         dir == SpindleDirection::Cw
-                            && intent.pitch.is_some_and(|pitch| {
-                                (feed - rpm * pitch).abs() <= self.plan.feed_epsilon
+                            && intent.pitch.is_some_and(|pitch| match intent.feed {
+                                Feed::PerMinute(feed) => {
+                                    (feed - rpm * pitch).abs() <= self.plan.feed_epsilon
+                                }
+                                Feed::PerRevolution(feed) => feed == pitch,
+                                Feed::Rapid => false,
                             })
                     }) =>
             {
@@ -224,7 +363,7 @@ impl<'a> Writer<'a> {
                 }
                 words.push(self.linear.word('Q', q).ok()?);
             }
-            self.feed_words(&mut words, Rate::Linear(feed)).ok()?;
+            self.feed_words(&mut words, rate).ok()?;
             let retract = if explicit_return {
                 let mut words = vec!["G0".into()];
                 let mut at_return = top;
@@ -325,9 +464,9 @@ fn last_hole_leg(moves: &[TcpMove], i: usize) -> bool {
 
 fn cycle_bottom(moves: &[TcpMove], index: usize) -> bool {
     let motion = &moves[index];
-    motion.semantic == chipwise_toolpath::MoveKind::Plunge
+    motion.semantic == MoveKind::Plunge
         && !moves[index + 1..]
             .iter()
             .take_while(|m| m.source.index == motion.source.index)
-            .any(|m| m.semantic == chipwise_toolpath::MoveKind::Plunge)
+            .any(|m| m.semantic == MoveKind::Plunge)
 }

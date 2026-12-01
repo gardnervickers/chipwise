@@ -46,6 +46,18 @@ impl AssignmentPolicy {
     }
 }
 
+/// Choose the programmed rate of an axial cycle. Rigid tapping is always
+/// synchronized to its thread pitch in millimetres per spindle revolution.
+pub fn cycle_feed(kind: CycleKind, pitch: Option<f64>, cutting: Feed) -> Result<Feed, FeedsError> {
+    if kind == CycleKind::RigidTap {
+        Ok(Feed::PerRevolution(pitch.ok_or(
+            FeedsError::InvalidInput("Rigid tap cycle requires a pitch"),
+        )?))
+    } else {
+        Ok(cutting)
+    }
+}
+
 /// Assign the operation's feeds and spindle speed, validating before replacing
 /// the caller's path. A missing spindle start is inserted before the first
 /// cutting span and any cutting span after an explicit stop.
@@ -98,19 +110,14 @@ pub fn assign_feeds(
             }
             Span::Cycle { cycle, .. } => {
                 if policy.replace(cycle.feed, true) {
-                    cycle.feed = if cycle.kind == CycleKind::RigidTap {
-                        let pitch = cycle
-                            .pitch
-                            .ok_or(FeedsError::InvalidInput("Rigid tap cycle requires a pitch"))?;
-                        if feeds.feed(MoveKind::Cut) != Feed::PerRevolution(pitch) {
-                            return Err(FeedsError::InvalidInput(
-                                "Cycle pitch differs from the tapping operation",
-                            ));
-                        }
-                        Feed::PerRevolution(pitch)
-                    } else {
-                        feeds.feed(MoveKind::Cut)
-                    };
+                    let cutting = feeds.feed(MoveKind::Cut);
+                    let rate = cycle_feed(cycle.kind, cycle.pitch, cutting)?;
+                    if cycle.kind == CycleKind::RigidTap && rate != cutting {
+                        return Err(FeedsError::InvalidInput(
+                            "Cycle pitch differs from the tapping operation",
+                        ));
+                    }
+                    cycle.feed = rate;
                 }
                 true
             }
