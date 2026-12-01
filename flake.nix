@@ -26,7 +26,7 @@
         pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
         rust = pkgs.rust-bin.stable."1.98.1".default;
         shell = extra: pkgs.mkShell {
-          packages = [ (environment pkgs extra) pkgs.nodejs rust ];
+          packages = [ (environment pkgs extra) pkgs.nodejs pkgs.lsof rust ];
         };
       in {
         default = shell (_: [ ]);

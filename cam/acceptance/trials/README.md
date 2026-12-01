@@ -4,7 +4,7 @@ A3 measures whether a fresh machinist can finish a real job and meet a random sh
 
 ## Roles
 
-- The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them.
+- The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them. On NixOS, set `NODE_PATH` to the serving checkout's `cam/web-next/node_modules` so `import('playwright')` resolves, and tell the agent the Chromium `executablePath` (for example `google-chrome-stable`) with `--no-sandbox`. The Bracket dry run on 1 December 2026 ran a Codex persona with `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`, piping the filled brief on stdin. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
 - The **persona** acts as the assigned machinist. Use the workbench through the browser, record evidence as you go, and form your own judgment about the job and the posted files. The brief contains the URL and goal. The UI provides the workflow. [Persona brief template](persona-brief.md)
 - After the trial, the orchestrator scores the downloads, fills the round summary table, and turns blocking struggles into fix packages before closing the milestone.
 
