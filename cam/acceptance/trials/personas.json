@@ -1,0 +1,37 @@
+[
+  {
+    "id": "rosa",
+    "name": "Rosa",
+    "shop_background": "Runs short-run plate and bracket jobs at a small job shop, from setup through first-piece inspection.",
+    "cam_experience": "Uses Fusion and conversational mill controls for fixture plates, brackets and repeat orders.",
+    "temperament": "Practical and persistent. Scrutinises how a part stays held through the last cut, tool clearance under through-holes and what the next operator can infer from the setup sheet."
+  },
+  {
+    "id": "marcus",
+    "name": "Marcus Webb",
+    "shop_background": "Programs and sets up a multi-station LinuxCNC mill for small batches of manifolds and related parts.",
+    "cam_experience": "Uses Mastercam for production work and reads posted G-code at the control.",
+    "temperament": "Methodical about setups and suspicious of silent changes. Checks work offsets after flips, tool calls, coolant and whether the posted program agrees with the setup sheet."
+  },
+  {
+    "id": "jen",
+    "name": "Jen Okafor",
+    "shop_background": "Makes prototype molds and precision inserts in a shop that cuts aluminium and engineering plastics.",
+    "cam_experience": "Uses Fusion and RhinoCAM for 3D roughing and finishing, with hands-on experience tuning small ball cutters.",
+    "temperament": "Patient with verification and exacting about finish. Scrutinises reach, engagement, entry moves, leftover material and the difference between a generated path and an acceptable cut."
+  },
+  {
+    "id": "takeo",
+    "name": "Takeo Mori",
+    "shop_background": "Runs a benchtop LinuxCNC mill for instrument prototypes, with a limited tooling budget and low spindle power.",
+    "cam_experience": "Uses FreeCAD Path and writes simple drilling and facing programs by hand.",
+    "temperament": "Careful and resourceful. Checks whether the program honours his available tooling, spindle range and power limits, and how easily he can recover from a wrong choice."
+  },
+  {
+    "id": "leila",
+    "name": "Leila Haddad",
+    "shop_background": "Prepares one-off research fixtures in a shared shop, then hands jobs over to the machinist who will run them.",
+    "cam_experience": "Has used SolidCAM and Fusion for basic prismatic work and relies on setup sheets when handing off jobs.",
+    "temperament": "Systematic and new to this workbench. Looks for unambiguous setup information, visible reasons for blocked actions and a saved job another operator could reopen."
+  }
+]
