@@ -69,7 +69,7 @@ fn plan(
     chart_mount: Rigid<Part, Part>,
     stock: &dyn StockView,
 ) -> Result<Toolpath, PlanError> {
-    plan_with_authorization(case, pattern, chart_mount, stock, false).map(|(path, _)| path)
+    plan_with_authorization(case, pattern, chart_mount, stock, false, false).map(|(path, _)| path)
 }
 
 fn plan_with_authorization(
@@ -78,6 +78,7 @@ fn plan_with_authorization(
     chart_mount: Rigid<Part, Part>,
     stock: &dyn StockView,
     authorize: bool,
+    local_stock: bool,
 ) -> Result<(Toolpath, chipwise_geom::removal::RemovalVolumes), PlanError> {
     let mut scene = ClearanceScene::new();
     scene
@@ -160,7 +161,7 @@ fn plan_with_authorization(
     };
     let mut options = Chamfer::link_options(0.65);
     options.stock_margin = 0.04;
-    options.local_stock_clearance = authorize;
+    options.local_stock_clearance = local_stock;
     let linker = StandardLinker::new(options, Some(stock));
     let removal = if authorize {
         pipeline::authorized_removal(&job, &environment!())?
@@ -175,7 +176,7 @@ fn plan_with_authorization(
         &mut environment!(),
         &linker,
         &pipeline::PlanOptions {
-            local_stock_bounds: authorize,
+            local_stock_bounds: local_stock,
             ..Default::default()
         },
     )?;
@@ -746,7 +747,8 @@ fn faced_boss_has_a_cold_committed_stock_plan_under_100_ms() {
     let (stock, prior) = prepare_boss_stock(&mut case);
     let pattern = pattern(edges, Selection::default());
     let start = Instant::now();
-    let path = plan(&case, &pattern, Rigid::identity(), &stock).unwrap();
+    let (path, _) =
+        plan_with_authorization(&case, &pattern, Rigid::identity(), &stock, false, true).unwrap();
     let elapsed = start.elapsed().as_secs_f64() * 1000.0;
     eprintln!("{} cold against committed stock {elapsed:.3} ms", case.id);
     assert!(elapsed < 100.0, "{elapsed:.3} ms");
@@ -815,6 +817,7 @@ fn native_sharp_boss_cuts_only_the_authorized_bevel() {
                     &pattern,
                     Rigid::identity(),
                     &stock.fresh_query_view(),
+                    true,
                     true,
                 )
                 .unwrap();

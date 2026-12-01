@@ -232,8 +232,15 @@ pub(super) fn trim_ends(path: &Contour2, reach: f64) -> Vec<Seg2> {
             let to = from + length;
             let lo = from.max(reach);
             let hi = to.min(limit);
-            let piece = (hi > lo + 1e-10)
-                .then(|| portion(curve, (lo - from) / length, (hi - from) / length));
+            let piece = (hi > lo + 1e-10).then(|| {
+                let start = if lo == from {
+                    0.0
+                } else {
+                    (lo - from) / length
+                };
+                let end = if hi == to { 1.0 } else { (hi - from) / length };
+                portion(curve, start, end)
+            });
             from = to;
             piece
         })
