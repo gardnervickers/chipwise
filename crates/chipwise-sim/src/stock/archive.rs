@@ -1,6 +1,6 @@
 //! Lossless dexel histories. A contiguous run needs just its first lower
 //! endpoint, then an upper endpoint and source per interval.
-use super::{Interval, Range};
+use super::{Interval, Range, UNCUT};
 
 fn endpoint(bits: [u32; 3]) -> f64 {
     f64::from_bits(u64::from(bits[0]) | (u64::from(bits[1]) << 32))
@@ -80,6 +80,20 @@ impl Archive {
 
     pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Interval> + '_ {
         (first..self.len()).map(|index| self.get(index).expect("indexed interval"))
+    }
+
+    pub(super) fn has_material(&self, range: Range) -> bool {
+        if let Self::Plain(entries) = self {
+            let first = entries.partition_point(|entry| entry.range.high <= range.low);
+            return entries[first..]
+                .iter()
+                .take_while(|entry| entry.range.low < range.high)
+                .any(|entry| entry.source == UNCUT);
+        }
+        let first = self.partition_upper(|high| high <= range.low);
+        self.from(first)
+            .take_while(|entry| entry.range.low < range.high)
+            .any(|entry| entry.source == UNCUT)
     }
 
     pub(super) fn partition_upper(&self, before: impl Fn(f64) -> bool) -> usize {

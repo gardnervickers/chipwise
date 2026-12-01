@@ -5,12 +5,33 @@ use chipwise_contact::{
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point3, Unit3};
-use chipwise_stockview::{DexelStock, StockBlank, StockView, swept_stock_clear};
+use chipwise_stockview::{
+    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockView,
+    swept_stock_clear,
+};
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::f64::consts::TAU;
 use support::*;
 
 struct Draw(u64);
+
+#[test]
+fn tilted_cylinder_entry_height_uses_the_shape_and_native_grid_allowance() {
+    let axis = Unit3::new(p(1.0, -2.0, 3.0)).unwrap();
+    let end = axis.get() * 0.5;
+    let blank = StockBlank::Cylinder {
+        start: -axis.get(),
+        end,
+        radius: 5.0,
+    };
+    let original = AnalyticStock::new(blank, 0.05).unwrap();
+    let mesh_free = original.entry_support_height(axis).unwrap();
+    assert!((mesh_free - 0.5).abs() <= 1e-12);
+    let stock = DexelStock::new(blank, settings(0.08)).unwrap();
+    let sampled = stock.entry_support_height(axis).unwrap();
+    let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
+    assert!((sampled - mesh_free - pitch / 2.0_f64.sqrt()).abs() <= 1e-12);
+}
 
 #[test]
 fn local_stock_clearance_remains_available_above_the_boundary_budget() {
@@ -188,6 +209,59 @@ fn local_sweeps_use_the_committed_opening_and_distinguish_tool_roles() {
         false,
         0.1
     ));
+}
+
+#[test]
+fn local_clearance_reuses_exact_boxes_only_for_its_snapshot_and_scope() {
+    let blank = bounds(Point3::ZERO, p(12.0, 12.0, 8.0));
+    let stock = DexelStock::new(StockBlank::Box(blank), settings(0.1)).unwrap();
+    let scope = bounds(p(3.0, 4.0, 3.0), p(9.0, 6.0, 8.0));
+    let in_scope = bounds(p(4.0, 4.8, 5.0), p(8.0, 5.2, 6.0));
+    let outside = bounds(p(4.0, 7.0, 5.0), p(8.0, 8.0, 6.0));
+    let cleared = LocalStockClearance::new(&stock, scope).unwrap();
+    assert_eq!(cleared.bounds(), blank);
+    for _ in 0..3 {
+        assert!(!cleared.excludes_box(in_scope));
+        assert!(!cleared.excludes_box(outside));
+    }
+    assert_eq!(
+        cleared.stats(),
+        LocalClearanceStats {
+            cache_hits: 2,
+            cache_misses: 1,
+            outside_scope: 3,
+        }
+    );
+
+    let tools = table(&[("flat", flat(1.0, 4.0))]);
+    let cut = path(
+        "slot",
+        "flat",
+        vec![lines(Unit3::Z, &[p(3.0, 5.0, 4.0), p(9.0, 5.0, 4.0)])],
+    );
+    let successor = commit(&stock, &cut, &tools);
+    let local = LocalStockClearance::new(&successor, scope).unwrap();
+    assert_eq!(local.stats(), LocalClearanceStats::default());
+    assert!(!cleared.point_is_air(in_scope.center()));
+    assert!(local.point_is_air(in_scope.center()));
+    assert!(!local.point_is_air(outside.center()));
+    assert!(local.excludes_box(in_scope));
+    assert!(!local.excludes_box(outside));
+    assert!(!cleared.excludes_box(in_scope));
+
+    let tool = flat(0.4, 0.5);
+    for (y, expected) in [(5.0, true), (7.5, false)] {
+        let pose = |x| ToolPose {
+            tip: p(x, y, 5.0),
+            axis: Unit3::Z,
+        };
+        let motion = LinearMove::new(pose(4.0), pose(8.0), &tool).unwrap();
+        assert_eq!(local.swept_clear(&motion, &tool, false, 0.1), expected);
+        assert_eq!(
+            local.swept_clear(&motion, &tool, false, 0.1),
+            swept_stock_clear(&successor, &motion, &tool, false, 0.1)
+        );
+    }
 }
 
 #[test]

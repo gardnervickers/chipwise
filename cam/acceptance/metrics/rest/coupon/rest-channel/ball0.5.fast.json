@@ -1,0 +1,344 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/rest-channel/ball0.5",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.053571,
+    "leftover_p95_mm": 0.142857,
+    "leftover_volume_mm3": 9.937888,
+    "faces": {
+      "floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.043478,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "left-fillet": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.000796,
+        "leftover_p95_mm": 0.142796,
+        "leftover_volume_mm3": 0.310559,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -4.910714,
+            -2.946429,
+            0.130435
+          ]
+        }
+      },
+      "right-fillet": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.000796,
+        "leftover_p95_mm": 0.142595,
+        "leftover_volume_mm3": 0.310559,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -4.910714,
+            2.946429,
+            0.130435
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "prior": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.826087,
+          "leftover_p95_mm": 1.249727,
+          "leftover_volume_mm3": 41.614907,
+          "leftover_location": {
+            "op_id": "prior",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -4.9384,
+              1.638199,
+              0.419034
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 7.117333
+      },
+      "rest-finish": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.053571,
+          "leftover_p95_mm": 0.142857,
+          "leftover_volume_mm3": 9.937888,
+          "leftover_location": {
+            "op_id": "rest-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -4.910714,
+              2.946429,
+              0.304348
+            ]
+          }
+        },
+        "faces": {
+          "floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.043478,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 66.908225
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 2,
+      "gouge_count": 0,
+      "max_mm": 0.053571,
+      "volume_mm3": 9.937888
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 170.738535,
+    "cycle_time_s": 74.025558,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "prior": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "rest-finish": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 128,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "rest/air-cut-fraction": {
+        "value": 0.0,
+        "location": null
+      },
+      "rest/left-floor": {
+        "value": 0.043478,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            -2.2,
+            0.043478
+          ]
+        }
+      },
+      "rest/right-floor": {
+        "value": 0.043478,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            2.2,
+            0.043478
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/rest-finish/floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rest/air-cut-fraction",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.2,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rest/left-floor",
+      "metric": "absolute_error",
+      "value": 0.043478,
+      "limit": 0.184,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rest/right-floor",
+      "metric": "absolute_error",
+      "value": 0.043478,
+      "limit": 0.184,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "finish-the-cleared-centre",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "rest/air-cut-fraction",
+          "metric": "absolute_error",
+          "value": 0.259259,
+          "limit": 0.2,
+          "pass": false,
+          "location": {
+            "op_id": "rest-finish",
+            "span": 0,
+            "item": 123,
+            "point_mm": [
+              -4.975,
+              -0.6,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "rest/air-cut-fraction",
+            "window": {
+              "op_id": "rest-finish",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "missing-first-cut-feed",
+      "kind": "feed_missing",
+      "failed_gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "rest-finish",
+            "span": 0,
+            "item": 3,
+            "point_mm": [
+              -5.0,
+              0.84,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "validation",
+            "window": {
+              "op_id": "rest-finish",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

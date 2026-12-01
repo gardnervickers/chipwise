@@ -19,6 +19,26 @@ pub enum StockBlank {
 }
 
 impl StockBlank {
+    pub(crate) fn support_height(self, axis: Unit3) -> f64 {
+        let axis = axis.get();
+        match self {
+            Self::Box(bounds) => {
+                let support = Point3::from_array(std::array::from_fn(|i| {
+                    if axis[i].is_sign_negative() {
+                        bounds.min[i]
+                    } else {
+                        bounds.max[i]
+                    }
+                }));
+                axis.dot(support)
+            }
+            Self::Cylinder { start, end, radius } => {
+                let normal = (end - start).normalize();
+                axis.dot(start).max(axis.dot(end)) + radius * axis.cross(normal).length()
+            }
+        }
+    }
+
     pub(crate) fn contains(self, point: Point3) -> bool {
         match self {
             Self::Box(bounds) => bounds.contains_point(point),

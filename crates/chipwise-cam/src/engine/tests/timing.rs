@@ -86,10 +86,11 @@ fn mold_preview(kind: &str, floor: Option<f64>, vise: bool) {
     }
 }
 
-struct StageTiming(Mutex<Option<(Stage, Instant)>>);
+#[derive(Default)]
+pub(super) struct StageTiming(Mutex<Option<(Stage, Instant)>>);
 
 impl StageTiming {
-    fn advance(&self, next: Option<Stage>) {
+    pub(super) fn advance(&self, next: Option<Stage>) {
         let now = Instant::now();
         let mut previous = self.0.lock().unwrap();
         if previous.map(|(stage, _)| stage) == next {
@@ -135,7 +136,7 @@ impl NextPlanner for TimedFinishing {
                 setup.gauge_lengths.insert(tool.id, gauge);
             }
             let scene = chain::clearance_scene(&geometry.part, &fixtures, op.allowance).unwrap();
-            let timing = StageTiming(Mutex::new(None));
+            let timing = StageTiming::default();
             let mut env = PlanEnv {
                 part: &geometry.part,
                 part_bvh: &Bvh::new(&geometry.part),

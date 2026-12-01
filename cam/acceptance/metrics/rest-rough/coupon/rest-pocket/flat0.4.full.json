@@ -1,0 +1,628 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/rest-pocket/flat0.4",
+  "tier": "full",
+  "level": "l3",
+  "spacing_mm": 0.08,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.182745,
+    "leftover_p95_mm": 0.2,
+    "leftover_volume_mm3": 12.215242,
+    "faces": {
+      "floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.144737,
+        "leftover_p95_mm": 0.384737,
+        "leftover_volume_mm3": 5.357811,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.6,
+            -2.84,
+            0.144737
+          ]
+        }
+      },
+      "pocket": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.182745,
+        "leftover_p95_mm": 0.422745,
+        "leftover_volume_mm3": 12.215242,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.68,
+            -2.76,
+            0.223684
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "prior": {
+        "allowance_mm": 0.2,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.36,
+          "leftover_p95_mm": 0.534185,
+          "leftover_volume_mm3": 3.253895,
+          "leftover_location": {
+            "op_id": "prior",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -0.482434,
+              -2.916306,
+              0.8
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 8.334113
+      },
+      "rest-rough": {
+        "allowance_mm": 0.2,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.0,
+          "leftover_volume_mm3": 0.0,
+          "leftover_location": null
+        },
+        "faces": {
+          "pocket": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.222745,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 193.784056
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 1,
+      "gouge_count": 0,
+      "max_mm": 0.182745,
+      "volume_mm3": 12.215242
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 56.577852,
+    "cycle_time_s": 202.118169,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "prior": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "rest-rough": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 199,
+    "sim_spacing_mm": 0.08,
+    "validation": [],
+    "expectations": {
+      "rest/air-cut-fraction": {
+        "value": 0.0,
+        "location": null
+      },
+      "rest/max-sampled-engagement-deg": {
+        "value": 107.5,
+        "location": {
+          "op_id": "rest-rough",
+          "span": 0,
+          "item": 3,
+          "point_mm": [
+            2.579803,
+            1.8,
+            0.2
+          ]
+        }
+      },
+      "rest/retained-floor-allowance": {
+        "value": 0.184211,
+        "location": {
+          "op_id": "rest-rough",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            2.48,
+            2.48,
+            0.184211
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/rest-rough/pocket",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.21,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rest/air-cut-fraction",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.25,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rest/max-sampled-engagement-deg",
+      "metric": "absolute_error",
+      "value": 107.5,
+      "limit": 130.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rest/retained-floor-allowance",
+      "metric": "absolute_error",
+      "value": 0.015789,
+      "limit": 0.054,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "ignore-incoming-stock",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "rest/air-cut-fraction",
+          "metric": "absolute_error",
+          "value": 0.781116,
+          "limit": 0.25,
+          "pass": false,
+          "location": {
+            "op_id": "rest-rough",
+            "span": 0,
+            "item": 3,
+            "point_mm": [
+              0.025,
+              1.8,
+              0.2
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "rest/air-cut-fraction",
+            "window": {
+              "op_id": "rest-rough",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "drop-roughing-allowance",
+      "kind": "allowance_negated",
+      "failed_gates": [
+        {
+          "name": "rest/max-sampled-engagement-deg",
+          "metric": "absolute_error",
+          "value": 180.0,
+          "limit": 130.0,
+          "pass": false,
+          "location": {
+            "op_id": "rest-rough",
+            "span": 0,
+            "item": 3,
+            "point_mm": [
+              2.53941,
+              1.8,
+              0.0
+            ]
+          }
+        },
+        {
+          "name": "rest/retained-floor-allowance",
+          "metric": "absolute_error",
+          "value": 0.173684,
+          "limit": 0.054,
+          "pass": false,
+          "location": {
+            "op_id": "rest-rough",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              2.48,
+              2.48,
+              0.026316
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "rest/retained-floor-allowance",
+            "window": {
+              "op_id": "rest-rough",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [
+    {
+      "name": "quarter-turn-about-x",
+      "metrics": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "gouge_location": null,
+        "leftover_max_mm": 0.182745,
+        "leftover_p95_mm": 0.2,
+        "leftover_volume_mm3": 12.9984,
+        "faces": {
+          "floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.144737,
+            "leftover_p95_mm": 0.384737,
+            "leftover_volume_mm3": 5.357811,
+            "leftover_location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -2.6,
+                -0.144737,
+                -2.84
+              ]
+            }
+          },
+          "pocket": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.182745,
+            "leftover_p95_mm": 0.422745,
+            "leftover_volume_mm3": 12.9984,
+            "leftover_location": {
+              "op_id": null,
+              "span": null,
+              "item": null,
+              "point_mm": [
+                -2.68,
+                -0.934211,
+                -2.76
+              ]
+            }
+          }
+        },
+        "per_operation": {
+          "prior": {
+            "allowance_mm": 0.2,
+            "deviation": {
+              "gouge_max_mm": 0.0,
+              "gouge_volume_mm3": 0.0,
+              "leftover_max_mm": 0.36,
+              "leftover_p95_mm": 0.534185,
+              "leftover_volume_mm3": 3.253895,
+              "leftover_location": {
+                "op_id": "prior",
+                "span": null,
+                "item": null,
+                "point_mm": [
+                  -0.482434,
+                  -0.8,
+                  -2.916306
+                ]
+              }
+            },
+            "faces": {},
+            "collision_count": 0,
+            "motion_window_s": 8.334113
+          },
+          "rest-rough": {
+            "allowance_mm": 0.2,
+            "deviation": {
+              "gouge_max_mm": 0.0,
+              "gouge_volume_mm3": 0.0,
+              "leftover_max_mm": 0.0,
+              "leftover_p95_mm": 0.0,
+              "leftover_volume_mm3": 0.0,
+              "leftover_location": null
+            },
+            "faces": {
+              "pocket": {
+                "gouge_max_mm": 0.0,
+                "gouge_volume_mm3": 0.0,
+                "leftover_max_mm": 0.0,
+                "leftover_p95_mm": 0.222745,
+                "leftover_volume_mm3": 0.0,
+                "leftover_location": null
+              }
+            },
+            "collision_count": 0,
+            "motion_window_s": 193.784056
+          }
+        },
+        "cusp_height_mm": {},
+        "collisions": [],
+        "regions": [],
+        "region_summary": {
+          "count": 1,
+          "gouge_count": 0,
+          "max_mm": 0.182745,
+          "volume_mm3": 12.9984
+        },
+        "engagement_max_deg": null,
+        "engagement_p95_deg": null,
+        "axial_engagement_max_mm": null,
+        "air_cut_fraction": null,
+        "removed_volume_mm3": 56.577852,
+        "cycle_time_s": 202.118169,
+        "rotary_rate_max": 0.0,
+        "joint_limit_margin": null,
+        "tolerance_used": {
+          "prior": {
+            "used": {
+              "tessellation": 0.0,
+              "contact": 0.0,
+              "orientation": 0.0,
+              "fitting": 0.0,
+              "post": 0.0
+            }
+          },
+          "rest-rough": {
+            "used": {
+              "tessellation": 0.0,
+              "contact": 0.0,
+              "orientation": 0.0,
+              "fitting": 0.0,
+              "post": 0.0
+            }
+          }
+        },
+        "point_count": null,
+        "sweep_move_count": 199,
+        "sim_spacing_mm": 0.08,
+        "validation": [],
+        "expectations": {
+          "rest/air-cut-fraction": {
+            "value": 0.0,
+            "location": null
+          },
+          "rest/max-sampled-engagement-deg": {
+            "value": 107.5,
+            "location": {
+              "op_id": "rest-rough",
+              "span": 0,
+              "item": 3,
+              "point_mm": [
+                2.579803,
+                -0.2,
+                1.8
+              ]
+            }
+          },
+          "rest/retained-floor-allowance": {
+            "value": 0.184211,
+            "location": {
+              "op_id": "rest-rough",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                2.48,
+                -0.184211,
+                2.48
+              ]
+            }
+          }
+        }
+      },
+      "gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "collisions",
+          "metric": "collision_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rapid_through_stock",
+          "metric": "rapid_through_stock_count",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "leftover/rest-rough/pocket",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.21,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rest/air-cut-fraction",
+          "metric": "absolute_error",
+          "value": 0.0,
+          "limit": 0.25,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rest/max-sampled-engagement-deg",
+          "metric": "absolute_error",
+          "value": 107.5,
+          "limit": 130.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rest/retained-floor-allowance",
+          "metric": "absolute_error",
+          "value": 0.015789,
+          "limit": 0.054,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/gate-verdicts",
+          "metric": "changed_gate_verdicts",
+          "value": 0.0,
+          "limit": 0.0,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rest-rough/pocket/gouge_max_mm",
+          "metric": "gouge_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rest-rough/pocket/leftover_max_mm",
+          "metric": "leftover_max_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rest-rough/pocket/leftover_p95_mm",
+          "metric": "leftover_p95_mm",
+          "value": 0.0,
+          "limit": 0.16,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rest-rough/pocket/gouge_volume_mm3",
+          "metric": "gouge_volume_mm3",
+          "value": 0.0,
+          "limit": 13.129897,
+          "pass": true,
+          "location": null
+        },
+        {
+          "name": "rigid/rest-rough/pocket/leftover_volume_mm3",
+          "metric": "leftover_volume_mm3",
+          "value": 0.0,
+          "limit": 13.129897,
+          "pass": true,
+          "location": null
+        }
+      ],
+      "passed": true
+    }
+  ],
+  "passed": true
+}

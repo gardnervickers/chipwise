@@ -985,14 +985,15 @@ fn operation_view(
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
-    if chipwise_cam::finish_selection::supports_kind(&op.kind)
+    let rest = matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil");
+    if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
-        // next_surface::selection uses the resolved floor marker to distinguish
-        // an authored contact mask from automatic target_faces used for display.
+        // Rest target_faces are already authored contact masks. Other finish
+        // templates also use target_faces for automatic display geometry.
         let faces: Vec<_> = rows(&geometry["target_faces"])
-            .filter(|_| geometry["selected_floor_z"].is_number())
+            .filter(|_| rest || geometry["selected_floor_z"].is_number())
             .filter_map(Value::as_u64)
             .map(|id| format!("face-{id}"))
             .collect();
@@ -1516,6 +1517,9 @@ pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     match kind {
         "facing" => "Face stock".into(),
         "rough3d" => "3D roughing".into(),
+        "rest" => "Rest finishing".into(),
+        "restRough" => "Rest roughing".into(),
+        "pencil" => "Pencil finishing".into(),
         "parallel" => "Parallel finish".into(),
         "waterline" => "Waterline finish".into(),
         "swarf" => "Swarf flank finish".into(),
@@ -1697,6 +1701,30 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    #[test]
+    fn rest_limits_preview_uses_resolved_contact_faces() {
+        let draft = Draft::new("part.step", "");
+        for kind in ["rest_rough", "rest", "pencil"] {
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &Operation {
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+                &Value::Null,
+                &json!({"target_faces":[7]}),
+                &Value::Null,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            );
+            assert_eq!(view["planFaces"], json!(["face-7"]), "{kind}");
+        }
     }
 
     #[test]

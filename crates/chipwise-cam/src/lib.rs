@@ -496,34 +496,46 @@ pub fn operation_catalog() -> Value {
     }).collect();
     catalog.extend(
         [
-            ("rest", "Rest pocket"),
-            ("restRough", "Rest rough"),
-            ("pencil", "Pencil"),
+            (
+                "rest",
+                "Rest finishing",
+                &[
+                    "finish_strategy",
+                    "rest_slope_deg",
+                    "pass_angle_deg",
+                    "stepdown_mm",
+                ][..],
+            ),
+            ("rest_rough", "Rest roughing", &["stepdown_mm"][..]),
+            ("pencil", "Pencil finishing", &["offset_passes"][..]),
         ]
         .into_iter()
-        .map(|(id, name)| {
-            json!({
-                "id":id, "display_name":name, "editable_params":[],
-                "available":false, "reason":unavailable_operation_reason(id),
-            })
+        .map(|(id, name, extra)| {
+            let fields = cut
+                .iter()
+                .chain(
+                    [
+                        "tool",
+                        "plunge_mm_min",
+                        "stepover_mm",
+                        "floor_z_mm",
+                        "clearance_z_mm",
+                        "slope_from_deg",
+                        "slope_to_deg",
+                    ]
+                    .iter(),
+                )
+                .chain(operation_settings::REST_FIELDS)
+                .chain(extra)
+                .collect::<Vec<_>>();
+            json!({"id": id, "display_name": name, "editable_params": fields})
         }),
     );
     Value::Array(catalog)
 }
 
-pub fn unavailable_operation_reason(kind: &str) -> Option<&'static str> {
-    match kind {
-        "rest" | "rest_pocket" => Some(
-            "Rest pocket cannot yet limit a pass to stock left by a previous pocket. Select the remaining floor for a flat finish with a smaller cutter.",
-        ),
-        "restRough" | "rest_rough" | "rest-rough" => Some(
-            "Rest roughing cannot yet generate cuts from verified remaining stock. Limit a roughing operation to the remaining region.",
-        ),
-        "pencil" => Some(
-            "Pencil finishing cannot yet trace concave intersections. Select the affected faces for a 3D finish with a smaller cutter.",
-        ),
-        _ => None,
-    }
+pub fn unavailable_operation_reason(_kind: &str) -> Option<&'static str> {
+    None
 }
 
 /// An enabled operation without a strategy would be silently missing from
@@ -923,6 +935,12 @@ fn plan_inner(
                             }
                             Some(result)
                         }
+                        Err(engine::NextPlanError::NoRest { readouts, .. }) => {
+                            outcome["status"] = json!("skipped");
+                            outcome["reason"] = json!("No rest cuts in the selected region.");
+                            outcome["readouts"] = readouts;
+                            None
+                        }
                         Err(error) => {
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.to_string());
@@ -970,6 +988,12 @@ fn plan_inner(
                     }
                     toolpaths.push(path);
                 }
+            }
+            if let Some(notes) = outcome
+                .get("readouts")
+                .and_then(|readouts| readouts.get("restNotes"))
+            {
+                operation.readouts["restNotes"] = notes.clone();
             }
             publish_operation(operation, &outcome);
             if let Some(notes) = outcome.get("chamfer_notes") {
@@ -1210,7 +1234,11 @@ fn normalize_operations(
 ) -> Result<HashMap<String, Value>, String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
-        if operation.targets.is_some() {
+        if operation.targets.is_some()
+            || operation.geometry.is_some()
+                && operation_targets::canonical_kind(&operation.kind)
+                    .is_some_and(operation_targets::rest_kind)
+        {
             if operation.kind == "adaptive" {
                 operation
                     .overrides
@@ -1542,6 +1570,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         ],
         "counterbore" => &["centers", "diameter", "top_z", "floor_z"],
         "slot" => &["a", "b", "width", "top_z", "floor_z", "bottom"],
+        "rest" | "rest_rough" | "pencil" => &["floor_z"],
         "swarf_finish" => &["lower_guide", "upper_guide"],
         "roughing" | "parallel_finish" => {
             geometry = roughing
