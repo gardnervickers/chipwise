@@ -43,6 +43,7 @@ pub(super) fn visit(
     upper: f64,
     axial_range: Option<[f64; 2]>,
     visitor: &mut dyn FnMut(BoundaryTriangle),
+    simd: bool,
 ) -> Result<(), ContactError> {
     let tip = placed.tip();
     let radial = radial_scale(placed.axis());
@@ -116,12 +117,20 @@ pub(super) fn visit(
             continue;
         }
         if box_only {
-            bvh.triangles_in_aabb(&band_bounds, &mut band_indices)
+            bvh.triangles_in_aabb_with_simd(&band_bounds, &mut band_indices, simd)
+        } else if simd {
+            bvh.triangles_near_segment_in_aabb(
+                a,
+                b,
+                capsule_radius,
+                &band_bounds,
+                &mut band_indices,
+            )
         } else {
             bvh.triangles_near_segment_cylinder(a, b, capsule_radius, &mut band_indices)
         }
         .map_err(|error| invalid(tip, error.to_string()))?;
-        if !box_only {
+        if !box_only && !simd {
             band_indices.retain(|&index| {
                 mesh.triangle(index).is_some_and(|[a, b, c]| {
                     band_bounds.min.cmple(a.max(b).max(c)).all()
