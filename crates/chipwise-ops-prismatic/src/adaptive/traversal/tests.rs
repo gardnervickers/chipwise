@@ -145,8 +145,10 @@ fn skipping_wall_join_handling_fails_the_cut_radius_gate() {
     let region = Region2::rectangle(Point2::splat(-4.0), Point2::splat(4.0)).unwrap();
     let radius = 1.5;
     let wall = [Point2::ZERO, Point2::new(0.0, 0.25), Point2::new(2.0, 0.25)];
+    let incoming = Region2::rectangle(Point2::splat(-4.0), Point2::new(4.0, -1.3)).unwrap();
     let plan = |bypass| {
-        let mut stock = Raster::new(&region, &region, radius, 0.30, PI / 4.0, true, 0.05).unwrap();
+        let mut stock =
+            Raster::new(&incoming, &region, radius, 0.30, PI / 4.0, true, 0.05).unwrap();
         let mut branch = ComponentPass {
             points: Vec::new(),
             trail: Trail::default(),

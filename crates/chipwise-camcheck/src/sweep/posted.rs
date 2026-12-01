@@ -119,6 +119,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         ..Motion::default()
     };
     let mut physical_lines = Vec::new();
+    let mut commanded_rapid = Vec::new();
     let mut machine_trace = (!posted.machine.bodies().is_empty())
         .then(|| Trace::new(&posted.machine, &posted.setup, posted.rigid));
     let mut motion_probe = MotionProbe::default();
@@ -304,6 +305,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             }
             motion.origins.push(origin);
             physical_lines.push(actual.line);
+            commanded_rapid.push(actual.kind == SimMove::Rapid);
         }
     }
     motion.posted_motion = Some(motion_probe.result);
@@ -338,6 +340,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
     Ok(DecodedProgram {
         motion,
         physical_lines,
+        commanded_rapid,
         fidelity_gates,
         spacing_mm: spacing,
         machine_trace,

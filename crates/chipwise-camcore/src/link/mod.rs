@@ -6,6 +6,7 @@ mod cleared_plane;
 mod cycles;
 mod entry;
 mod finish_stock;
+mod in_piece;
 mod links;
 mod options;
 mod order;

@@ -6,7 +6,7 @@ mod raster;
 mod refinement;
 mod traversal;
 
-pub use levels::{AdaptiveSection, LevelFamily, PlanarLevels, RoughingLevel};
+pub use levels::{AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel};
 
 use std::f64::consts::PI;
 
@@ -35,7 +35,7 @@ pub struct RoughingParams {
     pub bottom_allowance: f64,
     /// Maximum engagement on the leading cutter semicircle, in radians.
     pub max_engagement: f64,
-    /// Preferred cutting sense for a clockwise spindle.
+    /// Required side-cutting sense for a clockwise spindle.
     pub cut_direction: CutDirection,
 }
 
@@ -59,6 +59,7 @@ pub fn link_options() -> LinkOptions {
     LinkOptions {
         entry: Vec::new(),
         stock_margin: 0.0,
+        rapid_air_links: true,
         ..Default::default()
     }
 }

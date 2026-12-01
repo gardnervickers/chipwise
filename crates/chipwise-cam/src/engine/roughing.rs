@@ -19,6 +19,8 @@ use crate::{Operation, operation_settings, operation_targets::WORKBENCH_TARGETS}
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
+mod bores;
+
 #[derive(Default)]
 pub(super) struct Planner {
     #[cfg(test)]
@@ -145,7 +147,9 @@ impl NextPlanner for Planner {
         let axis = Fixed(unit(z)?);
         let part = input.part_mesh().map_err(invalid)?;
         let planar = PlanarLevels { part };
-        let levels: &dyn LevelFamily = &planar;
+        let bores = bores::model_bores(input.part, frame.inverse());
+        let reserved = planar.reserving_bores(&bores);
+        let levels: &dyn LevelFamily = &reserved;
         #[cfg(test)]
         let closed = tests::ClosedEdges(levels);
         #[cfg(test)]
