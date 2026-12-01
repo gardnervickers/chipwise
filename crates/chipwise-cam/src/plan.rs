@@ -2333,6 +2333,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         } else {
             ops.extend(setup_slots);
         }
+        // Chamfers follow the outside profile, which prepares the outer
+        // wall below the edges they break.
+        ops.extend(outside_profile);
         if let (Some(mesh), Some(triangles)) = (mesh, triangles.as_deref()) {
             let chamfers =
                 operation_geometry::chamfers(mesh, triangles, frame, &faces, all_features, holes);
@@ -2348,7 +2351,6 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             });
             ops.extend(chamfers);
         }
-        ops.extend(outside_profile);
         for h in holes {
             if h.csink {
                 skipped.push(skip(

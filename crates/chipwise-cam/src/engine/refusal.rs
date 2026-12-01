@@ -88,6 +88,8 @@ impl NextPlanError {
 
 pub(crate) fn stock_diagnostic(reason: &str) -> Value {
     let size_limit = reason.contains("Stock resolution exceeds the simulator grid budget")
+        || reason.contains(" cells per axis budget")
+        || reason.contains(" byte dexel archive budget")
         || reason.contains("exceeds the planning budget of ") && reason.contains(" dexel rays");
     if size_limit {
         json!({"code":"stock_too_large", "stage":"Stock", "detail":"The stock is too large to check at this tolerance."})

@@ -156,7 +156,11 @@ impl PartMesh {
         self.crossings_along(2, xy)
     }
 
-    fn crossings_along(&self, axis: usize, [x, y]: [f64; 2]) -> Vec<f64> {
+    pub(crate) fn bounds(&self) -> (Point, Point) {
+        (self.nodes[0].bounds.min, self.nodes[0].bounds.max)
+    }
+
+    pub(crate) fn crossings_along(&self, axis: usize, [x, y]: [f64; 2]) -> Vec<f64> {
         let mut hits = Vec::new();
         // Break ties when a ray lies exactly on a mesh edge or vertical face.
         // The perturbation is many orders below the supported stock spacing.
