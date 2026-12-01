@@ -59,6 +59,57 @@ The reduction compares the travel parameter, triangle index, feature, then band 
 Vertex precedes edge, then facet, for equal heights on one triangle.
 The returned witness is deterministic at any Rayon thread count.
 
+## Batch execution
+
+`Locator::with_backend` and `ClearanceScene::with_backend` select
+`ContactBackend::Scalar` or `ContactBackend::Simd`. `Planner::with_contact_backend`
+passes the same choice through app planning. The default uses pulp runtime
+dispatch on x86-64 and AArch64. Pulp's stable x86 dispatch uses the AVX2
+x86-64-v3 feature set, including detection of FMA support. The filter
+kernels use plain add, subtract, multiply, and comparisons, with no fused
+operations. AArch64 uses baseline NEON. Scalar traversal handles other
+targets and machines without the dispatched instruction set.
+
+BVH leaf packets filter triangle bounds in leaf order. Oblique segment
+traversal tests siblings together with conservative slabs and applies the
+exact slab predicate at leaves. Candidate IDs are returned in ascending
+order. Axial grids share one expanded gather per block. Upright blocks
+use exact translated radial and axial bounds. Tilted blocks use inflated
+projected bounds and transform surviving points with the original
+subtract-then-rotate expression. The CPU solves witnesses and tie-breaks.
+[`CandidateCull`](src/locate/grid_filter.rs) is the device extension point
+for conservative radial packets.
+
+Immutable meshes share BVH data across planners. Parallel construction
+preserves serial node and primitive order, and winding moments are built
+on demand. Adaptive guide sampling processes small packets sequentially
+on its guide worker. Stock snapshot engagement also uses point probes
+and distributes independent poses across workers. Chronological replay
+retains ring packets.
+
+On Apple Silicon, the mold fixture gave these release medians in
+milliseconds (scalar / NEON).
+
+| Workload | 1 Rayon worker | 8 Rayon workers |
+|---|---:|---:|
+| Axial grid | 2,168 / 2,206 | 327 / 339 |
+| Directional locate | 2,729 / 2,443 | 387 / 355 |
+| Push fibres | 655 / 657 | 97.8 / 99.2 |
+| Pose clearance | 572 / 544 | 75.1 / 69.9 |
+
+For 600 snapshot engagement poses, the new batch took 3.54 ms with one
+worker and 0.60 ms with eight. Main at `f49af44` took 3.74 and 3.72 ms
+using the per-pose API in input order.
+
+The release timing tests report alternating medians and check equivalent
+outputs. Repeat with `RAYON_NUM_THREADS=1` and `8`.
+
+```sh
+cargo test --locked --release -p chipwise-contact --test locate_mold mold_contact_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-stockview --lib stock_pose_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-cam --lib sample_contact_backend_timing -- --ignored --nocapture
+```
+
 ## Axial solver
 
 A swept cylinder from the offset profile bounds supplies conservative

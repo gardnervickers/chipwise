@@ -31,11 +31,13 @@ use super::{
     CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
     PlanStats, PlanTimings, PlanWork, Projection, SmoothingOptions, Stage,
     collision::{Previous, Recovery, collision, validate_responses},
+    linker::KnownMotion,
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
     policy_normal::ContactNormals,
     precedence::{GuideCast, cast, displacement, request, select},
     stats,
+    sweeps::scene_sweeps,
 };
 
 mod curves;
@@ -337,7 +339,7 @@ fn resolve_inner(
             measure_stage(
                 &mut stats,
                 |times| &mut times.selection_ms,
-                || meshes.scenes(job, Stage::Clearance),
+                || meshes.scenes(job, Stage::Clearance, env.scene.backend()),
             )
         })
         .transpose()?;
@@ -407,6 +409,7 @@ fn resolve_inner(
                         job.allowance,
                         &env.tolerance,
                     )
+                    .map(|locator| locator.with_backend(env.scene.backend()))
                 })
                 .transpose()
         },
@@ -1552,24 +1555,58 @@ impl PassResolver<'_, '_, '_> {
         })
     }
 
+    fn prefetched_pose(
+        &self,
+        sample: &PoseSample,
+        report: Result<PoseReport, chipwise_contact::ContactError>,
+        measure: bool,
+    ) -> (Result<PoseReport, PlanError>, PlanWork) {
+        (
+            report.map_err(|error| {
+                PlanError::contact(
+                    &self.context.job.op,
+                    Stage::Clearance,
+                    Some(sample.tip),
+                    error,
+                )
+            }),
+            PlanWork {
+                pose_clearance_checks: usize::from(measure),
+                pose_gouge_checks: usize::from(measure),
+                ..PlanWork::default()
+            },
+        )
+    }
+
     // Fail and Trim preserve each accepted pose. Selection and avoid
     // predicates still run in order. Consume cached chords only when both
     // poses are adjacent in the current piece after trimming.
     fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
-        let ResolveCtx { job, env, .. } = self.context;
+        let ResolveCtx { job, env, sweep } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();
-        let enabled = stats::enabled();
-        located
-            .samples
-            .par_iter()
+        let measure = stats::enabled();
+        const PACKET: usize = 16;
+        let canceled = || env.cancellation.check(&job.op, Stage::Clearance).is_err();
+        let mut reports = Vec::with_capacity(located.samples.len());
+        let mut poses = Vec::with_capacity(PACKET);
+        for samples in located.samples.chunks(PACKET) {
+            if canceled() {
+                return Vec::new();
+            }
+            poses.clear();
+            poses.extend(samples.iter().map(pose));
+            reports.extend(self.checker.pose_report_batch(&poses));
+        }
+        let mut pending = Vec::new();
+        let mut results: Vec<_> = reports
+            .into_iter()
+            .zip(&located.samples)
             .enumerate()
-            .map(|(i, to)| {
-                let pose_check = stats::measure(enabled, || {
-                    env.cancellation.check(&job.op, Stage::Clearance)?;
-                    self.pose_report(to, Stage::Clearance)
-                });
+            .map(|(i, (report, to))| {
+                let pose_check = self.prefetched_pose(to, report, measure);
                 let sweep = i.checked_sub(1).and_then(|prior| {
-                    if located.splits[prior].is_some()
+                    if canceled()
+                        || located.splits[prior].is_some()
                         || !pose_check
                             .0
                             .as_ref()
@@ -1585,23 +1622,67 @@ impl PassResolver<'_, '_, '_> {
                     if curve.is_none() && from.tip == to.tip && from.axis == to.axis {
                         return None;
                     }
-                    Some(stats::measure(enabled, || {
-                        if let Some(curve) = curve {
-                            let motion = FixedAxisCurve::new(curve, to.axis);
-                            self.check_sweep(&motion, from, to, false, true, false)
-                        } else {
-                            let motion =
-                                linear_move(job, env, Stage::Clearance, pose(from), pose(to))?;
-                            self.check_sweep(&motion, from, to, false, true, false)
-                        }
-                    }))
+                    let motion = match curve {
+                        Some(curve) => KnownMotion::Fixed(FixedAxisCurve::new(curve, to.axis)),
+                        None => match linear_move(job, env, Stage::Clearance, pose(from), pose(to))
+                        {
+                            Ok(motion) => KnownMotion::Linear(motion),
+                            Err(error) => return Some((Err(error), PlanWork::default())),
+                        },
+                    };
+                    if self
+                        .checker
+                        .sweep_bounds_clear(motion.curve(), env.tolerance.total())
+                    {
+                        return Some((
+                            Ok(None),
+                            PlanWork {
+                                bounded_path_checks: usize::from(measure),
+                                ..PlanWork::default()
+                            },
+                        ));
+                    }
+                    pending.push((i, motion));
+                    None
                 });
                 PrefetchedChecks {
                     pose: pose_check,
                     sweep,
                 }
             })
-            .collect()
+            .collect();
+        for packet in pending.chunks(PACKET) {
+            if canceled() {
+                return Vec::new();
+            }
+            let curves: Vec<_> = packet.iter().map(|(_, motion)| motion.curve()).collect();
+            // Match check_sweep: record evaluations from completed queries,
+            // and check cutting gouge only once assembly clearance succeeds.
+            let checked = scene_sweeps(
+                env.scene,
+                env.assembly,
+                &curves,
+                sweep,
+                env.tolerance.total(),
+            );
+            for (&(i, _), (result, work)) in packet.iter().zip(checked) {
+                let error = |error| {
+                    PlanError::contact(
+                        &job.op,
+                        Stage::Clearance,
+                        Some(located.samples[i].tip),
+                        error,
+                    )
+                };
+                results[i].sweep = Some((
+                    result
+                        .map(|block| block.map(|b| b.parameter()))
+                        .map_err(error),
+                    if measure { work } else { PlanWork::default() },
+                ));
+            }
+        }
+        results
     }
 
     fn check_sweep(

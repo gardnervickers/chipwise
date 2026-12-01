@@ -3,15 +3,15 @@
 use std::borrow::Cow;
 
 use chipwise_contact::{
-    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, MeshSource,
-    ObstacleKind, PoseCurve, SweepOptions, SweepStatus, ToolPose, clearance, gouge,
-    swept_clearance, swept_gouge,
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
+    MeshSource, ObstacleKind, PoseCurve, SweepOptions, SweepStatus, ToolPose, clearance, gouge,
+    swept_clearance, swept_clearance_batch, swept_gouge, swept_gouge_batch,
 };
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, region::restrict_faces};
 
 use super::AvoidGeometry;
-use crate::pipeline::{OpInput, PlanError, PlanErrorKind, Stage, stats};
+use crate::pipeline::{OpInput, PlanError, PlanErrorKind, PlanWork, Stage, stats};
 
 struct AvoidMesh<'a> {
     name: &'a str,
@@ -92,11 +92,12 @@ impl<'a> AvoidMeshes<'a> {
         &self,
         job: &OpInput<'_>,
         stage: Stage,
+        backend: ContactBackend,
     ) -> Result<AvoidScenes<'_>, PlanError> {
         let mut scenes = Vec::new();
         for mesh in &self.0 {
             stats::record(|work| work.avoid_scenes += 1);
-            let mut scene = ClearanceScene::new();
+            let mut scene = ClearanceScene::with_backend(backend);
             let source = AvoidSource {
                 mesh: MeshSource::new(&mesh.mesh),
                 volume: mesh.volume,
@@ -218,6 +219,8 @@ struct AvoidScene<'a> {
 
 pub(crate) struct AvoidScenes<'a>(Vec<AvoidScene<'a>>);
 
+type AvoidSweep<'a> = (Result<Option<AvoidHit<'a>>, ContactError>, PlanWork);
+
 #[derive(Clone, Copy)]
 pub(crate) struct AvoidHit<'a> {
     pub(crate) name: &'a str,
@@ -286,15 +289,8 @@ impl<'a> AvoidScenes<'a> {
             } else {
                 // The gouge certificate adds its permitted penetration.
                 // Debit it here so the avoid-face query has zero penetration.
-                let report = swept_gouge(
-                    &zone.scene,
-                    assembly,
-                    motion,
-                    SweepOptions {
-                        required_margin: options.required_margin + options.tolerance,
-                        ..options
-                    },
-                )?;
+                let report =
+                    swept_gouge(&zone.scene, assembly, motion, avoid_gouge_options(options))?;
                 stats::sweep_evaluations(report.evaluations);
                 blocked(report.status)
             };
@@ -306,6 +302,56 @@ impl<'a> AvoidScenes<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Each motion retains its first blocking zone in insertion order.
+    /// Work remains attached to its motion so callers can stop in input order.
+    pub(crate) fn sweep_hits<C: PoseCurve>(
+        &self,
+        assembly: &Assembly,
+        motions: &[C],
+        options: SweepOptions,
+    ) -> Vec<AvoidSweep<'a>> {
+        let mut results = vec![(Ok(None), PlanWork::default()); motions.len()];
+        let mut active: Vec<_> = motions.iter().enumerate().collect();
+        for zone in &self.0 {
+            if active.is_empty() {
+                break;
+            }
+            let curves: Vec<_> = active.iter().map(|&(_, curve)| curve).collect();
+            let reports: Vec<_> = if zone.volume {
+                swept_clearance_batch(&zone.scene, assembly, &curves, options)
+                    .into_iter()
+                    .map(|report| report.map(|report| (blocked(report.status), report.evaluations)))
+                    .collect()
+            } else {
+                swept_gouge_batch(&zone.scene, assembly, &curves, avoid_gouge_options(options))
+                    .into_iter()
+                    .map(|report| report.map(|report| (blocked(report.status), report.evaluations)))
+                    .collect()
+            };
+            for (&(i, curve), report) in active.iter().zip(reports) {
+                let (outcome, work) = &mut results[i];
+                work.avoid_swept_checks += 1;
+                *outcome = report.map(|(fraction, evaluations)| {
+                    work.swept_checks += 1;
+                    work.sweep_evaluations += evaluations;
+                    fraction.map(|s| AvoidHit {
+                        name: zone.name,
+                        at: curve.pose(s).tip,
+                    })
+                });
+            }
+            active.retain(|&(i, _)| matches!(results[i].0, Ok(None)));
+        }
+        results
+    }
+}
+
+fn avoid_gouge_options(options: SweepOptions) -> SweepOptions {
+    SweepOptions {
+        required_margin: options.required_margin + options.tolerance,
+        ..options
     }
 }
 

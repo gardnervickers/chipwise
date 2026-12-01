@@ -11,7 +11,7 @@ use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
     pipeline::{self, OpInput, SelectionTrim},
 };
-use chipwise_contact::{ClearanceScene, DistanceSource, ObstacleKind};
+use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
@@ -49,7 +49,15 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_gate::chain::plan_and_link(operation, input)
+    plan_and_link_with_backend(operation, input, ContactBackend::default())
+}
+
+pub(crate) fn plan_and_link_with_backend<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+) -> Result<Planned<'scene>, NextPlanError> {
+    chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend)
         .map_err(|failure| plan_error(operation, failure))
 }
 
@@ -57,12 +65,18 @@ pub fn plan_and_link<'scene>(
 pub(crate) fn plan_finishing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
+    backend: ContactBackend,
 ) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
-    chipwise_gate::chain::with_planning_environment(operation, input, |op, env, linker| {
-        let resolved = pipeline::resolve(op, env)?;
-        let path = pipeline::link_resolved(op, env, linker, &resolved)?;
-        Ok((path, resolved.trimmed))
-    })
+    chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let resolved = pipeline::resolve(op, env)?;
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            Ok((path, resolved.trimmed))
+        },
+    )
     .map(|(planned, _)| planned)
     .map_err(|failure| plan_error(operation, failure))
 }
