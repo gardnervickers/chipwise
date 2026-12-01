@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{Material, NEVER_CANCELED, Simulation, part_crossings};
+use super::{LEFTOVER, Material, NEVER_CANCELED, Simulation, part_crossings};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -66,66 +66,50 @@ impl Simulation {
             .transpose()?;
         let grid = self.grid;
         let [nx, ny, nz] = grid.dims;
-        let crossings = part_crossings(grid, part, &NEVER_CANCELED)?;
-        let samples = (0..nz)
-            .into_par_iter()
-            .map(|z| {
-                let mut samples = Samples::default();
-                for y in 0..ny {
-                    for x in 0..nx {
-                        let indices = [x, y, z];
-                        let point = grid.point(indices);
-                        let Some(inside) =
-                            part.contains_with_vertical(point, &crossings[x + nx * y])
-                        else {
-                            continue;
-                        };
-                        let (material, gouge) = match self.material(point, indices) {
-                            Material::Air => continue,
-                            Material::Stock => (true, false),
-                            Material::Removed { source, .. } => {
-                                let motion = self.sweeps[source as usize].motion;
-                                if last_move.is_some_and(|last| motion > last) {
-                                    (true, false)
-                                } else {
-                                    (
-                                        false,
-                                        scope
-                                            .operation
-                                            .is_none_or(|op| self.moves[motion].op == Some(op)),
-                                    )
-                                }
-                            }
-                        };
-                        if material == inside || inside && !gouge {
-                            continue;
-                        }
-                        let distance = if let Some(faces) = scope.faces {
-                            let Some(hit) = part
-                                .nearest_surface(point)
-                                .filter(|hit| faces.contains(&hit.face))
+        let samples = if last_move.is_none_or(|last| last + 1 == self.moves.len()) {
+            self.final_deviations(part, scope)
+        } else {
+            let crossings = part_crossings(grid, part, &NEVER_CANCELED)?;
+            (0..nz)
+                .into_par_iter()
+                .map(|z| {
+                    let mut samples = Samples::default();
+                    for y in 0..ny {
+                        for x in 0..nx {
+                            let indices = [x, y, z];
+                            let point = grid.point(indices);
+                            let Some(inside) =
+                                part.contains_with_vertical(point, &crossings[x + nx * y])
                             else {
                                 continue;
                             };
-                            hit.distance
-                        } else {
-                            part.distance(point)
-                        };
-                        if distance <= self.finish_tolerance {
-                            continue;
-                        }
-                        if inside {
-                            samples.gouge_count += 1;
-                            samples.gouge_max_mm = samples.gouge_max_mm.max(distance);
-                        } else {
-                            samples.leftover_count += 1;
-                            samples.leftover_max_mm = samples.leftover_max_mm.max(distance);
+                            let (material, gouge) = match self.material(point, indices) {
+                                Material::Air => continue,
+                                Material::Stock => (true, false),
+                                Material::Removed { source, .. } => {
+                                    let motion = self.sweeps[source as usize].motion;
+                                    if last_move.is_some_and(|last| motion > last) {
+                                        (true, false)
+                                    } else {
+                                        (
+                                            false,
+                                            scope
+                                                .operation
+                                                .is_none_or(|op| self.moves[motion].op == Some(op)),
+                                        )
+                                    }
+                                }
+                            };
+                            if material == inside || inside && !gouge {
+                                continue;
+                            }
+                            self.add_deviation(&mut samples, part, scope, point, inside);
                         }
                     }
-                }
-                samples
-            })
-            .reduce(Samples::default, Samples::merge);
+                    samples
+                })
+                .reduce(Samples::default, Samples::merge)
+        };
         let volume = grid.pitch.into_iter().product::<f64>();
         Ok(DeviationMetrics {
             leftover_max_mm: samples.leftover_max_mm,
@@ -133,5 +117,61 @@ impl Simulation {
             gouge_max_mm: samples.gouge_max_mm,
             gouge_volume_mm3: samples.gouge_count as f64 * volume,
         })
+    }
+
+    fn final_deviations(&self, part: &super::PartMesh, scope: DeviationScope<'_>) -> Samples {
+        let grid = self.grid;
+        let [nx, ny, nz] = grid.dims;
+        (0..ny * nz)
+            .into_par_iter()
+            .fold(Samples::default, |mut samples, row| {
+                self.classes.deviation_candidates(row, nx, |x, class| {
+                    let indices = [x, row % ny, row / ny];
+                    let point = grid.point(indices);
+                    let inside = class != LEFTOVER;
+                    if inside && let Some(op) = scope.operation {
+                        let Material::Removed { source, .. } = self.material(point, indices) else {
+                            return;
+                        };
+                        if self.moves[self.sweeps[source as usize].motion].op != Some(op) {
+                            return;
+                        }
+                    }
+                    self.add_deviation(&mut samples, part, scope, point, inside);
+                });
+                samples
+            })
+            .reduce(Samples::default, Samples::merge)
+    }
+
+    fn add_deviation(
+        &self,
+        samples: &mut Samples,
+        part: &super::PartMesh,
+        scope: DeviationScope<'_>,
+        point: chipwise_kinematics::Point,
+        inside: bool,
+    ) {
+        let distance = if let Some(faces) = scope.faces {
+            let Some(hit) = part
+                .nearest_surface(point)
+                .filter(|hit| faces.contains(&hit.face))
+            else {
+                return;
+            };
+            hit.distance
+        } else {
+            part.distance(point)
+        };
+        if distance <= self.finish_tolerance {
+            return;
+        }
+        if inside {
+            samples.gouge_count += 1;
+            samples.gouge_max_mm = samples.gouge_max_mm.max(distance);
+        } else {
+            samples.leftover_count += 1;
+            samples.leftover_max_mm = samples.leftover_max_mm.max(distance);
+        }
     }
 }

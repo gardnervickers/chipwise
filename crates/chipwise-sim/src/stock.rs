@@ -8,14 +8,16 @@ use crate::{
     sweep::{Range, Sweep},
     tool::{Component, Layer, Radius, Tool},
 };
+use archive::Archive;
 use chipwise_kinematics::{Kinematics, Point, Pose, Transform, add, dot, norm, scale, sub};
+use classes::Classes;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -30,6 +32,10 @@ fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
     }
 }
 const MAX_VOXELS: usize = 64_000_000;
+const DENSE_CLASS_LIMIT: usize = 8_000_000;
+const MAX_ARCHIVE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+const MAX_TILE_INTERVALS: usize = 4_000_000;
+const MAX_PART_CROSSINGS: usize = 32_000_000;
 const MAX_SWEEPS: usize = 2_000_000;
 const UNCUT: u32 = u32::MAX;
 const AIR: u8 = 0;
@@ -37,6 +43,19 @@ const LEFTOVER: u8 = 1;
 const STOCK: u8 = 2;
 const GOUGE: u8 = 3;
 const COLLISION: u8 = 4;
+const COLLISION_GOUGE: u8 = 5;
+
+fn charge_archive(budget: Option<&AtomicUsize>, bytes: usize) -> Result<(), String> {
+    if let Some(budget) = budget {
+        let needed = budget.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if needed as u64 > MAX_ARCHIVE_BYTES {
+            return Err(format!(
+                "Stock needs at least {needed} bytes, exceeding the {MAX_ARCHIVE_BYTES} byte dexel archive budget"
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -50,6 +69,21 @@ pub enum StockShape {
         end: Point,
         radius: f64,
     },
+}
+
+/// Material for a new replay, in the replay's part frame.
+pub enum StockSource<'a> {
+    Shape(StockShape),
+    /// A closed triangle mesh. Face IDs and triangle winding are immaterial.
+    Mesh(&'a PartMesh),
+    /// Final material from a simulation or planning snapshot.
+    Transferred(StockTransfer<'a>),
+}
+
+impl<'a> StockSource<'a> {
+    fn from_shape_and_transfer(shape: StockShape, transfer: Option<StockTransfer<'a>>) -> Self {
+        transfer.map_or(Self::Shape(shape), Self::Transferred)
+    }
 }
 
 impl StockShape {
@@ -181,7 +215,7 @@ pub struct Simulation {
     rays: [Vec<Ray>; 3],
     sweeps: Vec<RecordedSweep>,
     moves: Vec<RecordedMove>,
-    classes: Vec<u8>,
+    classes: Classes,
     part_columns: Vec<Option<[f64; 2]>>,
     part: Option<PartMesh>,
     finish_tolerance: f64,
@@ -296,6 +330,15 @@ impl<'a> StockTransfer<'a> {
         }
         let indices = old.coord_index(position);
         let source = &self.previous.rays[old_axis][indices[u] + indices[v] * old.dims[u]];
+        if sign == 1.0
+            && self.shift[old_axis] == 0.0
+            && source
+                .intervals
+                .iter()
+                .all(|interval| interval.source == UNCUT)
+        {
+            return source.clone();
+        }
         let mut intervals = Vec::new();
         for interval in source.intervals.iter() {
             if interval.source == UNCUT {
@@ -310,14 +353,7 @@ impl<'a> StockTransfer<'a> {
         if sign < 0.0 {
             intervals.reverse();
         }
-        let material = intervals
-            .first()
-            .zip(intervals.last())
-            .map(|(a, b)| Range::new(a.range.low, b.range.high));
-        Ray {
-            intervals: Arc::new(intervals),
-            material,
-        }
+        Ray::from_intervals(intervals)
     }
 }
 
@@ -325,6 +361,7 @@ impl<'a> StockTransfer<'a> {
 enum InitialStock<'a> {
     Box,
     Cylinder(Sweep),
+    Mesh(&'a PartMesh),
     Transferred(&'a StockTransfer<'a>),
     Continued(&'a [Ray]),
 }
@@ -355,12 +392,25 @@ impl Grid {
         if !pitch.is_finite() || pitch <= 0.0 {
             return Err("Stock spacing must be finite and positive".into());
         }
+        if (0..3).any(|i| !(max[i] - min[i]).is_finite() || max[i] <= min[i]) {
+            return Err("Stock bounds need three finite positive dimensions".into());
+        }
         let dims =
             std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1));
         if dims.iter().any(|&n| n > 2048) {
-            return Err("Stock resolution exceeds the simulator grid budget".into());
+            return Err(format!(
+                "Stock needs a {}×{}×{} grid at {pitch:.6} mm, exceeding the 2048 cells per axis budget",
+                dims[0], dims[1], dims[2]
+            ));
         }
+        Self::with_dims(min, max, dims)
+    }
+
+    fn with_dims(min: Point, max: Point, dims: [usize; 3]) -> Result<Self, String> {
         let pitch = std::array::from_fn(|i| (max[i] - min[i]) / dims[i] as f64);
+        if pitch.iter().any(|p| !p.is_finite() || *p <= 0.0) {
+            return Err("Stock grid needs three finite positive pitches".into());
+        }
         Ok(Self {
             min,
             max,
@@ -405,14 +455,25 @@ struct Interval {
 
 #[derive(Clone, Debug, Default)]
 struct Ray {
-    intervals: Arc<Vec<Interval>>,
+    intervals: Arc<Archive>,
     material: Option<Range>,
 }
 
 impl Ray {
+    fn from_intervals(intervals: Vec<Interval>) -> Self {
+        let material = intervals
+            .first()
+            .zip(intervals.last())
+            .map(|(a, b)| Range::new(a.range.low, b.range.high));
+        Self {
+            intervals: Arc::new(Archive::Plain(intervals)),
+            material,
+        }
+    }
+
     fn uncut(material: Option<Range>) -> Self {
         Self {
-            intervals: Arc::new(
+            intervals: Arc::new(Archive::Plain(
                 material
                     .into_iter()
                     .map(|range| Interval {
@@ -420,7 +481,7 @@ impl Ray {
                         source: UNCUT,
                     })
                     .collect(),
-            ),
+            )),
             material,
         }
     }
@@ -429,21 +490,17 @@ impl Ray {
         self.interval_at(coordinate).map(|interval| interval.source)
     }
 
-    fn interval_at(&self, coordinate: f64) -> Option<&Interval> {
-        let index = self
-            .intervals
-            .partition_point(|interval| interval.range.high < coordinate);
+    fn interval_at(&self, coordinate: f64) -> Option<Interval> {
+        let index = self.intervals.partition_upper(|high| high < coordinate);
         self.intervals
             .get(index)
             .filter(|interval| coordinate >= interval.range.low)
     }
 
     fn has_material(&self, range: Range) -> bool {
-        let first = self
-            .intervals
-            .partition_point(|interval| interval.range.high <= range.low);
-        self.intervals[first..]
-            .iter()
+        let first = self.intervals.partition_upper(|high| high <= range.low);
+        self.intervals
+            .from(first)
             .take_while(|interval| interval.range.low < range.high)
             .any(|interval| interval.source == UNCUT)
     }
@@ -461,7 +518,7 @@ impl RaySweep {
     fn from_ray(ray: &Ray) -> Self {
         let mut live = Vec::new();
         let mut removed = Vec::new();
-        for &interval in ray.intervals.iter() {
+        for interval in ray.intervals.iter() {
             if interval.source == UNCUT {
                 live.push(interval.range);
             } else {
@@ -533,7 +590,7 @@ impl RaySweep {
         }
     }
 
-    fn finish(mut self) -> Ray {
+    fn finish(mut self, compact: bool) -> Ray {
         self.removed
             .extend(self.live.into_iter().map(|range| Interval {
                 range,
@@ -546,7 +603,7 @@ impl RaySweep {
             compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
         });
         Ray {
-            intervals: Arc::new(self.removed),
+            intervals: Arc::new(Archive::new(self.removed, compact)),
             material: self.material,
         }
     }
@@ -630,12 +687,52 @@ pub fn simulate_with_transfer_until(
     transfer: Option<StockTransfer<'_>>,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
-    simulate_input(
-        ReplayInput::Joints(machine, moves, tools),
-        shape,
+    simulate_from_until(
+        machine,
+        moves,
+        StockSource::from_shape_and_transfer(shape, transfer),
+        tools,
         part,
         settings,
-        transfer,
+        canceled,
+    )
+}
+
+/// Sweep joint moves from an analytic blank, closed mesh, or snapshot.
+pub fn simulate_from(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    stock: StockSource<'_>,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+) -> Result<Simulation, String> {
+    simulate_from_until(
+        machine,
+        moves,
+        stock,
+        tools,
+        part,
+        settings,
+        &NEVER_CANCELED,
+    )
+}
+
+/// As [simulate_from], stopping cooperatively when `canceled` is set.
+pub fn simulate_from_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    stock: StockSource<'_>,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+    canceled: &AtomicBool,
+) -> Result<Simulation, String> {
+    simulate_input(
+        ReplayInput::Joints(machine, moves, tools),
+        stock,
+        part,
+        settings,
         canceled,
     )
 }
@@ -662,28 +759,44 @@ pub fn simulate_poses_with_transfer(
     settings: Settings,
     transfer: Option<StockTransfer<'_>>,
 ) -> Result<Simulation, String> {
-    simulate_input(
-        ReplayInput::Poses(moves, tools),
-        shape,
+    simulate_poses_from(
+        moves,
+        StockSource::from_shape_and_transfer(shape, transfer),
+        tools,
         part,
         settings,
-        transfer,
+    )
+}
+
+/// Sweep part-frame poses from an analytic blank, closed mesh, or snapshot.
+pub fn simulate_poses_from(
+    moves: &[PoseMove],
+    stock: StockSource<'_>,
+    tools: &BTreeMap<u32, Tool>,
+    part: Option<&PartMesh>,
+    settings: Settings,
+) -> Result<Simulation, String> {
+    simulate_input(
+        ReplayInput::Poses(moves, tools),
+        stock,
+        part,
+        settings,
         &NEVER_CANCELED,
     )
 }
 
 fn simulate_input(
     input: ReplayInput<'_>,
-    shape: StockShape,
+    stock: StockSource<'_>,
     part: Option<&PartMesh>,
     settings: Settings,
-    transfer: Option<StockTransfer<'_>>,
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
     check_canceled(canceled)?;
-    let (min, max) = match &transfer {
-        Some(transfer) => transfer.bounds(),
-        None => shape.bounds()?,
+    let (min, max) = match &stock {
+        StockSource::Shape(shape) => shape.bounds()?,
+        StockSource::Mesh(mesh) => mesh.bounds(),
+        StockSource::Transferred(transfer) => transfer.bounds(),
     };
     let longest = (0..3).map(|i| max[i] - min[i]).reduce(f64::max).unwrap();
     let spacing = settings
@@ -692,7 +805,15 @@ fn simulate_input(
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
-    let grid = Grid::new(min, max, spacing)?;
+    let grid = match (&stock, settings.spacing) {
+        (StockSource::Transferred(transfer), None) => {
+            let dims = transfer
+                .axes
+                .map(|(axis, _)| transfer.previous.grid.dims[axis]);
+            Grid::with_dims(min, max, dims)?
+        }
+        _ => Grid::with_pitch(min, max, spacing)?,
+    };
     let (sweeps, moves) = match input {
         ReplayInput::Joints(machine, moves, tools) => {
             let layers = tools
@@ -732,19 +853,30 @@ fn simulate_input(
             (sweeps, moves)
         }
     };
-    let initial = match &transfer {
-        Some(transfer) => InitialStock::Transferred(transfer),
-        None => shape
+    let initial = match &stock {
+        StockSource::Transferred(transfer) => InitialStock::Transferred(transfer),
+        StockSource::Mesh(mesh) => InitialStock::Mesh(mesh),
+        StockSource::Shape(shape) => shape
             .cylinder()
             .map_or(InitialStock::Box, InitialStock::Cylinder),
     };
     let mut rays = std::array::from_fn(|_| Vec::new());
     let mut remaining_mm3 = 0.0;
     let mut collisions = BTreeMap::new();
+    let intervals = AtomicUsize::new(0);
     for axis in 0..3 {
         let (u, v) = axes(axis);
         let limits = Range::new(min[axis], max[axis]);
-        let mut grid_rays = sweep_grid(grid, axis, limits, initial, &sweeps, 0, canceled)?;
+        let mut grid_rays = sweep_grid(
+            grid,
+            axis,
+            limits,
+            initial,
+            &sweeps,
+            0,
+            Some(&intervals),
+            canceled,
+        )?;
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in grid_rays.iter().enumerate() {
             if index % 1024 == 0 {
@@ -800,7 +932,7 @@ fn simulate_input(
         rays,
         sweeps,
         moves,
-        classes: Vec::new(),
+        classes: Classes::Unclassified,
         part_columns: Vec::new(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
@@ -922,6 +1054,7 @@ fn append_span(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sweep_grid(
     grid: Grid,
     axis: usize,
@@ -929,6 +1062,7 @@ fn sweep_grid(
     initial: InitialStock<'_>,
     sweeps: &[RecordedSweep],
     source_offset: u32,
+    interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Ray>, String> {
     let (u, v) = axes(axis);
@@ -960,12 +1094,17 @@ fn sweep_grid(
             for a in min[u] / TILE..=max[u] / TILE {
                 references += 1;
                 if references > 64_000_000 {
-                    return Err("Program exceeds the simulator ray bin budget".into());
+                    return Err(
+                        "Program needs more than 64000000 sweep references in one dexel axis"
+                            .into(),
+                    );
                 }
                 tiles[a + b * ntu].sweeps.push(index as u32);
             }
         }
     }
+    let empty = Ray::default();
+    let compact = interval_budget.is_some() && grid.count() > DENSE_CLASS_LIMIT;
     tiles.par_iter_mut().try_for_each(|tile| {
         check_canceled(canceled)?;
         let [a0, b0] = tile.begin;
@@ -980,7 +1119,14 @@ fn sweep_grid(
                 let ray = match initial {
                     InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
                     InitialStock::Cylinder(cylinder) => {
-                        Ray::uncut(cylinder.ray(ray_point(grid, axis, a, b), axis, limits))
+                        cylinder
+                            .ray(ray_point(grid, axis, a, b), axis, limits)
+                            .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range)))
+                    }
+                    InitialStock::Mesh(mesh) => {
+                        let point = ray_point(grid, axis, a, b);
+                        mesh_stock_ray(mesh, axis, [point[u], point[v]], [grid.pitch[u], grid.pitch[v]])
+                            .unwrap_or_else(|| empty.clone())
                     }
                     InitialStock::Transferred(transfer) => {
                         transfer.ray(axis, ray_point(grid, axis, a, b))
@@ -990,6 +1136,12 @@ fn sweep_grid(
                 rays.push(ray);
             }
         }
+        let seeded_bytes = if matches!(initial, InitialStock::Box) {
+            blank_ray.as_ref().map_or(0, |ray| ray.intervals.bytes())
+        } else {
+            rays.iter().map(|ray| ray.intervals.bytes()).sum()
+        };
+        charge_archive(interval_budget, seeded_bytes)?;
         if tile.sweeps.is_empty() {
             tile.rays = rays;
             return Ok(());
@@ -998,6 +1150,7 @@ fn sweep_grid(
         // original archived intervals until a ray actually loses material.
         let mut changed = Vec::with_capacity(rays.len());
         changed.resize_with(rays.len(), || None::<RaySweep>);
+        let mut tile_intervals = 0;
         for (i, &source) in tile.sweeps.iter().enumerate() {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
@@ -1027,18 +1180,34 @@ fn sweep_grid(
                         )
                         && let Some(removed) = swept.ray(p, axis, limits)
                     {
-                        ray.get_or_insert_with(|| RaySweep::from_ray(original))
-                            .remove(removed, source + source_offset);
+                        let updated = ray.get_or_insert_with(|| {
+                            // Keep the archived allocation charged while a
+                            // changed ray is being rebuilt.
+                            tile_intervals += original.intervals.len();
+                            RaySweep::from_ray(original)
+                        });
+                        let before = updated.removed.len() + updated.live.len();
+                        updated.remove(removed, source + source_offset);
+                        tile_intervals += updated.removed.len() + updated.live.len() - before;
+                        if interval_budget.is_some() && tile_intervals > MAX_TILE_INTERVALS {
+                            return Err(format!(
+                                "Stock needs more than {MAX_TILE_INTERVALS} working intervals in a {TILE}×{TILE} dexel tile"
+                            ));
+                        }
                     }
                 }
             }
         }
         check_canceled(canceled)?;
+        let mut bytes = 0;
         for (original, updated) in rays.iter_mut().zip(changed) {
             if let Some(updated) = updated {
-                *original = updated.finish();
+                let ray = updated.finish(compact);
+                bytes += ray.intervals.bytes();
+                *original = ray;
             }
         }
+        charge_archive(interval_budget, bytes)?;
         tile.rays = rays;
         Ok::<(), String>(())
     })?;
@@ -1055,6 +1224,33 @@ fn sweep_grid(
         }
     }
     Ok(rays)
+}
+
+fn mesh_stock_ray(mesh: &PartMesh, axis: usize, origin: [f64; 2], pitch: [f64; 2]) -> Option<Ray> {
+    let mut crossings = mesh.crossings_along(axis, origin);
+    // Trim-edge cracks can leave an odd total. Try nearby rays on both
+    // sides of the seam, never flipping the parity of an entire column.
+    for offset in [[0.01, -0.01], [-0.01, 0.01]] {
+        if crossings.len().is_multiple_of(2) {
+            break;
+        }
+        crossings = mesh.crossings_along(
+            axis,
+            std::array::from_fn(|i| origin[i] + offset[i] * pitch[i]),
+        );
+    }
+    if crossings.is_empty() || !crossings.len().is_multiple_of(2) {
+        return None;
+    }
+    Some(Ray::from_intervals(
+        crossings
+            .chunks_exact(2)
+            .map(|pair| Interval {
+                range: Range::new(pair[0], pair[1]),
+                source: UNCUT,
+            })
+            .collect(),
+    ))
 }
 
 fn contact_time(sweep: &RecordedSweep, movement: &RecordedMove, point: Point) -> f64 {
@@ -1078,11 +1274,17 @@ impl Simulation {
             let (u, v) = axes(axis);
             let index = indices[u] + self.grid.dims[u] * indices[v];
             match self.rays[axis][index].at(point[axis]) {
-                Some(UNCUT) => stock_count += 1,
+                Some(UNCUT) => {
+                    stock_count += 1;
+                    if stock_count == 2 {
+                        return Material::Stock;
+                    }
+                }
                 Some(source) => {
                     removed[cut_count] = (source, axis);
                     cut_count += 1;
                 }
+                None if axis == 1 && stock_count + cut_count == 0 => return Material::Air,
                 None => {}
             }
         }
@@ -1126,6 +1328,9 @@ impl Simulation {
 
     /// Test whether any excess-stock voxel overlaps a setup-frame region.
     pub fn has_leftover(&self, min: Point, max: Point) -> bool {
+        if self.part.is_none() {
+            return false;
+        }
         let grid = self.grid;
         if (0..3).any(|axis| {
             !min[axis].is_finite()
@@ -1142,7 +1347,7 @@ impl Simulation {
             (lo[1]..=hi[1]).any(|y| {
                 let start = grid.index([lo[0], y, z]);
                 let end = grid.index([hi[0], y, z]);
-                self.classes[start..=end].contains(&LEFTOVER)
+                self.classes.has_leftover(start, end)
             })
         })
     }
@@ -1152,7 +1357,7 @@ impl Simulation {
     pub fn vertical_exposure(&self, point: Point) -> Option<[bool; 2]> {
         let part = self.part.as_ref()?;
         let index = self.grid.coord_index(point);
-        if point == self.grid.point(index) && self.classes[self.grid.index(index)] == LEFTOVER {
+        if point == self.grid.point(index) && self.classes.at(self.grid.index(index)) == LEFTOVER {
             let [x, y, _] = index;
             let [lowest, highest] = self.part_columns[x + self.grid.dims[0] * y]?;
             return Some([point[2] >= highest, point[2] < lowest]);
@@ -1187,6 +1392,8 @@ impl Simulation {
 
     /// Regroup final excess voxels selected by their part-frame positions and
     /// nearest part faces. Excluded cells cannot connect separate regions.
+    /// For a predicate that may exceed the fine-grid run budget, use
+    /// [`Self::leftover_review_where`] and handle its error.
     pub fn leftover_where(&self, keep: impl Fn(Point, &SurfaceHit) -> bool + Sync) -> Vec<Region> {
         self.leftover_review_where(keep, |_, _| false, &NEVER_CANCELED)
             .expect("uncancelled leftover review")
@@ -1205,12 +1412,15 @@ impl Simulation {
         let Some(part) = &self.part else {
             return Ok(LeftoverReview::default());
         };
+        let Classes::Dense(classes) = &self.classes else {
+            return self.review_runs(part, in_scope, represented, canceled);
+        };
         let grid = self.grid;
         let mut cells = vec![Cell::default(); grid.count()];
         let xy = grid.dims[0] * grid.dims[1];
         let max_mm = cells
             .par_chunks_mut(xy)
-            .zip(self.classes.par_chunks(xy))
+            .zip(classes.par_chunks(xy))
             .enumerate()
             .map(|(z, (cells, classes))| {
                 let mut maximum = 0.0f64;
@@ -1309,14 +1519,13 @@ impl Simulation {
                 for x in 0..grid.dims[0] {
                     let point = [grid.coordinate(0, x), y_coord, z_coord];
                     let indices = self.grid.coord_index(point);
-                    let cached_class = self.classes[self.grid.index(indices)];
                     let beyond = |inside: bool, fallback: u8| {
                         if let Some((part, crossings)) = exact.zip(crossings.as_ref()) {
                             part.contains_with_vertical(point, &crossings[x + y * grid.dims[0]])
                                 == Some(inside)
                                 && part.beyond_tolerance(point, self.finish_tolerance)
                         } else {
-                            cached_class == fallback
+                            self.classes.at(self.grid.index(indices)) == fallback
                         }
                     };
                     let (time, op, class) = match self.material(point, indices) {
@@ -1389,6 +1598,12 @@ impl Simulation {
                 })
             })
             .collect();
+        if grid.count() > DENSE_CLASS_LIMIT {
+            if let Some(part) = part {
+                self.classify_runs(part, &crossings, tolerance, canceled)?;
+            }
+            return Ok(());
+        }
         let mut cells = vec![Cell::default(); grid.count()];
         cells
             .par_chunks_mut(xy)
@@ -1400,51 +1615,58 @@ impl Simulation {
                     }
                     let indices = [index % grid.dims[0], index / grid.dims[0], z];
                     let point = grid.point(indices);
-                    match self.material(point, indices) {
-                        Material::Air => {}
-                        Material::Stock => {
-                            cell.class = STOCK;
-                            if let Some(part) = part
-                                && part.contains_with_vertical(point, &crossings[index])
-                                    == Some(false)
-                            {
-                                let distance = part.distance(point);
-                                if distance > tolerance {
-                                    *cell = Cell {
-                                        class: LEFTOVER,
-                                        distance: distance as f32,
-                                    };
-                                }
-                            }
-                        }
-                        Material::Removed { source, .. } => {
-                            let sweep = self.sweeps[source as usize];
-                            if sweep.collision {
-                                cell.class = COLLISION;
-                            }
-                            if let Some(part) = part
-                                && part.contains_with_vertical(point, &crossings[index])
-                                    == Some(true)
-                            {
-                                let distance = part.distance(point);
-                                if distance > tolerance {
-                                    if !sweep.collision {
-                                        cell.class = GOUGE;
-                                    }
-                                    cell.distance = distance as f32;
-                                }
-                            }
-                        }
-                    }
+                    *cell = self.classify_cell(
+                        indices,
+                        point,
+                        part.map(|part| (part, crossings[index].as_slice())),
+                        tolerance,
+                    );
                 }
                 Ok::<(), String>(())
             })?;
-        self.classes = cells.iter().map(|cell| cell.class).collect();
+        self.classes = Classes::Dense(cells.iter().map(|cell| cell.class).collect());
         self.regions = self.group_cells(
             &cells,
             self.moves.last().map_or(0.0, RecordedMove::end_time),
             canceled,
         )?;
+        self.summarize_regions();
+        Ok(())
+    }
+
+    fn classify_cell(
+        &self,
+        indices: [usize; 3],
+        point: Point,
+        target: Option<(&PartMesh, &[f64])>,
+        tolerance: f64,
+    ) -> Cell {
+        let (inside, ordinary, beyond) = match self.material(point, indices) {
+            Material::Air => return Cell::default(),
+            Material::Stock => (false, STOCK, LEFTOVER),
+            Material::Removed { source, .. } if self.sweeps[source as usize].collision => {
+                (true, COLLISION, COLLISION_GOUGE)
+            }
+            Material::Removed { .. } => (true, AIR, GOUGE),
+        };
+        if let Some((part, crossings)) = target
+            && part.contains_with_vertical(point, crossings) == Some(inside)
+        {
+            let distance = part.distance(point);
+            if distance > tolerance {
+                return Cell {
+                    class: beyond,
+                    distance: distance as f32,
+                };
+            }
+        }
+        Cell {
+            class: ordinary,
+            distance: 0.0,
+        }
+    }
+
+    fn summarize_regions(&mut self) {
         for region in &self.regions {
             let maximum = match region.kind {
                 RegionKind::Leftover => &mut self.summary.leftover_max_mm,
@@ -1452,7 +1674,6 @@ impl Simulation {
             };
             *maximum = maximum.max(region.max_mm);
         }
-        Ok(())
     }
 
     fn group_cells(
@@ -1513,43 +1734,73 @@ impl Simulation {
                 }
             }
             queue.sort_unstable();
-            let fingerprint = fingerprint(kind, min, max, &queue, grid, &self.rays);
-            let max_mm = f64::from(cells[deepest].distance);
-            let indices = grid.xyz(deepest);
-            let (t, line, op, source) = match kind {
-                RegionKind::Leftover => (leftover_time, 0, None, None),
-                RegionKind::Gouge => {
-                    if let Material::Removed { source, point } =
-                        self.material(grid.point(indices), indices)
-                    {
-                        let record = &self.sweeps[source as usize];
-                        let motion = &self.moves[record.motion];
-                        (
-                            contact_time(record, motion, point),
-                            motion.line,
-                            motion.op,
-                            motion.source,
-                        )
-                    } else {
-                        (0.0, 0, None, None)
-                    }
-                }
-            };
-            regions.push(Region {
+            regions.push(self.region(
                 kind,
-                min,
-                max,
-                location: grid.point(indices),
-                max_mm,
-                volume_mm3: queue.len() as f64 * grid.pitch.into_iter().product::<f64>(),
-                t,
-                line,
-                source,
-                op,
-                fingerprint,
-            });
+                RegionCells {
+                    min,
+                    max,
+                    deepest,
+                    distance: cells[deepest].distance,
+                    count: queue.len(),
+                },
+                queue.iter().copied(),
+                leftover_time,
+                canceled,
+            )?);
         }
         Ok(regions)
+    }
+
+    fn region(
+        &self,
+        kind: RegionKind,
+        cells: RegionCells,
+        members: impl Iterator<Item = usize>,
+        leftover_time: f64,
+        canceled: &AtomicBool,
+    ) -> Result<Region, String> {
+        let grid = self.grid;
+        let RegionCells {
+            min,
+            max,
+            deepest,
+            distance,
+            count,
+        } = cells;
+        let fingerprint = fingerprint(kind, min, max, members, grid, &self.rays, canceled)?;
+        let indices = grid.xyz(deepest);
+        let (t, line, op, source) = match kind {
+            RegionKind::Leftover => (leftover_time, 0, None, None),
+            RegionKind::Gouge => {
+                if let Material::Removed { source, point } =
+                    self.material(grid.point(indices), indices)
+                {
+                    let record = &self.sweeps[source as usize];
+                    let motion = &self.moves[record.motion];
+                    (
+                        contact_time(record, motion, point),
+                        motion.line,
+                        motion.op,
+                        motion.source,
+                    )
+                } else {
+                    (0.0, 0, None, None)
+                }
+            }
+        };
+        Ok(Region {
+            kind,
+            min,
+            max,
+            location: grid.point(indices),
+            max_mm: f64::from(distance),
+            volume_mm3: count as f64 * grid.pitch.into_iter().product::<f64>(),
+            t,
+            line,
+            source,
+            op,
+            fingerprint,
+        })
     }
 
     pub fn mesh(&self) -> StockMesh {
@@ -1559,7 +1810,33 @@ impl Simulation {
 
     /// Contour final stock, returning `None` if canceled.
     pub fn mesh_until(&self, canceled: &AtomicBool) -> Option<StockMesh> {
-        mesh::contour(self.grid, &self.classes, canceled)
+        self.mesh_bounded_until(canceled, usize::MAX)
+    }
+
+    /// Contour final stock, returning `None` on cancellation or if the
+    /// contour would exceed `max_triangles`.
+    pub fn mesh_bounded_until(
+        &self,
+        canceled: &AtomicBool,
+        max_triangles: usize,
+    ) -> Option<StockMesh> {
+        mesh::contour_with(
+            self.grid,
+            |index| {
+                if matches!(self.classes, Classes::Unclassified) {
+                    let indices = self.grid.xyz(index);
+                    self.classify_cell(indices, self.grid.point(indices), None, 0.0)
+                        .class
+                } else {
+                    match self.classes.at(index) {
+                        COLLISION_GOUGE => COLLISION,
+                        class => class,
+                    }
+                }
+            },
+            canceled,
+            max_triangles,
+        )
     }
 }
 
@@ -1576,12 +1853,20 @@ fn part_crossings(
     part: &PartMesh,
     canceled: &AtomicBool,
 ) -> Result<Vec<Vec<f64>>, String> {
+    let count = AtomicUsize::new(0);
     (0..grid.dims[0] * grid.dims[1])
         .into_par_iter()
         .map(|index| {
             check_canceled(canceled)?;
             let [x, y, _] = grid.xyz(index);
-            Ok(part.crossings([grid.coordinate(0, x), grid.coordinate(1, y)]))
+            let crossings = part.crossings([grid.coordinate(0, x), grid.coordinate(1, y)]);
+            let size = crossings.capacity();
+            if size != 0 && count.fetch_add(size, Ordering::Relaxed) + size > MAX_PART_CROSSINGS {
+                return Err(format!(
+                    "Target tessellation needs more than {MAX_PART_CROSSINGS} cached ray crossings"
+                ));
+            }
+            Ok(crossings)
         })
         .collect()
 }
@@ -1592,12 +1877,20 @@ struct Cell {
     distance: f32,
 }
 
+struct RegionCells {
+    min: Point,
+    max: Point,
+    deepest: usize,
+    distance: f32,
+    count: usize,
+}
+
 impl Cell {
     fn region(self) -> Option<RegionKind> {
         match self.class {
             LEFTOVER => Some(RegionKind::Leftover),
             GOUGE => Some(RegionKind::Gouge),
-            COLLISION if self.distance > 0.0 => Some(RegionKind::Gouge),
+            COLLISION_GOUGE if self.distance > 0.0 => Some(RegionKind::Gouge),
             _ => None,
         }
     }
@@ -1607,10 +1900,11 @@ fn fingerprint(
     kind: RegionKind,
     min: Point,
     max: Point,
-    indices: &[usize],
+    indices: impl Iterator<Item = usize>,
     grid: Grid,
     rays: &[Vec<Ray>; 3],
-) -> String {
+    canceled: &AtomicBool,
+) -> Result<String, String> {
     let mut hash = 0xcbf29ce484222325u64;
     let mut add = |value: u64| {
         for byte in value.to_le_bytes() {
@@ -1625,7 +1919,10 @@ fn fingerprint(
     for boundary in min.into_iter().chain(max) {
         add((boundary * 10_000.0).round() as i64 as u64);
     }
-    for &index in indices {
+    for (i, index) in indices.enumerate() {
+        if i % 4096 == 0 {
+            check_canceled(canceled)?;
+        }
         add(index as u64);
         if kind == RegionKind::Leftover {
             let indices = grid.xyz(index);
@@ -1646,9 +1943,11 @@ fn fingerprint(
             }
         }
     }
-    format!("{hash:016x}")
+    Ok(format!("{hash:016x}"))
 }
 
+mod archive;
+mod classes;
 mod mesh;
 mod metrics;
 pub mod planning;
@@ -1671,9 +1970,9 @@ mod tests {
     fn segmented_ray_keeps_first_removal_sources_and_left_boundary_ownership() {
         let mut first = RaySweep::from_ray(&Ray::uncut(Some(Range::new(-2.0, 2.0))));
         first.remove(Range::new(-0.5, 0.5), 7);
-        let mut continued = RaySweep::from_ray(&first.finish());
+        let mut continued = RaySweep::from_ray(&first.finish(false));
         continued.remove(Range::new(-1.0, 1.0), 11);
-        let ray = continued.finish();
+        let ray = continued.finish(true);
         let intervals: Vec<_> = ray
             .intervals
             .iter()
@@ -1699,7 +1998,7 @@ mod tests {
     fn snapped_ray_edges_keep_the_original_clipping_cache() {
         let mut sweep = RaySweep::from_ray(&Ray::uncut(Some(Range::new(0.0, 1.0))));
         sweep.remove(Range::new(5e-10, 0.5), 7);
-        let ray = sweep.finish();
+        let ray = sweep.finish(false);
         assert_eq!(ray.material.unwrap().low, 0.0);
         assert_eq!(ray.at(0.0), Some(7));
         assert_eq!(ray.at(0.5), Some(7));
@@ -1707,7 +2006,7 @@ mod tests {
         let mut continued = RaySweep::from_ray(&ray);
         continued.remove(Range::new(-0.1, 0.75), 11);
         continued.remove(Range::new(0.8, 1.0 - 5e-10), 13);
-        let ray = continued.finish();
+        let ray = continued.finish(false);
         let material = ray.material.unwrap();
         assert_eq!((material.low, material.high), (0.75, 1.0));
         assert_eq!(ray.at(0.75), Some(11));
