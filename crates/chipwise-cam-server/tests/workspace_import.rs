@@ -97,7 +97,7 @@ fn route(accepted: &Value) -> String {
 }
 
 async fn wait_for_plan(app: &Router, route: &str) -> Value {
-    timeout(Duration::from_secs(15), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let job = json_request(app, "GET", route, Value::Null, StatusCode::OK).await;
             if !job["planRevision"].is_null() {

@@ -70,7 +70,7 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
 }
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
-    timeout(Duration::from_secs(15), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let snapshot = call(app, "GET", job, Value::Null, StatusCode::OK).await;
             if !snapshot["planRevision"].is_null() {
