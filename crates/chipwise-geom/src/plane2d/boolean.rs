@@ -216,10 +216,13 @@ fn integer_boolean(
     } else {
         0.0
     };
-    let grid = (tol / 128.0).max(1e-8);
+    let grid = (tol / 128.0).max(kernel::INTEGER_GRID_FLOOR_MM);
     let mut clipper = Clipper64::new();
-    clipper.add_subject(&kernel::integer_paths(a, origin, grid, chord)?);
-    clipper.add_clip(&kernel::integer_paths(b, origin, grid, chord)?);
+    let paths = |region| {
+        kernel::integer_paths(region, origin, grid, chord, kernel::IntegerPathUse::Boolean)
+    };
+    clipper.add_subject(&paths(a)?);
+    clipper.add_clip(&paths(b)?);
     let op = match operation {
         BooleanOp::Union => ClipType::Union,
         BooleanOp::Intersection => ClipType::Intersection,

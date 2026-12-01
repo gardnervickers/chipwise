@@ -48,6 +48,14 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
+                if kind == "rough3d" {
+                    actions.push(field("Reduce stepdown…", "stepdown"));
+                    if detail.is_empty() {
+                        detail =
+                            "Reduce stepdown to try a shallower entry into the remaining stock."
+                                .into();
+                    }
+                }
                 actions.push(field("Review cutter…", "toolId"));
             }
             if detail.starts_with("Incoming stock stands ") {
@@ -151,4 +159,19 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         result["at"] = at.clone();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roughing_entry_refusal_keeps_the_witness_and_offers_stepdown() {
+        let at = json!({"frame":"setup","xyz":[81.83,20.0,-0.59]});
+        let outcome = json!({"diagnostic":{"code":"entry_blocked","stage":"Linking","at":at}});
+        let info = refusal(&outcome, "rough3d", &DiagnosticLabels::new(None, None));
+        assert_eq!(info["at"], at);
+        assert_eq!(info["actions"][0]["field"], "stepdown");
+        assert!(info["detail"].as_str().unwrap().contains("shallower entry"));
+    }
 }
