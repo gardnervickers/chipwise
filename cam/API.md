@@ -266,3 +266,5 @@ fixture and initial stock meshes remain independently available. The
 standalone G-code checker and simulator can still read existing controller
 files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
+
+A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.

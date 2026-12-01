@@ -23,7 +23,7 @@ export function wearControls(s, op, mode) {
     <dt>Enter for nominal</dt><dd>0.000 mm</dd>
     <dt>Allowed on diameter</dt><dd>±0.200 mm</dd>
     <dt>+0.020 mm leaves</dt><dd>0.010 mm more per wall</dd></dl>` +
-    note(`Enter only the signed wear value in the ${number == null ? '' : `D${number} `}tool-table diameter field. The path already includes the full cutter diameter.`,'warn'));
+    note(`Enter only the signed wear value in the ${number == null ? '' : `D${number} `}tool-table diameter field. The path already includes the full cutter diameter. The program stops if the entry is outside the allowed range.`,'warn'));
 }
 
 export function wearPatch(mode) {

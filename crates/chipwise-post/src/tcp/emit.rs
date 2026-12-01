@@ -104,6 +104,7 @@ struct Writer<'a> {
     feed: NumberFormat,
     current_tool: Option<usize>,
     wear_active: Option<(usize, usize)>,
+    wear_checked: bool,
     coolant: Coolant,
     converted_feeds: BTreeMap<usize, usize>,
     angles: Point,
@@ -162,13 +163,13 @@ pub(super) fn emit<'a>(
         .iter()
         .find(|(_, motion)| motion.tag.as_ref().is_some_and(|tag| tag.wear.is_some()))
     {
-        if !dialect.supports_wear_compensation() {
+        if !dialect.supports_wear_compensation() || dialect.id() != "linuxcnc-tcp" {
             return Err(error(
                 request,
                 Some(entry),
                 None,
                 ErrorKind::WearCompensation,
-                "This dialect does not support tool-table wear compensation",
+                "This dialect does not support guarded tool-table wear compensation",
             ));
         }
         if !rotaries.is_empty() {
@@ -290,6 +291,7 @@ pub(super) fn emit<'a>(
         feed: num(desc.feed_decimals),
         current_tool: None,
         wear_active: None,
+        wear_checked: false,
         coolant: Coolant {
             mist: false,
             flood: false,
@@ -723,6 +725,7 @@ impl<'a> Writer<'a> {
             }
         ));
         self.current_tool = Some(index);
+        self.wear_checked = false;
         self.pending_m6 = Some(line);
         Ok(())
     }
@@ -1003,6 +1006,19 @@ impl<'a> Writer<'a> {
         let to = self.plan.frame.work_point(xyz(motion.to));
         let change = self.wear_motion(motion, from, to)?;
         self.prepare(motion)?;
+        if self.wear_active.is_some() && !self.wear_checked {
+            let tool = self.plan.tool_table[motion.tool].number;
+            // The TCP post declares G21 in its startup block.
+            for block in chipwise_gcode::linuxcnc::wear_guard_blocks(
+                tool,
+                self.line + 1,
+                false,
+                2.0 * MAX_WEAR_RADIUS_MM,
+            ) {
+                self.block(block)?;
+            }
+            self.wear_checked = true;
+        }
         let first = self.line + 1;
         if let Some(curve) = Curve::new(motion, self.plan.frame) {
             if !curve.valid() || abc(motion.from) != abc(motion.to) {

@@ -119,7 +119,7 @@ also needs an independent interpreter adapter.
 
 ## Contour wear compensation
 
-The LinuxCNC and generic ISO posts program the nominal tool-centre path.
+The LinuxCNC post programs the nominal tool-centre path.
 `G41 Dn` shifts it to the left when material is on the right of travel.
 `G42 Dn` shifts it to the right when material is on the left. The post
 selects the active tool number as `n` and uses its tool-table diameter
@@ -129,8 +129,8 @@ in that diameter entry. Enter `0.000 mm` for the nominal path or
 negative value shifts toward the material. The supported range is
 `-0.200 mm` through `+0.200 mm` in the diameter entry. The tool's nominal
 diameter is already included in the path, and its length register retains
-the usual length offset. For generic ISO use a control with these same
-tool-table semantics.
+the usual length offset. The program stops before compensation if the
+entry is outside the allowed range.
 [LinuxCNC G41/G42 and D register](https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g41-g42),
 [LinuxCNC signed diameter handling](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_convert.cc#L1829-L1889).
 

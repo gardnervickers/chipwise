@@ -106,7 +106,7 @@ async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value
 }
 
 #[tokio::test]
-async fn contour_setup_sheet_uses_posted_spindle_speed() {
+async fn wear_contour_reports_posted_lines_and_spindle_speed() {
     let app = super::super::router(None).unwrap();
     let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
     let file = format!("{job}/file");
@@ -120,6 +120,7 @@ async fn contour_setup_sheet_uses_posted_spindle_speed() {
                 contour = op["id"].as_str().map(str::to_owned);
                 op["enabled"] = json!(true);
                 op["overrides"]["floor_z_mm"] = json!(-25.5);
+                op["overrides"]["compensation"] = json!("wear");
             }
             _ => op["enabled"] = json!(false),
         }
@@ -155,8 +156,25 @@ async fn contour_setup_sheet_uses_posted_spindle_speed() {
         StatusCode::OK,
     )
     .await;
-    let commanded_rpm = std::str::from_utf8(&text)
-        .unwrap()
+    let text = std::str::from_utf8(&text).unwrap();
+    assert!(text.contains("#5410"));
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(posted["files"][0]["lines"], lines.len());
+    assert_eq!(posted["files"][0]["bytes"], text.len());
+    let section = &posted["sections"][0];
+    let tool = section["toolNumbers"][0].as_u64().unwrap();
+    assert_eq!(posted["cutterWear"]["registers"], json!([tool]));
+    let start = section["startLine"].as_u64().unwrap() as usize - 1;
+    let end = section["endLine"].as_u64().unwrap() as usize - 1;
+    let is_motion = |line: &str| {
+        line.split_whitespace()
+            .any(|word| matches!(word, "G0" | "G1" | "G2" | "G3"))
+    };
+    assert!(is_motion(lines[start]) && is_motion(lines[end]));
+    assert!(lines[start..=end].iter().any(|line| {
+        line.contains(&format!("G41 D{tool}")) || line.contains(&format!("G42 D{tool}"))
+    }));
+    let commanded_rpm = text
         .lines()
         .find_map(|line| {
             line.strip_prefix('S')?
