@@ -532,7 +532,9 @@ impl CutContext<'_> {
             "tap_drill_mm":target["start_diameter"],
             "selected_finish_flat":target["selected_finish_flat"],
             "authored_stepdown_mm":wanted["stepdown_mm"],
-            "authored_stepover_mm":wanted["stepover_mm"],
+            // Slotting feeds model the full-width rest entry. The rest ring
+            // stepover is applied by its strategy and displayed separately.
+            "authored_stepover_mm":if operation.kind == "rest_rough" { &Value::Null } else { &wanted["stepover_mm"] },
             "full_depth_finish":self.preferences.plastic_finish.unwrap_or(self.job_material == "acetal"),
         });
         let vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();

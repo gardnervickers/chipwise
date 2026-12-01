@@ -177,6 +177,12 @@ pub trait StockView: Send + Sync {
         heading: Unit3,
         density: EngagementDensity,
     ) -> Result<Engagement>;
+    /// A part-frame enclosure for current material. An empty snapshot has
+    /// no enclosure. Implementations may return the original blank bounds.
+    fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
+        use chipwise_contact::DistanceSource;
+        self.distance_source().map(|source| source.bounds())
+    }
     fn distance_source(&self) -> Result<StockDistance<'_>>;
 
     /// Replay canonical motion and return a successor without changing this snapshot.
@@ -400,6 +406,10 @@ impl<M: Model + Send> StockView for M {
                 .map(|blank| (self.pitch() / 2.0_f64.sqrt(), blank)),
             |point| self.contains(point),
         )
+    }
+
+    fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
+        Ok((!self.is_empty()).then(|| Model::bounds(self)))
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {

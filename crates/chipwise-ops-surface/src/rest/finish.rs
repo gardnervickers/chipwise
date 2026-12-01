@@ -11,6 +11,7 @@ use chipwise_contact::Locator;
 use chipwise_geom::{
     Aabb2, Bvh, Point3, Unit3,
     plane2d::{BooleanOp, OffsetOptions, Region2, Seg2},
+    tolerance::ToleranceStage,
 };
 
 use super::{Residue, RestNote, RestNoteKind, RestSettings, contact_error, invalid};
@@ -101,6 +102,7 @@ impl Pattern for RestFinish<'_> {
         )
         .map_err(|error| contact_error(ctx, None, error))?;
         let pitch = self.stepover_mm.min(self.settings.tolerance_mm * 2.0);
+        let contact_share = ctx.tolerance.share(ToleranceStage::Contact);
         let pad = self.settings.overlap_mm + ctx.cutter.profile().max_radius();
         let mut result = Vec::new();
         for component in &residue.components {
@@ -172,6 +174,8 @@ impl Pattern for RestFinish<'_> {
                                     )
                                 });
                                 selected
+                                    && residue.frame.local(contact.tip).z
+                                        >= ctx.depth - contact_share
                                     && normal.angle_to(&residue.frame.axis) < threshold
                                     && useful(contact.cc_point, normal)?
                             } else {
@@ -186,10 +190,16 @@ impl Pattern for RestFinish<'_> {
                             info.id = result.len() as u32;
                             result.push(Pass::Chart {
                                 info,
-                                path: ChartPath::new(vec![Seg2::Line {
-                                    from: samples[from].0,
-                                    to: samples[to].0,
-                                }]),
+                                path: ChartPath {
+                                    // Put the projection floor below a coplanar
+                                    // target, so the resolver can certify its
+                                    // contact witness at either endpoint.
+                                    depths: Some(vec![ctx.depth - contact_share; 2]),
+                                    ..ChartPath::new(vec![Seg2::Line {
+                                        from: samples[from].0,
+                                        to: samples[to].0,
+                                    }])
+                                },
                                 projection: Some(Projection::ToolAxis),
                             });
                         }

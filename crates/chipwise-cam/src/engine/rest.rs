@@ -8,7 +8,7 @@ use std::sync::{
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{EntryStyle, LinkOptions, OrderingMode, StockLinking},
+    link::{EntryStyle, LeadStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::Selection,
@@ -199,9 +199,21 @@ impl NextPlanner for RestPlanner {
             empty: AtomicBool::new(false),
         };
         let selection = selection(&input)?;
-        let ramp_angle = 5.0_f64.to_radians();
+        let ramp_angle = 8.0_f64.to_radians();
+        let access_leads = vec![
+            LeadStyle::Ramp {
+                length: diameter,
+                angle: ramp_angle,
+            },
+            LeadStyle::PerpendicularLine { length: diameter },
+            LeadStyle::None,
+        ];
         let mut links = LinkOptions {
             ordering: OrderingMode::ByRegion,
+            allow_reverse: op.kind != "rest_rough",
+            stock_margin: input.job.finish_tolerance_mm,
+            lead_in: access_leads.clone(),
+            lead_out: access_leads,
             stock_linking: if op.kind == "rest_rough" {
                 StockLinking::Rolling
             } else {

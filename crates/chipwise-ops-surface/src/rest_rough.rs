@@ -10,7 +10,7 @@ use chipwise_camcore::{
 use chipwise_contact::{LevelContact, LevelOptions, PlanarLevel, build_level};
 use chipwise_geom::{
     Aabb2, Bvh, Point2,
-    plane2d::{BooleanOp, Contour2, OffsetOptions, Region2},
+    plane2d::{BooleanOp, Contour2, EdgeKind, OffsetOptions, Region2, Seg2, classify_open_contour},
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, PoseSample};
@@ -109,7 +109,7 @@ impl Pattern for RestRough<'_> {
                 for i in 1..=(count as usize).max(1) {
                     ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                     let height = (top - i as f64 * self.stepdown_mm).max(bottom);
-                    let mut rings = level_region(
+                    let level = level_region(
                         &residue,
                         self.part,
                         &contact,
@@ -119,34 +119,62 @@ impl Pattern for RestRough<'_> {
                         spacing,
                         options,
                     )?;
+                    if level.centres.components().is_empty() {
+                        continue;
+                    }
+                    let mut stock_front = level.front.clone();
                     let count = (domain.extent().max_element() / spacing).ceil();
                     if count > 10_000.0 {
                         return Err(invalid(ctx, "Rest roughing needs too many offset rings."));
                     }
+                    // Trace material-offset rings without turning their clipped
+                    // portions into fresh cutting chords along the part wall.
+                    // The wall pass runs once the shallower radial cuts are open.
                     for _ in 0..=count as usize {
-                        if rings.components().is_empty() {
+                        if stock_front.components().is_empty() {
                             break;
                         }
-                        for ring in rings
+                        for ring in stock_front
                             .components()
                             .iter()
                             .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
                         {
+                            for run in clipped_ring(ctx, ring, &level.free, options)? {
+                                append_ring(
+                                    &residue,
+                                    self.part,
+                                    selection,
+                                    &run,
+                                    height,
+                                    spacing,
+                                    self.cut_feed,
+                                    &mut result,
+                                )?;
+                            }
+                        }
+                        stock_front = stock_front
+                            .offset(-spacing, options)
+                            .map_err(|error| invalid(ctx, error.to_string()))?
+                            .region;
+                    }
+                    for ring in level
+                        .free
+                        .components()
+                        .iter()
+                        .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
+                    {
+                        for run in clipped_ring(ctx, ring, &level.front, options)? {
                             append_ring(
                                 &residue,
                                 self.part,
                                 selection,
-                                ring,
+                                &run,
                                 height,
                                 spacing,
                                 self.cut_feed,
                                 &mut result,
                             )?;
                         }
-                        rings = rings
-                            .offset(-spacing, options)
-                            .map_err(|error| invalid(ctx, error.to_string()))?
-                            .region;
                     }
                 }
             }
@@ -214,6 +242,14 @@ fn free_region(
     ))
 }
 
+/// Section and cutter-centre regions for one roughing level.
+#[derive(Default)]
+pub(crate) struct LevelRegion {
+    pub(crate) centres: Region2,
+    free: Region2,
+    front: Region2,
+}
+
 /// Compute the admissible tool-centre region for one level independently of
 /// the filler. A future adaptive filler can consume these same regions.
 pub(crate) fn level_region(
@@ -225,7 +261,7 @@ pub(crate) fn level_region(
     height: f64,
     spacing: f64,
     options: OffsetOptions,
-) -> Result<Region2, PlanError> {
+) -> Result<LevelRegion, PlanError> {
     let ctx = residue.ctx;
     let frame = residue.frame;
     let free = free_region(
@@ -237,7 +273,7 @@ pub(crate) fn level_region(
         options,
     )?;
     if free.components().is_empty() {
-        return Ok(free);
+        return Ok(LevelRegion::default());
     }
     // Query inside the cutting slab. At a coplanar floor, the section below
     // would still include the plate that is intentionally retained.
@@ -322,24 +358,59 @@ pub(crate) fn level_region(
         .offset(sample_radius - inset, options)
         .map_err(geometry)?
         .region;
-    let mut cut = free
+    let free = if let Some(selected) = ctx.region {
+        free.boolean(selected, BooleanOp::Intersection, options)
+            .map_err(geometry)?
+            .region
+    } else {
+        free
+    };
+    let centres = free
         .boolean(&reachable, BooleanOp::Intersection, options)
         .map_err(geometry)?
         .region;
-    if let Some(selected) = ctx.region {
-        cut = cut
-            .boolean(selected, BooleanOp::Intersection, options)
-            .map_err(geometry)?
-            .region;
+    Ok(LevelRegion {
+        centres,
+        free,
+        front: reachable,
+    })
+}
+
+fn clipped_ring(
+    ctx: &PatternCtx<'_>,
+    ring: &Contour2,
+    allowed: &Region2,
+    options: OffsetOptions,
+) -> Result<Vec<Vec<Seg2>>, PlanError> {
+    let geometry = |error: chipwise_geom::plane2d::Plane2dError| invalid(ctx, error.to_string());
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    for edge in
+        classify_open_contour(ring, allowed, -options.tolerance_mm * 0.1).map_err(geometry)?
+    {
+        if edge.kind != EdgeKind::Closed {
+            if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
+            continue;
+        }
+        let length = edge.segment.length() * (edge.fraction.end - edge.fraction.start);
+        if length <= 1e-8 {
+            continue;
+        }
+        run.push(edge.subsegment(options.tolerance_mm).map_err(geometry)?);
     }
-    Ok(cut)
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    Ok(runs)
 }
 
 fn append_ring(
     residue: &Residue<'_>,
     part: &Bvh<'_>,
     selection: &Selection,
-    ring: &Contour2,
+    ring: &[Seg2],
     height: f64,
     spacing: f64,
     cut_feed: f64,
@@ -356,7 +427,7 @@ fn append_ring(
     {
         result.push(Pass::Chart {
             info,
-            path: ChartPath::new(ring.segments().to_vec()),
+            path: ChartPath::new(ring.to_vec()),
             projection: Some(Projection::CheckOnly),
         });
         return Ok(());
@@ -373,7 +444,7 @@ fn append_ring(
             samples.clear();
         }
     };
-    for segment in ring.segments() {
+    for segment in ring {
         let count = (segment.length() / pitch).ceil().max(1.0) as usize;
         if count > 100_000 {
             return Err(invalid(
