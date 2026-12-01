@@ -22,6 +22,7 @@ const cases = [];
 let selectedId, bundle, caseRequest, reportRequest;
 let playing = false, playhead = 0, lastFrame;
 let machineView = false, machineAnchor, jointOutputs = [], toolChanges = [];
+let scrubTimer;
 
 const number = (value) => Number.isFinite(value) ? String(Number(value.toFixed(6))) : '—';
 const verdict = (pass) => pass == null ? tag('Unrun','off') : tag(pass ? 'Pass' : 'Fail',pass ? 'ok' : 'bad');
@@ -284,6 +285,7 @@ function setView(enable) {
   }
   machineView = enable;
   scene.setMachineView(enable);
+  endScrub();
   partButton.setAttribute('aria-pressed',String(!enable));
   machineButton.setAttribute('aria-pressed',String(enable));
   node('machine-controls').hidden = !enable;
@@ -347,7 +349,14 @@ function setPlaying(value) {
   playing = value;
   lastFrame = undefined;
   playButton.textContent = playing ? 'Pause' : 'Play';
+  scene.setReplayMotion(machineView && (playing || scrubTimer !== undefined));
   if (playing) scene.render();
+}
+
+function endScrub() {
+  clearTimeout(scrubTimer);
+  scrubTimer = undefined;
+  scene.setReplayMotion(machineView && playing);
 }
 
 scene.onFrame = (now) => {
@@ -404,6 +413,7 @@ async function openCase(id) {
   reportRequest?.abort();
   setPlaying(false);
   machineView = false;
+  endScrub();
   machineAnchor = undefined;
   machineButton.setAttribute('aria-pressed','false');
   partButton.setAttribute('aria-pressed','true');
@@ -467,6 +477,11 @@ playButton.addEventListener('click',() => {
 playSpeed.addEventListener('change',() => { lastFrame = undefined; });
 timeInput.addEventListener('input',() => {
   setPlaying(false);
+  if (machineView) {
+    clearTimeout(scrubTimer);
+    scrubTimer = setTimeout(endScrub, 150);
+    scene.setReplayMotion(true);
+  }
   seek(Number(timeInput.value));
 });
 node('fit').addEventListener('click',() => scene.fit());
@@ -475,6 +490,7 @@ machineButton.addEventListener('click',() => setView(true));
 jumpEvent.addEventListener('change',() => {
   if (jumpEvent.value === '') return;
   setPlaying(false);
+  endScrub();
   seek(Number(jumpEvent.value));
   jumpEvent.value = '';
 });

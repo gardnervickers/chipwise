@@ -194,6 +194,7 @@ export class LabScene extends Viewport {
       return;
     }
     if (capture) this.renderer.setPixelRatio(1);
+    this.stillPixelRatio = this.renderer.getPixelRatio();
     const canvas = this.renderer.domElement;
     canvas.setAttribute('aria-label','Toolpath viewport');
     this.bindCamera(canvas);
@@ -353,6 +354,16 @@ export class LabScene extends Viewport {
       this.machineHead = null;
       this.partFrame.matrix.identity();
       this.partFrame.matrixWorldNeedsUpdate = true;
+    }
+  }
+
+  setReplayMotion(moving) {
+    if (!this.renderer) return;
+    // Keep all layers during scrub and play. Restore full resolution on pause.
+    const ratio = moving ? this.stillPixelRatio / 2 : this.stillPixelRatio;
+    if (ratio !== this.renderer.getPixelRatio()) {
+      this.renderer.setPixelRatio(ratio);
+      this.render();
     }
   }
 

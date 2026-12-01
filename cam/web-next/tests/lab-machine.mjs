@@ -50,6 +50,7 @@ export async function captureMachineCase(page, url, entry, detailUrl, output, wr
   const onError = (error) => errors.push(error.message);
   page.on('pageerror',onError);
   try {
+    await page.goto('about:blank');
     await page.goto(caseUrl.href);
     await page.waitForFunction(() => document.querySelector('#lab-scene').dataset.state === 'ready');
     const partView = page.getByRole('button',{name:'Part view'});
@@ -127,11 +128,24 @@ export async function captureMachineCase(page, url, entry, detailUrl, output, wr
       await axes.uncheck();
       await seek(time);
       await page.locator('#lab-fit').click();
+      if (machine.profile === 'xyza-table') {
+        // A lower angle keeps the coupon visible beneath the spindle nose.
+        const {x,y,width,height} = await page.locator('#lab-scene').boundingBox();
+        const center = [x+width/2,y+height/2];
+        await page.mouse.move(...center);
+        await page.mouse.down();
+        await page.mouse.move(center[0]+62,center[1]-48);
+        await page.mouse.up();
+      }
       await write(output + '/' + name + '.png',await page.locator('section').first().screenshot({animations:'disabled',scale:'css'}));
       await axes.check();
     }
     if (machine.profile === 'xyzac-table-table') {
+      const canvas = page.locator('#lab-scene canvas');
+      const width = Number(await canvas.getAttribute('width'));
       record.performance = await measureScrub(page,machine.total_s);
+      assert.equal(record.performance.scrubWidth,Math.floor(width/2));
+      await page.waitForFunction((width) => document.querySelector('#lab-scene canvas').width === width,width);
     }
     if (machine.profile === 'xyza-table') {
       caseUrl.searchParams.delete('capture');
@@ -152,27 +166,38 @@ export async function captureMachineCase(page, url, entry, detailUrl, output, wr
 
 async function measureScrub(page, duration) {
   return page.evaluate(async (duration) => {
-    const work = [], completed = [], spacing = [];
-    let previous;
-    for (let frame = 0; frame < 132; frame++) {
-      const timestamp = await new Promise((resolve) => requestAnimationFrame(resolve));
-      const start = performance.now();
-      // Seek across the entire blade program.
-      window.labCapture.seek(duration*((frame*43)%131)/130);
-      const submitted = performance.now();
-      window.labCapture.finishFrame();
-      const end = performance.now();
-      if (frame >= 12) {
-        work.push(submitted-start);
-        completed.push(end-start);
-        spacing.push(timestamp-previous);
+    const slider = document.querySelector('#lab-time');
+    const canvas = document.querySelector('#lab-scene canvas');
+    const frames = 120;
+    const warmup = 12;
+    const sample = async (finish) => {
+      const work = [], spacing = [];
+      let previous;
+      for (let frame = 0; frame < frames+warmup; frame++) {
+        const timestamp = await new Promise((resolve) => requestAnimationFrame(resolve));
+        const start = performance.now();
+        // Seek across the entire blade program using the normal scrub handler.
+        slider.value = duration*((frame*43)%131)/130;
+        slider.dispatchEvent(new Event('input'));
+        if (finish) window.labCapture.finishFrame();
+        const end = performance.now();
+        if (frame >= warmup) {
+          work.push(end-start);
+          spacing.push(timestamp-previous);
+        }
+        previous = timestamp;
       }
-      previous = timestamp;
-    }
+      return {work:metrics(work),spacing:metrics(spacing)};
+    };
     const metrics = (samples) => {
       samples.sort((a,b) => a-b);
-      return {median:samples[59],p95:samples[113],max:samples[119]};
+      return {median:samples[frames/2-1],p95:samples[Math.ceil(frames*.95)-1],max:samples[frames-1]};
     };
-    return {budgetMs:1000/60,frames:work.length,submitMs:metrics(work),completeMs:metrics(completed),intervalMs:metrics(spacing)};
+    const normal = await sample(false);
+    const synchronous = await sample(true);
+    return {
+      budgetMs:1000/60,frames,scrubWidth:canvas.width,stock:window.labCapture.state().volume,
+      submitMs:normal.work,completeMs:synchronous.work,intervalMs:normal.spacing,
+    };
   },duration);
 }
