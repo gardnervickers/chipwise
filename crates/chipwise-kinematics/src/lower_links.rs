@@ -18,6 +18,42 @@ const MAX_SWEEP_QUERIES: usize = 131_072;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
 impl Context<'_> {
+    pub(super) fn xyz_entry(
+        &mut self,
+        start: &State,
+        clearance_z: f64,
+        at: &Location,
+    ) -> Result<(), LoweringError> {
+        let [x, y, z, offset] = self.setup.work_from_part[8..12].try_into().unwrap();
+        let normal = Vec3::new(x, y, z);
+        let lift = clearance_z - (normal.dot(start.pose.tip) + offset);
+        if lift <= 0.0 {
+            return Ok(());
+        }
+        let from = with_tip(start.joints, start.pose.tip + normal * lift);
+        let to = start.joints;
+        let provider = self.clearance.expect("validated XYZ clearance provider");
+        if let Err(tip) = self.reposition_clear(&[(from, to, MoveKind::Rapid)], provider, from)? {
+            return Err(LoweringError::RepositionBlocked {
+                at: Location { tip, ..at.clone() },
+            });
+        }
+        let motion = self.timed(
+            Motion {
+                from,
+                to,
+                semantic: MoveKind::Rapid,
+                feed: Feed::Rapid,
+                curve: None,
+                tag: None,
+                flags: MoveFlags::default(),
+            },
+            at,
+        )?;
+        self.result.items.push(LoweredItem::Move(motion));
+        Ok(())
+    }
+
     pub(super) fn generated_clearance(&self, from: Pose, to: Pose) -> Clearance {
         let pivot = from.tip.midpoint(to.tip);
         let distance = self.options.rewind_distance_mm;
@@ -46,12 +82,10 @@ impl Context<'_> {
         approach_feed: Feed,
         at: &Location,
     ) -> Result<(), LoweringError> {
-        let failed = || LoweringError::RepositionBlocked {
-            at: Location {
-                tip: from.pose.tip,
-                ..at.clone()
-            },
+        let failed_at = |tip| LoweringError::RepositionBlocked {
+            at: Location { tip, ..at.clone() },
         };
+        let failed = || failed_at(from.pose.tip);
         let from_axis = self.orientation(from.joints).ok_or_else(failed)?;
         let to_axis = self.orientation(to.joints).ok_or_else(failed)?;
         let attempts = if self.clearance.is_some() {
@@ -59,6 +93,16 @@ impl Context<'_> {
         } else {
             1
         };
+        let pinned = self.options.indexed_rotaries.contains_key(&at.op_id.0);
+        let indexed = from.joints[3..] != to.joints[3..]
+            && match reason {
+                RepositionReason::OrientationChange => {
+                    pinned || matches!(via, Clearance::Cylinder { .. } | Clearance::Sphere { .. })
+                }
+                RepositionReason::Start => pinned,
+                _ => false,
+            };
+        let mut blocked_at = from.pose.tip;
         for attempt in 0..attempts {
             self.control.check()?;
             let lift = self.options.rewind_distance_mm * f64::from(2_u32.pow(attempt) - 1);
@@ -70,16 +114,37 @@ impl Context<'_> {
                 continue;
             };
 
-            let Some(waypoints) = transfer(raised, retract, approach) else {
+            let parked_before = with_tip(from.joints, retract);
+            let mut chain = vec![(from.joints, parked_before, MoveKind::Retract)];
+            let mut current = parked_before;
+            if indexed {
+                // Hold the physical carriage at the retracted position when
+                // turning. TCP follows chords between its part-frame commands.
+                let park = self
+                    .kin
+                    .joints_for_tip(retract.to_array(), current, self.gauge);
+                let steps =
+                    (self.angular_span(from.joints, to.joints) / 2.5_f64.to_radians()).ceil();
+                if steps > MAX_SWEEP_QUERIES as f64 {
+                    return Err(LoweringError::WorkLimit { at: at.clone() });
+                }
+                let steps = (steps as usize).max(1);
+                for i in 1..=steps {
+                    let mut joints = interpolate(park, to.joints, i as f64 / steps as f64);
+                    joints[..3].copy_from_slice(&park[..3]);
+                    let tip =
+                        Point3::from_array(self.kin.forward_with_gauge(joints, self.gauge).tip);
+                    let next = with_tip(joints, tip);
+                    chain.push((current, next, MoveKind::Link));
+                    current = next;
+                }
+            } else {
+                current = with_tip(to.joints, retract);
+                chain.push((parked_before, current, MoveKind::Link));
+            }
+            let Some(waypoints) = transfer(raised, tip(current), approach) else {
                 continue;
             };
-            let parked_before = with_tip(from.joints, retract);
-            let parked_after = with_tip(to.joints, retract);
-            let mut chain = vec![
-                (from.joints, parked_before, MoveKind::Retract),
-                (parked_before, parked_after, MoveKind::Link),
-            ];
-            let mut current = parked_after;
             for point in waypoints {
                 let next = with_tip(to.joints, point);
                 chain.push((current, next, MoveKind::Link));
@@ -93,7 +158,7 @@ impl Context<'_> {
             chain.push((current, to.joints, approach_kind));
             let mut last = from.joints;
             chain.retain_mut(|(a, b, _)| {
-                if a[3..] != b[3..] {
+                if !indexed && a[3..] != b[3..] {
                     b[..3].copy_from_slice(&last[..3]);
                 }
                 *a = last;
@@ -106,12 +171,13 @@ impl Context<'_> {
                 true
             });
 
-            // A later machine-component check can sweep this same command chain
-            // with the full physical machine geometry before the moves are timed.
             if let Some(provider) = self.clearance {
                 let clear = self.reposition_clear(&chain, provider, from.joints)?;
                 self.control.check()?;
-                if !clear {
+                if let Err(witness) = clear {
+                    if indexed {
+                        blocked_at = witness;
+                    }
                     continue;
                 }
             }
@@ -152,7 +218,7 @@ impl Context<'_> {
                 }));
             return Ok(());
         }
-        Err(failed())
+        Err(failed_at(blocked_at))
     }
 
     fn reposition_clear(
@@ -160,7 +226,7 @@ impl Context<'_> {
         chain: &[(Joints, Joints, MoveKind)],
         provider: &dyn PoseClearance,
         start: Joints,
-    ) -> Result<bool, LoweringError> {
+    ) -> Result<Result<(), Point3>, LoweringError> {
         #[derive(Clone, Copy)]
         struct Sample {
             f: f64,
@@ -175,17 +241,19 @@ impl Context<'_> {
         };
 
         let Some(mut first) = sample(start, 0.0) else {
-            return Ok(false);
+            return Ok(Err(tip(start)));
         };
         if chain.is_empty() {
-            return Ok(provider.path_clear(&[first.pose], &[]).is_ok());
+            return Ok(provider
+                .path_clear(&[first.pose], &[])
+                .map_err(|_| first.pose.0));
         }
 
         let radius = self.options.clearance_radius_mm;
         let mut remaining = MAX_SWEEP_QUERIES;
         for &(from, to, _) in chain {
             let Some(last) = sample(to, 1.0) else {
-                return Ok(false);
+                return Ok(Err(tip(to)));
             };
             if from[3..] == to[3..]
                 && provider.translation_is_clear(first.pose.0, last.pose.0, first.pose.1)
@@ -206,7 +274,7 @@ impl Context<'_> {
             while let Some((left, right, depth)) = pending.pop() {
                 self.control.check()?;
                 if remaining == 0 {
-                    return Ok(false);
+                    return Ok(Err(left.pose.0));
                 }
                 remaining -= 1;
 
@@ -219,20 +287,21 @@ impl Context<'_> {
                 let rotation = (angular_travel * width).max(u.angle_to(&v)) + angular_pad;
                 let bound = translation + radius * rotation;
                 if !bound.is_finite() {
-                    return Ok(false);
+                    return Ok(Err(left.pose.0));
                 }
                 match provider.path_clear(&[left.pose, right.pose], &[bound]) {
                     Ok(()) => continue,
                     // Each query supplies one interval, with relative index zero.
                     Err(0) => {}
-                    Err(_) => return Ok(false),
+                    Err(_) => return Ok(Err(left.pose.0)),
                 }
                 if depth == MAX_SWEEP_DEPTH {
-                    return Ok(false);
+                    return Ok(Err(left.pose.0));
                 }
                 let f = left.f.midpoint(right.f);
-                let Some(mid) = sample(interpolate(from, to, f), f) else {
-                    return Ok(false);
+                let joints = interpolate(from, to, f);
+                let Some(mid) = sample(joints, f) else {
+                    return Ok(Err(tip(joints)));
                 };
                 // Visit earlier motion first and keep the midpoint for both children.
                 pending.push((mid, right, depth + 1));
@@ -240,7 +309,7 @@ impl Context<'_> {
             }
             first = Sample { f: 0.0, ..last };
         }
-        Ok(true)
+        Ok(Ok(()))
     }
 
     pub(super) fn cycle(

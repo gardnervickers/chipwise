@@ -93,9 +93,10 @@ catalog has separate long-reach M5 tools for the bracket shoulder.
 
 ### Shared-crate changes
 
-- `chipwise-geom` defines a validated finite removal cylinder. Contact
-  uses it for the permitted cutting volume. The gate supplies the same
-  scoped geometry to planning and fingerprints it for cached paths.
+- `chipwise-geom` carries validated finite removal cylinders in the same
+  operation-scoped `RemovalVolumes` used for chamfer permissions. The gate
+  supplies those volumes to contact, and the operation cache fingerprints
+  and persists them with the path.
 - `chipwise-contact` also certifies exterior columns against the original
   part mesh to reuse non-cutting clearance on repeated thread moves.
   Fixture and stock collision checks still use their physical geometry.
@@ -149,12 +150,14 @@ stock. Mold planned zero holes.
 
 Cold operation times use a fresh planning cache and the 0.10 mm job
 tolerance. The 1,000 ms limit excludes STEP analysis, previous stock
-settles, posting, and replay. The tapped-hole jobs also ran the ordinary
-hole operations. Their full-job gouge maxima were 0.024524 mm for the
-bracket and 0.006419 mm for the manifold. The thread-mill jobs ran just
-the spot, pilot, and thread-mill groups. Their full-job maxima were 0 and
-0.006419 mm, respectively. These values passed the standard tolerance
-gate. The per-thread-operation gauge separately required an exact zero.
+settles, posting, and replay. Tests report the timing on every run and
+enforce the limit when `CHIPWISE_ENFORCE_PLAN_BUDGET=1`. The tapped-hole jobs
+also ran the ordinary hole operations. Their full-job gouge maxima were
+0.024524 mm for the bracket and 0.006419 mm for the manifold. The thread-mill
+jobs ran just the spot, pilot, and thread-mill groups. Their full-job maxima
+were 0 and 0.006419 mm, respectively. These values passed the standard
+tolerance gate. The per-thread-operation gauge separately required an exact
+zero.
 
 The metrics files are `cam/acceptance/metrics/holes/workbench-samples.json`
 and `cam/acceptance/metrics/holes/workbench-thread-mill-samples.json`. Set
@@ -183,6 +186,21 @@ existing 200 ms native-transport subprocess deadline under host load.
 The complete Python rerun passed all 2,072 tests on the same candidate,
 and the frozen feeds fixture check passed.
 
+### Verification after merging wp23-holes
+
+The CLI build, 11 hole strategy tests, and both posted production sample
+tests passed. The slowest cold operation took 787.775 ms. Per-thread gouge
+and collisions measured zero. With timing enforcement enabled,
+the cold pocket-floor coupon took 35.465 ms against its 50 ms limit.
+
+The manifold cache test verified all nine paths and four thread envelopes
+after restart, then regenerated one deliberately corrupted entry. The
+cache round-trip also preserved the upstream execution and hole metadata.
+
+`scripts/check.sh --fast` passed 1,203 Rust tests, eight CAM acceptance
+cases with zero failing baseline changes, 2,072 Python tests, and the
+frozen feeds fixture check. All 38 Workbench JavaScript tests passed.
+
 ## Upstream gaps
 
 - STEP thread presentation needs a face-linked callout or semantic data to
@@ -195,7 +213,12 @@ and the frozen feeds fixture check passed.
 - With a clockwise cutter, top-down milling of a right-hand internal
   thread is conventional cutting. A reverse-cutting tool and spindle
   policy would support climb milling in that direction.
-- Later contour and facing operations can still hit the existing stock
-  boundary triangle budget in combined jobs. The full default manifold
-  plan hit the two-million-triangle limit on its outside profile and
-  bottom-facing operation.
+- The merged default manifold job plans its outside profile and bottom
+  facing with upstream's coarse stock boundary available. The previous
+  two-million-triangle refusal did not recur, and the plan produced nine
+  paths including the M8 thread mill. The stock boundary code still
+  imposes the triangle cap on exact contours whose native lattice fits
+  its lattice budget.
+- In the same default job, the plain Ø6 bore's spot drill uses the
+  standard short tool and is refused on plunge or withdrawal clearance.
+  Default roughing and flat and wall finishing also remain unavailable.

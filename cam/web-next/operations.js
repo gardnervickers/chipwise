@@ -21,6 +21,7 @@ const floors = num('leaveFloors','Leave on floors','mm');
 const engagement = num('radialEngagementPct','Radial engagement','%');
 const ra = num('ra','Surface finish Ra','µm');
 const lead = num('lead','Lead in/out','mm');
+const profileLeads = choices(['line','Line'],['arc','Arc'],['arc_with_line','Arc with line'],['none','None']);
 const entry = select('entry','Entry',options('helix','ramp','plunge'));
 const pocket = [engagement,stepdown,direction,walls,floors,entry,['restFrom','Rest from',{}]];
 const rough = [engagement,stepdown,stepover,direction,walls,floors];
@@ -41,10 +42,12 @@ const strategies = {
   adaptive:pocket, pocket, rest:pocket, slot:pocket,
   rough3d:rough, restRough:rough,
   contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
+    num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
     num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,num('breakthrough','Breakthrough','mm'),
-    select('leadInType','Lead in',options('line','arc','none')),num('leadInSize','Lead-in length or radius','mm'),
-    select('leadOutType','Lead out',options('line','arc','none')),num('leadOutSize','Lead-out length or radius','mm'),
+    select('compensation','Compensation',options('computer','wear')),
+    select('leadInType','Lead in',profileLeads),num('leadInSize','Lead-in length or radius','mm'),
+    select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
     ['profileStart','Start point (auto or X, Y)',{}]],
   wallFinish:[direction,stepdown,ra],
   flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
@@ -66,7 +69,34 @@ const common = [
   num('stickout','Stickout','mm'),num('clearance','Clearance Z','mm'),num('retract','Retract Z','mm'),lead,
   select('coolant','Coolant',choices(['job','Job setting'],...coolantModes)),
 ];
-const advancedProfile = new Set(['breakthrough','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
+const advancedProfile = new Set(['breakthrough','compensation','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
+const indexedKinds = new Set(['facing','contour','trace','parallel','waterline']);
+
+export function indexAtAngle(op, joint, angle) {
+  const previous = op.orientation?.kind === 'rotary' ? op.orientation : Object.fromEntries(
+    Object.entries(op.readouts?.rotaryIndex || {}).map(([axis,value]) => [axis.toLowerCase(),value]),
+  );
+  return { ...previous, kind:'rotary', [joint.toLowerCase()]:angle };
+}
+
+function rotaryIndexControls(op, kind, joints) {
+  if (!joints?.length || !indexedKinds.has(kind)) return '';
+  const authored = op.orientation;
+  const rotary = authored?.kind === 'rotary';
+  const resolved = op.readouts?.rotaryIndex;
+  const value = (joint) => rotary ? authored[joint.toLowerCase()] ?? 0 : resolved?.[joint];
+  const fields = joints.map((joint) => field(`index-${joint}`,`${joint} angle`,value(joint),{
+    type:'number',unit:'°',bind:`index-angle:${op.id}:${joint}`,
+  })).join('');
+  const positions = joints.filter((joint) => Number.isFinite(resolved?.[joint]));
+  const planned = rotary && positions.some((joint) => Math.abs(resolved[joint] - value(joint)) > 1e-6)
+    ? hint(`Planned ${positions.map((joint) => joint + fmt(resolved[joint],'°')).join(', ')}`) : '';
+  const vector = authored?.kind === 'tool_axis' ? hint(
+    `Tool axis [${authored.axis.map((part) => displayNumber(part,4)).join(', ')}]. Editing an angle replaces the vector.`,
+  ) : '';
+  const clear = authored ? link('Use setup orientation','clear-index',{value:op.id}) : '';
+  return section('Rotary index', fields + planned + vector + clear);
+}
 
 function operationKind(s, kind) {
   return s.operationKinds?.find((entry) => entry.id === kind);
@@ -165,7 +195,12 @@ export function opPanel(s) {
   const param = (definition) => parameter(op,definition,canEdit(definition[0]));
   const selectedThreadMill = kind === 'tap' && op.params?.tapMode?.value === 'threadMill';
   const definitions = selectedThreadMill ? threadMill : strategies[kind];
+  const readouts = op.readouts || {};
+  const contourPasses = kind === 'contour' ? readouts.contourPasses : null;
+  const roughs = contourPasses?.roughing || contourPasses?.slotting;
+  const feedFields = roughs ? [common[0],num('feed','Finish feed','mm/min')] : common.slice(0,2);
   const strategy = (definitions || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
+    if (roughs && definition[0] === 'stepdown') return num('stepdown','Finish stepdown','mm');
     if (definition[0] === 'tapMode' && !op.params?.tapMode && op.params?.mode) return select('mode','Mode',tapModes);
     if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
       return select('tapMode','Mode',tapModes.filter(([value]) => value !== 'threadMill'));
@@ -185,8 +220,8 @@ export function opPanel(s) {
   });
   const regionalTools = new Set((op.regions || []).map((region) => region.toolId).filter(Boolean));
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
-  const readouts = op.readouts || {};
-  const power = s.job.settings.machine?.powerKw ?? s.machines.find((m) => m.id === s.job.settings.machine?.profileId)?.powerKw;
+  const machine = s.machines.find((m) => m.id === s.job.settings.machine?.profileId);
+  const power = s.job.settings.machine?.powerKw ?? machine?.powerKw;
   const selectedFilters = targetFilters(op.targets?.filter);
   const geometry = [
     ...selectedFilters.map((id) => filters.find(([key]) => key === id)?.[1] || id),
@@ -200,7 +235,7 @@ export function opPanel(s) {
   const visibleStrategy = strategy.filter(([key]) => key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value');
   const essentialKeys = {
     facing:['totalDepth','stepoverPct','stepover','stepdown'],
-    contour:['side','stepdown','finishPasses'],
+    contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
     flatFinish:['ra','pattern','stepover'],
     wallFinish:['ra','stepdown','cutDirection'],
     drill:['cycle','depth','drillDepth'], peck:['cycle','peck','depth'], spot:['cycle','depth','dwell'],
@@ -220,7 +255,7 @@ export function opPanel(s) {
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
   const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
-    ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
+    ? hint('Every pass runs in the same direction, with retracts between passes.') : '') +
     (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
@@ -257,13 +292,15 @@ export function opPanel(s) {
       <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
+      ${rotaryIndexControls(op,kind,machine?.rotaryAxes)}
       ${op.edgeNotes?.length ? section('Edges to review',`<ul>${op.edgeNotes.map(({id,reason}) => {
         const edge = s.features.find((feature) => feature.id === id);
         return `<li>${h(edge ? `${featureLabel(edge)} · ${id}` : id)}. ${h(reason)}</li>`;
       }).join('')}</ul>`) : ''}
       ${section('Cutting parameters',toolField + strategyFields(true) + (op.params?.ra?.overriddenBy
         ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by ${op.params.ra.overriddenBy})`) : ''),{extra:link('Tool library…','tools')})}
-      ${section('Feeds & speeds',common.slice(0,2).map(param).join('') + feedReadouts(readouts) + powerNotes.map(hint).join(''),
+      ${section('Feeds & speeds',feedFields.map(param).join('') + contourCutReadouts(contourPasses) +
+        feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || [])].map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
       ${cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
@@ -292,6 +329,16 @@ export function opPanel(s) {
         ${overridden ? `<p class="op-reset-all">${link('Reset all to calculated','reset-op')}</p>` : ''}
       </details>
     </div>`;
+}
+
+function contourCutReadouts(passes) {
+  if (!passes) return '';
+  const kinds = [['slotting','Slotting'],['roughing','Roughing'],['finishing','Finishing']];
+  const rows = kinds.filter(([key]) => passes[key]).map(([key,label]) => {
+    const {stepdownMm,feedMmMin} = passes[key];
+    return `<div><dt>${label}</dt><dd>${h(fmt(stepdownMm,' mm'))} at ${h(fmt(feedMmMin,' mm/min'))}</dd></div>`;
+  });
+  return `<dl class="feed-readouts" aria-label="Programmed contour passes">${rows.join('')}</dl>`;
 }
 
 function feedReadouts(readouts) {

@@ -11,12 +11,16 @@ mod stock;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
-    ClearanceChoice, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions, OrderingMode,
+    ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
+    OrderingMode, StockLinking,
 };
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
@@ -25,11 +29,12 @@ use chipwise_stockview::{
     AnalyticStock, CommitOptions, StockBlank, StockError, StockView, ToolTable,
 };
 use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_spans,
-    validate_resolved_curves, validation_options,
+    Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, Stage,
+    resolved_spans, stats, validate_resolved_curves, validation_options,
 };
 use crate::select::obstacles::AvoidMeshes;
 
@@ -183,6 +188,16 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+        self.link_pieces(passes, job, env, false)
+    }
+
+    fn link_pieces(
+        &self,
+        passes: &[ResolvedPass],
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        verified_arcs: bool,
+    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         job_check(passes, job, env, &self.options)?;
         let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoids = avoid_meshes
@@ -194,6 +209,30 @@ impl<'a> StandardLinker<'a> {
             .first()
             .and_then(|pass| pass.samples.first())
             .map(|s| s.tip);
+        let probe = self.options.entry_probe.as_ref();
+        let inconclusive = || {
+            PlanError::new(
+                &job.op,
+                Stage::Linking,
+                witness,
+                PlanErrorKind::InvalidInput,
+                "The finishing entry probe was inconclusive.",
+            )
+        };
+        let rolling = self.options.stock_linking == StockLinking::Rolling;
+        let schedule = if probe.is_some() {
+            if rolling {
+                return Err(inconclusive());
+            }
+            let prefix =
+                order::stable_prefix_len(passes, &schedule, job, env, self.options.ordering)?;
+            if prefix == 0 {
+                return Err(inconclusive());
+            }
+            &schedule[..prefix]
+        } else {
+            &schedule
+        };
         let error = |error: StockError| {
             PlanError::new(
                 &job.op,
@@ -205,16 +244,25 @@ impl<'a> StandardLinker<'a> {
                 ),
             )
         };
-        let mesh_stock = self.stock.filter(|_| !self.local_stock);
-        let local_stock = self.stock.filter(|_| self.local_stock);
-        let initial = mesh_stock
+        let local_stock = self.stock.filter(|stock| {
+            self.local_stock
+                || self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
+        });
+        let initial = self
+            .stock
+            .filter(|_| local_stock.is_none())
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
         let stock_support: Vec<_> = match (local_stock, &initial) {
-            (Some(stock), _) => stock
+            (Some(stock), _) if self.local_stock => stock
                 .clearance_bounds()
                 .map_err(error)?
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
+            (Some(stock), _) => stock
+                .local_clearance_bounds()
                 .into_iter()
                 .flat_map(corners)
                 .collect(),
@@ -267,7 +315,12 @@ impl<'a> StandardLinker<'a> {
         let mut state = links::State::default();
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
-        let mut simulate = self.stock.is_some();
+        // Under fixed workholding and removal-only machining, remaining
+        // material is a subset of the incoming snapshot. Certifying the
+        // same motions against incoming stock therefore cannot hide a stock
+        // collision. Part and fixture checks and cutting-role rules still
+        // apply. Inter-operation and workbench replay are independent.
+        let mut simulate = self.stock.is_some() && rolling;
         #[cfg(test)]
         if self.test_fault == TestFault::SkipStockCommits {
             simulate = false;
@@ -277,7 +330,12 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        for chunk in schedule.chunks(BATCH_PIECES) {
+        let batch_size = if rolling {
+            BATCH_PIECES
+        } else {
+            schedule.len()
+        };
+        for chunk in schedule.chunks(batch_size) {
             let from = state.spans.len();
             let last = chunk.last() == schedule.last();
             {
@@ -299,7 +357,7 @@ impl<'a> StandardLinker<'a> {
                     .as_deref()
                     .filter(|_| self.local_stock)
                     .or(local_stock)
-                    .map(LocalStock::new);
+                    .map(|stock| LocalStock::new(stock, self.local_stock));
                 let checks = Checks {
                     job,
                     env,
@@ -316,19 +374,53 @@ impl<'a> StandardLinker<'a> {
                     stock_bounds,
                     stock: stock.as_ref(),
                     local_stock: local,
+                    incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
                 };
-                for item in chunk {
+                let checked_piece = |item: &order::PieceOrder| {
                     let pass = &passes[item.index];
-                    let reversal;
                     let pass = if item.reversed {
-                        reversal = reverse_piece(pass);
-                        &reversal
+                        Cow::Owned(reverse_piece(pass))
                     } else {
-                        pass
+                        Cow::Borrowed(pass)
                     };
-                    state.piece(&checks, surface, pass, *item)?;
+                    if !verified_arcs || item.reversed {
+                        checks.resolved_curves_clear(&pass)?;
+                    }
+                    Ok::<_, PlanError>(pass)
+                };
+                // Fixed-scene arc clearance is independent of links and stock.
+                // Consume results in schedule order to retain diagnostic priority.
+                let enabled = stats::enabled();
+                let checked: Vec<_> = if chunk.len() > 1
+                    && chunk.iter().any(|item| {
+                        (!verified_arcs || item.reversed) && !passes[item.index].curves.is_empty()
+                    }) {
+                    chunk
+                        .par_iter()
+                        .map(|item| stats::measure(enabled, || checked_piece(item)))
+                        .collect()
+                } else {
+                    chunk
+                        .iter()
+                        .map(|item| stats::measure(enabled, || checked_piece(item)))
+                        .collect()
+                };
+                for (item, (pass, work)) in chunk.iter().zip(checked) {
+                    stats::record(|total| total.merge(work));
+                    state
+                        .piece(&checks, surface, pass?.as_ref(), *item)
+                        .inspect_err(|error| {
+                            if let Some(probe) = probe
+                                && error.kind == PlanErrorKind::NoAdmissibleEntry
+                            {
+                                probe.refuse();
+                            }
+                        })?;
+                }
+                if probe.is_some() {
+                    return Err(inconclusive());
                 }
                 if last {
                     state.finish(&checks, surface)?;
@@ -438,6 +530,16 @@ impl Linker for StandardLinker<'_> {
         self.link_with_report(passes, job, env)
             .map(|(spans, _)| spans)
     }
+
+    fn link_resolved(
+        &self,
+        passes: ResolvedPasses<'_, '_>,
+        job: &OpInput<'_>,
+        env: &mut PlanEnv<'_>,
+    ) -> Result<Vec<Span>, PlanError> {
+        self.link_pieces(passes.as_slice(), job, env, passes.verified_in(env))
+            .map(|(spans, _)| spans)
+    }
 }
 
 fn job_check(
@@ -499,12 +601,16 @@ fn contact_error(job: &OpInput<'_>, at: Option<Point3>, error: ContactError) -> 
 fn motion_span(motion: Motion, job: &OpInput<'_>, tag: &MoveTag) -> Span {
     Span::ConstantAxis {
         axis: motion.axis,
-        moves: vec![Move {
-            curve: motion.curve,
-            kind: motion.kind,
-            feed: job.feeds.for_kind(motion.kind),
-            tag: tag.clone(),
-        }],
+        moves: vec![motion_move(motion, job, tag.clone())],
+    }
+}
+
+fn motion_move(motion: Motion, job: &OpInput<'_>, tag: MoveTag) -> Move {
+    Move {
+        curve: motion.curve,
+        kind: motion.kind,
+        feed: job.feeds.for_kind(motion.kind),
+        tag,
     }
 }
 

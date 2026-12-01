@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_geom::{
-    Aabb3, FaceId, Part, Point3, PointIn, RemovalCylinder, Rigid, TriMesh, Unit3, UnitIn, Vec3,
-    VecIn, tolerance::ToleranceBudget,
+    Aabb3, FaceId, Part, Point3, PointIn, Rigid, TriMesh, Unit3, UnitIn, Vec3, VecIn,
+    removal::RemovalVolumes, tolerance::ToleranceBudget,
 };
 use chipwise_sim::{
     stock::StockShape,
@@ -40,7 +40,7 @@ pub struct Case {
     /// Operation order is the simulator's zero-based operation index.
     pub operations: Vec<Operation>,
     /// Finite cutting permissions keyed by canonical operation ID.
-    pub permitted_removal: BTreeMap<String, Vec<RemovalCylinder>>,
+    pub authorized_removal: BTreeMap<String, RemovalVolumes>,
     /// Nominal deviation tolerance in mm before grid error.
     pub tolerance_mm: f64,
     /// Case-specific Full replay pitch in mm. Defaults to the standard Full
@@ -293,7 +293,7 @@ impl Case {
             fixtures: Vec::new(),
             tools: Vec::new(),
             operations: Vec::new(),
-            permitted_removal: BTreeMap::new(),
+            authorized_removal: BTreeMap::new(),
             tolerance_mm: 0.05,
             full_replay_spacing_mm: None,
             validation_budget: None,
@@ -372,12 +372,10 @@ impl Case {
                 transform_span(span, rigid);
             }
         }
-        for cylinders in result.permitted_removal.values_mut() {
-            for cylinder in cylinders {
-                *cylinder = cylinder.transformed(rigid).ok_or_else(|| {
-                    Error::Invalid("Transformed removal cylinder exceeds coordinate range".into())
-                })?;
-            }
+        for volumes in result.authorized_removal.values_mut() {
+            *volumes = volumes.transformed(rigid).ok_or_else(|| {
+                Error::Invalid("Transformed removal volume exceeds coordinate range".into())
+            })?;
         }
         result.expectations = self
             .expectations

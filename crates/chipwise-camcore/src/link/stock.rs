@@ -5,19 +5,23 @@ use chipwise_geom::{Aabb3, Bvh, Point3};
 use chipwise_stockview::{StockDistance, StockView};
 use std::sync::{Arc, OnceLock};
 
-/// Incoming stock at a fixed-axis operation boundary. Build the mesh-based
-/// clearance source only if the native occupancy cannot certify a sweep.
+/// Stock at a fixed-axis operation boundary, with an optional lazy mesh
+/// fallback for hole making.
 pub(super) struct LocalStock<'a> {
-    view: &'a dyn StockView,
-    fallback: OnceLock<Result<StockScenes<'a>, String>>,
+    pub(super) view: &'a dyn StockView,
+    fallback: Option<OnceLock<Result<StockScenes<'a>, String>>>,
 }
 
 impl<'a> LocalStock<'a> {
-    pub(super) fn new(view: &'a dyn StockView) -> Self {
+    pub(super) fn new(view: &'a dyn StockView, allow_boundary_fallback: bool) -> Self {
         Self {
             view,
-            fallback: OnceLock::new(),
+            fallback: allow_boundary_fallback.then(OnceLock::new),
         }
+    }
+
+    pub(super) fn allows_boundary_fallback(&self) -> bool {
+        self.fallback.is_some()
     }
 
     pub(super) fn excludes(&self, bounds: Aabb3) -> bool {
@@ -28,18 +32,23 @@ impl<'a> LocalStock<'a> {
         self.view.excludes_axial_cylinder(start, end, radius)
     }
 
-    pub(super) fn fallback(&self) -> Result<&StockScenes<'a>, &str> {
+    pub(super) fn fallback(&self) -> Result<Option<&StockScenes<'a>>, &str> {
         self.fallback
-            .get_or_init(|| {
-                let source = self
-                    .view
-                    .distance_source()
-                    .map_err(|error| error.to_string())?;
-                StockScenes::from_source(StockSource::Shared(Arc::new(source)))
-                    .map_err(|error| error.to_string())
-            })
             .as_ref()
-            .map_err(String::as_str)
+            .map(|fallback| {
+                fallback
+                    .get_or_init(|| {
+                        let source = self
+                            .view
+                            .distance_source()
+                            .map_err(|error| error.to_string())?;
+                        StockScenes::from_source(StockSource::Shared(Arc::new(source)))
+                            .map_err(|error| error.to_string())
+                    })
+                    .as_ref()
+                    .map_err(String::as_str)
+            })
+            .transpose()
     }
 }
 

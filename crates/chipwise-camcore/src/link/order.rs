@@ -31,6 +31,54 @@ struct Piece {
     reversible: bool,
 }
 
+// Appending pieces at lower depths and later IDs cannot displace an initial
+// input-order run in the first region. Any suffix that merges with that
+// region sorts after this run, and contributes no higher-depth predecessor.
+pub(super) fn stable_prefix_len(
+    passes: &[ResolvedPass],
+    schedule: &[PieceOrder],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    mode: OrderingMode,
+) -> Result<usize, PlanError> {
+    let axis = passes[0].samples[0].axis;
+    if !passes
+        .windows(2)
+        .all(|pair| pair[0].info.depth >= pair[1].info.depth && pair[0].info.id <= pair[1].info.id)
+        || !passes
+            .iter()
+            .flat_map(|pass| &pass.samples)
+            .all(|s| s.axis == axis)
+    {
+        return Ok(0);
+    }
+    let given = schedule
+        .iter()
+        .enumerate()
+        .take_while(|(index, item)| item.index == *index && !item.reversed)
+        .count();
+    match mode {
+        OrderingMode::AsGiven => Ok(given),
+        OrderingMode::ByRegion => {
+            let radius = env.assembly.cutter().profile().max_radius();
+            let period = job.chart.period().unwrap_or(Vec2::ZERO);
+            let footprints = passes
+                .iter()
+                .map(|pass| footprint(pass, job.chart, radius, period))
+                .collect::<Vec<_>>();
+            let mut regions = Regions::new(passes.len());
+            visit_overlaps(&footprints, period, |a, b| {
+                env.cancellation.check(&job.op, Stage::Linking)?;
+                regions.join(a, b);
+                Ok(())
+            })?;
+            let root = regions.root(0);
+            Ok((0..given).take_while(|&i| regions.root(i) == root).count())
+        }
+        _ => Ok(0),
+    }
+}
+
 pub(super) fn order(
     passes: &[ResolvedPass],
     job: &OpInput<'_>,
@@ -61,6 +109,7 @@ pub(super) fn order(
         }
         let unsplit = pass.split_before.is_none() && pass.split_after.is_none();
         let mut reversible = options.allow_reverse
+            && pass.info.wear.is_none()
             && options.ordering == OrderingMode::ShortestLink
             && unsplit
             && pass.samples.iter().all(|sample| {
@@ -95,15 +144,23 @@ pub(super) fn order(
             .collect()
     };
     let depth_ordered = pieces.windows(2).all(|pair| pair[0].depth >= pair[1].depth);
-    if options.ordering == OrderingMode::AsGiven && depth_ordered {
+    let mode = if options.ordering == OrderingMode::AsPrepared {
+        if passes.iter().any(|pass| pass.info.prepared_entry) {
+            return Ok(given());
+        }
+        OrderingMode::AsGiven
+    } else {
+        options.ordering
+    };
+    if mode == OrderingMode::AsGiven && depth_ordered {
         return Ok(given());
     }
     let by_region = matches!(
-        options.ordering,
+        mode,
         OrderingMode::ByRegion | OrderingMode::InsideOut | OrderingMode::OutsideIn
     );
     let overlaps_matter = by_region
-        || (options.ordering != OrderingMode::ByDepth
+        || (mode != OrderingMode::ByDepth
             && pieces.windows(2).any(|pair| pair[0].depth != pair[1].depth));
     let mut regions = Regions::new(pieces.len());
     let mut footprints = Vec::new();
@@ -134,7 +191,7 @@ pub(super) fn order(
             Ok(())
         })?;
     }
-    if options.ordering == OrderingMode::AsGiven && graph.respects_input() {
+    if mode == OrderingMode::AsGiven && graph.respects_input() {
         return Ok(given());
     }
     graph.deduplicate();
@@ -447,7 +504,7 @@ fn priority(
         }
     };
     match mode {
-        OrderingMode::AsGiven => {}
+        OrderingMode::AsGiven | OrderingMode::AsPrepared => {}
         OrderingMode::ByDepth => {
             indices.sort_by(|&a, &b| depth(a, b).then_with(|| key(a).cmp(&key(b))))
         }

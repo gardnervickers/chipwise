@@ -15,7 +15,10 @@ use std::{collections::BTreeMap, f64::consts::FRAC_PI_2};
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_sim::{
     part::PartMesh,
-    stock::{PoseMove, Settings, Simulation, simulate_poses},
+    stock::{
+        PoseMove, RemovalAuthorization, Settings, Simulation,
+        simulate_poses_with_transfer_and_removal,
+    },
 };
 use chipwise_toolpath::{Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span};
 use serde::{Deserialize, Serialize};
@@ -184,13 +187,29 @@ pub fn motion(case: &Case, level: Level) -> Result<Motion, Error> {
 /// Fixture witnesses are derived from the same emitted pose pairs as stock.
 pub fn sweep(case: &Case, level: Level, spacing_mm: f64) -> Result<Sweep, Error> {
     let motion = motion(case, level)?;
-    sweep_motion(case, motion, spacing_mm)
+    sweep_motion(case, motion, spacing_mm, None)
 }
 
-pub(crate) fn sweep_motion(case: &Case, motion: Motion, spacing_mm: f64) -> Result<Sweep, Error> {
+/// Replay canonical motion with the supplied operation-scoped removal volumes.
+pub fn sweep_with_removal(
+    case: &Case,
+    level: Level,
+    spacing_mm: f64,
+    removal: impl Into<RemovalAuthorization>,
+) -> Result<Sweep, Error> {
+    let motion = motion(case, level)?;
+    sweep_motion(case, motion, spacing_mm, Some(removal.into()))
+}
+
+pub(crate) fn sweep_motion(
+    case: &Case,
+    motion: Motion,
+    spacing_mm: f64,
+    removal: Option<RemovalAuthorization>,
+) -> Result<Sweep, Error> {
     // Capture raw deviation evidence. Gates apply tolerance and spacing once,
     // after querying the measured results.
-    let simulation = simulate(case, &motion, spacing_mm, 0.0)?;
+    let simulation = simulate(case, &motion, spacing_mm, 0.0, removal)?;
     let fixture_collisions = fixture::collisions(case, &motion)?;
     let part_collisions = if case.benchmark.is_some() {
         fixture::part_collisions(case, &motion)?
@@ -210,6 +229,7 @@ pub(crate) fn simulate(
     motion: &Motion,
     spacing_mm: f64,
     finish_tolerance: f64,
+    removal: Option<RemovalAuthorization>,
 ) -> Result<Simulation, Error> {
     if !spacing_mm.is_finite() || spacing_mm <= 0.0 {
         return Err(Error::Invalid(
@@ -234,20 +254,30 @@ pub(crate) fn simulate(
         case.part.triangles().to_vec(),
         case.part.face_of().iter().map(|id| id.0 as usize).collect(),
     )
-    .map_err(Error::Oracle)?
-    .with_permitted_removal(
-        case.operations
+    .map_err(Error::Oracle)?;
+    let removal = if case.authorized_removal.is_empty() {
+        removal
+    } else {
+        let volumes: Vec<_> = case
+            .operations
             .iter()
-            .enumerate()
-            .filter_map(|(index, operation)| {
-                Some((
-                    index,
-                    case.permitted_removal.get(&operation.path.op.0)?.clone(),
-                ))
-            })
-            .collect(),
-    );
-    simulate_poses(
+            .map(|operation| case.authorized_removal.get(&operation.path.op.0).cloned())
+            .collect();
+        Some(RemovalAuthorization::distance(move |op, point| {
+            let distance = volumes
+                .get(op)
+                .and_then(Option::as_ref)
+                .map_or(f64::INFINITY, |volume| {
+                    volume.deviation_distance(Point3::from_array(point))
+                });
+            distance.min(
+                removal
+                    .as_ref()
+                    .map_or(f64::INFINITY, |other| other.at(op, point)),
+            )
+        }))
+    };
+    simulate_poses_with_transfer_and_removal(
         &motion.moves,
         case.stock,
         &tools,
@@ -256,6 +286,8 @@ pub(crate) fn simulate(
             spacing: Some(spacing_mm),
             finish_tolerance,
         },
+        None,
+        removal,
     )
     .map_err(Error::Oracle)
 }

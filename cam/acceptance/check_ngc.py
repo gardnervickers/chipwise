@@ -546,13 +546,60 @@ def interpret(source):
     return program
 
 
-def stock_for(part, challenge):
-    lo, hi = PARTS[part]
+@dataclass
+class PartSpec:
+    overall: tuple
+    stock: tuple
+    feature_boxes: dict
+
+
+def spec_point(value, label):
+    if not isinstance(value, list) or len(value) != 3 or any(
+        type(n) not in (int, float) or not -1e12 <= n <= 1e12 for n in value
+    ):
+        raise ValueError(f"{label} must have three finite coordinates in mm")
+    return tuple(value)
+
+
+def spec_box(value, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must have minimum and maximum coordinate arrays")
+    lo = spec_point(value.get("minimum"), f"{label}.minimum")
+    hi = spec_point(value.get("maximum"), f"{label}.maximum")
+    if any(a >= b for a, b in zip(lo, hi)):
+        raise ValueError(f"{label} requires min < max on every axis")
+    return lo, hi
+
+
+def read_part_spec(path):
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(spec, dict):
+        raise ValueError("expected a JSON part spec object")
+    overall = spec_point(spec.get("overall_mm"), "overall_mm")
+    if any(size <= 0 for size in overall):
+        raise ValueError("overall_mm requires positive dimensions on every axis")
+    stock = spec_box(spec.get("stock_box_mm"), "stock_box_mm")
+    boxes = spec.get("feature_boxes_mm", {})
+    if not isinstance(boxes, dict):
+        raise ValueError("feature_boxes_mm must be an object of named boxes")
+    return PartSpec(overall, stock, {name: spec_box(box, f"feature_boxes_mm.{name}") for name, box in boxes.items()})
+
+
+def stock_for(part, challenge, part_spec=None):
+    if part_spec is None:
+        model_lo, model_hi = PARTS[part]
+        lo = (*model_lo[:2], model_lo[2] - model_hi[2])
+        hi = (*model_hi[:2], 0)
+    elif challenge == "oversize-stock":
+        x, y, z = part_spec.overall
+        lo, hi = (-x / 2, -y / 2, -z), (x / 2, y / 2, 0)
+    else:
+        lo, hi = part_spec.stock
     side, top = (5, 3) if challenge == "oversize-stock" else (0, 0)
     if challenge == "wcs-g55":
         return ((0, 0, lo[2] - hi[2]), (hi[0] - lo[0], hi[1] - lo[1], 0))
-    return ((lo[0] - side, lo[1] - side, lo[2] - hi[2] - top),
-            (hi[0] + side, hi[1] + side, 0))
+    return ((lo[0] - side, lo[1] - side, lo[2] - top),
+            (hi[0] + side, hi[1] + side, hi[2]))
 
 
 def intersects(start, end, box):
@@ -651,13 +698,23 @@ def geometry(program, boxes, name, feed_only=()):
                  (move.line for move in moves))
 
 
-def exclude_region(program, part, stock, cuts):
+def stock_top_center(stock):
     lo, hi = stock
-    model_lo, model_hi = PARTS[part]
-    x = (lo[0] + hi[0]) / 2 + model_lo[0]
-    y = (lo[1] + hi[1]) / 2 + model_lo[1]
-    bottom = hi[2] - (model_hi[2] - model_lo[2])
-    box = ((x, y, bottom), (x + 20, y + 20, hi[2]))
+    return (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]
+
+
+def exclude_region(program, part, stock, cuts, part_spec=None):
+    x, y, z = stock_top_center(stock)
+    if part_spec is None:
+        model_lo, model_hi = PARTS[part]
+        x += model_lo[0]
+        y += model_lo[1]
+        bottom = z - (model_hi[2] - model_lo[2])
+        box = ((x, y, bottom), (x + 20, y + 20, z))
+    else:
+        dx, dy, dz = stock_top_center(part_spec.stock)
+        box = tuple((a + x - dx, b + y - dy, c + z - dz)
+                    for a, b, c in part_spec.feature_boxes["exclude-region"])
     return geometry(program, [("the 20 × 20 mm datum keep-out", box)], "exclude-region")
 
 
@@ -970,7 +1027,7 @@ def maximum(name, words, unit):
                  (line for line, observed in words if observed == value)), value
 
 
-def review_program(program, part, challenge, stock, table):
+def review_program(program, part, challenge, stock, table, part_spec=None):
     moves = program.motions
     top = stock[1][2]
     cuts = [move for move in moves if move.cutting(top)]
@@ -1038,6 +1095,8 @@ def review_program(program, part, challenge, stock, table):
         checks.append(check(challenge, "MANUAL", rule))
     elif rule in (carousel_rule, chamfer_rule):
         checks.append(rule(program, part, stock, cuts, tool_metadata(program, table)))
+    elif rule is exclude_region:
+        checks.append(rule(program, part, stock, cuts, part_spec))
     else:
         checks.append(rule(program, part, stock, cuts))
     stats = {
@@ -1081,21 +1140,35 @@ def main(argv=None):
     parser = AcceptanceArguments(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+", metavar="file.ngc")
     parser.add_argument("--challenge", required=True, choices=categories)
-    parser.add_argument("--part", required=True, choices=PARTS)
+    parser.add_argument("--part", required=True, choices=(*PARTS, "challenge"))
+    parser.add_argument("--part-spec", type=Path, metavar="file.json", help="generated challenge part spec")
     parser.add_argument("--stock", type=stock_arg, metavar="x0,y0,z0,x1,y1,z1")
     parser.add_argument("--tool-table", type=Path, help="LinuxCNC tool table in mm (default: tool.tbl beside each NGC file)")
     parser.add_argument("--json", action="store_true", help="emit a JSON report")
     args = parser.parse_args(argv)
 
+    part_spec = None
+    if args.part == "challenge":
+        if args.part_spec is None:
+            parser.error("--part challenge requires --part-spec")
+        try:
+            part_spec = read_part_spec(args.part_spec)
+        except (OSError, ValueError) as error:
+            parser.error(f"invalid part spec {args.part_spec}: {error}")
+        if args.challenge == "exclude-region" and "exclude-region" not in part_spec.feature_boxes:
+            parser.error(f"part spec {args.part_spec} requires feature_boxes_mm.exclude-region for this challenge")
+    elif args.part_spec is not None:
+        parser.error("--part-spec requires --part challenge")
+
     results = []
-    stock = args.stock or stock_for(args.part, args.challenge)
+    stock = args.stock or stock_for(args.part, args.challenge, part_spec)
     for path in args.files:
         notes = []
         try:
             program = interpret(path.read_text(encoding="utf-8-sig"))
             sibling = path.with_name("tool.tbl")
             table = args.tool_table or (sibling if sibling.is_file() else None)
-            checks, stats = review_program(program, args.part, args.challenge, stock, table)
+            checks, stats = review_program(program, args.part, args.challenge, stock, table, part_spec)
             notes = [{"line": line, "message": message} for line, message in program.notes]
         except (OSError, UnicodeError) as error:
             checks, stats = [check("input", "FAIL", str(error))], {}

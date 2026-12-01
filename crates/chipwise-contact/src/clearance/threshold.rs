@@ -44,6 +44,10 @@ pub(super) fn pose_clear(
     pose: ToolPose,
     tolerance: f64,
 ) -> Result<bool, ContactError> {
+    if !scene.authorized_removal.is_empty() {
+        let report = super::pose_query::query(scene, solids, pose, tolerance, Query::All)?.report();
+        return Ok(report.clearance.ok && !report.gouge.gouging);
+    }
     validate_pose(pose, tolerance)?;
     let placed = PlacedTool::new(pose);
     for (obstacle, solid, debit, penetration) in checks(scene, solids, tolerance) {

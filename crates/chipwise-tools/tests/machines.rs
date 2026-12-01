@@ -2,9 +2,9 @@ use std::{fs, path::PathBuf};
 
 use chipwise_feeds::models::MachineProfile;
 use chipwise_tools::{
-    Coolant, Geometry, Holder, HolderRef, HolderSegment, Library, Severity, Tool, ToolChangerKind,
-    ToolKind, bundled_machines, find_machine, load_machine, load_machines, tool_fits_machine,
-    tool_fits_machine_with_holder, validate_machine,
+    bundled_machines, find_machine, load_machine, load_machines, tool_fits_machine,
+    tool_fits_machine_with_holder, validate_machine, Coolant, Geometry, Holder, HolderRef,
+    HolderSegment, Library, Severity, Tool, ToolChangerKind, ToolKind,
 };
 
 #[test]

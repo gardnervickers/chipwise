@@ -41,6 +41,7 @@ use chipwise_camcore::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Point2, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath, ValidateOptions};
+use serde::{Deserialize, Serialize};
 
 use self::{helix::Interpolated, stock::StockLevels};
 
@@ -168,7 +169,7 @@ pub struct Holes {
 }
 
 /// A hole excluded from the planned toolpath and its part-frame location.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub enum HoleNote {
     /// The feature axis does not match this setup.
     AxisMismatch {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { captureMachineCase, machineCases } from './lab-machine.mjs';
 
 const tests = dirname(fileURLToPath(import.meta.url));
 const web = resolve(tests, '..');
@@ -14,8 +15,11 @@ const fixture = resolve(tests, 'lab-fixtures');
 const live = process.env.CHIPWISE_WEB_URL;
 const data = process.env.CHIPWISE_LAB_DATA;
 const update = process.argv.includes('--update');
-assert(process.argv.slice(2).every((arg) => arg === '--update'), 'Usage: npm run lab -- [--update]');
+const machine = process.argv.includes('--machine');
+assert(process.argv.slice(2).every((arg) => ['--update','--machine'].includes(arg)) && !(update && machine),
+  'Usage: npm run lab -- [--update | --machine]');
 assert(!(live && data), 'Choose CHIPWISE_WEB_URL or CHIPWISE_LAB_DATA');
+assert(!machine || live || data, 'Machine checks require CHIPWISE_WEB_URL or CHIPWISE_LAB_DATA');
 const fixtureMode = !live && (!data || resolve(data) === fixture);
 const output = process.env.CHIPWISE_LAB_RESULTS
   ? resolve(process.env.CHIPWISE_LAB_RESULTS)
@@ -281,23 +285,34 @@ async function run() {
     assert(response.ok(), `Case index returned HTTP ${response.status()}`);
     const index = await response.json();
     assert(index.cases.length, 'The Lab index has no cases');
+    if (machine) {
+      assert.equal(index.schema_version,2);
+      for (const id of machineCases.keys()) assert(index.cases.some((entry) => entry.id === id), 'Missing case ' + id);
+    }
     for (const entry of index.cases) {
+      if (machine && !machineCases.has(entry.id)) continue;
       const record = { id: entry.id, frames: [] };
       summary.cases.push(record);
       try {
-        await captureCase(page, url, entry, record);
+        if (machine) {
+          const detailUrl = new URL(live ? '/api/lab/cases/' + encodeURIComponent(entry.id) : '/lab-data/cases/' + entry.id + '/case.json',base);
+          Object.assign(record,await captureMachineCase(page,url,entry,detailUrl,output,write));
+        } else {
+          await captureCase(page, url, entry, record);
+        }
       } catch (error) {
         record.error = error.message;
       }
       const failed = record.error || record.frames.some((frame) => !frame.match);
-      console.log(`${failed ? 'FAIL' : 'PASS'} ${entry.id} · scene ${record.sceneReadyMs ?? '—'} ms · report ${record.reportReadyMs ?? '—'} ms`);
+      const timing = machine ? '' : ` · scene ${record.sceneReadyMs ?? '—'} ms · report ${record.reportReadyMs ?? '—'} ms`;
+      console.log(`${failed ? 'FAIL' : 'PASS'} ${entry.id}${timing}`);
       if (record.error) console.error(record.error);
       for (const frame of record.frames.filter(({ match }) => !match)) {
         console.error(`  ${frame.name} · ${frame.error ?? (100 * frame.differingFraction).toFixed(3) + '% differing pixels'}`);
       }
     }
-    if (fixtureMode) assert(summary.cases.some((record) => record.comparison), 'Missing the synthetic reference comparison');
-    if (fixtureMode || live) {
+    if (!machine && fixtureMode) assert(summary.cases.some((record) => record.comparison), 'Missing the synthetic reference comparison');
+    if (!machine && (fixtureMode || live)) {
       for (const kind of ['gate', 'mutation']) {
         assert(summary.cases.some((record) => record[kind]?.highlighted),
           `No ${kind} click focused the scene and highlighted a move`);

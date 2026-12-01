@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use chipwise_geom::Point3;
 use chipwise_toolpath::Clearance;
 use serde::{Deserialize, Serialize};
@@ -9,6 +14,9 @@ pub enum OrderingMode {
     /// Preserve input order wherever precedence permits.
     #[default]
     AsGiven,
+    /// Preserve the strategy's sequence when it prepares material entry.
+    /// Otherwise use the standard precedence rules for the supplied order.
+    AsPrepared,
     /// Choose nearby ready pieces and improve their order with bounded local search.
     ShortestLink,
     /// Finish each chart level before descending to the next.
@@ -19,6 +27,38 @@ pub enum OrderingMode {
     InsideOut,
     /// Prefer pieces farthest from the centroid of their region.
     OutsideIn,
+}
+
+/// Stock snapshot used to certify cutting moves and their connections.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockLinking {
+    /// Replay batches and certify against the remaining stock.
+    #[default]
+    Rolling,
+    /// Certify against the incoming stock throughout this operation.
+    Incoming,
+}
+
+/// Records a refused entry in a prefix of an incoming-stock plan.
+#[derive(Clone, Debug, Default)]
+pub struct EntryProbe(Arc<AtomicBool>);
+
+impl EntryProbe {
+    /// Whether the full operation would encounter a refused entry.
+    pub fn refused(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn refuse(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for EntryProbe {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Shape of a fed stay-down connector.
@@ -66,6 +106,13 @@ pub enum LeadStyle {
         radius: f64,
         /// Use the tangent/axis plane with the lead endpoint above the cut.
         vertical: bool,
+    },
+    /// Horizontal tangent quarter-circle with a line extending its outer tangent.
+    TangentArcWithLine {
+        /// Nominal arc radius.
+        radius: f64,
+        /// Nominal length of the outer straight segment.
+        length: f64,
     },
     /// Tip line continuing the cut tangent.
     TangentLine {
@@ -134,6 +181,17 @@ pub enum EntryStyle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinkOptions {
+    /// Stock policy for this operation. Default is rolling replay.
+    pub stock_linking: StockLinking,
+    /// For incoming stock, use local swept-band exclusion when supported by
+    /// the stock model. Inconclusive bounds decline the candidate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_stock_clearance: bool,
+    /// Check entries in an initial prefix without returning motion. Use with
+    /// incoming stock and a fixed-axis pattern sorted by descending depth
+    /// and increasing pass ID throughout the full operation.
+    #[serde(skip)]
+    pub entry_probe: Option<EntryProbe>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes. Default is false.
@@ -144,6 +202,11 @@ pub struct LinkOptions {
     pub lead_out: Vec<LeadStyle>,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
+    /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
+    /// must be in air, and the entire lead still clears the part, fixtures,
+    /// and non-cutting tool surfaces. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cutting_leads: bool,
     /// Solid-stock entries. Default is a 0.6-diameter helix at 3°, then
     /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
     /// plunge if the tool is a drill.
@@ -174,11 +237,15 @@ impl Default for LinkOptions {
     fn default() -> Self {
         let ramp_angle = 3.0_f64.to_radians();
         Self {
+            stock_linking: StockLinking::Rolling,
+            local_stock_clearance: false,
+            entry_probe: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             lead_in: vec![LeadStyle::None],
             lead_out: vec![LeadStyle::None],
             lead_side: LeadSide::Auto,
+            cutting_leads: false,
             entry: vec![
                 EntryStyle::Helix {
                     radius_fraction: 0.6,
@@ -208,15 +275,16 @@ impl LinkOptions {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
         let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
-        [
-            self.max_stay_down_distance,
-            self.direct_link_max_length,
-            self.safe_distance,
-            self.retract_distance,
-            self.stock_margin,
-        ]
-        .into_iter()
-        .all(nonnegative)
+        (!self.local_stock_clearance || self.stock_linking == StockLinking::Incoming)
+            && [
+                self.max_stay_down_distance,
+                self.direct_link_max_length,
+                self.safe_distance,
+                self.retract_distance,
+                self.stock_margin,
+            ]
+            .into_iter()
+            .all(nonnegative)
             && positive(self.min_lift_height)
             && nonnegative(self.reposition_axis_change)
             && self.reposition_axis_change < std::f64::consts::PI
@@ -226,6 +294,9 @@ impl LinkOptions {
                 .chain(&self.lead_out)
                 .all(|style| match *style {
                     LeadStyle::TangentArc { radius, .. } => positive(radius),
+                    LeadStyle::TangentArcWithLine { radius, length } => {
+                        positive(radius) && positive(length)
+                    }
                     LeadStyle::TangentLine { length } | LeadStyle::PerpendicularLine { length } => {
                         positive(length)
                     }

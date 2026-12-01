@@ -66,7 +66,7 @@ fn invalid_fixtures_report_exact_codes_in_order() {
 
 #[test]
 fn every_validation_code_has_a_fixture() {
-    let mut exercised = [false; 32];
+    let mut exercised = [false; 33];
     for expected in load_expectations().into_values() {
         if let Expected::Validation(codes) = expected {
             for code in codes {
@@ -74,7 +74,7 @@ fn every_validation_code_has_a_fixture() {
             }
         }
     }
-    assert_eq!(exercised, [true; 32], "missing validation-code fixtures");
+    assert_eq!(exercised, [true; 33], "missing validation-code fixtures");
 }
 
 fn code_index(code: ValidationCode) -> usize {
@@ -113,6 +113,7 @@ fn code_index(code: ValidationCode) -> usize {
         TipSpacing => 29,
         AxisSpacing => 30,
         ToleranceExceeded => 31,
+        InvalidWearCompensation => 32,
     }
 }
 

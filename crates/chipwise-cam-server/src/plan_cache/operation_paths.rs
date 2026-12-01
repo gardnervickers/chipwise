@@ -2,9 +2,7 @@
 
 use std::path::Path;
 
-use chipwise_cam::engine::OperationPathStore;
-use chipwise_geom::RemovalCylinder;
-use chipwise_toolpath::Toolpath;
+use chipwise_cam::engine::{OperationPathStore, PlannedOperation};
 use sha2::{Digest, Sha256};
 
 use super::{BUILD, PlanCache, PlanKeys};
@@ -28,12 +26,12 @@ impl OperationPaths {
 }
 
 impl OperationPathStore for OperationPaths {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64, Vec<RemovalCylinder>)> {
+    fn load(&self, key: [u8; 32]) -> Option<PlannedOperation> {
         let key = Self::key(key);
         PlanCache::read(&self.0.directory.join(format!("{key}-{key}.plan")))
     }
 
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64, removal: &[RemovalCylinder]) {
+    fn store(&self, key: [u8; 32], operation: &PlannedOperation) {
         let key = Self::key(key);
         let _ = self.0.store(
             PlanKeys {
@@ -41,7 +39,7 @@ impl OperationPathStore for OperationPaths {
                 reconciled: key,
                 overwrite: true,
             },
-            &(path, allowance, removal),
+            operation,
         );
     }
 }
@@ -57,6 +55,9 @@ mod tests {
     };
 
     use chipwise_cam::{Job, Planner, analyse_step};
+    use chipwise_geom::{Curve3, Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
+    use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+    use serde_json::json;
 
     use super::*;
 
@@ -66,25 +67,57 @@ mod tests {
     }
 
     impl OperationPathStore for CountWrites {
-        fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64, Vec<RemovalCylinder>)> {
+        fn load(&self, key: [u8; 32]) -> Option<PlannedOperation> {
             self.files.load(key)
         }
 
-        fn store(
-            &self,
-            key: [u8; 32],
-            path: &Toolpath,
-            allowance: f64,
-            removal: &[RemovalCylinder],
-        ) {
+        fn store(&self, key: [u8; 32], operation: &PlannedOperation) {
             self.writes.fetch_add(1, Ordering::Relaxed);
-            self.files.store(key, path, allowance, removal);
+            self.files.store(key, operation);
+        }
+    }
+
+    #[test]
+    fn operation_path_store_round_trips_optional_metadata() {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = OperationPaths::new(workspace.path());
+        let path = Toolpath {
+            op: OpId("hole".into()),
+            tool: ToolId("drill".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::Z, Point3::ZERO).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let without_metadata = json!({"path": path, "allowance": 0.0});
+        let mut with_metadata = without_metadata.clone();
+        with_metadata["hole_notes"] = json!([{"AlreadyCleared": {"mouth": [1., 2., 3.]}}]);
+        with_metadata["authorized_removal"] = json!(RemovalVolumes::from_cylinders(vec![
+            RemovalCylinder::new(Point3::Z, Unit3::Z, 3., 2.).unwrap(),
+        ]));
+        with_metadata["execution"] = json!({
+            "readouts": {"depthMm": 1.0},
+            "notes": ["Stock permits a shorter drill move."]
+        });
+        for (key, expected) in [([0; 32], without_metadata), ([1; 32], with_metadata)] {
+            let operation = serde_json::from_value(expected.clone()).unwrap();
+            store.store(key, &operation);
+            let restart = OperationPaths::new(workspace.path());
+            let actual = serde_json::to_value(restart.load(key).unwrap()).unwrap();
+            assert_eq!(actual, expected);
         }
     }
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The default manifold produces both facing and hole toolpaths.
+        // Two facings, one profile, five hole-making paths and one thread mill.
+        const EXPECTED_PATHS: usize = 9;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -102,16 +135,22 @@ mod tests {
                 .iter()
                 .map(|setup| setup.toolpaths.len())
                 .sum();
-            assert!(
-                paths >= 7,
-                "Manifold should plan its hole cycles and thread mill"
-            );
-            let threaded = plan
+            assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
+            for (setup, kind) in [("top", "outside_profile"), ("bottom", "facing")] {
+                assert!(plan.job.operations.iter().any(|operation| {
+                    operation.setup == setup
+                        && operation.kind == kind
+                        && operation.status.as_deref() == Some("planned")
+                }));
+            }
+            let threaded: Vec<_> = plan
                 .programs
                 .iter()
-                .map(|setup| setup.permitted_removal.len())
-                .sum::<usize>();
-            assert_eq!(threaded, 1);
+                .flat_map(|setup| &setup.authorized_removal)
+                .filter(|(_, volumes)| volumes.cylinders().next().is_some())
+                .collect();
+            assert_eq!(threaded.len(), 1);
+            assert_eq!(threaded[0].1.cylinders().count(), 4);
             (paths, serde_json::to_vec(&plan).unwrap())
         };
         let cold = store();

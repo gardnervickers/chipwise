@@ -100,12 +100,7 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
             }
         }
         Some("thread_mill" | "waterline") => number(operation, "bottom_z_mm"),
-        Some("tapping" | "trace" | "reaming") => number(operation, "depth_z_mm"),
-        Some("chamfer") => {
-            let tangent = (0.5 * number(tool, "angle").to_radians()).tan();
-            number(operation, "top_z_mm")
-                - (number(operation, "width_mm") + number(operation, "tip_clearance_mm")) / tangent
-        }
+        Some("tapping" | "trace" | "reaming" | "chamfer") => number(operation, "depth_z_mm"),
         _ => operation["floor_z_mm"].as_f64().unwrap_or(stock_top),
     };
     (stock_top - lowest).max(0.)

@@ -11,15 +11,15 @@ use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
     pipeline::OpInput,
 };
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::{ClearanceScene, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
-    LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
+    Joints, LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_stockview::StockView;
+use chipwise_stockview::{DexelStock, StockView};
 use chipwise_toolpath::Toolpath;
 
 use crate::engine::NextPlanError;
@@ -83,7 +83,27 @@ pub struct LowerOutput {
 
 /// Carry state across operations. Each reposition must clear all used tools.
 pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, String> {
+    lower_program(input, control, None)
+}
+
+/// Lower a rotary setup using the operation's physical index, active
+/// assembly, and material present at its boundary.
+pub fn lower_indexed(
+    input: LowerInput<'_>,
+    control: &LowerControl<'_>,
+    indexes: &BTreeMap<String, Joints>,
+    stock: &BTreeMap<String, DexelStock>,
+) -> Result<LowerOutput, String> {
+    lower_program(input, control, Some((indexes, stock)))
+}
+
+fn lower_program(
+    input: LowerInput<'_>,
+    control: &LowerControl<'_>,
+    indexed: Option<(&BTreeMap<String, Joints>, &BTreeMap<String, DexelStock>)>,
+) -> Result<LowerOutput, String> {
     let mut clearances = Vec::new();
+    let mut by_op = BTreeMap::new();
     let mut levers = BTreeMap::new();
     let mut radius = 0.0_f64;
     let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
@@ -101,15 +121,33 @@ pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerO
             tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
         );
     }
-    let options = LowerOptions {
+    if let Some((_, stocks)) = indexed {
+        for path in input.paths {
+            let assembly = input.tools[&path.tool.0].assembly;
+            let stock = stocks.get(&path.op.0).map_or(input.stock, |stock| stock);
+            let clearance = lowering_clearance(input.scene, assembly, Some(stock))
+                .map_err(|e| e.to_string())?;
+            by_op.insert(path.op.0.clone(), clearance);
+        }
+    }
+    let mut options = LowerOptions {
         tolerance: input.tolerance,
         tool_axis_levers: levers,
         clearance_radius_mm: radius,
+        indexed_rotaries: indexed
+            .map(|(indexes, _)| indexes.clone())
+            .unwrap_or_default(),
         ..LowerOptions::default()
     };
-    let all = AssemblyClearance(&clearances);
-    let clearance: &dyn PoseClearance = match clearances.as_slice() {
-        [only] => only,
+    if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
+        options.xyz_entry_clearance_z = Some(xyz_setup_top(&input)? + options.rewind_distance_mm);
+    }
+    let all = AssemblyClearance {
+        tools: &clearances,
+        by_op,
+    };
+    let clearance: &dyn PoseClearance = match (indexed, clearances.as_slice()) {
+        (None, [only]) => only,
         _ => &all,
     };
     let lowered = lower_with_control(
@@ -127,6 +165,28 @@ pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerO
         setup: input.setup.clone(),
         options,
     })
+}
+
+fn xyz_setup_top(input: &LowerInput<'_>) -> Result<f64, String> {
+    let [x, y, z, offset] = input.setup.work_from_part[8..12].try_into().unwrap();
+    let normal = Vec3::new(x, y, z);
+    let support = |bounds: Aabb3| {
+        normal.dot(Vec3::new(
+            if x < 0.0 { bounds.min.x } else { bounds.max.x },
+            if y < 0.0 { bounds.min.y } else { bounds.max.y },
+            if z < 0.0 { bounds.min.z } else { bounds.max.z },
+        ))
+    };
+    let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
+    let mut top = support(stock.bounds().ok_or("Missing stock clearance bounds")?);
+    for obstacle in input.scene.obstacles() {
+        let bounds = obstacle
+            .source
+            .bounds()
+            .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
+        top = top.max(support(bounds) + obstacle.required_clearance + obstacle.allowance.max(0.0));
+    }
+    Ok(top + offset)
 }
 
 pub struct PostInput<'a> {
@@ -153,27 +213,36 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     tcp::post(&request, input.dialect, input.options).map_err(|e| e.to_string())
 }
 
-struct AssemblyClearance<'a>(&'a [ContactPoseClearance<'a>]);
+struct AssemblyClearance<'a> {
+    tools: &'a [ContactPoseClearance<'a>],
+    by_op: BTreeMap<String, ContactPoseClearance<'a>>,
+}
 
 impl PoseClearance for AssemblyClearance<'_> {
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
-        self.0
+        self.tools
             .iter()
             .map(|tool| tool.pose_margin(tip, axis))
             .fold(f64::INFINITY, f64::min)
     }
 
     fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
-        self.0
+        self.tools
             .iter()
             .all(|tool| tool.translation_is_clear(from, to, axis))
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
-        self.0
+        self.tools
             .iter()
             .filter_map(|tool| tool.path_clear(poses, bounds).err())
             .min()
             .map_or(Ok(()), Err)
+    }
+
+    fn for_operation(&self, operation: &str) -> Option<&dyn PoseClearance> {
+        self.by_op
+            .get(operation)
+            .map(|tool| tool as &dyn PoseClearance)
     }
 }

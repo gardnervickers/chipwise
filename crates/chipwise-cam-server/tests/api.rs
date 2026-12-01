@@ -6,6 +6,7 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chipwise_cam_server::router;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -126,6 +127,66 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(changed["op"]["params"]["feed"]["source"], "override");
     assert_eq!(changed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(3).await["rev"], 3);
+}
+
+#[tokio::test]
+async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let id = facing(&initial)["id"].as_str().unwrap();
+    let update = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"linking":"oneWay","cutDirection":"climb","stepover":5}}),
+            1,
+        )
+        .await;
+    let planned = job.plan(rev(&update)).await;
+    let op = op_by_id(&planned, id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["pattern"]["value"], "zigzag");
+    assert_params(op, &json!({"linking":"oneWay","cutDirection":"climb"}));
+
+    let paths = get(&job.path("/toolpaths")).await;
+    let path = paths["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|path| path["id"] == id)
+        .unwrap();
+    let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+    let mut previous_y = None;
+    let mut retracted = false;
+    let mut repositioned = false;
+    let mut rows = 0;
+    for (kind, segment) in path["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(segments.chunks_exact(24))
+    {
+        let [x, y, z, next_x, next_y, next_z]: [f32; 6] = std::array::from_fn(|i| {
+            f32::from_le_bytes(segment[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        if kind == "cut" {
+            assert!(next_x < x && next_y == y && next_z == z);
+            if let Some(previous_y) = previous_y {
+                // Rows advance toward +Y, putting remaining stock to the right
+                // of the -X cut for the clockwise spindle.
+                assert!(y > previous_y && retracted && repositioned);
+            }
+            previous_y = Some(y);
+            retracted = false;
+            repositioned = false;
+            rows += 1;
+        } else if next_z > z && x == next_x && y == next_y {
+            retracted = true;
+        } else if retracted && next_z == z && next_x > x {
+            repositioned = true;
+        }
+    }
+    assert!(rows >= 3);
 }
 
 struct Job {
@@ -289,7 +350,7 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
-async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
+async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let catalog = get("/api/operation-kinds").await;
     let parallel = catalog
         .as_array()
@@ -302,6 +363,13 @@ async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
             .as_array()
             .unwrap()
             .contains(&json!("floorZ"))
+    );
+
+    assert!(
+        parallel["editableParams"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("containment"))
     );
 
     let job = Job::cube().await;
@@ -326,13 +394,14 @@ async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
     assert_eq!(flat["status"], "unavailable", "{flat}");
     assert_eq!(flat["params"]["cutDirection"]["source"], "override");
 
+    let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
     let added = job
         .edit(
             "POST",
             "/ops",
             json!({
                 "kind":"parallel", "setup":selected["setups"][0]["id"], "targets":targets,
-                "after":id, "toolId":"em6", "params":{"floorZ":-1.07}
+                "after":id, "toolId":"em6", "params":{"floorZ":-1.07,"containment":containment}
             }),
             rev(&selected),
         )
@@ -341,13 +410,10 @@ async fn finishing_options_survive_when_selected_faces_cannot_be_planned() {
     assert!(uuid::Uuid::parse_str(finish_id).is_ok());
     let planned = job.plan(rev(&added)).await;
     let finish = op_by_id(&planned, finish_id);
-    assert_eq!(finish["status"], "refused", "{finish}");
-    assert!(
-        finish["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("whole setup surface")),
-        "{finish}"
-    );
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert_eq!(finish["targets"], targets);
+    assert_eq!(finish["params"]["containment"]["value"], containment);
+    assert_eq!(finish["params"]["containment"]["source"], "override");
     assert_eq!(finish["toolId"], "em6");
     assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
     assert_eq!(finish["params"]["floorZ"]["source"], "override");
@@ -1064,6 +1130,9 @@ async fn unavailable_and_invalid_target_adds_leave_the_revision_intact() {
         "profileStart",
         "breakthrough",
         "stickout",
+        "roughingStepdown",
+        "roughingStepover",
+        "roughingFeed",
     ] {
         assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
     }

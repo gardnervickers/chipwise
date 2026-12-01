@@ -1,5 +1,7 @@
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
+use chipwise_geom::{
+    Aabb3, Bvh, FaceId, Point3, RemovalCylinder, TriMesh, Vec3, removal::RemovalVolumes,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     f64::consts::{PI, TAU},
@@ -9,7 +11,7 @@ use std::{
 
 use super::{
     axial::AxialCache,
-    removal::{ClearColumn, headroom_columns, pilot_columns},
+    removal_cylinder::{ClearColumn, headroom_columns, pilot_columns},
     support::{ContactError, candidate_triangles, invalid},
 };
 
@@ -121,15 +123,34 @@ pub struct MeshSource<'mesh> {
     // The oriented boundary chain after opposite edge uses cancel.
     edges: Vec<BoundaryEdge>,
     boundary_length: f64,
-    probe_cache: Option<Mutex<Box<[Option<ProbeSample>]>>>,
+    probe_cache: Option<ProbeCache>,
 }
 
-const PROBE_CACHE_SIZE: usize = 256;
+const PROBE_CACHE_SIZE: usize = 2048;
+
+struct ProbeCache {
+    occupancy: Mutex<Box<[Option<ProbeSample>]>>,
+    nearest: Mutex<Box<[Option<NearestSample>]>>,
+}
 
 #[derive(Clone, Copy)]
 struct ProbeSample {
-    key: [u64; 4],
-    occupancy: (bool, f64),
+    key: [u64; 3],
+    slack: f64,
+    inside: bool,
+    integral: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct NearestSample {
+    key: [u64; 3],
+    point: Option<BoundaryPoint>,
+}
+
+fn probe_slot(key: [u64; 3]) -> usize {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() % PROBE_CACHE_SIZE as u64) as usize
 }
 
 impl<'mesh> MeshSource<'mesh> {
@@ -177,8 +198,10 @@ impl<'mesh> MeshSource<'mesh> {
             .sum();
         // Neighboring cutting chords share endpoints, often on different
         // Rayon workers. Cache a bounded set of exact probe queries per mesh.
-        let probe_cache = (!edges.is_empty())
-            .then(|| Mutex::new(vec![None; PROBE_CACHE_SIZE].into_boxed_slice()));
+        let probe_cache = (!edges.is_empty()).then(|| ProbeCache {
+            occupancy: Mutex::new(vec![None; PROBE_CACHE_SIZE].into_boxed_slice()),
+            nearest: Mutex::new(vec![None; PROBE_CACHE_SIZE].into_boxed_slice()),
+        });
         Self {
             bvh,
             edges,
@@ -194,12 +217,29 @@ impl DistanceSource for MeshSource<'_> {
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        self.bvh
-            .closest_point(point, f64::INFINITY)
-            .map(|hit| BoundaryPoint {
-                point: hit.point,
-                face_id: Some(hit.face),
-            })
+        let query = || {
+            self.bvh
+                .closest_point(point, f64::INFINITY)
+                .map(|hit| BoundaryPoint {
+                    point: hit.point,
+                    face_id: Some(hit.face),
+                })
+        };
+        let Some(cache) = &self.probe_cache else {
+            return query();
+        };
+        let key = point.to_array().map(f64::to_bits);
+        let index = probe_slot(key);
+        if let Ok(samples) = cache.nearest.lock()
+            && let Some(sample) = samples[index].filter(|sample| sample.key == key)
+        {
+            return sample.point;
+        }
+        let point = query();
+        if let Ok(mut samples) = cache.nearest.lock() {
+            samples[index] = Some(NearestSample { key, point });
+        }
+        point
     }
 
     fn boundary_candidates(
@@ -242,7 +282,7 @@ impl DistanceSource for MeshSource<'_> {
         if distance <= 0.0 || !distance.is_finite() {
             return 0.0;
         }
-        self.exterior_radius(point, distance, self.exterior_slack(point))
+        self.exterior_radius(point, distance, self.exterior_slack(point), &mut None)
     }
 
     fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
@@ -252,22 +292,31 @@ impl DistanceSource for MeshSource<'_> {
         let Some(cache) = &self.probe_cache else {
             return self.classify_open_probe(point, distance);
         };
-        let [x, y, z] = point.to_array();
-        let key = [x, y, z, distance].map(f64::to_bits);
-        let mut hasher = DefaultHasher::new();
-        key.hash(&mut hasher);
-        let index = (hasher.finish() % PROBE_CACHE_SIZE as u64) as usize;
-        if let Ok(samples) = cache.lock()
-            && let Some(sample) = samples[index]
-            && sample.key == key
+        let key = point.to_array().map(f64::to_bits);
+        let index = probe_slot(key);
+        let cached = cache
+            .occupancy
+            .lock()
+            .ok()
+            .and_then(|samples| samples[index].filter(|sample| sample.key == key));
+        let mut sample = cached.unwrap_or_else(|| {
+            let slack = self.exterior_slack(point);
+            ProbeSample {
+                key,
+                slack,
+                inside: !(slack > 0.0 && slack.is_finite()) && self.contains(point),
+                integral: None,
+            }
+        });
+        // Winding and the ribbon integral depend only on the probe point.
+        // Keep the caller's own distance bound when deriving the radius.
+        let radius = self.exterior_radius(point, distance, sample.slack, &mut sample.integral);
+        if cached.is_none_or(|old| old.integral.is_none() && sample.integral.is_some())
+            && let Ok(mut samples) = cache.occupancy.lock()
         {
-            return sample.occupancy;
+            samples[index] = Some(sample);
         }
-        let occupancy = self.classify_open_probe(point, distance);
-        if let Ok(mut samples) = cache.lock() {
-            samples[index] = Some(ProbeSample { key, occupancy });
-        }
-        occupancy
+        (sample.inside, radius)
     }
 }
 
@@ -278,7 +327,10 @@ impl MeshSource<'_> {
             // The same winding estimate proves the probe exterior and
             // budgets its variation. Close to the cutoff, the original
             // inside test retains its direct-sum fallback.
-            (false, self.exterior_radius(point, distance, slack))
+            (
+                false,
+                self.exterior_radius(point, distance, slack, &mut None),
+            )
         } else {
             (self.contains(point), 0.0)
         }
@@ -288,7 +340,13 @@ impl MeshSource<'_> {
         0.5 - self.bvh.winding_number(point) - Bvh::DEFAULT_WINDING_ERROR - 0.005
     }
 
-    fn exterior_radius(&self, point: Point3, distance: f64, slack: f64) -> f64 {
+    fn exterior_radius(
+        &self,
+        point: Point3,
+        distance: f64,
+        slack: f64,
+        integral: &mut Option<f64>,
+    ) -> f64 {
         if !slack.is_finite() || slack <= 0.0 {
             return 0.0;
         }
@@ -305,11 +363,12 @@ impl MeshSource<'_> {
         // 1/(b²+x²) over the entire line is π/b. The finite segment also
         // admits length/min_distance². A translation of at most d/2 can
         // decrease every distance to the edge by at most a factor of two.
-        let integral: f64 = self
-            .edges
-            .iter()
-            .map(|edge| edge.integral_bound(point))
-            .sum();
+        let integral = *integral.get_or_insert_with(|| {
+            self.edges
+                .iter()
+                .map(|edge| edge.integral_bound(point))
+                .sum()
+        });
         if integral.is_finite() && integral > 0.0 {
             (budget / (4.0 * integral)).min(half).max(coarse)
         } else {
@@ -380,7 +439,8 @@ pub(super) struct Obstacle<'scene> {
 #[derive(Default)]
 pub struct ClearanceScene<'scene> {
     pub(super) obstacles: Vec<Obstacle<'scene>>,
-    pub(super) permitted_removal: Vec<chipwise_geom::RemovalCylinder>,
+    pub(super) removal_cylinders: Vec<RemovalCylinder>,
+    pub(super) authorized_removal: RemovalVolumes,
 }
 
 /// Read-only obstacle inputs in a clearance scene.
@@ -403,26 +463,11 @@ impl<'scene> ClearanceScene<'scene> {
         Self::default()
     }
 
-    /// Set the operation's finite permissions for cutting into the design.
-    /// Non-cutting components, fixtures and stock retain their usual rules.
-    pub fn set_permitted_removal(&mut self, removal: &[chipwise_geom::RemovalCylinder]) {
-        self.permitted_removal = removal.to_vec();
-        for obstacle in &mut self.obstacles {
-            obstacle.pilot_columns.clear();
-            obstacle.headroom_columns.clear();
-        }
-    }
-
-    /// The operation-local finite permissions used by cutter gouge checks.
-    pub fn permitted_removal(&self) -> &[chipwise_geom::RemovalCylinder] {
-        &self.permitted_removal
-    }
-
     /// Certify air around finite thread removals against the finished part.
     /// These local proofs cover pilots and headroom. Unresolved volumes
     /// fall back to the regular clearance query.
     pub fn prepare_removal_clearance(&mut self, assembly: &Assembly, tolerance: f64) {
-        if self.permitted_removal.is_empty() || !tolerance.is_finite() || tolerance <= 0.0 {
+        if self.removal_cylinders.is_empty() || !tolerance.is_finite() || tolerance <= 0.0 {
             return;
         }
         for obstacle in &mut self.obstacles {
@@ -430,13 +475,38 @@ impl<'scene> ClearanceScene<'scene> {
                 obstacle.pilot_columns = pilot_columns(
                     obstacle.source.as_ref(),
                     assembly,
-                    &self.permitted_removal,
+                    &self.removal_cylinders,
                     tolerance,
                 );
                 obstacle.headroom_columns =
-                    headroom_columns(obstacle.source.as_ref(), &self.permitted_removal, tolerance);
+                    headroom_columns(obstacle.source.as_ref(), &self.removal_cylinders, tolerance);
             }
         }
+    }
+
+    /// Set the closed volumes where cutting surfaces may enter the part.
+    /// Fixtures, stock, and non-cutting surfaces retain their original rules.
+    pub fn set_authorized_removal(&mut self, volumes: RemovalVolumes) {
+        self.removal_cylinders = volumes.cylinders().copied().collect();
+        self.authorized_removal = volumes;
+        for obstacle in &mut self.obstacles {
+            obstacle.pilot_columns.clear();
+            obstacle.headroom_columns.clear();
+        }
+    }
+
+    /// Closed volumes where cutting surfaces may enter the part.
+    pub fn authorized_removal(&self) -> &RemovalVolumes {
+        &self.authorized_removal
+    }
+
+    /// Returns the boundary index for the supplied part mesh, if registered.
+    pub fn part_bvh(&self, part: &TriMesh) -> Option<&Bvh<'_>> {
+        self.obstacles
+            .iter()
+            .filter(|obstacle| obstacle.kind == ObstacleKind::Part)
+            .filter_map(|obstacle| obstacle.source.boundary_bvh())
+            .find(|bvh| std::ptr::eq(bvh.mesh(), part))
     }
 
     /// Visit obstacle inputs in insertion order, including tie-breaking order

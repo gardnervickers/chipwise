@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{
-    Case, Operation as CheckedOperation, ToolDefinition, gate, posted::PostedCase,
+    Case, Operation as CheckedOperation, ToolDefinition, benchmark::report_plan_budget, gate,
+    posted::PostedCase,
 };
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
@@ -24,6 +25,7 @@ const BRACKET: &[u8] = include_bytes!("../../../../../cam/samples/bracket.step")
 const MANIFOLD: &[u8] = include_bytes!("../../../../../cam/samples/manifold.step");
 const MOLD: &[u8] = include_bytes!("../../../../../cam/samples/mold.step");
 const SPACING: f64 = 0.25;
+const COLD_PLAN_BUDGET_MS: f64 = 1_000.0;
 
 #[test]
 fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
@@ -40,7 +42,10 @@ fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
         "bore_top_z":-2.0, "bottom_z":-12.0, "bottom":"through",
         "features":["left", "right"], "centers":[[0.,0.],[8.,0.]],
         "hole_faces":{"left":[2],"right":[3]}})];
-    let result = crate::operation_targets::geometry(&operation, &targets).unwrap();
+    let part = analyse_step(MANIFOLD).unwrap();
+    let setup = Value::Null;
+    let surface = crate::operation_targets::SurfaceTargets::new(&part, &setup);
+    let result = crate::operation_targets::geometry(&operation, &targets, &surface).unwrap();
     assert_eq!(result["centers"], json!([[8., 0.]]));
     assert_eq!(result["major"], 6.0);
     assert_eq!(result["start_diameter"], 5.0);
@@ -227,14 +232,11 @@ fn production_samples(thread_mill: bool) {
             assert_eq!(fresh.source, crate::OperationPlanningSource::Planned);
             assert_eq!(cached.source, crate::OperationPlanningSource::Reused);
             let ms = fresh.time_ms;
-            assert!(
-                ms > 0.0 && ms < 1000.0,
-                "{name}: {} planned cold in {ms:.3} ms (limit 1000 ms)",
-                op.name
+            report_plan_budget(
+                &format!("{name}: {} cold plan", op.name),
+                ms,
+                COLD_PLAN_BUDGET_MS,
             );
-            if ms > 250.0 {
-                eprintln!("warning: {name}: {} planned cold in {ms:.3} ms", op.name);
-            }
             operations.push(json!({"id":op.id, "kind":op.kind, "cold_plan_ms":ms}));
         }
         let program = cold
@@ -281,7 +283,7 @@ fn replay(
         .find(|setup| setup["id"] == program.setup)
         .unwrap();
     let mut setup = setup_mount(resolved).unwrap();
-    let (frame, axis) = super::super::facing::setup_frame(&setup).unwrap();
+    let (frame, axis) = environment::operation_frame(resolved).unwrap();
     let chart = PlaneChart::new(frame);
     let mut assemblies = BTreeMap::new();
     let mut tools = BTreeMap::new();
@@ -299,8 +301,8 @@ fn replay(
         },
     );
     case.tolerance_mm = plan.job.finish_tolerance_mm;
-    case.permitted_removal = program.permitted_removal.clone();
-    assert!(!case.permitted_removal.is_empty());
+    case.authorized_removal = program.authorized_removal.clone();
+    assert!(!case.authorized_removal.is_empty());
     for path in &program.toolpaths {
         let operation = plan
             .job
@@ -435,7 +437,7 @@ fn replay(
         assert!(!words.contains_key("G33.1"));
         let text: Vec<_> = posted.text.lines().collect();
         for (index, path) in program.toolpaths.iter().enumerate() {
-            if !case.permitted_removal.contains_key(&path.op.0) {
+            if !case.authorized_removal.contains_key(&path.op.0) {
                 continue;
             }
             assert!(path.spans.iter().any(|span| matches!(
@@ -600,7 +602,7 @@ fn replay(
         "{name}: {max_depth_error} mm depth error"
     );
     let metrics = replay.measure(&case, SPACING).unwrap();
-    for operation in case.permitted_removal.keys() {
+    for operation in case.authorized_removal.keys() {
         let check = &metrics.per_operation[operation];
         assert_eq!(check.deviation.gouge_max_mm, 0.0, "{name}: {check:?}");
         assert_eq!(check.collision_count, 0, "{name}: {check:?}");

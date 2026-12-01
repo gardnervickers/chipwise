@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, f64::consts::TAU};
 
-use chipwise_geom::{Point3, RemovalCylinder, Unit3};
+use chipwise_geom::{Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
 use chipwise_kinematics::{IDENTITY, Xyz};
 
 use super::*;
@@ -259,31 +259,36 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
             })
             .unwrap()
     };
-    let simulate = |target: &PartMesh| {
-        simulate_poses(
+    let simulate = |removal| {
+        simulate_poses_with_transfer_and_removal(
             &moves,
             SHAPE,
             &tools(),
-            Some(target),
+            Some(&part),
             Settings {
                 spacing: Some(0.10),
                 ..Default::default()
             },
+            None,
+            removal,
         )
         .unwrap()
     };
-    let baseline = simulate(&part);
+    let baseline = simulate(None);
     let cylinder =
         |x, depth| RemovalCylinder::new(Point3::new(x, 2., 4.), Unit3::Z, depth, 0.5).unwrap();
-    let short = simulate(
-        &part
-            .clone()
-            .with_permitted_removal(BTreeMap::from([(0, vec![cylinder(1., 1.)])])),
-    );
-    let full = simulate(&part.with_permitted_removal(BTreeMap::from([(
-        0,
-        vec![cylinder(1., 2.), cylinder(5., 2.)],
-    )])));
+    let authorize = |cylinders| {
+        let volumes = RemovalVolumes::from_cylinders(cylinders);
+        Some(RemovalAuthorization::distance(move |op, point| {
+            if op == 0 {
+                volumes.deviation_distance(Point3::from_array(point))
+            } else {
+                f64::INFINITY
+            }
+        }))
+    };
+    let short = simulate(authorize(vec![cylinder(1., 1.)]));
+    let full = simulate(authorize(vec![cylinder(1., 2.), cylinder(5., 2.)]));
     assert_eq!(full.summary.remaining_mm3, baseline.summary.remaining_mm3);
     assert_eq!(
         serde_json::to_value(&full.collisions).unwrap(),
@@ -444,6 +449,79 @@ fn planner_source_follows_noncutting_and_gouge_witnesses() {
             .get("source")
             .is_none()
     );
+}
+
+#[test]
+fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
+    let part = target_with_internal_cavity();
+    let tools = tools();
+    let cut_at = |x, op, time| cut([0., 0., 1.], [x, 0., 3.5], [x, 4., 3.5], op, time);
+    let moves = [cut_at(1., 1, 0.), cut_at(5., 2, 2.)];
+    let settings = Settings {
+        spacing: Some(0.2),
+        finish_tolerance: 0.0,
+    };
+    let run = |moves: &[PoseMove], removal| {
+        simulate_poses_with_transfer_and_removal(
+            moves,
+            SHAPE,
+            &tools,
+            Some(&part),
+            settings,
+            None,
+            removal,
+        )
+        .unwrap()
+    };
+    let authorization = RemovalAuthorization::membership(|op, p| op == 1 && p[1] <= 2.0);
+    let baseline = run(&moves, None);
+    let authorized = run(&moves, Some(authorization.clone()));
+    let metrics = |simulation: &Simulation, op| {
+        simulation
+            .deviation_metrics(DeviationScope {
+                operation: Some(op),
+                faces: None,
+            })
+            .unwrap()
+    };
+    let first = metrics(&authorized, 1);
+    assert!(first.gouge_volume_mm3 > 0.0);
+    assert!(first.gouge_volume_mm3 < metrics(&baseline, 1).gouge_volume_mm3);
+    assert_eq!(metrics(&authorized, 2), metrics(&baseline, 2));
+    assert_eq!(
+        authorized.summary.remaining_mm3,
+        baseline.summary.remaining_mm3
+    );
+    assert!(authorized.collisions.is_empty());
+    assert!(authorized.regions.iter().any(|region| {
+        region.kind == RegionKind::Gouge && region.op == Some(1) && region.location[1] > 2.0
+    }));
+
+    // Workbench playback classifies at its own voxel pitch.
+    let before = baseline.volume(32, 4.0);
+    let after = authorized.volume(32, 4.0);
+    let [nx, ny, nz] = before.spec.dims;
+    let count = nx * ny * nz;
+    assert_eq!(before.bytes[..3 * count], after.bytes[..3 * count]);
+    let mut reclassified = 0;
+    for i in 0..count {
+        let before_class = before.bytes[3 * count + i];
+        let after_class = after.bytes[3 * count + i];
+        if before_class != after_class {
+            assert_eq!((before_class, after_class), (GOUGE, AIR));
+            assert_eq!(after.bytes[2 * count + i], 1);
+            let y = (i / nx % ny) as f64 + 0.5;
+            assert!(4.0 * y / ny as f64 <= 2.0);
+            reclassified += 1;
+        }
+    }
+    assert!(reclassified > 0);
+
+    let mut rapid = moves[0];
+    rapid.rapid = true;
+    let illegal = run(&[rapid], Some(authorization));
+    assert!(!illegal.collisions.is_empty());
+    assert_eq!(metrics(&illegal, 1), metrics(&run(&[rapid], None), 1));
 }
 
 #[test]

@@ -263,6 +263,9 @@ pub enum Projection {
     ChartNormal,
     /// Use the supplied tool-tip geometry and run pose and swept checks.
     CheckOnly,
+    /// Check exact planar curves without tessellating their fixed tool axis.
+    /// Other charts or axis policies use the normal check-only path.
+    CheckOnlyAnalytic,
 }
 
 /// A planned operation, typically implemented by selecting shared stages.

@@ -3,26 +3,37 @@
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{EntryStyle, LinkOptions, OrderingMode},
-    pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
+    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
+    pattern::{Pass, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
+    select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
 };
-use chipwise_geom::{Aabb2, Aabb3, Bvh, Point3, PointIn, Rigid, Unit3};
+use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid, plane2d::Region2};
 use chipwise_ops_surface::{
-    parallel::{CuttingDirection, ParallelFinish, SlopeRange},
+    parallel::{CuttingDirection, ParallelFinish},
+    scallop::{Scallop, Source},
     waterline::Waterline,
 };
 use chipwise_toolpath::{OpId, ToolId};
-use serde_json::Value;
-
-use crate::{operation_targets::WORKBENCH_TARGETS, plan::setup_coordinates};
+use serde_json::{Value, json};
 
 use super::{
-    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment::part_mesh,
-    input_error,
+    NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
+    environment::part_mesh, input_error,
 };
 
 pub(super) struct FinishingPlanner;
+
+#[derive(Clone, Copy, PartialEq)]
+enum FinishKind {
+    Parallel,
+    Scallop,
+    Waterline,
+}
+
+const RASTER_ENTRY_PROBE_ROWS: usize = 32;
+const WATERLINE_ENTRY_PROBE_PASSES: usize = 128;
+const STOCK_BOUNDARY_LIMIT: &str = "exceeds the planning boundary budget of ";
 
 impl NextPlanner for FinishingPlanner {
     fn plan(
@@ -37,30 +48,19 @@ impl NextPlanner for FinishingPlanner {
         let tool = input
             .tool
             .and_then(|tool| tool["id"].as_str())
-            .ok_or_else(|| error("No compatible finishing tool was resolved".into()))?;
+            .ok_or_else(|| {
+                error("Select a finishing cutter that fits this machine and can reach the requested floor.".into())
+            })?;
 
-        // TODO(WP-14d): Apply authored face and containment selections in the
-        // shared pipeline, with the full part still available for protection.
-        if operation.targets.as_ref().is_some_and(|targets| {
-            !targets.faces.is_empty()
-                || !targets.edges.is_empty()
-                || !targets.features.is_empty()
-                || targets.filter.is_some()
-        }) || operation.overrides.contains_key(WORKBENCH_TARGETS)
-            || operation
-                .overrides
-                .get("containment")
-                .is_some_and(|value| !value.is_null())
-        {
-            return Err(error(
-                "3D finishing currently requires the whole setup surface".into(),
-            ));
-        }
-
-        let waterline = match cut["operation_kind"].as_str() {
-            Some("parallel") => false,
-            Some("waterline") => true,
-            _ => return Err(error("Select parallel or waterline finishing".into())),
+        let kind = match cut["operation_kind"].as_str() {
+            Some("parallel") => FinishKind::Parallel,
+            Some("scallop") => FinishKind::Scallop,
+            Some("waterline") => FinishKind::Waterline,
+            _ => {
+                return Err(error(
+                    "Select parallel, scallop or waterline finishing".into(),
+                ));
+            }
         };
         let wanted = |key: &str| {
             operation
@@ -84,19 +84,10 @@ impl NextPlanner for FinishingPlanner {
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
-        let slope = slope_range(&input)?;
+        let mut selection = selection(&input)?;
 
-        let mut setup = input.setup.clone();
-        setup.origin = input.job.origin.unwrap_or(setup.origin);
-        let setup = setup_coordinates(input.part.bbox, input.stock, &setup).map_err(error)?;
-        let axes = setup
-            .rotation
-            .map(|row| Unit3::new(Point3::from_array(row)));
-        let [Some(x), Some(y), Some(z)] = axes else {
-            return Err(error("Invalid setup tool frame".into()));
-        };
-        let frame = Rigid::from_axes(Point3::from_array(setup.origin_model), x, y, 1e-9)
-            .map_err(|err| error(err.to_string()))?;
+        let (frame, axis) =
+            super::environment::operation_frame(input.operation_setup).map_err(error)?;
         let bounds = bounds_in_chart(input.part.bbox, frame);
         let chart = PlaneChart::new(frame)
             .with_domain(Aabb2 {
@@ -104,13 +95,21 @@ impl NextPlanner for FinishingPlanner {
                 max: bounds.max.truncate(),
             })
             .map_err(|err| error(err.to_string()))?;
-        let axis = Fixed(z);
+        let axis = Fixed(axis);
         let depth = cut["params"]["floor_z_mm"]["value"]
             .as_f64()
             .or(wanted("floor_z_mm")?)
             .or_else(|| geometry["floor_z"].as_f64())
             .or_else(|| geometry["bottom_z"].as_f64())
             .unwrap_or(bounds.min.z);
+        if kind == FinishKind::Scallop {
+            selection.slope.get_or_insert((0.0, 90.0_f64.to_radians()));
+            selection.height = Some(
+                selection
+                    .height
+                    .map_or((depth, f64::MAX), |(min, max)| (min.max(depth), max)),
+            );
+        }
         let feeds = MoveFeeds {
             cut: feed,
             lead: feed,
@@ -120,34 +119,131 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        let submit = |pattern: &dyn Pattern, options: LinkOptions| {
-            chain(
-                &OpInput {
-                    op: OpId(operation.id.clone()),
-                    tool: ToolId(tool.into()),
-                    chart: &chart,
-                    region: None,
-                    pattern,
-                    policy: &axis,
-                    projection: Projection::ToolAxis,
-                    fit_located_arcs: false,
-                    collision_response: CollisionResponse::Fail,
-                    allowance,
-                    depth,
-                    feeds,
-                    clearance_margin: options.safe_distance + options.retract_distance,
-                    parameters: Default::default(),
+        let run = |pattern: &dyn Pattern, options: LinkOptions| {
+            let job = OpInput {
+                op: OpId(operation.id.clone()),
+                tool: ToolId(tool.into()),
+                chart: &chart,
+                region: None,
+                pattern,
+                policy: &axis,
+                projection: Projection::ToolAxis,
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance,
+                depth,
+                feeds,
+                clearance_margin: options.safe_distance + options.retract_distance,
+                parameters: Default::default(),
+            };
+            let selected = job.with_selection(&selection);
+            chain(&selected.as_input(), options)
+        };
+        let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, limit, options: LinkOptions| {
+            let probe = EntryProbe::default();
+            let attempt = run(
+                &EntryPrefix {
+                    pattern: prefix,
+                    limit,
                 },
-                options,
-            )
+                LinkOptions {
+                    entry_probe: Some(probe.clone()),
+                    ..options.clone()
+                },
+            );
+            #[cfg(test)]
+            if probe.refused() {
+                tests::ENTRY_PROBE_REFUSALS.set(tests::ENTRY_PROBE_REFUSALS.get() + 1);
+            }
+            let result = if probe.refused()
+                || matches!(&attempt, Err(NextPlanError::Strategy { message, .. })
+                    if message.rsplit_once(" — ")
+                        .is_some_and(|(_, detail)| detail.contains(STOCK_BOUNDARY_LIMIT)))
+            {
+                attempt
+            } else {
+                run(pattern, options)
+            };
+            result.map_err(|error| finishing_error(error, input.stock_bounds, kind, frame))
         };
 
-        // The current PatternCtx doesn't borrow the chain's part BVH.
-        let mesh = (waterline || slope.is_some())
-            .then(|| part_mesh(input.part).map_err(error))
-            .transpose()?;
-        let part = mesh.as_ref().map(Bvh::new);
-        if !waterline {
+        if kind == FinishKind::Scallop {
+            let mesh = part_mesh(input.part).map_err(error)?;
+            let cusp = match wanted("max_cusp_height_mm")? {
+                Some(cusp) if cusp.is_finite() && cusp > 0.0 => cusp,
+                Some(_) => {
+                    return Err(error(
+                        "Enter a positive scallop cusp height in millimetres.".into(),
+                    ));
+                }
+                None => {
+                    // Existing finishing jobs author stepover. Interpret it
+                    // as the equivalent cusp on a plane with this cutter.
+                    let tool = input.tool.expect("the finishing tool was resolved above");
+                    let radius = if tool["type"] == "bull_mill" {
+                        tool["corner_radius"].as_f64()
+                    } else {
+                        tool["diameter"].as_f64().map(|diameter| diameter / 2.0)
+                    };
+                    let radius = radius
+                        .filter(|&radius| radius.is_finite() && radius > 0.0)
+                        .ok_or_else(|| {
+                            error(
+                                "Select a ball or bull-nose cutter with a known corner radius."
+                                    .into(),
+                            )
+                        })?;
+                    positive("stepover_mm")?.powi(2) / (8.0 * radius)
+                }
+            };
+            let mut pattern = Scallop::new(&mesh, cusp).with_cusp_metric(&axis, None);
+            if let Some(value) = operation.overrides.get("scallop_seeds") {
+                let seeds: Vec<[f64; 3]> =
+                    serde_json::from_value(value.clone()).map_err(|err| {
+                        error(format!("Scallop needs setup-local XYZ seed points. {err}"))
+                    })?;
+                pattern.source = Source::InsideOut(
+                    seeds
+                        .into_iter()
+                        .map(|point| {
+                            frame
+                                .apply_point(PointIn::new(Point3::from_array(point)))
+                                .into_inner()
+                        })
+                        .collect(),
+                );
+            }
+            if let Some(value) = operation.overrides.get("scallop_spiral") {
+                pattern = pattern.with_spiral(
+                    value
+                        .as_bool()
+                        .ok_or_else(|| error("Scallop spiral must be true or false.".into()))?,
+                );
+            }
+            let result = run(
+                &pattern,
+                LinkOptions {
+                    ordering: OrderingMode::AsGiven,
+                    stock_linking: StockLinking::Incoming,
+                    ..LinkOptions::default()
+                },
+            );
+            let mut planned =
+                result.map_err(|err| finishing_error(err, input.stock_bounds, kind, frame))?;
+            if let Some(diagnostics) = pattern.diagnostics() {
+                planned.execution = Some(OperationExecution {
+                    readouts: json!({
+                        "scallop": {
+                            "requestedCuspMm": cusp,
+                            "guideCoverage": diagnostics.coverage,
+                            "workingTriangles": diagnostics.triangles,
+                        }
+                    }),
+                    notes: diagnostics.notes(),
+                });
+            }
+            Ok(planned)
+        } else if kind == FinishKind::Parallel {
             let direction = if matches!(
                 operation.overrides.get("linking").and_then(Value::as_str),
                 Some("zigzag")
@@ -165,42 +261,43 @@ impl NextPlanner for FinishingPlanner {
             } else {
                 0.0
             });
-            let mut options = LinkOptions::default();
+            let mut options = LinkOptions {
+                stock_linking: StockLinking::Incoming,
+                ..LinkOptions::default()
+            };
             // A straight raster can usually enter across the blank edge.
             options.entry.sort_by_key(|style| match style {
                 EntryStyle::FromOutsideStock { .. } => 0,
                 EntryStyle::RampAlongPass { .. } => 1,
                 _ => 2,
             });
-            submit(
-                &ParallelFinish {
-                    angle: angle.to_radians(),
-                    stepover: positive("stepover_mm")?,
-                    direction,
-                    slope,
-                    part: part.as_ref(),
-                    allowance,
-                },
-                options,
-            )
-        } else {
-            let Some(part) = &part else {
-                return Err(error("Waterline needs a part mesh".into()));
+            let pattern = ParallelFinish {
+                angle: angle.to_radians(),
+                stepover: positive("stepover_mm")?,
+                direction,
             };
+            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
+        } else {
+            let mesh = part_mesh(input.part).map_err(error)?;
+            let part = Bvh::new(&mesh);
             let pattern = Waterline {
-                part,
+                part: &part,
                 allowance,
                 stepdown: positive("stepdown_mm")?,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
                 stepover: positive("stepover_mm")?,
                 max_scallop: None,
-                slope: slope.map(|range| range.min..=range.max),
             };
             submit(
-                &pattern.fixed(z, feed),
+                &pattern.fixed(axis.0, feed),
+                &pattern
+                    .fixed(axis.0, feed)
+                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                WATERLINE_ENTRY_PROBE_PASSES,
                 LinkOptions {
                     ordering: OrderingMode::ByRegion,
+                    stock_linking: StockLinking::Incoming,
                     ..LinkOptions::default()
                 },
             )
@@ -208,7 +305,201 @@ impl NextPlanner for FinishingPlanner {
     }
 }
 
-fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<SlopeRange>, NextPlanError> {
+struct EntryPrefix<'a> {
+    pattern: &'a dyn Pattern,
+    limit: usize,
+}
+
+impl Pattern for EntryPrefix<'_> {
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
+    }
+
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.prefix(ctx, || self.pattern.generate(ctx))
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.prefix(ctx, || {
+            self.pattern.generate_selected(ctx, selection, region)
+        })
+    }
+}
+
+impl EntryPrefix<'_> {
+    fn prefix(
+        &self,
+        ctx: &PatternCtx<'_>,
+        generate: impl FnOnce() -> Result<Vec<Pass>, PlanError>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        // Probe the case where a prior operation has already changed the
+        // stock. Standalone strategies can go directly through the full run.
+        if ctx.stock.and_then(|stock| stock.last_commit()).is_none() {
+            return Ok(Vec::new());
+        }
+        let mut passes = generate()?;
+        passes.truncate(self.limit);
+        Ok(passes)
+    }
+}
+
+fn finishing_error(
+    mut error: NextPlanError,
+    stock: crate::Bounds,
+    kind: FinishKind,
+    frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
+) -> NextPlanError {
+    let NextPlanError::Strategy { message, .. } = &mut error else {
+        return error;
+    };
+    // The app chain passes the rendered camcore error through this boundary.
+    let (context, detail) = message.rsplit_once(" — ").unwrap_or(("", message));
+    let advice = if let Some((_, budget)) = detail.split_once(STOCK_BOUNDARY_LIMIT) {
+        let tolerance = budget
+            .strip_suffix(" lattice points")
+            .and_then(|count| count.parse().ok())
+            .and_then(|count| boundary_tolerance(stock, count));
+        let adjustment = tolerance.map_or_else(
+            || "increase the job finish tolerance".to_owned(),
+            |mm| format!("increase the job finish tolerance to about {mm:.3} mm or larger"),
+        );
+        format!(
+            "The remaining stock is too large to check at this job finish tolerance. Use stock closer to the finished size, or {adjustment} if the drawing allows it."
+        )
+    } else if detail.starts_with("No admissible entry, lead-in or link") {
+        let stock_height = detail
+            .split_once(" Incoming stock stands ")
+            .map_or(String::new(), |(_, height)| {
+                format!(" Incoming stock stands {height}")
+            });
+        let alternative = match kind {
+            FinishKind::Parallel => {
+                "Change the pass angle to approach from an open edge, or raise Floor Z."
+            }
+            FinishKind::Scallop => "Raise Floor Z or select a region with a clear approach.",
+            FinishKind::Waterline => "Raise Floor Z to finish a shallower band.",
+        };
+        format!(
+            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
+        )
+    } else {
+        return error;
+    };
+    *message = if let Some(point) = failure_point(context) {
+        let [x, y, z] = frame
+            .inverse()
+            .apply_point(PointIn::new(point))
+            .into_inner()
+            .to_array();
+        format!("{advice} Check near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.")
+    } else {
+        advice
+    };
+    error
+}
+
+fn failure_point(context: &str) -> Option<Point3> {
+    let (_, coordinates) = context.rsplit_once(") at [")?;
+    let mut coordinates = coordinates.strip_suffix("] mm")?.split(", ");
+    let x = coordinates.next()?.parse().ok()?;
+    let y = coordinates.next()?.parse().ok()?;
+    let z = coordinates.next()?.parse().ok()?;
+    Some(Point3::new(x, y, z))
+}
+
+fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
+    let [x, y, z] = std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]);
+    // Estimate the stock grid pitch needed to fit the reported point limit.
+    // Job stock uses a nominal pitch of sqrt(2) times the finish tolerance.
+    let mut high = x.max(y).max(z) / 128.0;
+    let fits = |pitch: f64| {
+        [x, y, z]
+            .into_iter()
+            .map(|length| ((length / pitch).ceil() as usize).max(1))
+            .try_fold(1_usize, usize::checked_mul)
+            .is_some_and(|cells| cells <= limit)
+    };
+    if !fits(high) {
+        return None;
+    }
+    let mut low: f64 = 0.0;
+    for _ in 0..24 {
+        let mid = low.midpoint(high);
+        if fits(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    Some((high / std::f64::consts::SQRT_2 * 1000.0).ceil() / 1000.0)
+}
+
+fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
+    let error = |message| input_error(input.operation, message);
+    let overrides = &input.operation.overrides;
+    // Generated finish geometry also carries target_faces for display. Only
+    // the resolver's authored face set restricts cutting contact.
+    let target = if input.geometry["selected_floor_z"].is_number() {
+        Target::Faces(
+            serde_json::from_value(input.geometry["target_faces"].clone())
+                .map_err(|err| error(format!("Finishing target faces: {err}")))?,
+        )
+    } else {
+        Target::WholePart
+    };
+    let containment = overrides
+        .get("containment")
+        .filter(|value| !value.is_null())
+        .map(containment_boundary)
+        .transpose()
+        .map_err(error)?
+        .into_iter()
+        .collect();
+    let avoid = overrides
+        .get("avoid")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|err| error(format!("Finishing avoid zones: {err}")))?;
+    let height = overrides
+        .get("height")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|err| error(format!("Finishing height range: {err}")))?;
+    Ok(Selection {
+        target,
+        containment,
+        avoid: avoid.unwrap_or_default(),
+        slope: slope_range(input)?,
+        height,
+    })
+}
+
+fn containment_boundary(value: &Value) -> Result<Boundary, String> {
+    let bounds = ["minX", "maxX", "minY", "maxY"]
+        .map(|field| value[field].as_f64().filter(|n| n.is_finite()));
+    let [Some(x0), Some(x1), Some(y0), Some(y1)] = bounds else {
+        return Err("Containment needs finite X and Y bounds in setup coordinates".into());
+    };
+    if x0 >= x1 || y0 >= y1 {
+        return Err("Containment needs ordered X and Y bounds".into());
+    }
+    let region = Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
+        .map_err(|err| format!("Finishing containment: {err}"))?;
+    Ok(Boundary {
+        geometry: BoundaryGeometry::Chart(region.components()[0].outer.clone()),
+        tool: ToolContainment::Center,
+        offset: 0.0,
+    })
+}
+
+fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<(f64, f64)>, NextPlanError> {
     let read = |key: &str| {
         input
             .operation
@@ -237,10 +528,7 @@ fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<SlopeRange>, NextPlan
             "The minimum finishing slope exceeds the maximum",
         ));
     }
-    Ok(Some(SlopeRange {
-        min: min.to_radians(),
-        max: max.to_radians(),
-    }))
+    Ok(Some((min.to_radians(), max.to_radians())))
 }
 
 fn bounds_in_chart(
@@ -261,4 +549,84 @@ fn bounds_in_chart(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use crate::{Job, OperationPlanningSource, Planner, analyse_step};
+
+    thread_local! {
+        pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn faced_mold_generates_cross_finish_and_explains_remaining_refusals() {
+        let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+        let mut planner = Planner::default();
+        ENTRY_PROBE_REFUSALS.set(0);
+        let cold = planner.plan_preview(&part, Job::default()).unwrap();
+
+        let operation = |id| cold.job.operations.iter().find(|op| op.id == id).unwrap();
+        let published: Vec<_> = cold
+            .programs
+            .iter()
+            .flat_map(|setup| &setup.toolpaths)
+            .map(|path| path.op.0.as_str())
+            // Other registered strategies may also publish; only check finishing.
+            .filter(|id| id.contains("_finish"))
+            .collect();
+        assert_eq!(published, ["top-parallel_finish-acce26915cf2086f"]);
+        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 3);
+
+        for (id, guidance) in [
+            (
+                "top-parallel_finish-94b94e787248beee",
+                "Change the pass angle",
+            ),
+            (
+                "top-waterline_finish-94b94e787248beee",
+                "finish a shallower band",
+            ),
+        ] {
+            let refused = operation(id);
+            assert_eq!(refused.status.as_deref(), Some("refused"));
+            let reason = refused.reason.as_deref().unwrap();
+            assert!(reason.contains("Rough an entry opening"), "{reason}");
+            assert!(reason.contains(guidance), "{reason}");
+            assert!(reason.contains("mm above the tool tip"), "{reason}");
+            assert!(reason.contains("near setup X"), "{reason}");
+        }
+        let rest = operation("top-parallel_finish-be3dcc38178570ba");
+        assert_eq!(rest.status.as_deref(), Some("refused"));
+        let reason = rest.reason.as_deref().unwrap();
+        // The coarse stock bound lets rest finishing reach the entry probe.
+        assert!(reason.contains("Rough an entry opening"), "{reason}");
+        assert!(!reason.contains("lattice"), "{reason}");
+
+        let warm = planner.plan_preview(&part, Job::default()).unwrap();
+        let activity: Vec<_> = warm
+            .operation_outcomes
+            .iter()
+            .filter_map(|outcome| outcome.planning)
+            .collect();
+        // Every planned operation is reused, however many strategies are registered.
+        let planned = cold
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| outcome.planning.is_some())
+            .count();
+        assert!(planned >= 5);
+        assert_eq!(activity.len(), planned);
+        assert!(
+            activity
+                .iter()
+                .all(|item| item.source == OperationPlanningSource::Reused)
+        );
+        assert_eq!(
+            serde_json::to_vec(&cold).unwrap(),
+            serde_json::to_vec(&warm).unwrap()
+        );
+    }
 }

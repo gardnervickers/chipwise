@@ -5,23 +5,24 @@
 //! The strategy supports full-depth radial finishing and one optional spring
 //! pass. A separate finish stepdown and repeated spring passes are refused. An
 //! authored start applies to a single resolved loop. Containment needs the
-//! shared Selection API. Wear compensation needs support in the TCP post.
+//! shared Selection API.
 
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::EntryStyle,
+    link::{EntryStyle, OrderingMode},
+    pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
-    Point2, Point3, Rigid, Unit3, Vec3,
+    Point2, Vec3,
     plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
-    Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, Tabs,
+    Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, StockCutting, Tabs,
 };
 use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
@@ -36,17 +37,10 @@ impl NextPlanner for Planner {
         let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
             .map_err(|error| configure_error(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| configure_error(&input, Some(origin), message);
-        let mount = super::environment::setup_mount(input.resolved_setup).map_err(invalid)?;
-        let [x, y, z] = [0, 4, 8].map(|i| {
-            let rows = &mount.work_from_part;
-            Unit3::new(Vec3::new(rows[i], rows[i + 1], rows[i + 2]))
-                .ok_or_else(|| invalid("Invalid setup axes".into()))
-        });
-        let chart = PlaneChart::new(
-            Rigid::from_axes(Point3::from_array(origin), x?, y?, 1e-9)
-                .map_err(|error| invalid(error.to_string()))?,
-        );
-        let policy = Fixed(z?);
+        let (frame, axis) =
+            super::environment::operation_frame(input.operation_setup).map_err(invalid)?;
+        let chart = PlaneChart::new(frame);
+        let policy = Fixed(axis);
         let operation = input.operation;
         let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
         let tool = input
@@ -63,17 +57,17 @@ impl NextPlanner for Planner {
         let settings = Value::Object(operation.overrides.clone());
         let sizing = |field: &str| number(settings.get(field).unwrap_or(&calculated[field]), field);
         let resolved = |field: &str| number(&operation.params[field]["value"], field);
-        let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
+        let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         let top = stock.max[2];
         let mut floor = resolved("floor_z_mm").map_err(invalid)?;
         let breakthrough = optional_number(settings.get("breakthrough_mm"), "breakthrough", 0.)
             .map_err(invalid)?;
         if breakthrough > 0. {
-            let part = crate::plan::stock_bounds(input.part.bbox, input.resolved_setup, false)
+            let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
                 .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
             if (stock.min[2] - part.min[2]).abs() > 1e-6
-                || crate::fixtures::lowest_side_depth(input.resolved_setup).is_some()
+                || crate::fixtures::lowest_side_depth(input.operation_setup).is_some()
                 || settings.get("floor_z_mm").is_some()
             {
                 return Err(invalid(
@@ -107,16 +101,12 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        match settings["compensation"].as_str() {
-            None if settings["compensation"].is_null() => {}
-            Some("computer") => {}
-            Some("wear") => {
-                return Err(invalid(
-                    "Wear compensation is unavailable in the TCP post".into(),
-                ));
-            }
+        let compensation = match settings["compensation"].as_str() {
+            None if settings["compensation"].is_null() => Compensation::Computer,
+            Some("computer") => Compensation::Computer,
+            Some("wear") => Compensation::Wear,
             _ => return Err(invalid("Choose computer or wear compensation".into())),
-        }
+        };
         if !settings["containment"].is_null() {
             return Err(invalid(
                 "Contour containment requires the shared Selection API".into(),
@@ -191,11 +181,12 @@ impl NextPlanner for Planner {
             spring_pass,
             tabs,
             ordering,
-            compensation: Compensation::Computer,
+            compensation,
         };
+        let wear = compensation == Compensation::Wear;
         let mut links = pattern.link_options(
-            lead(&settings, profile_entry, "lead_in").map_err(invalid)?,
-            lead(&settings, profile_entry, "lead_out").map_err(invalid)?,
+            lead(&settings, profile_entry, "lead_in", wear).map_err(invalid)?,
+            lead(&settings, profile_entry, "lead_out", wear).map_err(invalid)?,
         );
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
@@ -227,13 +218,65 @@ impl NextPlanner for Planner {
         if rpm <= 0. {
             return Err(invalid("Spindle speed must be positive".into()));
         }
+        let stock_profile = pattern
+            .boundaries
+            .iter()
+            .all(|boundary| boundary.side == Side::Outside);
+        let mut rough_rpm = rpm;
+        let mut finish_feed = feed;
+        let cutting = if stock_profile {
+            let modeled = |field: &str| number(&calculated[field], field).map_err(invalid);
+            let rough_model_rpm = modeled("roughing_spindle_rpm")?;
+            let slot_model_rpm = modeled("slotting_spindle_rpm")?;
+            if settings.get("spindle_rpm").is_none() {
+                rough_rpm = rpm.min(rough_model_rpm).min(slot_model_rpm);
+            }
+            let scaled = |feed: f64, model_rpm: f64| feed * (rough_rpm / model_rpm).min(1.0);
+            finish_feed = if settings.get("feed_mm_min").is_some() {
+                feed
+            } else {
+                scaled(feed, rpm)
+            };
+            let rough_feed = sizing("roughing_feed_mm_min").map_err(invalid)?;
+            let rough_feed = if settings.get("roughing_feed_mm_min").is_some() {
+                rough_feed
+            } else {
+                scaled(rough_feed, rough_model_rpm)
+            };
+            Some(StockCutting {
+                finish_stepover: finishing
+                    .map_or(sizing("stepover_mm").map_err(invalid)?, |finish| {
+                        finish.stepover
+                    }),
+                rough_stepover: sizing("roughing_stepover_mm").map_err(invalid)?,
+                rough_stepdown: sizing("roughing_stepdown_mm").map_err(invalid)?,
+                rough_feed,
+                slot_stepdown: modeled("slotting_stepdown_mm")?,
+                slot_feed: scaled(modeled("slotting_feed_mm_min")?, slot_model_rpm),
+            })
+        } else {
+            None
+        };
+        let from_stock = cutting.map(|cutting| {
+            pattern
+                .from_stock(cutting)
+                .with_feeds(finish_feed, plunge.min(cutting.slot_feed))
+        });
+        let strategy = from_stock
+            .as_ref()
+            .map_or(&pattern as &dyn Pattern, |pattern| pattern);
+        if from_stock.is_some() {
+            // Generated rough paths enter from proven air or start with a ramp
+            // on their own ring. An independent tangent entry can open a new slot.
+            links.ordering = OrderingMode::AsPrepared;
+        }
         let mut planned = chain(
             &OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
                 chart: &chart,
                 region: None,
-                pattern: &pattern,
+                pattern: strategy,
                 policy: &policy,
                 projection: Projection::CheckOnly,
                 fit_located_arcs: false,
@@ -254,13 +297,51 @@ impl NextPlanner for Planner {
             },
             links,
         )?;
-        planned.path.spans.insert(
-            0,
-            Span::Event(MachineEvent::Spindle {
-                rpm,
-                direction: SpindleDirection::Cw,
-            }),
-        );
+        let mut spindle = rpm;
+        if let Some(stock_pattern) = from_stock {
+            let report = stock_pattern.report();
+            let mut readouts = json!({
+                "finishing": {
+                    "stepdownMm": report.finish_stepdown,
+                    "feedMmMin": if report.rough_rings > 0 { finish_feed } else { feed },
+                },
+            });
+            let mut notes = Vec::new();
+            if let Some(cutting) = cutting.filter(|_| report.rough_rings > 0) {
+                spindle = rough_rpm;
+                if report.rough_stepdown > 0.0 {
+                    readouts["roughing"] = json!({
+                        "stepdownMm": report.rough_stepdown,
+                        "feedMmMin": cutting.rough_feed,
+                    });
+                }
+                if report.slot_stepdown > 0.0 {
+                    readouts["slotting"] = json!({
+                        "stepdownMm": report.slot_stepdown,
+                        "feedMmMin": cutting.slot_feed,
+                    });
+                }
+                if report.rough_rings > 12 {
+                    notes.push(format!(
+                        "This contour needs {} roughing rings. Consider an adaptive or dedicated roughing operation.",
+                        report.rough_rings
+                    ));
+                }
+            }
+            planned.execution = Some(super::OperationExecution {
+                readouts: json!({"contourPasses": readouts}),
+                notes,
+            });
+        }
+        if let Some(path) = &mut planned.path {
+            path.spans.insert(
+                0,
+                Span::Event(MachineEvent::Spindle {
+                    rpm: spindle,
+                    direction: SpindleDirection::Cw,
+                }),
+            );
+        }
         Ok(planned)
     }
 }
@@ -369,7 +450,7 @@ fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, 
     }))
 }
 
-fn lead(settings: &Value, entry: &Value, name: &str) -> Result<Lead, String> {
+fn lead(settings: &Value, entry: &Value, name: &str, wear: bool) -> Result<Lead, String> {
     let kind = settings
         .get(format!("{name}_type"))
         .or_else(|| entry[name].get("kind"))
@@ -380,7 +461,7 @@ fn lead(settings: &Value, entry: &Value, name: &str) -> Result<Lead, String> {
         .or_else(|| entry[name].get("size_mm"))
         .map(|value| number(value, "lead size"))
         .transpose()?;
-    let default = if size.is_none_or(|size| size == 0.) {
+    let default = if (!wear && size.is_none()) || size == Some(0.) {
         "none"
     } else {
         "line"
@@ -388,10 +469,11 @@ fn lead(settings: &Value, entry: &Value, name: &str) -> Result<Lead, String> {
     let size = size.unwrap_or(2.);
     match kind.unwrap_or(default) {
         "arc" if size > 0. => Ok(Lead::Arc(size)),
+        "arc_with_line" if size > 0. => Ok(Lead::ArcWithLine(size)),
         "line" if size > 0. => Ok(Lead::Line(size)),
-        "arc" | "line" => Err("Arc and line leads need a positive size".into()),
+        "arc" | "arc_with_line" | "line" => Err("Arc and line leads need a positive size".into()),
         "none" => Ok(Lead::None),
-        _ => Err("Choose arc, line, or none for the contour lead".into()),
+        _ => Err("Choose line, arc, arc with line, or none for the contour lead".into()),
     }
 }
 

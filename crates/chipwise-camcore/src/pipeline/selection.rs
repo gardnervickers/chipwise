@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use chipwise_geom::plane2d::Contour2;
+use chipwise_geom::plane2d::{Contour2, Region2};
 
 use crate::{
     pattern::{Pass, Pattern, PatternCtx},
@@ -58,6 +58,19 @@ impl Pattern for SelectedPattern<'_> {
 
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.pattern.generate(ctx)
+    }
+
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.pattern.generate_selected(ctx, selection, region)
     }
 
     fn generate_on(

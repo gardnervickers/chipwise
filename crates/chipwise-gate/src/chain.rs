@@ -6,12 +6,12 @@ use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
-    pipeline::{self, OpInput, PlanEnv, Stage as PlanStage},
+    pipeline::{self, OpInput, PlanEnv, PlanError, Stage as PlanStage},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
-    Bvh, Curve3, Point3, RemovalCylinder, TriMesh, Unit3, tolerance::ToleranceBudget,
+    Bvh, Curve3, Point3, TriMesh, Unit3, removal::RemovalVolumes, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
 use chipwise_post::{WorkOffset, tcp};
@@ -66,45 +66,60 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, Failure> {
-    let (path, scene) = with_plan_env(operation.allowance, input, |env, linker| {
+    let (path, scene) = with_planning_environment(operation, input, |operation, env, linker| {
         pipeline::plan(operation, env, linker)
-    })?;
-    let path = path.map_err(|e| {
-        let stage = match e.stage {
-            PlanStage::Linking => Stage::Link,
-            PlanStage::Validation => Stage::Validate,
-            _ => Stage::Plan,
-        };
-        failure(stage, e)
     })?;
     Ok(Planned { path, scene })
 }
 
-/// Borrow the standard planning environment for a strategy with its own pipeline.
-///
-/// The callback can carry typed planning errors and strategy diagnostics in its
-/// result. The outer result reports failures to configure the shared scene.
-pub fn with_plan_env<'scene, T>(
-    allowance: f64,
+/// Use the standard planning environment and linker with an operation-specific
+/// pipeline entry point.
+pub fn with_planning_environment<'scene, T>(
+    operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
-    plan: impl FnOnce(&mut PlanEnv<'_>, &StandardLinker<'_>) -> T,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
-    with_plan_env_and_removal(allowance, input, &[], plan)
+    with_environment(operation, input, Authorization::None, plan)
+        .map(|(value, scene, _)| (value, scene))
 }
 
-/// Build the normal operation scene with finite permissions for cutter gouge checks.
-pub fn with_plan_env_and_removal<'scene, T>(
-    allowance: f64,
+/// Supply the pattern's operation-local authorization to the standard scene.
+pub fn with_authorized_removal<'scene, T>(
+    operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
-    removal: &[RemovalCylinder],
-    plan: impl FnOnce(&mut PlanEnv<'_>, &StandardLinker<'_>) -> T,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, RemovalVolumes), Failure> {
+    with_environment(operation, input, Authorization::Pattern, plan)
+        .map(|(value, _, removal)| (value, removal))
+}
+
+/// Apply already resolved operation-local removal volumes to the standard scene.
+pub fn with_permitted_removal<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    removal: &RemovalVolumes,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_environment(operation, input, Authorization::Resolved(removal), plan)
+        .map(|(value, scene, _)| (value, scene))
+}
+
+enum Authorization<'a> {
+    None,
+    Pattern,
+    Resolved(&'a RemovalVolumes),
+}
+
+fn with_environment<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    authorization: Authorization<'_>,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>, RemovalVolumes), Failure> {
     let mut scene = ClearanceScene::new();
-    scene.set_permitted_removal(removal);
     scene
-        .add_part("target", input.part, 0.0, allowance)
+        .add_part("target", input.part, 0.0, operation.allowance)
         .map_err(|e| failure(Stage::Configure, e))?;
-    scene.prepare_removal_clearance(input.assembly, input.tolerance.total());
     for fixture in input.fixtures {
         scene
             .add_mesh(
@@ -115,24 +130,50 @@ pub fn with_plan_env_and_removal<'scene, T>(
             )
             .map_err(|e| failure(Stage::Configure, e))?;
     }
-    let mut env = PlanEnv {
-        part: input.part,
-        part_bvh: &Bvh::new(input.part),
-        scene: &scene,
-        pose_obstacles: None,
-        assembly: input.assembly,
-        admissible: &MachineAdmissible {
-            model: input.machine,
-            setup: input.setup,
-        },
-        tolerance: input.tolerance,
-        stock: Some(input.stock),
-        cancellation: Default::default(),
-        progress: None,
+    let admissible = MachineAdmissible {
+        model: input.machine,
+        setup: input.setup,
     };
+    let fallback = std::cell::OnceCell::new();
+    macro_rules! environment {
+        () => {
+            PlanEnv {
+                part: input.part,
+                part_bvh: scene
+                    .part_bvh(input.part)
+                    .unwrap_or_else(|| fallback.get_or_init(|| Bvh::new(input.part))),
+                scene: &scene,
+                pose_obstacles: None,
+                assembly: input.assembly,
+                admissible: &admissible,
+                tolerance: input.tolerance,
+                stock: Some(input.stock),
+                cancellation: Default::default(),
+                progress: None,
+            }
+        };
+    }
+    let removal = match authorization {
+        Authorization::None => RemovalVolumes::default(),
+        Authorization::Pattern => pipeline::authorized_removal(operation, &environment!())
+            .map_err(|error| failure(Stage::Plan, error))?,
+        Authorization::Resolved(removal) => removal.clone(),
+    };
+    if !removal.is_empty() {
+        scene.set_authorized_removal(removal.clone());
+        scene.prepare_removal_clearance(input.assembly, input.tolerance.total());
+    }
+    let mut env = environment!();
     let linker = StandardLinker::new(input.link_options, Some(input.stock));
-    let result = plan(&mut env, &linker);
-    Ok((result, scene))
+    let path = plan(operation, &mut env, &linker).map_err(|e| {
+        let stage = match e.stage {
+            PlanStage::Linking => Stage::Link,
+            PlanStage::Validation => Stage::Validate,
+            _ => Stage::Plan,
+        };
+        failure(stage, e)
+    })?;
+    Ok((path, scene, removal))
 }
 
 /// A canonical tool's geometry and orientation-error lever.

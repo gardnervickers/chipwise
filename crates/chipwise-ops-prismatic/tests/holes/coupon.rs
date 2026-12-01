@@ -377,11 +377,9 @@ pub fn plan(
     let chart = PlaneChart::new(chart_frame);
     let mut scene = ClearanceScene::new();
     if protect {
-        scene.set_permitted_removal(
-            case.permitted_removal
-                .get(spec.id)
-                .map_or(&[], Vec::as_slice),
-        );
+        if let Some(volumes) = case.authorized_removal.get(spec.id) {
+            scene.set_authorized_removal(volumes.clone());
+        }
         scene.add_part("plate", &case.part, 0.0, 0.0).unwrap();
         scene.prepare_removal_clearance(&assembly, TOL);
     }

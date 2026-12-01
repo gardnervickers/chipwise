@@ -149,7 +149,8 @@ impl StandardLinker<'_> {
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
             stock_bounds,
             stock: None,
-            local_stock: Some(LocalStock::new(stock)),
+            local_stock: Some(LocalStock::new(stock, true)),
+            incoming_stock: Some(stock),
             count: &AtomicUsize::new(0),
             radius: assembly_radius(env.assembly),
         };

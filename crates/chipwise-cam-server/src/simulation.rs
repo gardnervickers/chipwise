@@ -1,8 +1,8 @@
 //! Lowered canonical replay and revision-local playback artifacts.
 //!
-//! Replay uses the generic XYZ profile and setup work frame. Physical NC line
-//! attribution and fixture sweeps are deferred. The TCP post separately checks
-//! its output with the independent controller decoder.
+//! Replay uses the configured kinematics in the zero-angle setup work frame.
+//! Lowering certifies index sweeps against fixture geometry. The TCP post
+//! separately checks its output with the independent controller decoder.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -15,14 +15,14 @@ use std::{
 
 use axum::body::Bytes;
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram};
-use chipwise_geom::{Point3, RemovalCylinder, Unit3};
 use chipwise_kinematics::{Kinematics, Setup};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, Timing},
     playback,
     stock::{
-        RegionKind, Settings, Simulation, StockShape, StockTransfer, simulate_with_transfer_until,
+        RegionKind, RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
+        simulate_with_transfer_and_removal_until,
     },
     tool::{Component, Tool},
 };
@@ -174,34 +174,6 @@ impl SetupSimulation {
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = geometry::display_frame(planned, Some(setup_id))?;
-        let part = part.with_permitted_removal(
-            program
-                .toolpaths
-                .iter()
-                .enumerate()
-                .filter_map(|(index, path)| {
-                    let cylinders = program.permitted_removal.get(&path.op.0)?;
-                    Some(
-                        cylinders
-                            .iter()
-                            .map(|cylinder| {
-                                let axis = Unit3::new(Point3::from_array(
-                                    frame.direction(cylinder.axis_out().get().to_array()),
-                                ))?;
-                                RemovalCylinder::new(
-                                    Point3::from_array(frame.work(cylinder.mouth().to_array())),
-                                    axis,
-                                    cylinder.depth_mm(),
-                                    cylinder.radius_mm(),
-                                )
-                            })
-                            .collect::<Option<Vec<_>>>()
-                            .map(|cylinders| (index, cylinders)),
-                    )
-                })
-                .collect::<Option<BTreeMap<_, _>>>()
-                .ok_or("Invalid removal cylinder in the setup frame")?,
-        );
         let machine = lowered
             .lowering
             .machine
@@ -251,8 +223,27 @@ impl SetupSimulation {
         let ops = operations(program, &motion, draft, planned);
         let mut issues = Vec::new();
         let transferred = transfer.is_some();
+        let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
+            None
+        } else {
+            let volumes: Vec<_> = lowered
+                .lowering
+                .lowered
+                .ops
+                .iter()
+                .map(|op| program.authorized_removal.get(&op.0).cloned())
+                .collect();
+            Some(RemovalAuthorization::distance(move |op, point| {
+                volumes
+                    .get(op)
+                    .and_then(Option::as_ref)
+                    .map_or(f64::INFINITY, |volumes| {
+                        volumes.deviation_distance(frame.model(point).into())
+                    })
+            }))
+        };
         let started = Instant::now();
-        let stock = simulate_with_transfer_until(
+        let stock = simulate_with_transfer_and_removal_until(
             machine.as_ref(),
             &motion.moves,
             StockShape::Box { min, max },
@@ -263,6 +254,7 @@ impl SetupSimulation {
                 ..Settings::default()
             },
             transfer,
+            removal,
             canceled,
         )?;
         log_timing(rev, "simulation stock replay", started);

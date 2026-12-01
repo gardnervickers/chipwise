@@ -1,0 +1,850 @@
+//! Stock-aware exterior contours on planar charts.
+
+use std::sync::OnceLock;
+
+use chipwise_camcore::{
+    pattern::{ChartPath, ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent},
+    pipeline::{PlanError, PlanErrorKind, Projection, Stage},
+};
+use chipwise_geom::{
+    Point2, Rigid, StandardChart, Unit3,
+    plane2d::{
+        BooleanOp, Contour2, EdgeKind, OffsetOptions, Plane2dError, Region2, Seg2,
+        classify_open_contour, stock_band_width,
+    },
+    tolerance::ToleranceStage,
+};
+use chipwise_stockview::PlaneSection;
+use chipwise_toolpath::{Feed, MoveKind};
+
+use super::{
+    Boundary, Contour, MAX_PASSES, MetricFrame, PreparedContour, Side, TabPlacement, Tabs, positive,
+};
+
+/// Cutting limits and feeds for an exterior profile that may encounter uncut stock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StockCutting {
+    /// Maximum radial finish engagement, in mm.
+    pub finish_stepover: f64,
+    /// Maximum radial side-roughing engagement, in mm.
+    pub rough_stepover: f64,
+    /// Maximum side-roughing stepdown, in mm.
+    pub rough_stepdown: f64,
+    /// Side-roughing feed, in mm/min.
+    pub rough_feed: f64,
+    /// Maximum opening-slot stepdown, in mm.
+    pub slot_stepdown: f64,
+    /// Opening-slot feed, in mm/min.
+    pub slot_feed: f64,
+}
+
+/// Cutting settings actually used by the stock-aware pattern.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct StockReport {
+    /// Maximum number of roughing rings at any one boundary.
+    pub rough_rings: usize,
+    /// Largest axial increment used by a roughing ring.
+    pub rough_stepdown: f64,
+    /// Largest axial increment used to open a closed first ring.
+    pub slot_stepdown: f64,
+    /// Largest axial increment of the finishing passes.
+    pub finish_stepdown: f64,
+}
+
+/// Apply the planar incoming-stock planner, retaining the normal contour when no roughing is needed.
+pub struct StockContour<'a> {
+    profile: &'a Contour,
+    cutting: StockCutting,
+    feeds: Option<(f64, f64)>,
+    report: OnceLock<StockReport>,
+}
+
+impl StockContour<'_> {
+    /// Read the settings used by the first generation of this pattern.
+    pub fn report(&self) -> StockReport {
+        self.report.get().copied().unwrap_or_default()
+    }
+
+    /// Set the finishing and ramp feeds when an operation needs roughing.
+    pub fn with_feeds(mut self, finish: f64, ramp: f64) -> Self {
+        self.feeds = Some((finish, ramp));
+        self
+    }
+}
+
+impl Pattern for StockContour<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let (mut prepared, report) = self.profile.prepare_with_stock(ctx, self.cutting)?;
+        if let Some((finish, ramp)) = self.feeds.filter(|_| report.rough_rings > 0) {
+            for pass in &mut prepared.passes {
+                if let Pass::Chart { path, .. } = pass {
+                    let intents = path
+                        .intent
+                        .get_or_insert_with(|| vec![SegmentIntent::default(); path.segments.len()]);
+                    for intent in intents {
+                        intent.feed = Some(intent.feed.unwrap_or(Feed::PerMinute(
+                            if intent.kind == Some(MoveKind::Ramp) {
+                                ramp
+                            } else {
+                                finish
+                            },
+                        )));
+                    }
+                }
+            }
+        }
+        let _ = self.report.set(report);
+        Ok(prepared.passes)
+    }
+}
+
+impl Contour {
+    /// Wrap a profile with a planner that roughs material from incoming stock.
+    /// Use a fixed chart-normal tool axis for stock-aware cuts.
+    pub fn from_stock(&self, cutting: StockCutting) -> StockContour<'_> {
+        StockContour {
+            profile: self,
+            cutting,
+            feeds: None,
+            report: OnceLock::new(),
+        }
+    }
+
+    fn prepare_with_stock(
+        &self,
+        ctx: &PatternCtx<'_>,
+        cutting: StockCutting,
+    ) -> Result<(PreparedContour, StockReport), PlanError> {
+        let finishing_only = || {
+            self.prepare(ctx).map(|prepared| {
+                (
+                    prepared,
+                    StockReport {
+                        finish_stepdown: (self.top - self.floor)
+                            / ((self.top - self.floor) / self.stepdown).ceil(),
+                        ..StockReport::default()
+                    },
+                )
+            })
+        };
+        let (Some(stock), Some(StandardChart::Plane(frame))) = (ctx.stock, ctx.chart.standard())
+        else {
+            return finishing_only();
+        };
+        if self
+            .boundaries
+            .iter()
+            .any(|boundary| boundary.side != Side::Outside || !boundary.contour.is_closed())
+        {
+            return finishing_only();
+        }
+
+        self.validate(ctx)?;
+        let radius = ctx.cutter.profile().max_radius();
+        if ![
+            radius,
+            cutting.finish_stepover,
+            cutting.rough_stepover,
+            cutting.rough_stepdown,
+            cutting.rough_feed,
+            cutting.slot_stepdown,
+            cutting.slot_feed,
+        ]
+        .into_iter()
+        .all(positive)
+        {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "Stock-aware contour cutting requires positive cutting limits and feeds.",
+            ));
+        }
+        let fitting_share = ctx.tolerance.share(ToleranceStage::Fitting);
+        let tol = (fitting_share / 8.0).clamp(1e-7, 0.01);
+        let options = OffsetOptions { tolerance_mm: tol };
+        let matrix = frame.to_matrix();
+        let x = Unit3::new(matrix.x_axis.truncate()).unwrap();
+        let y = Unit3::new(matrix.y_axis.truncate()).unwrap();
+        let section = |depth| -> Result<_, PlanError> {
+            let map_error =
+                |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
+            let origin = ctx
+                .chart
+                .lift(Point2::ZERO, depth)
+                .map_err(|error| map_error(error.to_string()))?
+                .point;
+            let plane = Rigid::from_axes(origin, x, y, 1e-10)
+                .map_err(|error| map_error(error.to_string()))?;
+            stock
+                .section_above(&plane, ctx.tolerance.total().max(0.2))
+                .map_err(|error| map_error(error.to_string()))
+        };
+        let incoming = section(self.floor)?;
+        if incoming.region.components().is_empty() {
+            return finishing_only();
+        }
+
+        let finishing_allowance = self.finishing.map_or(cutting.finish_stepover, |finish| {
+            finish.stepover * finish.count as f64
+        });
+        // A reserve below the modeled width leaves room for the curved cutting
+        // edge and approximate offsets, especially where an offset rounds a corner.
+        let spacing = cutting.rough_stepover.min(radius) * 0.9;
+        let air_margin = ctx.tolerance.total().max(0.1);
+        let convex_stock = convex(&incoming.region);
+        // For convex stock, a half-plane through the nearest stock point
+        // contains all the material. Its cap of the cutter disk can put at
+        // most twice the tangential contact angle on the leading edge.
+        let cap = radius
+            * (1.0 - (0.5 * (1.0 - cutting.rough_stepover.min(radius) / radius).acos()).cos());
+        let mut layouts = Vec::with_capacity(self.boundaries.len());
+        for boundary in &self.boundaries {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let geometry_error = |error| boundary.geometry_error(ctx, self.floor, error);
+            let target = Region2::from_contours(vec![boundary.contour.clone()], tol)
+                .map_err(geometry_error)?;
+            let wall = if self.radial_stock > 0.0 {
+                target
+                    .offset(self.radial_stock, options)
+                    .map_err(geometry_error)?
+                    .region
+            } else {
+                target
+            };
+            let width =
+                stock_width(&incoming, &wall, air_margin / 4.0, options).map_err(geometry_error)?;
+            let mut rings = Vec::new();
+            let finish_reaches_stock = || {
+                let offset = boundary.offset(
+                    MetricFrame::IDENTITY,
+                    radius + self.radial_stock,
+                    options,
+                    tol,
+                    fitting_share,
+                )?;
+                for ring in offset.rings {
+                    if classify_open_contour(&ring, &incoming.region, -radius)?
+                        .iter()
+                        .any(|edge| edge.kind == EdgeKind::Closed)
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            if width > cutting.finish_stepover + ctx.tolerance.total()
+                && finish_reaches_stock().map_err(geometry_error)?
+            {
+                // Reserve stock for the finish passes. If the authored reserve
+                // exceeds the incoming band, the original finishing paths suffice.
+                let excess = (width - finishing_allowance).max(0.0);
+                let outer_span = if convex_stock {
+                    (excess - cap * 0.75).max(0.0)
+                } else {
+                    (excess - spacing).max(0.0)
+                };
+                let count = if excess > 0.0 {
+                    ((outer_span / spacing).ceil() as usize).saturating_add(1)
+                } else {
+                    0
+                };
+                if count > MAX_PASSES {
+                    return Err(boundary.error(
+                        ctx,
+                        self.floor,
+                        PlanErrorKind::InvalidInput,
+                        "Contour roughing exceeds the pass limit. Increase roughing stepover."
+                            .into(),
+                    ));
+                }
+                for index in (0..count).rev() {
+                    ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                    let extra = if count > 1 {
+                        outer_span * (index as f64 / (count - 1) as f64)
+                    } else {
+                        0.0
+                    };
+                    let distance = radius + self.radial_stock + finishing_allowance + extra;
+                    let offset = boundary
+                        .offset(MetricFrame::IDENTITY, distance, options, tol, fitting_share)
+                        .map_err(geometry_error)?;
+                    for ring in offset.rings {
+                        let ring = if boundary.reverse(&ring, self.direction, true) {
+                            ring.reversed()
+                        } else {
+                            ring
+                        };
+                        let access = clip_ring(&ring, &incoming.region, radius + air_margin, tol)
+                            .map_err(geometry_error)?;
+                        if let Some(access) = access {
+                            rings.push(Ring {
+                                distance,
+                                source: offset.source.clone(),
+                                path: ring,
+                                access,
+                            });
+                        }
+                    }
+                }
+            }
+            layouts.push(rings);
+        }
+        if layouts.iter().all(Vec::is_empty) {
+            return finishing_only();
+        }
+        let height = self.top - self.floor;
+        let depth_count = (height / cutting.rough_stepdown).ceil() as usize;
+        let rough_step = height / depth_count as f64;
+        if depth_count > MAX_PASSES {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "Contour roughing exceeds the pass limit. Increase roughing stepdown.",
+            ));
+        }
+
+        let mut report = StockReport::default();
+        let mut planned = Vec::new();
+        for (boundary, rings) in self.boundaries.iter().zip(layouts) {
+            let geometry_error = |error| boundary.geometry_error(ctx, self.floor, error);
+            let tabs = if rings.is_empty() {
+                self.tabs.clone()
+            } else {
+                self.tabs
+                    .as_ref()
+                    .map(|tabs| anchored_tabs(self, boundary, tabs, radius, options, fitting_share))
+                    .transpose()
+                    .map_err(geometry_error)?
+            };
+            let has_slot = if let Some(ring) = rings.first() {
+                !convex_stock
+                    || classify_open_contour(&ring.path, &incoming.region, cap - radius)
+                        .map_err(geometry_error)?
+                        .iter()
+                        .any(|edge| edge.kind == EdgeKind::Closed)
+            } else {
+                false
+            };
+            let slot_count = (rough_step / cutting.slot_stepdown).ceil() as usize;
+            if has_slot && slot_count.saturating_mul(depth_count) > MAX_PASSES {
+                return Err(self.error(
+                    ctx,
+                    PlanErrorKind::InvalidInput,
+                    "Contour opening exceeds the pass limit. Increase slotting stepdown.",
+                ));
+            }
+            report.rough_rings = report.rough_rings.max(rings.len());
+            if !rings.is_empty() {
+                for level in 1..=depth_count {
+                    ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                    let depth = if level == depth_count {
+                        self.floor
+                    } else {
+                        self.top - rough_step * level as f64
+                    };
+                    let previous = self.top - rough_step * (level - 1) as f64;
+                    let layer = if level == depth_count {
+                        incoming.clone()
+                    } else {
+                        section(depth)?
+                    };
+                    for (index, ring) in rings.iter().enumerate() {
+                        let slot = has_slot && index == 0;
+                        let count = if slot { slot_count } else { 1 };
+                        let ap = (previous - depth) / count as f64;
+                        let feed = if slot {
+                            cutting.slot_feed
+                        } else {
+                            cutting.rough_feed
+                        };
+                        for increment in 1..=count {
+                            let tip = if increment == count {
+                                depth
+                            } else {
+                                previous - ap * increment as f64
+                            };
+                            let access = if tabs
+                                .as_ref()
+                                .is_some_and(|tabs| tip < self.floor + tabs.height)
+                            {
+                                Some(ring.path.clone())
+                            } else if layer.region == incoming.region {
+                                Some(ring.access.clone())
+                            } else {
+                                clip_ring(&ring.path, &layer.region, radius + air_margin, tol)
+                                    .map_err(geometry_error)?
+                            };
+                            if let Some(access) = access {
+                                let pass = rough_pass(
+                                    self,
+                                    ctx,
+                                    ring,
+                                    access,
+                                    tip,
+                                    feed,
+                                    tol,
+                                    radius,
+                                    tabs.as_ref(),
+                                )?;
+                                if planned.len() == MAX_PASSES {
+                                    return Err(self.error(
+                                        ctx,
+                                        PlanErrorKind::InvalidInput,
+                                        "Contour exceeds the maximum number of passes.",
+                                    ));
+                                }
+                                planned.push(pass);
+                                if slot {
+                                    report.slot_stepdown = report.slot_stepdown.max(ap);
+                                } else {
+                                    report.rough_stepdown = report.rough_stepdown.max(ap);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut finish = self.clone();
+            finish.boundaries = vec![boundary.clone()];
+            let max_finish_depth = height / (height / finish.stepdown).ceil();
+            report.finish_stepdown = report.finish_stepdown.max(max_finish_depth);
+            if rings.is_empty() {
+                planned.extend(finish.prepare(ctx)?.passes);
+                continue;
+            }
+
+            let count = self.finishing.map_or(1, |finish| finish.count);
+            let step = self.finishing.map_or(0.0, |finish| finish.stepover);
+            finish.finishing = None;
+            if self.finishing.is_some() {
+                finish.tabs = tabs.filter(|tabs| tabs.on_finishing);
+            }
+            for index in (0..count).rev() {
+                finish.radial_stock = self.radial_stock + index as f64 * step;
+                finish.spring_pass = self.spring_pass && index == 0;
+                let mut prepared = finish.prepare(ctx)?;
+                for pass in &mut prepared.passes {
+                    if let Pass::Chart {
+                        info,
+                        path,
+                        projection,
+                    } = pass
+                    {
+                        info.prepared_entry = true;
+                        *projection = Some(Projection::CheckOnlyAnalytic);
+                        let ring = Contour2::new(path.segments.clone(), true, tol)
+                            .map_err(geometry_error)?;
+                        if path.depths.is_none() {
+                            if let Some(access) =
+                                clip_ring(&ring, &incoming.region, radius + air_margin, tol)
+                                    .map_err(geometry_error)?
+                            {
+                                if access.is_closed() && info.wear.is_none() {
+                                    add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
+                                        .map_err(geometry_error)?;
+                                } else {
+                                    path.segments = access.segments().to_vec();
+                                }
+                            }
+                        } else if info.wear.is_none() {
+                            add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
+                                .map_err(geometry_error)?;
+                        }
+                    }
+                }
+                planned.append(&mut prepared.passes);
+            }
+        }
+        if planned.len() > MAX_PASSES {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "Contour exceeds the maximum number of passes.",
+            ));
+        }
+        for (index, pass) in planned.iter_mut().enumerate() {
+            if let Pass::Chart { info, .. } = pass {
+                info.id = index as u32;
+            }
+        }
+        Ok((
+            PreparedContour {
+                passes: planned,
+                notes: Vec::new(),
+            },
+            report,
+        ))
+    }
+}
+
+struct Ring {
+    distance: f64,
+    source: Contour2,
+    path: Contour2,
+    access: Contour2,
+}
+
+fn anchored_tabs(
+    profile: &Contour,
+    boundary: &Boundary,
+    tabs: &Tabs,
+    radius: f64,
+    options: OffsetOptions,
+    fitting_share: f64,
+) -> Result<Tabs, Plane2dError> {
+    if matches!(tabs.placement, TabPlacement::Positions(_)) {
+        return Ok(tabs.clone());
+    }
+    let tol = options.tolerance_mm;
+    let offset = boundary.offset(
+        MetricFrame::IDENTITY,
+        radius + profile.radial_stock,
+        options,
+        tol,
+        fitting_share,
+    )?;
+    let mut anchors = Vec::new();
+    for ring in offset.rings {
+        let ring = if boundary.reverse(&ring, profile.direction, true) {
+            ring.reversed()
+        } else {
+            ring
+        };
+        let plan = tabs.plan(&ring, radius, tol, tabs.placement.clone())?;
+        anchors.extend(plan.intervals().iter().map(|interval| {
+            let point = plan
+                .contour()
+                .point_at(interval.start_mm.midpoint(interval.end_mm));
+            offset.source.closest_point(point)
+        }));
+    }
+    Ok(Tabs {
+        placement: TabPlacement::Positions(anchors),
+        ..tabs.clone()
+    })
+}
+
+fn stock_width(
+    stock: &PlaneSection,
+    wall: &Region2,
+    tolerance: f64,
+    options: OffsetOptions,
+) -> Result<f64, Plane2dError> {
+    let width = stock
+        .region
+        .components()
+        .iter()
+        .try_fold(0.0_f64, |width, component| {
+            component
+                .outer
+                .segments()
+                .iter()
+                .try_fold(width, |width, &edge| {
+                    Ok::<_, Plane2dError>(
+                        stock_band_width(edge, wall, tolerance)?
+                            .map_or(width, |band| width.max(band.upper_mm)),
+                    )
+                })
+        })?;
+    if convex(wall) {
+        return Ok(width);
+    }
+
+    // A recess can contain the farthest stock in its interior, where a
+    // stock-edge measurement alone misses it.
+    let covers = |distance: f64| -> Result<bool, Plane2dError> {
+        let envelope = wall.offset(distance, options)?.region;
+        Ok(stock
+            .region
+            .boolean(&envelope, BooleanOp::Difference, options)?
+            .region
+            .components()
+            .is_empty())
+    };
+    let mut low = width;
+    let guard = options.tolerance_mm;
+    if covers(low + guard)? {
+        return Ok(low + guard);
+    }
+    let seed = wall.components()[0].outer.segments()[0].from();
+    let bounds = stock.region.bounds();
+    let mut high = (bounds.min - seed)
+        .abs()
+        .max((bounds.max - seed).abs())
+        .length()
+        + tolerance;
+    while high - low > tolerance {
+        let mid = low.midpoint(high);
+        if mid == low || mid == high {
+            break;
+        }
+        if covers(mid)? {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    Ok(high + guard)
+}
+
+fn convex(stock: &Region2) -> bool {
+    let [component] = stock.components() else {
+        return false;
+    };
+    let edges = component.outer.segments();
+    component.holes.is_empty()
+        && edges
+            .iter()
+            .zip(edges.iter().cycle().skip(1))
+            .all(|(a, b)| {
+                !matches!(a, Seg2::Arc { ccw: false, .. })
+                    && a.tangent_at(1.0)
+                        .ok()
+                        .zip(b.tangent_at(0.0).ok())
+                        .is_some_and(|(a, b)| a.get().perp_dot(b.get()) >= -64.0 * f64::EPSILON)
+            })
+}
+
+/// Open the ring in an air span. Keep a short stretch of air at both endpoints
+/// so a tangent approach remains available even after geometry rounding.
+fn clip_ring(
+    ring: &Contour2,
+    stock: &Region2,
+    clearance: f64,
+    tol: f64,
+) -> Result<Option<Contour2>, Plane2dError> {
+    let mut air = Vec::<(f64, f64)>::new();
+    let mut distance = 0.0;
+    let mut segment = 0;
+    for edge in classify_open_contour(ring, stock, -clearance)? {
+        while segment < edge.segment_index {
+            distance += ring.segments()[segment].length();
+            segment += 1;
+        }
+        if edge.kind == EdgeKind::Open {
+            let len = edge.segment.length();
+            let start = distance + len * edge.fraction.start;
+            let end = distance + len * edge.fraction.end;
+            if let Some(last) = air.last_mut().filter(|last| (last.1 - start).abs() <= tol) {
+                last.1 = end;
+            } else {
+                air.push((start, end));
+            }
+        }
+    }
+    let length = ring.length();
+    if air.len() == 1 && air[0].0 == 0.0 && length - air[0].1 <= tol {
+        return Ok(None);
+    }
+    if air.first().is_some_and(|gap| gap.0 == 0.0)
+        && air.last().is_some_and(|gap| length - gap.1 <= tol)
+    {
+        let (_, end) = air.remove(0);
+        air.last_mut().unwrap().1 = length + end;
+    }
+    let Some((start, end)) = air
+        .into_iter()
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+    else {
+        return Ok(Some(ring.clone()));
+    };
+    if end - start < 8.0 * tol {
+        return Ok(Some(ring.clone()));
+    }
+    let lead = ((end - start) / 4.0).min(1.0);
+    let from = (end - lead).rem_euclid(length);
+    let to = (start + lead).rem_euclid(length);
+    let mut segments = window(
+        ring.segments(),
+        from,
+        if to > from { to } else { length },
+        tol,
+    )?;
+    if to < from {
+        segments.extend(window(ring.segments(), 0.0, to, tol)?);
+    }
+    Contour2::new(segments, false, tol).map(Some)
+}
+
+fn rough_pass(
+    profile: &Contour,
+    ctx: &PatternCtx<'_>,
+    ring: &Ring,
+    access: Contour2,
+    depth: f64,
+    feed: f64,
+    tol: f64,
+    radius: f64,
+    tabs: Option<&Tabs>,
+) -> Result<Pass, PlanError> {
+    let error =
+        |message: String| profile.error(ctx, PlanErrorKind::ToleranceNotAchievable, &message);
+    let closed = access.is_closed();
+    let mut path = if let Some(tabs) = tabs.filter(|tabs| depth < profile.floor + tabs.height) {
+        let placement = if let super::TabPlacement::Positions(positions) = &tabs.placement {
+            super::TabPlacement::ArcLengths(
+                chipwise_geom::plane2d::tab_positions_on_path(
+                    &ring.source,
+                    &ring.path,
+                    positions,
+                    tabs.width / 2.0,
+                    ring.distance + tol,
+                    tol,
+                )
+                .map_err(|e| error(e.to_string()))?,
+            )
+        } else {
+            tabs.placement.clone()
+        };
+        let (contour, tabs) = tabs
+            .for_ring(&access, profile.floor, depth, radius, tol, placement)
+            .map_err(|e| error(e.to_string()))?;
+        let mut passes = ContourPath {
+            contour,
+            depth,
+            tabs,
+        }
+        .generate(ctx)?;
+        let Pass::Chart { path, .. } = passes.remove(0) else {
+            unreachable!()
+        };
+        path
+    } else {
+        ChartPath::new(access.segments().to_vec())
+    };
+    let intents = path
+        .intent
+        .get_or_insert_with(|| vec![SegmentIntent::default(); path.segments.len()]);
+    for intent in intents {
+        if intent.kind.is_none() || intent.kind == Some(MoveKind::Cut) {
+            intent.feed = Some(Feed::PerMinute(feed));
+        }
+    }
+    if closed {
+        add_ramp(
+            &mut path,
+            depth,
+            profile.top + ctx.tolerance.total().max(0.5),
+            tol,
+        )
+        .map_err(|e| error(e.to_string()))?;
+    }
+    Ok(Pass::Chart {
+        info: PassInfo {
+            prepared_entry: true,
+            ..PassInfo::cut(0, depth)
+        },
+        path,
+        projection: Some(Projection::CheckOnlyAnalytic),
+    })
+}
+
+fn window(segments: &[Seg2], from: f64, to: f64, tol: f64) -> Result<Vec<Seg2>, Plane2dError> {
+    Ok(window_ranges(segments, from, to, tol)?
+        .into_iter()
+        .map(|(_, _, segment)| segment)
+        .collect())
+}
+
+fn window_ranges(
+    segments: &[Seg2],
+    from: f64,
+    to: f64,
+    tol: f64,
+) -> Result<Vec<(usize, f64, Seg2)>, Plane2dError> {
+    let mut result = Vec::new();
+    let mut start = 0.0;
+    for (index, &segment) in segments.iter().enumerate() {
+        let length = segment.length();
+        let end = start + length;
+        let a = from.max(start);
+        let b = to.min(end);
+        if b > a {
+            let a = if a - start <= tol {
+                0.0
+            } else {
+                (a - start) / length
+            };
+            let b = if end - b <= tol {
+                1.0
+            } else {
+                (b - start) / length
+            };
+            // Only discard short trimmed fragments at the window boundaries.
+            // Whole segments can be short tab transitions and must remain connected.
+            let whole_segment = a == 0.0 && b == 1.0;
+            if b > a && (whole_segment || (b - a) * length > tol) {
+                result.push((index, b, segment.subsegment(a, b, tol)?));
+            }
+        }
+        start = end;
+    }
+    Ok(result)
+}
+
+/// Lower the tool along the same ring before the level cut. On roughing
+/// levels all earlier axial layers of this exact cutter track have been swept.
+fn add_ramp(path: &mut ChartPath, depth: f64, top: f64, tol: f64) -> Result<(), Plane2dError> {
+    let start_depth = path.depths.as_ref().map_or(depth, |depths| depths[0]);
+    let rise = top - start_depth;
+    let length = path.segments.iter().map(|seg| seg.length()).sum::<f64>();
+    let travel = rise / 8_f64.to_radians().tan();
+    let turns = (travel / length).floor() as usize;
+    if turns > 256 {
+        return Err(Plane2dError::Resolution("Contour ramp exceeds 256 turns"));
+    }
+    let mut ramp = window_ranges(&path.segments, length - travel % length, length, tol)?;
+    let full_ring = || {
+        path.segments
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, segment)| (i, 1.0, segment))
+    };
+    for _ in 0..turns {
+        ramp.extend(full_ring());
+    }
+    if ramp.is_empty() {
+        ramp.extend(full_ring());
+    }
+    let ramp_len = ramp.iter().map(|(_, _, seg)| seg.length()).sum::<f64>();
+    let mut heights = vec![top];
+    let mut along = 0.0;
+    for &(index, fraction, segment) in &ramp {
+        along += segment.length();
+        let nominal = path.depths.as_ref().map_or(depth, |depths| {
+            depths[index] + (depths[index + 1] - depths[index]) * fraction
+        });
+        heights.push((top - rise * along / ramp_len).max(nominal));
+    }
+    heights.pop();
+    heights.extend(
+        path.depths
+            .take()
+            .unwrap_or_else(|| vec![depth; path.segments.len() + 1]),
+    );
+    let mut intents = vec![
+        SegmentIntent {
+            kind: Some(MoveKind::Ramp),
+            feed: None
+        };
+        ramp.len()
+    ];
+    intents.extend(
+        path.intent
+            .take()
+            .unwrap_or_else(|| vec![SegmentIntent::default(); path.segments.len()]),
+    );
+    let segments = ramp
+        .into_iter()
+        .map(|(_, _, segment)| segment)
+        .chain(path.segments.drain(..))
+        .collect();
+    *path = ChartPath {
+        segments,
+        depths: Some(heights),
+        intent: Some(intents),
+    };
+    Ok(())
+}

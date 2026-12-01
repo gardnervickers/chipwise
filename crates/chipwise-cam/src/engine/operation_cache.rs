@@ -181,14 +181,14 @@ impl OperationCache {
         let store = self
             .path_store
             .as_deref()
-            .filter(|_| inputs.persist_paths)
+            // Chamfer skip notes are kept only in the in-memory result.
+            .filter(|_| inputs.persist_paths && operation.kind != "edge_chamfer")
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
-            let (path, allowance, removal) = store.load(key)?;
-            let mut planned = PlannedOperation::new(path, allowance);
-            planned.removal = removal;
+            let planned = store.load(key)?;
             let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
-            (allowance.is_finite() && cached.sweep.as_ref()?.validates(&cached.planned.path))
+            let path = cached.planned.path.as_ref()?;
+            (cached.planned.allowance.is_finite() && cached.sweep.as_ref()?.validates(path))
                 .then_some(cached)
         });
         let (result, activity) = if let Some(cached) = persisted {
@@ -200,23 +200,21 @@ impl OperationCache {
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result)
                 && cached.sweep.is_some()
-                && cached.planned.hole_notes.is_empty()
             {
-                store.store(
-                    key,
-                    &cached.planned.path,
-                    cached.planned.allowance,
-                    &cached.planned.removal,
-                );
+                store.store(key, &cached.planned);
             }
             (result, activity)
         };
         if let Some(key) = key {
             let payload_bytes = match &result {
-                Ok(cached) => serde_json::to_vec(&cached.planned.path).ok().map(|bytes| {
+                Ok(cached) => serde_json::to_vec(&cached.planned).ok().map(|bytes| {
                     bytes.len() * 2
-                        + size_of_val(cached.planned.hole_notes.as_slice())
-                        + size_of_val(cached.planned.removal.as_slice())
+                        + cached
+                            .planned
+                            .chamfer_notes
+                            .iter()
+                            .map(|note| size_of_val(note) + note.edge.capacity())
+                            .sum::<usize>()
                 }),
                 Err(error) => Some(error.to_string().len()),
             };
@@ -238,8 +236,8 @@ fn publish(
     stock: &mut JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let CachedOperation { planned, sweep, .. } = result?;
-    if let Some(sweep) = sweep {
-        stock.stage(planned.path.clone(), sweep);
+    if let (Some(path), Some(sweep)) = (&planned.path, sweep) {
+        stock.stage(path.clone(), sweep);
     }
     Ok(planned)
 }
@@ -250,12 +248,13 @@ impl CachedOperation {
         inputs: &JobInputs<'_>,
         operation: &Operation,
     ) -> Result<Self, NextPlanError> {
-        let sweep = if planned.path.spans.is_empty() {
-            None
-        } else {
-            Some(Arc::new(prepare_sweep(inputs, operation, &planned.path)?))
-        };
-        let fingerprint = digest((&planned.path, planned.allowance, &planned.removal));
+        let sweep = planned
+            .path
+            .as_ref()
+            .filter(|path| !path.spans.is_empty())
+            .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
+            .transpose()?;
+        let fingerprint = digest(&planned);
         Ok(Self {
             planned,
             fingerprint,
@@ -264,12 +263,7 @@ impl CachedOperation {
     }
 
     fn valid(&self) -> bool {
-        self.fingerprint.is_some()
-            && digest((
-                &self.planned.path,
-                self.planned.allowance,
-                &self.planned.removal,
-            )) == self.fingerprint
+        self.fingerprint.is_some() && digest(&self.planned) == self.fingerprint
     }
 }
 
@@ -296,6 +290,11 @@ fn operation_key(
         &operation.kind,
         authored_setup,
         setup,
+        (
+            inputs.operation_setup,
+            inputs.index.map(|index| index.joints),
+            &operation.orientation,
+        ),
         target,
         &operation.overrides,
         &operation.calculated,

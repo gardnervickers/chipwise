@@ -14,24 +14,29 @@ use std::{
 
 use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
-use chipwise_geom::RemovalCylinder;
+use chipwise_ops_rotary::indexed::Index;
 use chipwise_stockview::StockView;
 use chipwise_toolpath::Toolpath;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
 mod holes;
 pub(crate) use holes::hole_notes;
+pub(crate) mod indexed;
 mod next_surface;
 pub(crate) mod operation_cache;
 pub(crate) mod stock;
+mod trace;
 
 use environment::{
-    ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
+    ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
+    tool_definition,
 };
 use stock::{JobStock, Sweep};
 
@@ -46,6 +51,8 @@ pub struct NextPlanInput<'a> {
     pub setup: &'a Setup,
     /// Resolved setup geometry, including the part-to-work mounting and fixtures.
     pub resolved_setup: &'a Value,
+    /// Operation-local stock bounds and rotation. Fixtures use resolved_setup.
+    pub operation_setup: &'a Value,
     pub part: &'a Part,
     pub stock: &'a Stock,
     /// Stock bounds in the part frame before any operation executes.
@@ -108,21 +115,36 @@ impl fmt::Display for NextPlanError {
 impl std::error::Error for NextPlanError {}
 
 /// A validated operation produced by the app chain.
-#[derive(Clone)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PlannedOperation {
-    pub(crate) path: Toolpath,
+    pub(crate) path: Option<Toolpath>,
     pub(crate) allowance: f64,
+    #[serde(skip)]
+    pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
+    #[serde(
+        default,
+        skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
+    )]
+    pub(crate) authorized_removal: chipwise_geom::removal::RemovalVolumes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<OperationExecution>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
-    pub(crate) removal: Vec<RemovalCylinder>,
+}
+
+/// Readouts and notes that depend on the generated path and incoming stock.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct OperationExecution {
+    pub(crate) readouts: Value,
+    pub(crate) notes: Vec<String>,
 }
 
 impl PlannedOperation {
-    fn new(path: Toolpath, allowance: f64) -> Self {
+    pub(crate) fn with_path(path: Toolpath, allowance: f64) -> Self {
         Self {
-            path,
+            path: Some(path),
             allowance,
-            hole_notes: Vec::new(),
-            removal: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -147,11 +169,11 @@ pub struct NextRegistry {
     pub(crate) revision: u64,
 }
 
-/// Optional backing store for canonical operation paths and their allowances.
+/// Optional backing store for canonical operation paths and execution details.
 /// A store must namespace its entries by the production planner build.
 pub trait OperationPathStore: Send + Sync {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64, Vec<RemovalCylinder>)>;
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64, removal: &[RemovalCylinder]);
+    fn load(&self, key: [u8; 32]) -> Option<PlannedOperation>;
+    fn store(&self, key: [u8; 32], operation: &PlannedOperation);
 }
 
 impl NextRegistry {
@@ -159,9 +181,11 @@ impl NextRegistry {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
             let mut registry = Self::default();
+            registry.register("edge_chamfer", chamfer::Planner);
             registry.register("facing", facing::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
+            registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             registry.register("spot_drill", holes::Planner);
             registry.register("drilling", holes::Planner);
@@ -174,6 +198,7 @@ impl NextRegistry {
             registry.register("spot", holes::Planner);
             registry.register("holes", holes::Planner);
             registry.register("tap", holes::Planner);
+            registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
             registry.revision = 0;
             registry
@@ -253,6 +278,8 @@ pub(crate) struct JobInputs<'a> {
     pub library: &'a Value,
     pub machine: &'a MachineProfile,
     pub setup: &'a Value,
+    pub operation_setup: Option<&'a Value>,
+    pub index: Option<Index>,
     pub chain_geometry: &'a ChainGeometry,
     pub cache_scope: Option<operation_cache::Key>,
     pub persist_paths: bool,
@@ -326,6 +353,7 @@ pub(crate) fn run(
         geometry,
         setup,
         resolved_setup,
+        operation_setup: inputs.operation_setup.unwrap_or(resolved_setup),
         part,
         stock: &job.stock,
         stock_bounds,
@@ -337,8 +365,12 @@ pub(crate) fn run(
     };
     planner.plan(input, &|op, link_options| {
         operation_chain.with_input(op, link_options, |input| {
-            let planned = chain::plan_and_link(op, input)?;
-            Ok(PlannedOperation::new(planned.path, op.allowance))
+            if operation.kind == "edge_chamfer" {
+                chamfer::checked_path(op, input)
+            } else {
+                let planned = chain::plan_and_link(op, input)?;
+                Ok(PlannedOperation::with_path(planned.path, op.allowance))
+            }
         })
     })
 }
@@ -377,7 +409,7 @@ impl OperationChain<'_> {
             .as_ref()
             .map_err(|message| invalid(message.clone()))?;
         let tool = tool_definition(library, operation, &op.tool.0).map_err(invalid)?;
-        let assembly = assembly(library, &tool).map_err(invalid)?;
+        let assembly = assembly_for_machine(library, &tool, &env.machine).map_err(invalid)?;
         let mut setup = setup_mount(resolved_setup).map_err(invalid)?;
         if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
             setup.gauge_lengths.insert(tool.id, gauge);
@@ -420,7 +452,7 @@ fn prepare_sweep(
         .as_ref()
         .map_err(|message| invalid(message.clone()))?;
     let tool = tool_definition(library, operation, &path.tool.0).map_err(invalid)?;
-    let assembly = assembly(library, &tool).map_err(invalid)?;
+    let assembly = assembly_for_machine(library, &tool, &env.machine).map_err(invalid)?;
     Ok(Sweep::new(env.stock.blank(), assembly, env.tolerance))
 }
 

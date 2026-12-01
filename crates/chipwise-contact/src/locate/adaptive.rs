@@ -696,6 +696,29 @@ impl Refine<'_, '_> {
                 rotation: DQuat::from_axis_angle(rotate_about, angle * 0.5),
             },
         ];
+        let ball_chord = self
+            .sphere
+            .filter(|_| angle != 0.0 || direction_angle != 0.0)
+            .and_then(|(center, radius)| {
+                let [start, end] = endpoints.map(|pose| {
+                    pose.tip + lower * pose.direction + center * (pose.rotation * Vec3::Z)
+                });
+                let chord = end - start;
+                let direction = chord.try_normalize()?;
+                let length = chord.length();
+                // The enclosed ball is rotation invariant. Its center's
+                // rotational sagitta depends on the center's axial offset,
+                // and its lower-travel tip uses the approach sagitta bound.
+                let center_error = center.abs() * angle.powi(2) / 8.0;
+                let tip_error = approach_error((t0 + lower).abs().max((t1 + lower).abs()));
+                let reduced_radius = radius - center_error - tip_error - pad;
+                (reduced_radius > 0.0 && length.is_finite()).then_some((
+                    start,
+                    direction,
+                    length,
+                    reduced_radius,
+                ))
+            });
         let sweep = |lo: f64| {
             let max_t = [t0 + lo, t1 + lo, t0 + far, t1 + far]
                 .map(f64::abs)
@@ -795,6 +818,14 @@ impl Refine<'_, '_> {
             }
             if phase.is_none() || have_coverage {
                 continue;
+            }
+            if let Some((start, direction, length, radius)) = ball_chord
+                && let Some([lo, hi]) = ball_interval(local.map(|p| p - start), direction, radius)
+            {
+                have_coverage = record_coverage(&mut self.coverage, length, [lo + pad, hi - pad]);
+                if have_coverage {
+                    continue;
+                }
             }
             let mut covered_candidate = false;
             let mut record = |interval| {

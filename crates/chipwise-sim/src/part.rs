@@ -1,8 +1,5 @@
 //! Spatial queries against the tessellated finished part.
 
-use std::collections::BTreeMap;
-
-use chipwise_geom::{Point3, RemovalCylinder};
 use chipwise_kinematics::{Point, add, cross, dot, norm, scale, sub};
 
 /// The closest point on the tessellation with its caller-supplied face ID.
@@ -19,7 +16,6 @@ pub struct SurfaceHit {
 pub struct PartMesh {
     triangles: Vec<Triangle>,
     nodes: Vec<Node>,
-    permitted_removal: BTreeMap<usize, Vec<RemovalCylinder>>,
 }
 
 #[derive(Clone, Debug)]
@@ -96,27 +92,7 @@ impl PartMesh {
         Ok(Self {
             triangles: faces,
             nodes,
-            permitted_removal: BTreeMap::new(),
         })
-    }
-
-    /// Apply finite cutting permissions to the operation indices stored in replay moves.
-    /// The permissions affect deviation reporting and never remove stock themselves.
-    pub fn with_permitted_removal(
-        mut self,
-        permitted_removal: BTreeMap<usize, Vec<RemovalCylinder>>,
-    ) -> Self {
-        self.permitted_removal = permitted_removal;
-        self
-    }
-
-    pub(crate) fn permitted_distance(&self, point: Point, operation: Option<usize>) -> f64 {
-        operation
-            .and_then(|index| self.permitted_removal.get(&index))
-            .into_iter()
-            .flatten()
-            .map(|cylinder| cylinder.signed_distance(Point3::from_array(point)))
-            .fold(f64::INFINITY, f64::min)
     }
 
     /// Signed distance to the mesh, negative inside. A point whose sign

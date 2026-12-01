@@ -414,6 +414,7 @@ impl Default for Op {
 pub struct Readouts {
     pub power_pct: Option<f64>,
     pub feed_reduction_pct: Option<f64>,
+    pub rotary_index: BTreeMap<String, f64>,
     pub notes: Vec<Note>,
     pub z_bottom: Option<f64>,
     #[serde(flatten)]
@@ -653,9 +654,18 @@ pub struct PostResult {
     pub sections: Vec<Section>,
     #[serde(rename = "setupTools")]
     pub setup_tools: Option<Vec<SetupTools>>,
+    #[serde(rename = "cutterWear")]
+    pub cutter_wear: Option<CutterWear>,
     pub checks: Vec<Check>,
     pub export: Export,
     pub summary: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutterWear {
+    pub registers: Vec<u32>,
+    pub max_diameter_mm: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -697,6 +707,7 @@ pub struct Section {
     pub start_line: Option<u64>,
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
+    pub spindle_speeds_rpm: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

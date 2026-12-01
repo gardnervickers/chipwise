@@ -7,7 +7,7 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::pipeline::PlanErrorKind;
-use chipwise_geom::{Curve3, Point3, Rigid, Vec3};
+use chipwise_geom::{Curve3, Point3, Rigid, Vec3, removal::RemovalVolumes};
 use chipwise_ops_prismatic::holes::{HoleKind, Thread, ThreadMill, ThreadMillForm};
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockView, ToolTable};
@@ -101,8 +101,10 @@ fn m6() -> (Case, DexelStock, Cut, Cut) {
         form: ThreadMillForm::SinglePoint,
     });
     for spec in [&tap, &mill] {
-        case.permitted_removal
-            .insert(spec.id.into(), vec![coupon::m6_envelope(THREAD_DEPTH)]);
+        case.authorized_removal.insert(
+            spec.id.into(),
+            RemovalVolumes::from_cylinders(vec![coupon::m6_envelope(THREAD_DEPTH)]),
+        );
     }
     (case, stock, tap, mill)
 }
@@ -184,7 +186,7 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
     );
     verify(&case);
 
-    case.permitted_removal.remove(tap.id);
+    case.authorized_removal.remove(tap.id);
     assert!(plan(&case, &tap, &stock, Rigid::identity(), true).is_err());
     let report = run_case_with_l4(&case, &run_options(), LINUXCNC).unwrap();
     failed_gate(&report, "gouge", tap.id);

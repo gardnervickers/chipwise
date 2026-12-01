@@ -94,7 +94,7 @@ pub(super) fn build() -> Result<Case, Error> {
             7.5,
             Some((10.0, 2.0)),
         )],
-        permitted_removal: BTreeMap::new(),
+        authorized_removal: BTreeMap::new(),
         operations: vec![
             // The unfinished pockets are still filled at this intermediate
             // stage. The final facing operation owns the top-face gate.

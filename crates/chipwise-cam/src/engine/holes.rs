@@ -20,13 +20,13 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError},
     select::{AvoidGeometry, Selection, Target, select_hole_mouths},
 };
-use chipwise_geom::{FaceId, Point2, Point3, RemovalCylinder, Unit3, Vec3};
+use chipwise_geom::{
+    FaceId, Point2, Point3, RemovalCylinder, Unit3, Vec3, removal::RemovalVolumes,
+};
 use chipwise_ops_prismatic::holes::{
     Hole, HoleKind, HoleNote, Holes, Thread, ThreadMill, ThreadMillForm,
 };
-use chipwise_toolpath::{
-    CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId, Toolpath,
-};
+use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
@@ -44,12 +44,9 @@ impl NextPlanner for Planner {
         let invalid = |message| super::input_error(operation, message);
         let geometry = input.geometry;
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
-            return Ok(PlannedOperation::new(empty_path(operation, ""), 0.0));
+            return Ok(PlannedOperation::default());
         }
-        let (frame, axis) = super::facing::setup_frame(
-            &environment::setup_mount(input.resolved_setup).map_err(invalid)?,
-        )
-        .map_err(invalid)?;
+        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
         let chart = PlaneChart::new(frame);
         let tool = input.tool.ok_or_else(|| {
             invalid(
@@ -102,7 +99,7 @@ impl NextPlanner for Planner {
         let helix_pitch = number("helix_pitch_mm")?.or(number("stepdown_mm")?);
         let clearance = number("clearance_z_mm")?;
         let point_angle = tool["point_angle"].as_f64().map(f64::to_radians);
-        let stock_bottom = input.resolved_setup["stock"]["min"][2]
+        let stock_bottom = input.operation_setup["stock"]["min"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no bottom level.".into()))?;
         let features = hole_features(input.part);
@@ -237,7 +234,7 @@ impl NextPlanner for Planner {
             retract_mm: number("retract_mm")?.unwrap_or(retract),
             initial_clearance_mm: clearance,
         };
-        let stock_top = input.resolved_setup["stock"]["max"][2]
+        let stock_top = input.operation_setup["stock"]["max"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no top level.".into()))?;
         let clearance_choice = clearance
@@ -315,12 +312,13 @@ impl NextPlanner for Planner {
             input
                 .chain
                 .with_input(&op, link_options.clone(), |env_input| {
-                    let (result, _) =
-                        chipwise_gate::chain::with_plan_env(op.allowance, env_input, |env, _| {
-                            select_hole_mouths(&op, env, &mouth_coordinates)
-                        })
-                        .map_err(scene_error)?;
-                    result.map_err(to_next_error)
+                    let mut error = None;
+                    chipwise_gate::chain::with_planning_environment(&op, env_input, |op, env, _| {
+                        select_hole_mouths(op, env, &mouth_coordinates)
+                            .inspect_err(|err| error = Some(err.clone()))
+                    })
+                    .map(|(selected, _)| selected)
+                    .map_err(|failure| error.map_or_else(|| scene_error(failure), to_next_error))
                 })?
         };
         let selected: Vec<_> = candidates
@@ -372,7 +370,7 @@ impl NextPlanner for Planner {
                 }
             }
         }
-        let removal: Vec<_> = strategy
+        let cylinders = strategy
             .holes
             .iter()
             .filter_map(|hole| {
@@ -388,20 +386,23 @@ impl NextPlanner for Planner {
                 )
             })
             .collect();
-        let planned = input.chain.with_input(&op, link_options, |env_input| {
-            let (result, _) = chipwise_gate::chain::with_plan_env_and_removal(
-                op.allowance,
+        let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
+        let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+            let mut error = None;
+            chipwise_gate::chain::with_permitted_removal(
+                &op,
                 env_input,
-                &removal,
-                |env, linker| strategy.plan(&op, env, linker),
+                &authorized_removal,
+                |op, env, linker| {
+                    strategy
+                        .plan(op, env, linker)
+                        .inspect_err(|err| error = Some(err.clone()))
+                },
             )
-            .map_err(scene_error)?;
-            result.map_err(to_next_error)
+            .map(|(planned, _)| planned)
+            .map_err(|failure| error.map_or_else(|| scene_error(failure), to_next_error))
         })?;
-        let mut path = planned
-            .path
-            .unwrap_or_else(|| empty_path(operation, tool_id));
-        if !path.spans.is_empty() {
+        if let Some(path) = &mut planned.path {
             let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {
                 Some("flood") => CoolantMode::Flood,
                 Some("mist") => CoolantMode::Mist,
@@ -420,20 +421,11 @@ impl NextPlanner for Planner {
             );
         }
         Ok(PlannedOperation {
-            path,
-            allowance: 0.0,
+            path: planned.path,
             hole_notes: planned.notes,
-            removal,
+            authorized_removal,
+            ..Default::default()
         })
-    }
-}
-
-fn empty_path(operation: &Operation, tool: &str) -> Toolpath {
-    Toolpath {
-        op: OpId(operation.id.clone()),
-        tool: ToolId(tool.into()),
-        spans: Vec::new(),
-        tolerance: Default::default(),
     }
 }
 

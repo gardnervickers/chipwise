@@ -85,7 +85,8 @@ impl Simulation {
                                 Material::Air => continue,
                                 Material::Stock => (true, false, f64::INFINITY),
                                 Material::Removed { source, .. } => {
-                                    let motion = self.sweeps[source as usize].motion;
+                                    let sweep = &self.sweeps[source as usize];
+                                    let motion = sweep.motion;
                                     if last_move.is_some_and(|last| motion > last) {
                                         (true, false, f64::INFINITY)
                                     } else {
@@ -93,7 +94,7 @@ impl Simulation {
                                         (
                                             false,
                                             scope.operation.is_none_or(|op| operation == Some(op)),
-                                            part.permitted_distance(point, operation),
+                                            self.authorized_distance(sweep, point),
                                         )
                                     }
                                 }

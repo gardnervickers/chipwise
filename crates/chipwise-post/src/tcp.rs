@@ -151,10 +151,14 @@ pub struct Posted {
     pub tool_changes: Vec<ToolChange>,
     /// One entry per decoded non-dwell segment.
     pub decoded_moves: Vec<DecodedMove>,
+    /// Distinct spindle speeds during decoded feed motion, indexed by operation.
+    pub spindle_speeds_rpm: Vec<Vec<f64>>,
     /// Independent decoder inputs used by this post.
     pub machine_config: MachineConfig,
     /// Gauge lengths by controller tool number, for simulator replay.
     pub gauge_lengths: BTreeMap<u32, f64>,
+    /// Tool-table D register numbers selected for contour wear, in ascending order.
+    pub wear_registers: Vec<u32>,
 }
 
 /// Machine-readable failure category.
@@ -167,6 +171,8 @@ pub enum ErrorKind {
     UnsupportedMachine,
     /// Profile uses wrapped rotary addressing.
     WrappedRotary,
+    /// Contour wear cannot be represented on this motion or controller.
+    WearCompensation,
     /// Emitted G-code differs from the lowered intent.
     Readback,
     /// Readback encountered a physical joint outside travel.
@@ -224,9 +230,10 @@ pub fn post(
     options: &Options,
 ) -> Result<Posted, Error> {
     let mut plan = emit::emit(request, dialect, options)?;
-    let (checks, mapping) = readback::verify(request, &plan, &plan.posted.text)?;
-    plan.posted.checks = checks;
-    plan.posted.decoded_moves = mapping;
+    let readback = readback::verify(request, &plan, &plan.posted.text)?;
+    plan.posted.checks = readback.checks;
+    plan.posted.decoded_moves = readback.mapping;
+    plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
     Ok(plan.posted)
 }
 
@@ -241,7 +248,7 @@ pub fn verify_text(
     text: &str,
 ) -> Result<Checks, Error> {
     let plan = emit::emit(request, dialect, options)?;
-    readback::verify(request, &plan, text).map(|(checks, _)| checks)
+    readback::verify(request, &plan, text).map(|readback| readback.checks)
 }
 
 fn xyz(j: Joints) -> Point {

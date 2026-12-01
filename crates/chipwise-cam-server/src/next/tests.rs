@@ -5,7 +5,10 @@ use axum::{
     http::{Request, header},
 };
 use base64::Engine;
-use chipwise_cam::engine::{NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+use chipwise_cam::{
+    Planner, analyse_step,
+    engine::{NextPlanInput, NextPlanner, PlanChain, PlannedOperation},
+};
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
@@ -23,6 +26,9 @@ use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 use super::*;
+
+#[path = "tests/indexed.rs"]
+mod indexed;
 
 const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
@@ -103,6 +109,105 @@ async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value
 }
 
 #[tokio::test]
+async fn contour_setup_sheet_uses_posted_spindle_speed() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::router_for(server.clone());
+    let part = analyse_step(BRACKET).unwrap();
+    let mut draft = crate::draft::Draft::new("bracket.step", &part.sha256);
+    // Resolve operation IDs for the draft before enabling the contour edit.
+    draft.engine.operations = Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            draft.prepare(&part).unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job
+        .operations;
+    for operation in &mut draft.engine.operations {
+        operation.enabled = false;
+    }
+    let session = server.reopen(draft, Some(BRACKET.to_vec())).unwrap();
+    let job = format!("/api/jobs/{}", session.id);
+    wait_for_plan(&app, &job).await;
+    let file = format!("{job}/file");
+    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
+    draft["settings"]["workholding"] = json!("plate");
+    let contour = draft["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|operation| operation["kind"] == "outside_profile")
+        .unwrap();
+    contour["enabled"] = json!(true);
+    contour["overrides"]["floor_z_mm"] = json!(-25.5);
+    let contour = contour["id"].as_str().unwrap().to_owned();
+    let updated = call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    let plan = &updated["job"];
+    let row = plan["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == contour)
+        .unwrap();
+    assert_eq!(row["status"], "generated", "{row}");
+    let finishing_rpm = row["params"]["rpm"]["value"].as_f64().unwrap();
+
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert_eq!(posted["sections"][0]["op"], contour);
+    let text = request(
+        &app,
+        "GET",
+        posted["files"][0]["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let commanded_rpm = std::str::from_utf8(&text)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix('S')?
+                .split_whitespace()
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .expect("spindle speed command");
+    assert!(
+        commanded_rpm < finishing_rpm,
+        "{commanded_rpm} vs {finishing_rpm}"
+    );
+    assert_eq!(
+        posted["sections"][0]["spindleSpeedsRpm"],
+        json!([commanded_rpm])
+    );
+    let sheet = call(
+        &app,
+        "GET",
+        &format!("{job}/setup-sheet.json"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        sheet["setups"][0]["ops"][0]["rpm"]["text"],
+        format!("{commanded_rpm:.0}"),
+        "{sheet}"
+    );
+}
+
+#[tokio::test]
 async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
     let app = super::super::router(None).unwrap();
     assert_eq!(
@@ -111,17 +216,20 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "bore",
             "counterbore",
             "drilling",
+            "edge_chamfer",
             "facing",
             "holes",
             "outside_profile",
             "parallel_finish",
             "reaming",
+            "scallop_finish",
             "spot",
             "spot_drill",
             "tap",
             "tapping",
             "thread",
             "thread_mill",
+            "trace",
             "waterline_finish"
         ])
     );

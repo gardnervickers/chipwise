@@ -40,6 +40,10 @@ pub struct MachineConfig {
     pub schema: String,
     pub work_offsets: BTreeMap<String, Xyz>,
     pub tools: BTreeMap<u32, Tool>,
+    /// Signed cutter diameter changes in millimetres, keyed by G41/G42 D.
+    /// A missing entry is zero wear. Nominal tool diameters are kept in tools.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub wear_diameters_mm: BTreeMap<u32, f64>,
     pub g28: Xyz,
     pub g30: Xyz,
     pub rapid_rate_mm_min: f64,
@@ -77,6 +81,7 @@ impl Default for MachineConfig {
             schema: MACHINE_SCHEMA.into(),
             work_offsets: BTreeMap::new(),
             tools: BTreeMap::new(),
+            wear_diameters_mm: BTreeMap::new(),
             g28: [0.0; 3],
             g30: [0.0; 3],
             rapid_rate_mm_min: 3000.0,
@@ -161,6 +166,13 @@ impl MachineConfig {
                 return Some(format!(
                     "Tool {number} needs a finite length and nonnegative diameter."
                 ));
+            }
+        }
+        for (register, diameter) in &self.wear_diameters_mm {
+            if *register == 0 || !diameter.is_finite() {
+                return Some(
+                    "Wear registers need positive tool numbers and finite diameter changes.".into(),
+                );
             }
         }
         if self.initial_tool.is_some_and(|tool| {
@@ -374,6 +386,9 @@ pub struct Segment {
     /// Optional CAM annotation supplied by a source comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic: Option<MoveSemantic>,
+    /// G41/G42/G40 transition on this move, including when wear is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compensation: Option<CutterCompensation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arc: Option<Arc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,6 +450,14 @@ pub enum MoveSemantic {
     Cut,
     Link,
     Retract,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "side", rename_all = "snake_case")]
+pub enum CutterCompensation {
+    Left { register: u32 },
+    Right { register: u32 },
+    Off,
 }
 
 impl MoveSemantic {

@@ -7,6 +7,8 @@ mod fingerprint;
 mod levels;
 mod linker;
 mod orientation;
+mod phong;
+mod policy_normal;
 mod precedence;
 mod resolve;
 mod selection;
@@ -25,7 +27,7 @@ pub use fingerprint::{
 };
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
-pub use linker::{DirectRetractLinker, Linker};
+pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
 pub use resolve::{
     ResolvedOperation, ResolvedPass, SplitReason, resolve, resolve_with_options, resolve_with_stats,
 };
@@ -36,11 +38,54 @@ pub use stats::{PlanStats, PlanTimings, PlanWork};
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use std::time::Instant;
 
+/// Ask an operation pattern for its material-removal authorization using the
+/// same initial selection and stock snapshot as pass generation.
+pub fn authorized_removal(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
+    let selection = job.selection();
+    let selected = (selection.has_filters() || !selection.avoid.is_empty())
+        .then(|| crate::select::derive_region(job, env, job.depth))
+        .transpose()?;
+    job.pattern.authorized_removal(&crate::pattern::PatternCtx {
+        op: &job.op,
+        chart: job.chart,
+        region: selected
+            .as_ref()
+            .and_then(|selection| selection.region.as_ref())
+            .or(job.region),
+        cutter: env.assembly.cutter(),
+        tolerance: &env.tolerance,
+        stock: env.stock,
+        depth: job.depth,
+        cancellation: &env.cancellation,
+    })
+}
+
 /// Optional stages of the shared pipeline.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanOptions {
     /// Smooth each resolved pass piece at the unchanged programmed feed.
     pub smoothing: Option<SmoothingOptions>,
+    /// Use the model's conservative stock enclosure when one is available
+    /// without building a sampled stock boundary.
+    pub local_stock_bounds: bool,
+    /// Smooth contact-policy normals across dihedrals below this angle in radians.
+    ///
+    /// Defaults to 30 degrees. Use `None` to retain the cutter normal where
+    /// no verified analytic source normal is available.
+    pub contact_normal_crease_rad: Option<f64>,
+}
+
+impl Default for PlanOptions {
+    fn default() -> Self {
+        Self {
+            smoothing: None,
+            local_stock_bounds: false,
+            contact_normal_crease_rad: Some(std::f64::consts::FRAC_PI_6),
+        }
+    }
 }
 
 /// Run the standard pipeline and validate its canonical toolpath. The linker
@@ -61,7 +106,7 @@ pub fn plan_with_options(
     options: &PlanOptions,
 ) -> Result<Toolpath, PlanError> {
     let resolved = resolve::resolve_inner(job, env, options, linker.uses_local_stock(), None)?;
-    finish_plan(job, env, linker, resolved, None)
+    finish_plan(job, env, linker, options, &resolved, None)
 }
 
 /// Plan and link an operation, returning stage times and deterministic work counts.
@@ -79,15 +124,27 @@ pub fn plan_with_stats(
         linker.uses_local_stock(),
         Some(&mut stats),
     )?;
-    let path = finish_plan(job, env, linker, resolved, Some(&mut stats))?;
+    let path = finish_plan(job, env, linker, options, &resolved, Some(&mut stats))?;
     Ok((path, stats))
+}
+
+/// Link and validate an already resolved operation. This allows callers to
+/// inspect the checked pieces before passing them on to the standard linker.
+pub fn link_resolved(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    resolved: &ResolvedOperation,
+) -> Result<Toolpath, PlanError> {
+    finish_plan(job, env, linker, &PlanOptions::default(), resolved, None)
 }
 
 fn finish_plan(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
-    resolved: ResolvedOperation,
+    options: &PlanOptions,
+    resolved: &ResolvedOperation,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<Toolpath, PlanError> {
     env.progress(0.85, Stage::Linking);
@@ -95,7 +152,17 @@ fn finish_plan(
     let spans = measure_stage(
         &mut stats,
         |times| &mut times.linking_ms,
-        || linker.link(&resolved.passes, job, env),
+        || {
+            if options.smoothing.is_none()
+                && !job.fit_located_arcs
+                && job.selection().avoid.is_empty()
+            {
+                // Unmodified chart curves and any joined runs were already checked.
+                linker.link_resolved(ResolvedPasses::new(&resolved.passes, env), job, env)
+            } else {
+                linker.link(&resolved.passes, job, env)
+            }
+        },
     )?;
     env.progress(0.95, Stage::Validation);
     env.cancellation.check(&job.op, Stage::Validation)?;

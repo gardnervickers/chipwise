@@ -37,10 +37,8 @@ impl NextPlanner for CountingPlanner {
         } else {
             input.tool.unwrap()["id"].as_str().unwrap()
         };
-        Ok(PlannedOperation {
-            hole_notes: Vec::new(),
-            removal: Vec::new(),
-            path: Toolpath {
+        Ok(PlannedOperation::with_path(
+            Toolpath {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool.into()),
                 spans: vec![Span::ConstantAxis {
@@ -67,8 +65,8 @@ impl NextPlanner for CountingPlanner {
                 }],
                 tolerance: Default::default(),
             },
-            allowance: 0.0,
-        })
+            0.0,
+        ))
     }
 }
 
@@ -246,7 +244,10 @@ fn corrupt_and_evicted_entries_are_misses() {
     }
     assert_eq!(cache.operations.paths.entries.len(), MAX_ENTRIES);
     let oldest = &cache.operations.paths.entries.front().unwrap().1;
-    assert_eq!(oldest.as_ref().unwrap().planned.path.op.0, second);
+    assert_eq!(
+        oldest.as_ref().unwrap().planned.path.as_ref().unwrap().op.0,
+        second
+    );
     // Leave room to insert the rebuilt prefix without evicting the suffix.
     cache.operations.paths.bytes -= cache.operations.paths.entries.pop_back().unwrap().2;
     let reloaded = test.plan_final(&mut cache, &test.job);

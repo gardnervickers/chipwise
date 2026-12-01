@@ -299,6 +299,9 @@ impl<'a> Library<'a> {
                 "flat_finish" if matches!(shape, "end_mill" | "bull_mill") && finish(tool) => {
                     Some("flat")
                 }
+                "trace" if matches!(shape, "end_mill" | "bull_mill" | "ball_mill") => {
+                    Some("contour")
+                }
                 "wall_finish" | "outside_profile"
                     if matches!(shape, "end_mill" | "bull_mill") && finish(tool) =>
                 {
@@ -323,7 +326,7 @@ impl<'a> Library<'a> {
                 }
                 "holes" | "bore" if shape == "boring_bar" && drill(tool) => Some("boring_cycle"),
                 "counterbore" if shape == "counterbore" && drill(tool) => Some("boring_cycle"),
-                "edge_chamfer" if shape == "chamfer_mill" => Some("chamfer"),
+                "edge_chamfer" if cutting::chamfer_slope(tool).is_ok() => Some("chamfer"),
                 "tap" | "tapping"
                     if shape == "tap"
                         && tap_diameter(tool)
@@ -359,6 +362,7 @@ impl<'a> Library<'a> {
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
                 "roughing" => self.preferred(&["end_mill"], |_| true),
+                "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "slot" => self.preferred(&["end_mill"], slot),
                 "flat_finish" | "wall_finish" | "outside_profile" => {
                     self.preferred(&["end_mill", "bull_mill"], finish)
@@ -405,7 +409,10 @@ impl<'a> Library<'a> {
                     })
                     .or_else(|| self.preferred(&["spot_drill"], |_| true)),
                 "spot" | "spot_drill" => self.preferred(&["spot_drill"], |_| true),
-                "edge_chamfer" => self.preferred(&["chamfer_mill"], |_| true),
+                "edge_chamfer" => self
+                    .preferred(&["chamfer_mill", "spot_drill", "drill"], |tool| {
+                        cutting::chamfer_slope(tool).is_ok()
+                    }),
                 "tap" | "tapping" if wanted["tap_mode"] != "threadMill" => self
                     .preferred(&["tap"], |tool| {
                         let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
@@ -434,6 +441,50 @@ impl<'a> Library<'a> {
 
 fn diameter(tool: &Value) -> f64 {
     tool["diameter"].as_f64().unwrap_or(0.)
+}
+
+fn chamfer_width(target: &Value, wanted: &Value) -> f64 {
+    if target["modeled"] == true {
+        target["width"].as_f64().unwrap_or(0.25)
+    } else {
+        wanted["width_mm"].as_f64().unwrap_or(0.25)
+    }
+}
+
+pub(crate) fn chamfer_tip_offset(wanted: &Value, tool: &Value) -> Result<Option<f64>, String> {
+    let field = |value: &Value| -> Result<f64, String> {
+        value
+            .as_f64()
+            .filter(|offset| offset.is_finite() && *offset >= 0.)
+            .ok_or_else(|| "Chamfer tip offset must be finite and nonnegative.".into())
+    };
+    if let Some(value) = wanted
+        .get("tip_offset_mm")
+        .or_else(|| wanted.get("tipOffset"))
+    {
+        field(value).map(Some)
+    } else if let Some(value) = wanted.get("tip_clearance_mm") {
+        Ok(Some(field(value)? / cutting::chamfer_slope(tool)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
+    let eligible = regions
+        .iter()
+        .filter(|region| !region["refusal"].is_string());
+    let widest = eligible
+        .clone()
+        .max_by(|a, b| chamfer_width(a, wanted).total_cmp(&chamfer_width(b, wanted)))?;
+    let mut combined = widest.clone();
+    if let Some(lowest) = eligible
+        .filter_map(|region| region["top_z"].as_f64())
+        .reduce(f64::min)
+    {
+        combined["top_z"] = json!(lowest);
+    }
+    Some(combined)
 }
 
 pub(crate) struct CutContext<'a> {
@@ -465,7 +516,28 @@ impl CutContext<'_> {
             }
         };
         let values = if let Some(regions) = target["regions"].as_array() {
-            let results = regions.iter().map(&mut calculate).collect::<Vec<_>>();
+            // This strategy posts one tool and feed set across all edge
+            // groups. Size it for the widest cut and deepest reachable level.
+            let (results, values) = if operation.kind == "edge_chamfer"
+                && let Some(combined) = chamfer_calculation_target(regions, &wanted)
+            {
+                let values = calculate(&combined);
+                let results = regions
+                    .iter()
+                    .map(|region| {
+                        if region["refusal"].is_string() {
+                            Value::Null
+                        } else {
+                            values.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                (results, values)
+            } else {
+                let results = regions.iter().map(&mut calculate).collect::<Vec<_>>();
+                let values = operation_metadata::common_calculation(&results).unwrap_or_default();
+                (results, values)
+            };
             operation.regions = regions
                 .iter()
                 .zip(&results)
@@ -481,7 +553,7 @@ impl CutContext<'_> {
                     )
                 })
                 .collect();
-            operation_metadata::common_calculation(&results).unwrap_or_default()
+            values
         } else {
             let values = calculate(target);
             operation.regions.clear();
@@ -551,6 +623,14 @@ impl CutContext<'_> {
             .or_else(|| target["bottom_z"].as_f64())
             .or_else(|| target["flat_levels"][0]["z"].as_f64());
         let floor = wanted["floor_z_mm"].as_f64().or(floor);
+        let width = if kind == "chamfer" {
+            chamfer_width(target, wanted)
+        } else {
+            wanted["width_mm"]
+                .as_f64()
+                .or_else(|| target["width"].as_f64())
+                .unwrap_or(0.25)
+        };
         let (depth, reference) = if matches!(operation.kind.as_str(), "spot" | "spot_drill") {
             let width = target["diameter"]
                 .as_f64()
@@ -561,10 +641,12 @@ impl CutContext<'_> {
         } else if kind == "drilling" {
             let (z, reference) = self.tools.drilling_depth(target, tool, stock_bottom)?;
             (Some(z), reference)
-        } else if matches!(kind, "reaming" | "boring_cycle") {
+        } else if matches!(kind, "reaming" | "boring_cycle" | "tapping") {
             (floor, "tip")
-        } else if kind == "tapping" {
-            (floor, "tip")
+        } else if kind == "chamfer" {
+            let slope = cutting::chamfer_slope(tool)?;
+            let offset = chamfer_tip_offset(wanted, tool)?.unwrap_or(0.05);
+            (Some(top - width / slope - offset), "tip")
         } else {
             (None, "tip")
         };
@@ -579,7 +661,7 @@ impl CutContext<'_> {
             "depth_reference":reference,
             "diameter_mm":diameter_mm,
             "bottom_z_mm":floor,
-            "width_mm":wanted["width_mm"].as_f64().or_else(|| target["width"].as_f64()).or(Some(0.25)),
+            "width_mm":width,
             "pitch_mm":target["pitch"].as_f64().or_else(|| tool["pitch_mm"].as_f64()),
             "tap_drill_mm":target["start_diameter"],
             "selected_finish_flat":target["selected_finish_flat"],

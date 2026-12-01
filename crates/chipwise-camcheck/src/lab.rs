@@ -21,8 +21,10 @@ use crate::{
     sweep::{Level, Motion, motion, sweep},
 };
 
+mod machine;
+
 /// Lab wire version, independent of the nested camcheck report version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const VOLUME_RESOLUTION: usize = 60;
 
 /// Registered cases and last known acceptance results.
@@ -79,6 +81,10 @@ pub struct CaseBundle {
     fixtures: BTreeMap<String, Mesh>,
     tools: Vec<ToolEnvelope>,
     timeline: Timeline,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<machine::Replay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_error: Option<String>,
     transform_frames: BTreeMap<String, [f64; 16]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<Comparison>,
@@ -208,6 +214,11 @@ struct ComparisonMetric {
 
 /// Build the Lab display and playback projection of a canonical case.
 pub fn bundle(case: &Case) -> Result<CaseBundle, Error> {
+    let motion = motion(case, Level::L3)?;
+    let (machine, machine_error) = match machine::replay(case, &motion) {
+        Ok(replay) => (Some(replay), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     let tools = case
         .tools
         .iter()
@@ -227,7 +238,9 @@ pub fn bundle(case: &Case) -> Result<CaseBundle, Error> {
             .map(|fixture| (fixture.name.clone(), (&fixture.mesh).into()))
             .collect(),
         tools,
-        timeline: motion(case, Level::L3)?.into(),
+        timeline: motion.into(),
+        machine,
+        machine_error,
         transform_frames: case
             .transforms
             .iter()
@@ -503,6 +516,12 @@ mod tests {
             assert_eq!(bundle["schema_version"], VERSION);
             assert_eq!(report["schema_version"], VERSION);
             assert_eq!(bundle["case_id"], case.id);
+            assert_eq!(bundle["machine_error"], Value::Null, "{}", case.id);
+            assert!(
+                bundle["machine"]["moves"]
+                    .as_array()
+                    .is_some_and(|moves| !moves.is_empty())
+            );
             assert!(report.get("baseline").is_none());
             let voxels: u64 = report["volume"]["dims"]
                 .as_array()

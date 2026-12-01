@@ -1,5 +1,8 @@
 //! Stable user operation identity and resolution against setup-local STEP geometry.
-use crate::{Job, Operation, OperationTargets, TargetFilter};
+use crate::{Job, Operation, OperationTargets, Part, TargetFilter};
+use std::cell::OnceCell;
+
+mod edge_faces;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -188,7 +191,11 @@ impl Job {
     }
 }
 
-pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Value, String> {
+pub(crate) fn geometry(
+    operation: &Operation,
+    templates: &[Value],
+    surface: &SurfaceTargets<'_>,
+) -> Result<Value, String> {
     if let Some(id) = operation
         .geometry
         .as_ref()
@@ -215,14 +222,17 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
         "tap" if nominal_tap => "holes",
         _ => kind,
     };
-    if matches!(
-        kind,
-        "parallel_finish" | "waterline_finish" | "scallop_finish"
-    ) && !targets.faces.is_empty()
-    {
+    let surface_faces = if surface_kind(kind) {
+        surface.faces(targets)?
+    } else if kind == "scallop_finish" && !targets.faces.is_empty() {
         if targets.filter.is_some() || !targets.edges.is_empty() || !targets.features.is_empty() {
             return Err("3D finishing face targets cannot be combined with other selectors".into());
         }
+        targets.faces.clone()
+    } else {
+        Vec::new()
+    };
+    if !surface_faces.is_empty() {
         let template = templates
             .iter()
             .find(|candidate| candidate["kind"] == "parallel_finish")
@@ -233,7 +243,7 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
             })
             .filter(|candidate| candidate.get("refusal").is_none())
             .ok_or("no qualified setup surface is available for the selected faces")?;
-        let mut geometry = selected_surface(template, &targets.faces)?;
+        let mut geometry = selected_surface(template, &surface_faces)?;
         geometry["target_faces"] = geometry["faces"].clone();
         geometry.as_object_mut().unwrap().remove("slope_from_deg");
         geometry.as_object_mut().unwrap().remove("slope_to_deg");
@@ -310,7 +320,10 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
                 }
             }
         }
-        if candidate["target_filter"] == "edgeSelection" && exact.edges.is_empty() {
+        if source_kind != "edge_chamfer"
+            && candidate["target_filter"] == "edgeSelection"
+            && exact.edges.is_empty()
+        {
             continue;
         }
         if filter_matches || no_targets {
@@ -411,9 +424,126 @@ pub(crate) fn geometry(operation: &Operation, templates: &[Value]) -> Result<Val
         {
             Ok(json!({"centers": []}))
         }
+        0 if kind == "edge_chamfer" && no_targets => Ok(json!({"regions":[]})),
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),
+    }
+}
+
+pub(crate) fn surface_kind(kind: &str) -> bool {
+    matches!(kind, "parallel_finish" | "waterline_finish")
+}
+
+pub(crate) struct SurfaceTargets<'a> {
+    part: &'a Part,
+    setup: &'a Value,
+    edges: OnceCell<Result<Vec<Vec<usize>>, String>>,
+}
+
+impl<'a> SurfaceTargets<'a> {
+    pub(crate) fn new(part: &'a Part, setup: &'a Value) -> Self {
+        Self {
+            part,
+            setup,
+            edges: OnceCell::new(),
+        }
+    }
+
+    fn faces(&self, targets: &OperationTargets) -> Result<Vec<u64>, String> {
+        let mut faces = targets.faces.clone();
+        let mut edges = targets.edges.clone();
+        for id in &targets.features {
+            let feature = self.part.analysis["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|feature| feature["id"] == *id);
+            let ids = feature
+                .and_then(|feature| feature["faces"].as_array())
+                .filter(|ids| !ids.is_empty())
+                .ok_or_else(|| format!("Feature {id} has no resolved finishing faces"))?;
+            faces.extend(ids.iter().filter_map(Value::as_u64));
+        }
+        let filters = match &targets.filter {
+            Some(TargetFilter::One(filter)) => std::slice::from_ref(filter),
+            Some(TargetFilter::Many(filters)) => filters,
+            None => &[],
+        };
+        for filter in filters {
+            match filter.as_str() {
+                "allTopFaces" => {
+                    let transform = crate::plan::setup_transform(self.setup)?;
+                    let top = crate::plan::stock_bounds(self.part.bbox, self.setup, false)
+                        .ok_or("Missing setup part bounds")?
+                        .max[2];
+                    let rotation: [[f64; 3]; 3] =
+                        serde_json::from_value(self.setup["rotation"].clone())
+                            .map_err(|error| format!("Setup rotation: {error}"))?;
+                    faces.extend(
+                        self.part.analysis["faces"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|face| {
+                                if face["kind"] != "plane" {
+                                    return None;
+                                }
+                                let centroid: [f64; 3] =
+                                    serde_json::from_value(face["centroid"].clone()).ok()?;
+                                let normal: [f64; 3] =
+                                    serde_json::from_value(face["direction"].clone()).ok()?;
+                                let normal_z: f64 =
+                                    normal.iter().zip(rotation[2]).map(|(n, z)| n * z).sum();
+                                (normal_z > 0.999 && (transform(centroid)[2] - top).abs() <= 0.05)
+                                    .then(|| face["id"].as_u64())
+                                    .flatten()
+                            }),
+                    );
+                }
+                "allOuterTopEdges" => {
+                    edges.extend(
+                        self.setup["outer_top_edge_ids"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned),
+                    );
+                }
+                "allHoleEdges" => {
+                    edges.extend(
+                        self.setup["hole_edge_labels"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|labels| labels.keys().cloned()),
+                    );
+                }
+                _ => return Err(format!("Unknown finishing target filter {filter}")),
+            }
+        }
+        if !edges.is_empty() {
+            let incidence = self
+                .edges
+                .get_or_init(|| self.part.edge_faces())
+                .as_ref()
+                .map_err(Clone::clone)?;
+            for id in edges {
+                let owners = id
+                    .strip_prefix("edge-")
+                    .unwrap_or(&id)
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| incidence.get(index))
+                    .filter(|owners| !owners.is_empty())
+                    .ok_or_else(|| format!("Edge {id} has no resolved finishing faces"))?;
+                faces.extend(owners.iter().map(|&index| index as u64));
+            }
+        }
+        if faces.is_empty() && !filters.is_empty() {
+            return Err("No finishing faces match the selected geometry filter".into());
+        }
+        Ok(faces)
     }
 }
 
@@ -482,6 +612,7 @@ pub(crate) fn retarget(
     template: &Value,
     setup_templates: &[Value],
     selection: OperationTargets,
+    surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     let mut scoped = Operation {
         kind: operation.kind.clone(),
@@ -506,8 +637,8 @@ pub(crate) fn retarget(
     // Keep the existing pass when its geometry covers the whole selection. A
     // newly picked edge or feature must also be allowed to come from another
     // recognized region in this setup.
-    let mut selected =
-        geometry(&scoped, &templates).or_else(|_| geometry(&scoped, setup_templates))?;
+    let mut selected = geometry(&scoped, &templates, surface)
+        .or_else(|_| geometry(&scoped, setup_templates, surface))?;
     if surface_finish {
         for key in ["slope_from_deg", "slope_to_deg"] {
             if let Some(angle) = template.get(key) {
@@ -519,6 +650,9 @@ pub(crate) fn retarget(
 }
 
 fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String> {
+    if candidate["kind"] == "edge_chamfer" {
+        return Ok(select_chamfer(candidate, targets));
+    }
     let mut result = candidate.clone();
     if !targets.faces.is_empty() {
         if let Some(levels) = result["flat_levels"].as_array_mut() {
@@ -582,4 +716,95 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
         result["edge_ids"] = json!(targets.edges);
     }
     Ok(result)
+}
+
+fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
+    let mut result = candidate.clone();
+    let path_selected = |path: &Value| {
+        path["edge_id"]
+            .as_str()
+            .is_some_and(|id| targets.edges.iter().any(|edge| edge == id))
+            || path["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .any(|face| targets.faces.contains(&face))
+            || path["features"]
+                .as_array()
+                .or_else(|| candidate["features"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|feature| targets.features.iter().any(|target| target == feature))
+    };
+    for key in ["chamfer_paths", "machining_paths"] {
+        if let Some(paths) = result.get_mut(key).and_then(Value::as_array_mut) {
+            paths.retain(path_selected);
+        }
+    }
+    let ids: Vec<_> = result["chamfer_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path["edge_id"].as_str())
+        .collect();
+    let ids = json!(ids);
+    result["selected_edge_ids"] = ids.clone();
+    result["edge_ids"] = ids;
+    if !targets.faces.is_empty() && targets.edges.is_empty() && targets.features.is_empty() {
+        result["target_faces"] = json!(targets.faces);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chamfer_resolves_face_edges_and_whole_part_selection() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let template = json!({
+            "kind": "edge_chamfer",
+            "target_filter": "edgeSelection",
+            "faces": [1, 2, 3],
+            "edge_ids": ["10", "11", "12"],
+            "chamfer_paths": [
+                {"edge_id":"10", "faces":[1, 2]},
+                {"edge_id":"11", "faces":[1, 3]},
+                {"edge_id":"12", "faces":[2, 3]}
+            ]
+        });
+        let mut operation = Operation {
+            kind: "edge_chamfer".into(),
+            targets: Some(OperationTargets {
+                faces: vec![1],
+                ..OperationTargets::default()
+            }),
+            ..Operation::default()
+        };
+        let selected = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
+        assert_eq!(selected["target_faces"], json!([1]));
+        assert_eq!(selected["edge_ids"], json!(["10", "11"]));
+        assert_eq!(
+            selected["chamfer_paths"],
+            json!([template["chamfer_paths"][0], template["chamfer_paths"][1]])
+        );
+
+        operation.targets = Some(OperationTargets::default());
+        assert_eq!(
+            geometry(&operation, std::slice::from_ref(&template), &surface).unwrap(),
+            template
+        );
+        assert_eq!(
+            geometry(&operation, &[], &surface).unwrap(),
+            json!({"regions":[]})
+        );
+    }
 }
