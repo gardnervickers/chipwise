@@ -196,21 +196,28 @@ fn solid_angle(mesh: &TriMesh, index: u32, p: Point3) -> f64 {
     let Some(triangle) = mesh.triangle(index) else {
         return 0.0;
     };
-    let units = triangle.map(|v| {
+    let direction = |v: Point3| {
         let delta = v - p;
-        if delta.is_finite() {
-            normalized(delta)
-        } else {
+        let scale = delta.abs().max_element();
+        if scale.is_normal() {
+            // Scaling puts the largest absolute component at exactly one.
+            // Normalize that vector directly, as Unit3 does, without
+            // repeating its scale and finite-range checks at each vertex.
+            let scaled = delta / scale;
+            return scaled / scaled.length();
+        }
+        let scaled = if scale.is_infinite() {
             let scale = v.abs().max_element().max(p.abs().max_element());
-            normalized(v / scale - p / scale)
-        }
-    });
-    if let [Some(a), Some(b), Some(c)] = units {
-        let [a, b, c] = [a.get(), b.get(), c.get()];
-        let determinant = a.dot(b.cross(c));
-        if determinant != 0.0 {
-            return 2.0 * determinant.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
-        }
+            v / scale - p / scale
+        } else {
+            delta
+        };
+        normalized(scaled).map_or(Vec3::ZERO, |unit| unit.get())
+    };
+    let [a, b, c] = triangle.map(direction);
+    let determinant = a.dot(b.cross(c));
+    if determinant != 0.0 {
+        return 2.0 * determinant.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a));
     }
     0.0
 }

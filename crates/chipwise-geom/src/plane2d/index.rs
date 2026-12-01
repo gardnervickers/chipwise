@@ -149,8 +149,16 @@ impl BoundsIndex {
 
 fn lower_bound(bounds: Aabb2, p: Point2) -> f64 {
     let delta = (bounds.min - p).max(p - bounds.max).max(Vec2::ZERO);
-    // Round the bound downward, including subtraction and the platform hypot.
-    norm(delta) * (1.0 - 8.0 * f64::EPSILON)
+    let squared = delta.length_squared();
+    // This is only a pruning bound. Normal squared lengths can use sqrt
+    // directly, with the same downward allowance for rounding. Keep the
+    // scaled norm at exponent extremes and in the exact segment distance.
+    let distance = if squared.is_normal() {
+        squared.sqrt()
+    } else {
+        norm(delta)
+    };
+    distance * (1.0 - 8.0 * f64::EPSILON)
 }
 
 pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
