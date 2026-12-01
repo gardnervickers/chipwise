@@ -292,7 +292,8 @@ async fn create(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let job = if content_type.starts_with("multipart/form-data;") {
+    // Saved jobs carry their edits. A bare STEP starts from defaults.
+    let (job, fresh) = if content_type.starts_with("multipart/form-data;") {
         let mut multipart = Multipart::from_request(request, &app)
             .await
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
@@ -343,9 +344,9 @@ async fn create(
         let (filename, bytes) =
             step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?;
         if let Some(draft) = saved {
-            app.reopen(draft, Some(bytes))?
+            (app.reopen(draft, Some(bytes))?, false)
         } else {
-            app.create(&filename, bytes)?
+            (app.create(&filename, bytes)?, true)
         }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
@@ -368,16 +369,23 @@ async fn create(
                         ));
                     }
                 };
-                app.create(&format!("{sample}.step"), step.to_vec())?
+                (app.create(&format!("{sample}.step"), step.to_vec())?, true)
             }
-            Import::Saved(draft) => app.reopen(*draft, None)?,
+            Import::Saved(draft) => (app.reopen(*draft, None)?, false),
         }
+    };
+    let earlier = if fresh {
+        let sha = job.lock()?.draft.engine.step.sha256.clone();
+        app.earlier_edits(&sha, &job.id)
+    } else {
+        None
     };
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({
             "jobId": job.id, "rev": 1, "progress": format!("/api/jobs/{}/events", job.id),
             "eventLogEnabled": app.event_log.is_some(),
+            "earlier": earlier,
             "changed": {"opsRecalculated": 0, "opsNoTool": [], "cycleTime": {"before":0,"after":0}},
         })),
     ))

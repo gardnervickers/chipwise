@@ -176,7 +176,7 @@ export class Workbench extends EventTarget {
     this.auxToken++;
     this.resumeView = resumeView;
     Object.assign(this.s, {
-      job:null, op:null, verification:null, verified:false, pending:false, planning:false, planProgress:null, offline:null,
+      job:null, op:null, verification:null, verified:false, pending:false, planning:false, planProgress:null, earlier:null, offline:null,
       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], features:[],
       simulation:{...this.s.simulation,view:'part'}, simProgress:null, simSetup:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
@@ -203,6 +203,10 @@ export class Workbench extends EventTarget {
     let view;
     try { view = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { return; }
     if (typeof view?.jobId !== 'string' || !view.jobId) return;
+    await this.resume(view);
+  }
+
+  async resume(view) {
     this.beginLoad(view);
     this.sample = view.sample;
     this.jobId = view.jobId;
@@ -219,6 +223,7 @@ export class Workbench extends EventTarget {
       if (epoch !== this.epoch) return;
       this.jobId = created.jobId;
       this.revFloor = created.rev;
+      this.s.earlier = created.earlier ?? null;
       this.enableEventLog(created.eventLogEnabled);
       this.observePlan();
       this.log(`Opened ${typeof input === 'string' ? input + ' sample' : input?.name || 'saved job'}`);

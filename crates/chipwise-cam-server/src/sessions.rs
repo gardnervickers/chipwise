@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Instant, UNIX_EPOCH},
 };
 
 use axum::http::StatusCode;
@@ -355,6 +355,44 @@ impl App {
 
     pub(crate) fn known_job(&self, id: &str) -> Option<Arc<Session>> {
         self.jobs.lock().ok()?.get(id).cloned()
+    }
+
+    /// The job for this STEP that was edited last. A new import starts from
+    /// defaults, so the workbench offers it instead of silently losing the edits.
+    pub fn earlier_edits(&self, sha: &str, than: &str) -> Option<Value> {
+        if let Some(workspace) = &self.workspace {
+            let (edited, id, rev) = fs::read_dir(workspace)
+                .ok()?
+                .filter_map(|entry| {
+                    let entry = entry.ok()?;
+                    let name = entry.file_name();
+                    let id = name.to_str()?.strip_suffix(".job.json")?;
+                    if id == than || Uuid::parse_str(id).is_err() {
+                        return None;
+                    }
+                    let saved: Saved =
+                        serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+                    let matches = saved.rev > 1 && saved.draft.engine.step.sha256 == sha;
+                    matches.then_some((
+                        entry.metadata().ok()?.modified().ok()?,
+                        id.to_owned(),
+                        saved.rev,
+                    ))
+                })
+                .max()?;
+            let edited = edited.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+            return Some(json!({"jobId":id, "rev":rev, "edited":edited}));
+        }
+        let jobs: Vec<_> = self.jobs.lock().ok()?.values().cloned().collect();
+        jobs.iter()
+            .filter(|job| job.id != than)
+            .filter_map(|job| {
+                let state = job.lock().ok()?;
+                (state.rev > 1 && state.draft.engine.step.sha256 == sha)
+                    .then(|| (state.rev, &job.id))
+            })
+            .max()
+            .map(|(rev, id)| json!({"jobId":id, "rev":rev, "edited":null}))
     }
 
     pub fn persist(&self, id: &str, rev: u64, draft: &Draft) -> Result<(), ApiError> {

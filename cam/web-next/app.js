@@ -165,7 +165,7 @@ function render(reason) {
     if (index >= 0) s.fileIndex = index;
   }
   const panel = waitingForSnapshot && s.step !== 'paths' ? hint('Loading the current job revision…') : inspectorPanel();
-  patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
+  patch(byId('inspector'),panel + (s.step === 'post' && s.message ? messageNote() : ''));
   const transport = dock(s);
   byId('dock').hidden = !transport;
   patch(byId('dock'),transport);
@@ -188,7 +188,19 @@ function inspectorPanel() {
   return postPanel(s,Boolean(codeTarget || byId('post-preview')?.open));
 }
 
+// Importing a STEP again starts from defaults, so say where its edits are.
+function earlierEdits() {
+  if (!s.earlier) return '';
+  const when = s.earlier.edited ? `, edited ${h(new Date(s.earlier.edited).toLocaleString([],{dateStyle:'medium',timeStyle:'short'}))}` : '';
+  return `<div class="view-note note warn" id="earlier-edits" role="status">This import uses default settings. Your earlier job for this STEP has edits (revision ${h(s.earlier.rev)}${when}).
+    ${button('Open earlier job','open-earlier',{style:'link'})} ${button('Keep defaults','dismiss-earlier',{style:'link'})}</div>`;
+}
+
 function workbenchMessage() {
+  return messageNote() || (s.job ? earlierEdits() : '');
+}
+
+function messageNote() {
   return s.message ? `<div class="view-note note warn" id="workbench-message" role="alert">${h(s.message)} ${button('Dismiss','dismiss-message',{style:'link'})}</div>` : '';
 }
 
@@ -1398,6 +1410,8 @@ const actions = {
   open:() => byId('open-file').click(),
   sample:openInput,
   'cancel-import':() => model.cancel(),
+  'open-earlier':() => model.resume({jobId:s.earlier.jobId}),
+  'dismiss-earlier':() => { s.earlier = null; render(); },
   'cancel-dialog':() => { if (modal?.kind === 'restore') restorePending = null; closeDialog(); },
   save:saveJob, next, 'confirm-post':confirmPost, 'go-post':() => { closeDialog(); openPost(); },
   'readiness-details':() => {
