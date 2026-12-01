@@ -188,7 +188,7 @@
         },
         {
           "label": "Deepest cut",
-          "value": "Z −29.7 mm (op 5, drill)",
+          "value": "Z −29.7039 mm (op 5, drill)",
           "detail": ""
         }
       ],
@@ -262,7 +262,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−25.2",
+            "text": "−25.236",
             "overridden": false,
             "invalid": false
           },
@@ -377,7 +377,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−28.8",
+            "text": "−28.8026",
             "overridden": false,
             "invalid": false
           },
@@ -432,7 +432,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−29.7",
+            "text": "−29.7039",
             "overridden": false,
             "invalid": false
           },

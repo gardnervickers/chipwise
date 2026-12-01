@@ -1363,11 +1363,13 @@ pub(crate) fn operation_motion_summary(
             let z = |joints: chipwise_kinematics::Joints| {
                 frame.work([joints[0], joints[1], joints[2]])[2]
             };
+            if movement.semantic.is_cutting() {
+                let low = z(movement.from).min(z(movement.to));
+                summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
+            }
             match movement.semantic {
                 MoveKind::Cut => {
                     summary.cutting += movement.achievable_duration_s();
-                    let low = z(movement.from).min(z(movement.to));
-                    summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
                 }
                 MoveKind::Ramp | MoveKind::Plunge => {
                     summary.ramps += movement.achievable_duration_s();

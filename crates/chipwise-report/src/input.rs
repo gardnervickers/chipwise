@@ -456,7 +456,7 @@ impl Op {
             // bore. It does not identify a position in the work coordinates.
             let hole = matches!(
                 self.kind.as_str(),
-                "drill" | "bore" | "counterbore" | "tap" | "holes"
+                "drill" | "peck" | "spot" | "bore" | "counterbore" | "tap" | "threadMill" | "holes"
             );
             (!hole || number(depth.value()).is_none_or(|z| z <= 0.0)).then_some(depth)
         })

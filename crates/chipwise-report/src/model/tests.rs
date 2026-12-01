@@ -68,7 +68,7 @@ fn explicit_z_aliases_work_in_params_readouts_and_on_the_operation() {
 fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let mut value = ready();
     value["job"]["setups"] = json!([
-        {"id":"top","ops":[{"id":"rough","kind":"drill","params":{"depth":12}}, {"id":"finish","params":{"zMin":-2}}]},
+        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12}}, {"id":"finish","params":{"zMin":-2}}]},
         {"id":"bottom","ops":[{"id":"rough"}]}
     ]);
     value["post"]["files"] = json!([
@@ -83,13 +83,16 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
         "top.ngc": concat!(
             "G90 G0\n", "Z999\n", "n40g00z5 (Z999) ; Z998\n", "Z7\n",
             "G43 H2 Z100\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G91 Z200\n",
-            "G90 G1 Z-1.5\n", "Z-3.5\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
+            "G90 G1 Z-1.5\n", "Z-3.512345678\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
         ),
         "bottom.ngc":"G90 G1\nZ-6\n"
     });
     let sheet = build(value.clone());
-    assert_eq!(sheet.setups[0].ops[0].z.text, "−3.5");
-    assert_eq!(sheet.setups[0].ops[1].z.text, "−2.0");
+    assert_eq!(sheet.setups[0].ops[0].z.text, "−3.512345678");
+    assert!(crate::render_text(&sheet)
+        .lines()
+        .any(|line| line.contains("Drill coupon") && line.contains("-3.512345678")));
+    assert_eq!(sheet.setups[0].ops[1].z.text, "−8.0");
     assert_eq!(sheet.setups[1].ops[0].z.text, "−6.0");
     assert_eq!(
         sheet.setups[0]
@@ -101,7 +104,73 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
         "Z 7.0 mm"
     );
     value["post"]["rev"] = 13.into();
-    assert_eq!(build(value).setups[0].ops[0].z.text, MISSING);
+    let draft = build(value);
+    assert_eq!(draft.setups[0].ops[0].z.text, MISSING);
+    assert_eq!(draft.setups[0].ops[1].z.text, "−2.0");
+}
+
+#[test]
+fn bracket_hole_bottoms_match_the_posted_cycle_words() {
+    let sheet = build(json!({
+        "job": {"file":{"name":"bracket.step"}, "rev":1, "setups":[{"id":"top", "ops":[
+            {"id":"d42", "kind":"drill", "name":"Drill Ø4.2", "params":{"depth":12}},
+            {"id":"d6", "kind":"drill", "name":"Drill Ø6", "zMin":-29.8},
+            {"id":"d9", "kind":"peck", "name":"Drill Ø9", "params":{"depth":17}}
+        ]}]},
+        "post": {"rev":1, "files":[{"name":"bracket-setup1.ngc", "setup":"top"}], "sections":[
+            {"op":"d42", "startLine":2, "endLine":3},
+            {"op":"d6", "startLine":4, "endLine":5},
+            {"op":"d9", "startLine":6, "endLine":9}
+        ]},
+        // Canned-cycle blocks from the goal-r1 bracket post.
+        "programs":{"bracket-setup1.ngc":concat!(
+            "G21 G90 G54\n",
+            "G17 G98 G81 X100 Y22 Z-23 R-10.5262 G94 F1232.164837\n", "G80\n",
+            "G17 G98 G81 X117 Y17 Z-29.8026 R-17.3115 G94 F862.515386\n", "G80\n",
+            "G17 G98 G83 X32 Y17 Z-30.7039 R-4.7304 Q9 G94 F739.298902\n", "G80\n",
+            "G17 G98 G83 X72 Y17 Z-30.7039 R-4.7304 Q9 G94 F739.298902\n", "G80\n"
+        )}
+    }));
+    let setup = &sheet.setups[0];
+    let bottoms: Vec<_> = setup.ops.iter().map(|op| op.z.text.as_str()).collect();
+    assert_eq!(bottoms, ["−23.0", "−29.8026", "−30.7039"]);
+    let deepest = setup
+        .hold
+        .iter()
+        .find(|fact| fact.label == "Deepest cut")
+        .unwrap();
+    assert_eq!(deepest.value, "Z −30.7039 mm (op 3, peck)");
+}
+
+#[test]
+fn peck_cycle_coupon_uses_posted_z_over_the_authored_bottom() {
+    let value = json!({
+        "job":{"rev":1, "setups":[{"id":"top", "ops":[
+            {"id":"peck", "kind":"peck", "zMin":-9, "params":{"zBottom":{"value":-10,"source":"override"}}},
+            {"id":"unposted", "kind":"peck", "params":{"zBottom":-50}},
+            {"id":"draft", "kind":"peck", "params":{"depth":12}}
+        ]}]},
+        "post":{"rev":1, "files":[{"name":"coupon.ngc","setup":"top"}],
+            "sections":[{"op":"peck","startLine":9,"endLine":15}]},
+        "programs":{"coupon.ngc":include_str!("../../../../cam/gcode-fixtures/linuxcnc/peck-g98/program.ngc")}
+    });
+    let sheet = build(value.clone());
+    let setup = &sheet.setups[0];
+    assert_eq!(setup.ops[0].z.text, "−12.0");
+    assert!(!setup.ops[0].z.overridden);
+    let deepest = setup
+        .hold
+        .iter()
+        .find(|fact| fact.label == "Deepest cut")
+        .unwrap();
+    assert_eq!(deepest.value, "Z −12.0 mm (op 1, peck)");
+    assert_eq!(setup.ops[2].z.text, MISSING);
+
+    let mut stale = value;
+    stale["post"]["rev"] = 0.into();
+    let draft = build(stale);
+    assert_eq!(draft.setups[0].ops[0].z.text, "−10.0");
+    assert!(draft.setups[0].ops[0].z.overridden);
 }
 
 #[test]

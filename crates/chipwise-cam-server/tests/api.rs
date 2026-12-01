@@ -444,6 +444,11 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
         if name == "bracket" {
             assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+            let drill = enabled
+                .iter()
+                .find(|op| op["toolId"] == "drill4.2")
+                .expect("bracket Ø4.2 blind drill");
+            assert!(drill["zMin"].as_f64().is_some_and(|z| z < 0.), "{drill}");
         }
         let threads: Vec<_> = enabled
             .into_iter()
