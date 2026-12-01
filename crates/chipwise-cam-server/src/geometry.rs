@@ -150,6 +150,23 @@ pub(crate) fn face_id(index: usize) -> String {
     format!("face-{index}")
 }
 
+pub(crate) fn face_axis(part: &Part, id: &str, flip: bool) -> Result<Vec3, String> {
+    let face = id
+        .strip_prefix("face-")
+        .and_then(|index| index.parse::<usize>().ok())
+        .and_then(|index| {
+            values(&part.analysis["faces"])
+                .iter()
+                .find(|face| face["id"] == index)
+        })
+        .ok_or_else(|| format!("Unknown STEP face {id}"))?;
+    if face["kind"] != "plane" {
+        return Err("Pick a planar face for a single tool-axis direction".into());
+    }
+    let normal: Vec3 = read(&face["direction"], "STEP face normal")?;
+    Ok(if flip { normal.map(|v| -v) } else { normal })
+}
+
 pub(crate) fn face_name(face: &Value) -> &str {
     face["name"]
         .as_str()
@@ -263,6 +280,7 @@ pub(crate) fn features(
         let name = face_name(face);
         result.push(json!({
             "id":id, "kind":"face", "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
+            "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags": if is_top {vec!["top"]} else {vec![]}
         }));
     }
@@ -341,6 +359,8 @@ pub(crate) fn features(
         result.push(json!({
             "id":edge_id(index), "kind":"edge", "name":name, "z":z, "size":length,
             "dia":hole_edge_diameters[&native_id], "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(),
+            "vertices":part.mesh["edge_vertices"][index],
+            "points":polyline.into_iter().map(|p| frame.work(p)).collect::<Vec<_>>(),
             "tags":tags,
         }));
     }

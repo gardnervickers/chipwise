@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
-    pipeline::OpInput,
+    pipeline::{self, OpInput, SelectionTrim},
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
@@ -57,22 +57,46 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend).map_err(|failure| {
-        if let Some(source) = failure.plan_error {
-            return NextPlanError::Pipeline {
-                linear_lead_proven: false,
-                source,
-                stage: format!("{:?}", failure.stage),
-                message: failure.detail,
-            };
+    chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend)
+        .map_err(|failure| plan_error(operation, failure))
+}
+
+/// Resolve and link once, preserving the selection report for the workbench.
+pub(crate) fn plan_finishing(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
+    chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let resolved = pipeline::resolve(op, env)?;
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            Ok((path, resolved.trimmed))
+        },
+    )
+    .map(|(planned, _)| planned)
+    .map_err(|failure| plan_error(operation, failure))
+}
+
+fn plan_error(operation: &OpInput<'_>, failure: chipwise_gate::Failure) -> NextPlanError {
+    if let Some(source) = failure.plan_error {
+        NextPlanError::Pipeline {
+            linear_lead_proven: false,
+            source,
+            stage: format!("{:?}", failure.stage),
+            message: failure.detail,
         }
+    } else {
         NextPlanError::Strategy {
             operation: operation.op.0.clone(),
             stage: format!("{:?}", failure.stage),
             location: None,
             message: failure.detail,
         }
-    })
+    }
 }
 
 pub struct LowerTool<'a> {

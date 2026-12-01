@@ -19,13 +19,14 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body, format = 'json', signal } = {}) {
+async function request(path, { method = 'GET', body, format = 'json', signal, rev } = {}) {
   const multipart = body instanceof FormData;
   const headers = {};
   if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
   const jobId = path.match(/^\/api\/jobs\/([^/]+)/)?.[1] || body?.jobId;
-  if (method !== 'GET' && jobId && revisions.has(decodeURIComponent(jobId))) {
-    headers['If-Match'] = String(revisions.get(decodeURIComponent(jobId)));
+  if (method !== 'GET' && jobId) {
+    const expected = rev ?? revisions.get(decodeURIComponent(jobId));
+    if (expected != null) headers['If-Match'] = String(expected);
   }
   let response;
   try {
@@ -103,6 +104,7 @@ export const api = {
   fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
   addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
   bulkFeeds: (id, body) => request(jobPath(id, '/ops/bulk-feeds'), { method:'PATCH', body }),
+  axisPreview: (id, op, body, rev) => request(opPath(id, op) + '/axis-preview', { method:'POST', body, rev }),
   editOp: (id, op, body) => request(opPath(id, op), { method:'PATCH', body }),
   duplicate: (id, op) => request(`${opPath(id, op)}/duplicate`, { method:'POST', body:{} }),
   deleteOp: (id, op) => request(opPath(id, op), { method:'DELETE' }),
