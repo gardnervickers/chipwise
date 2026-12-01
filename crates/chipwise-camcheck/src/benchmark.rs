@@ -1,4 +1,6 @@
-//! Opt-in acceptance limits and motion observations for finishing benchmarks.
+//! Planning budgets and motion observations for machining benchmarks.
+
+use std::time::Instant;
 
 use chipwise_geom::Unit3;
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,64 @@ pub fn report_plan_budget(label: &str, elapsed_ms: f64, limit_ms: f64) {
     let message = format!("{label} took {elapsed_ms:.3} ms (limit {limit_ms} ms)");
     eprintln!("{message}");
     assert!(!enforce_plan_budget() || elapsed_ms < limit_ms, "{message}");
+}
+
+const COLD_PLAN_WORKERS: usize = 4;
+const COLD_PLAN_TRIALS: usize = 3;
+
+/// Wall-clock evidence for the roughing plan budget.
+#[derive(Serialize)]
+pub struct ColdPlanTimings {
+    /// Rayon workers available to each plan.
+    pub rayon_threads: usize,
+    /// Elapsed seconds in execution order.
+    pub trials_s: [f64; COLD_PLAN_TRIALS],
+    /// Fastest elapsed time, used by the budget.
+    pub min_s: f64,
+    /// Median elapsed time.
+    pub median_s: f64,
+    /// One-based trial number, matching the log.
+    pub fastest_trial: usize,
+}
+
+/// Time fresh plans in the same fixed-size pool and retain the fastest result.
+///
+/// The callback builds a fresh planner and any per-plan state each time.
+/// Observations such as checking determinism occur outside the measured interval.
+pub fn cold_plan_trials<T: Send>(
+    label: &str,
+    mut plan: impl FnMut() -> T + Send,
+    mut observe: impl FnMut(&T),
+) -> (T, ColdPlanTimings) {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(COLD_PLAN_WORKERS)
+        .build()
+        .unwrap();
+    let mut trials_s = [0.0; COLD_PLAN_TRIALS];
+    let mut fastest: Option<(usize, f64, T)> = None;
+    for (i, elapsed) in trials_s.iter_mut().enumerate() {
+        eprintln!("{label} cold plan trial {}", i + 1);
+        let start = Instant::now();
+        let planned = pool.install(&mut plan);
+        *elapsed = start.elapsed().as_secs_f64();
+        observe(&planned);
+        if fastest.as_ref().is_none_or(|(_, best, _)| *elapsed < *best) {
+            fastest = Some((i, *elapsed, planned));
+        }
+    }
+    let (fastest_index, min_s, planned) = fastest.unwrap();
+    let mut sorted = trials_s;
+    sorted.sort_by(f64::total_cmp);
+    (
+        planned,
+        ColdPlanTimings {
+            rayon_threads: COLD_PLAN_WORKERS,
+            trials_s,
+            min_s,
+            median_s: sorted[COLD_PLAN_TRIALS / 2],
+            fastest_trial: fastest_index + 1,
+        },
+    )
 }
 
 /// Additional acceptance limits for a finishing case.

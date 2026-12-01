@@ -130,6 +130,7 @@ pub(super) struct Raster<'a> {
     spacing: Vec2,
     pitch: f64,
     cell_radius: f64,
+    coordinate_roundoff: f64,
     size: [i32; 2],
     signed: Vec<f64>,
     // Coarse tiles cache fixed section bounds and short capsules in their
@@ -316,6 +317,7 @@ impl<'a> Raster<'a> {
             spacing,
             pitch: (spacing * scale).max_element(),
             cell_radius: (spacing * scale).length() * 0.5,
+            coordinate_roundoff: roundoff,
             size,
             signed: Vec::with_capacity(size[0] as usize * size[1] as usize),
             bin_spacing,
@@ -403,7 +405,15 @@ impl<'a> Raster<'a> {
         self.index(x, y).map_or(-self.pitch, |i| self.signed[i])
     }
 
+    #[cfg(test)]
     fn sample(&self, at: Point2) -> f64 {
+        self.sample_with_sign::<false>(at).0
+    }
+
+    /// Return the bilinear sample and, inside the refinement band, a sign
+    /// when the nearest node certifies it by the distance field's Lipschitz
+    /// bound. The caller must still refine distances at a sign change.
+    fn sample_with_sign<const PROBE: bool>(&self, at: Point2) -> (f64, Option<f64>) {
         let point = (self.wrap(at) - self.origin) / self.spacing;
         // Truncation is floor on the positive grid. Probes outside the
         // padded raster still need the ordinary signed floor.
@@ -415,7 +425,8 @@ impl<'a> Raster<'a> {
         let [x, y] = cell.as_ivec2().to_array();
         let fx = point.x - f64::from(x);
         let fy = point.y - f64::from(y);
-        let [a, b, c, d] = if x >= 0 && y >= 0 && x + 1 < self.size[0] && y + 1 < self.size[1] {
+        let interior = x >= 0 && y >= 0 && x + 1 < self.size[0] && y + 1 < self.size[1];
+        let [a, b, c, d] = if interior {
             let row = (y * self.size[0] + x) as usize;
             let next = row + self.size[0] as usize;
             [
@@ -432,7 +443,24 @@ impl<'a> Raster<'a> {
                 self.value(x + 1, y + 1),
             ]
         };
-        (a + (b - a) * fx) * (1.0 - fy) + (c + (d - c) * fx) * fy
+        let sample = (a + (b - a) * fx) * (1.0 - fy) + (c + (d - c) * fx) * fy;
+        if !PROBE || !interior || self.period.is_some() || sample.abs() > self.cell_radius {
+            return (sample, None);
+        }
+        // Clamp-to-band initialization and minimum with each swept capsule
+        // preserve the sign and 1-Lipschitz bound at grid nodes. Stay clear
+        // of tangencies and coordinate roundoff when accepting the sign.
+        let nearest = if fy <= 0.5 {
+            if fx <= 0.5 { a } else { b }
+        } else if fx <= 0.5 {
+            c
+        } else {
+            d
+        };
+        let limit = nearest.abs() - 4.0 * self.coordinate_roundoff;
+        let offset = Vec2::new(fx.min(1.0 - fx), fy.min(1.0 - fy)) * self.spacing * self.scale;
+        let sign = (limit > 0.0 && offset.length_squared() < limit * limit).then_some(nearest);
+        (sample, sign)
     }
 
     fn exact_material(&self, at: Point2) -> f64 {
@@ -458,31 +486,100 @@ impl<'a> Raster<'a> {
             return stock;
         }
         let physical = point * self.scale;
+        stock = if let Some(period) = self.period {
+            self.closest_swept::<true>(tile, physical, stock, lower, period * self.scale.y)
+        } else {
+            self.closest_swept::<false>(tile, physical, stock, lower, 0.0)
+        };
+        if defer && stock > stock_lower_bound {
+            stock = stock.min(self.section.stock_clearance(point));
+        }
+        stock
+    }
+
+    /// Sign-only arc probes need a containment test. Distance refinement
+    /// remains necessary at tangencies and for the interpolated zero crossing.
+    fn material_present(&self, at: Point2) -> bool {
+        let refine = || self.refine_material(at, 0.0, self.min_length) > 0.0;
+        if self.period.is_some() {
+            return refine();
+        }
+        let Some(tile) = self.tile(at) else {
+            return self.section.stock_clearance(at) > 0.0;
+        };
+        if tile.stock_clearance - self.tile_uncertainty <= 0.0
+            && self.section.stock_clearance(at) <= 0.0
+        {
+            return false;
+        }
+        let physical = at * self.scale;
+        let guard = 4.0 * self.coordinate_roundoff;
+        let inner = (self.radius - guard).max(0.0);
+        let outer = self.radius + guard;
+        let inner_squared = inner * inner;
+        let outer_squared = outer * outer;
         for block in tile.sweeps.iter().rev() {
             let offset = (block.bounds.min - physical).max(physical - block.bounds.max);
-            if self.period.is_none() && offset.max_element() > self.radius + stock {
+            if offset.max_element() > outer {
+                continue;
+            }
+            if offset.min_element() > 0.0 && offset.length_squared() > outer_squared {
                 continue;
             }
             for &index in block.indices[..block.len].iter().rev() {
+                let distance = self.sweeps[index].distance_squared(physical);
+                if distance < inner_squared {
+                    return false;
+                }
+                if distance <= outer_squared {
+                    return refine();
+                }
+            }
+        }
+        true
+    }
+
+    fn closest_swept<const PERIODIC: bool>(
+        &self,
+        tile: &Tile,
+        point: Point2,
+        mut stock: f64,
+        lower: f64,
+        span: f64,
+    ) -> f64 {
+        let mut reach = self.radius + stock;
+        let mut reach_squared = reach * reach;
+        let guard = 4.0 * self.coordinate_roundoff;
+        for block in tile.sweeps.iter().rev() {
+            if !PERIODIC {
+                let offset = (block.bounds.min - point).max(point - block.bounds.max);
+                if offset.max_element() > reach {
+                    continue;
+                }
+                let guarded = reach + guard;
+                if offset.min_element() > 0.0 && offset.length_squared() > guarded * guarded {
+                    continue;
+                }
+            }
+            for &index in block.indices[..block.len].iter().rev() {
                 let capsule = self.sweeps[index];
-                let mut q = physical;
-                if let Some(period) = self.period {
-                    let span = period * self.scale.y;
+                let mut q = point;
+                if PERIODIC {
                     let mid = capsule.start.y + capsule.direction.y / 2.0;
                     q.y += ((mid - q.y) / span).round() * span;
                 }
                 let distance2 = capsule.distance_squared(q);
-                let bound = self.radius + stock;
-                if distance2 < bound * bound {
+                if distance2 < reach_squared {
+                    // Most capsules miss the probe. Recompute the bound only
+                    // on a hit, keeping the square root off the search path.
                     stock = distance2.sqrt() - self.radius;
-                }
-                if stock <= lower {
-                    return stock;
+                    if stock <= lower {
+                        return stock;
+                    }
+                    reach = self.radius + stock;
+                    reach_squared = reach * reach;
                 }
             }
-        }
-        if defer && stock > stock_lower_bound {
-            stock = stock.min(self.section.stock_clearance(point));
         }
         stock
     }
@@ -502,6 +599,13 @@ impl<'a> Raster<'a> {
     /// Keep paths in an open component at or above one tool radius.
     pub(super) fn set_open_component(&mut self, open: bool) {
         self.turn_radius = if open { self.radius } else { self.radius / 2.0 };
+    }
+
+    /// A narrower stepover leaves room to join thin strips without
+    /// lowering the immersion of a wide side cut.
+    pub(super) fn narrow_stepover(&self) -> bool {
+        // Half a radius of radial immersion corresponds to a 60° contact arc.
+        self.preferred <= 60.0_f64.to_radians() * 0.93
     }
 
     /// The hard engagement cap in radians, inclusive of the specified margin.
@@ -738,10 +842,16 @@ impl<'a> Raster<'a> {
         // endpoints to their actual distances only across a sign change.
         let mut samples = offsets.into_iter().map(|offset| {
             let point = at + offset;
-            let approximate = self.sample(point);
+            let (approximate, sign) = self.sample_with_sign::<PRECISE>(point);
             if PRECISE && approximate.abs() <= self.cell_radius {
                 (
-                    self.refine_material(point, 0.0, self.min_length),
+                    sign.unwrap_or_else(|| {
+                        if self.material_present(point) {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }),
                     Some(point),
                 )
             } else {
@@ -792,11 +902,11 @@ impl<'a> Raster<'a> {
     /// radians, before entering its sweep into the stock state.
     #[cfg(test)]
     pub(super) fn engagement(&self, from: Point2, to: Point2) -> Option<f64> {
-        self.chord_load(from, to, f64::INFINITY, false)
+        self.chord_load(from, to, f64::INFINITY, false, 0.0)
     }
 
     pub(super) fn cutting_load(&self, from: Point2, to: Point2, limit: f64) -> Option<f64> {
-        self.chord_load(from, to, limit, true)
+        self.chord_load(from, to, limit, true, 0.0)
     }
 
     fn chord_load(
@@ -805,6 +915,7 @@ impl<'a> Raster<'a> {
         to: Point2,
         limit: f64,
         verify_direction: bool,
+        minimum_mean: f64,
     ) -> Option<f64> {
         let delta = (to - from) * self.scale;
         let length = delta.length();
@@ -816,6 +927,7 @@ impl<'a> Raster<'a> {
         let interior = (0..intervals).map(|i| (i as f64 + 0.5) / intervals as f64);
         let positions = [1.0, 0.002].into_iter().chain(interior);
         let mut peak = 0.0_f64;
+        let mut total = 0.0;
         let mut offsets = [Vec2::ZERO; VERIFY_ANGLES + 1];
         for (offset, point) in offsets
             .iter_mut()
@@ -823,7 +935,7 @@ impl<'a> Raster<'a> {
         {
             *offset = point;
         }
-        for t in positions {
+        for (index, t) in positions.enumerate() {
             let (load, right) = self
                 .arc_load::<{ VERIFY_ANGLES + 1 }, true>(from.lerp(to, t), offsets.iter().copied());
             if verify_direction && self.direction_balance(load, right) < -DIRECTION_TOLERANCE {
@@ -831,10 +943,13 @@ impl<'a> Raster<'a> {
             }
             peak = peak.max(load);
             if peak > limit {
-                break;
+                return Some(peak);
+            }
+            if index >= 2 {
+                total += load;
             }
         }
-        Some(peak)
+        (total >= minimum_mean * intervals as f64).then_some(peak)
     }
 
     // Viewed from the tool axis, clockwise spindle rotation climbs on the
@@ -956,9 +1071,20 @@ impl<'a> Raster<'a> {
         } else {
             self.preferred
         };
-        // A restart has no established tangent. Begin with light immersion
-        // to leave load headroom while acquiring a legal cutting curve.
-        let target = if prior.is_some() { aim } else { aim * 0.60 };
+        // A restart has no established tangent. Leave load headroom where
+        // the centre is constrained. On open edges with a narrow stepover,
+        // start at the working immersion so the next pass can clear a strip.
+        let narrow = self.narrow_stepover();
+        let open = self.turn_radius == self.radius;
+        let target = if prior.is_some() || (narrow && open) {
+            aim
+        } else if !narrow {
+            aim * 0.60
+        } else if recovery {
+            aim * 0.90
+        } else {
+            aim * 0.95
+        };
         let minimum = if recovery { 1.0 } else { 2.0_f64 }
             .to_radians()
             .min(target / 3.0);
@@ -973,11 +1099,11 @@ impl<'a> Raster<'a> {
         if prior.is_none() && !self.may_start_cut(from, length) {
             return None;
         }
-        let admissible = |candidate: Candidate| {
+        let admissible = |candidate: Candidate, minimum_mean| {
             self.legal(from, candidate.end)
                 && self
-                    .cutting_load(from, candidate.end, maximum)
-                    .is_some_and(|peak| peak >= minimum && peak <= maximum)
+                    .chord_load(from, candidate.end, maximum, true, minimum_mean)
+                    .is_some_and(|peak| (minimum..=maximum).contains(&peak))
         };
         // Advance an established, nearly straight cut farther before another
         // steering search. A failed trial does not change the stock state.
@@ -986,14 +1112,17 @@ impl<'a> Raster<'a> {
             if let Some(candidate) = self.candidate(from, prior, base, 0.0, long, target)
                 && candidate.score <= 10.0_f64.to_radians()
                 && candidate.load <= maximum
-                && admissible(candidate)
+                && admissible(candidate, 0.0)
             {
                 return Some(candidate.end);
             }
         }
-        let factors = [1.0, 0.65, 0.45, 0.30, 0.20, 0.13, 0.08];
+        let factors = [4.0, 2.5, 1.0, 0.65, 0.45, 0.30, 0.20, 0.13, 0.08];
         let mut candidates = Vec::new();
         for factor in factors {
+            if (recovery || !narrow) && factor > 1.0 {
+                continue;
+            }
             let length = length * factor;
             if length <= self.min_length {
                 continue;
@@ -1037,12 +1166,59 @@ impl<'a> Raster<'a> {
             candidates.retain(|c| c.load > minimum / 2.0 && c.load < maximum + 0.14);
             candidates.sort_by(|a, b| a.score.total_cmp(&b.score));
             for &candidate in &candidates {
-                if admissible(candidate) {
+                // A high peak alone can hide a mostly empty long chord.
+                // Feed across multiple steering steps only if the whole
+                // chord sustains a useful load.
+                let minimum_mean = if factor > 1.0 { aim * 0.58 } else { 0.0 };
+                if admissible(candidate, minimum_mean) {
                     return Some(candidate.end);
                 }
             }
         }
         None
+    }
+
+    /// Recognize a restart whose leading arc can sustain the main pass.
+    pub(super) fn productive_restart(&self, from: Point2, to: Point2) -> bool {
+        let heading = ((to - from) * self.scale).normalize();
+        let (load, _) =
+            self.arc_load::<{ ANGLES + 1 }, false>(to, self.arc_offsets(heading, &self.angles));
+        load >= self.preferred * 0.45
+    }
+
+    /// Before returning to an earlier station, look for a forward chord
+    /// across a short gap in the stock front. The longer reach can pick up
+    /// the next strip without a separate approach to its upstream end.
+    pub(super) fn join_next_strip(&self, from: Point2, previous: Point2) -> Option<Point2> {
+        let prior = (from - previous) * self.scale;
+        if prior.length() <= self.min_length {
+            return None;
+        }
+        let base = prior.y.atan2(prior.x);
+        let target = self.preferred;
+        let minimum = target * 0.12;
+        let maximum = self.limit().min(target + 6.0_f64.to_radians());
+        let mut candidates = Vec::new();
+        for length in [0.5, 1.0, 1.5].map(|factor| self.radius * factor) {
+            let extent = ((prior.length() + length) / (2.0 * self.turn_radius)).min(FRAC_PI_2);
+            for index in -6..=6 {
+                let turn = extent * f64::from(index) / 6.0;
+                if let Some(candidate) =
+                    self.candidate(from, Some(prior), base + turn, turn, length, target)
+                    && (minimum..=maximum).contains(&candidate.load)
+                {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.score.total_cmp(&b.score));
+        candidates.into_iter().find_map(|candidate| {
+            (self.legal(from, candidate.end)
+                && self
+                    .cutting_load(from, candidate.end, maximum)
+                    .is_some_and(|load| (minimum..=maximum).contains(&load)))
+            .then_some(candidate.end)
+        })
     }
 
     /// Find a new steering branch from a deterministic list of cleared poses.
@@ -1054,6 +1230,69 @@ impl<'a> Raster<'a> {
         tracks
             .filter_map(|point| self.step(point, None, recovery).map(|next| (point, next)))
             .next()
+    }
+
+    /// A run shorter than one diameter can reach at most three radii
+    /// from its start. Keep the station if any cell in that envelope
+    /// could hold material beyond the allowance and coverage tolerance.
+    pub(super) fn may_cut_remnant(
+        &self,
+        from: Point2,
+        removable: &Region2,
+        tolerance: f64,
+    ) -> bool {
+        if self.period.is_some() {
+            return true;
+        }
+        let reach = 3.0 * self.radius;
+        let stretch = self.scale.min_element();
+        let roundoff = 32.0
+            * f64::EPSILON
+            * (((from.abs() + self.origin.abs()) * self.scale).max_element() + reach);
+        let guard = self.cell_radius + roundoff;
+        let bound = reach + guard;
+        let padding = Vec2::splat(bound) / self.scale;
+        let low = from - padding;
+        let high = from + padding;
+        let first = ((low - self.origin) / self.spacing).ceil().as_ivec2();
+        let last = ((high - self.origin) / self.spacing).floor().as_ivec2();
+        // A search extending beyond the raster cannot certify empty space.
+        if first.x < 0 || first.y < 0 || last.x >= self.size[0] || last.y >= self.size[1] {
+            return true;
+        }
+        const BLOCK: i32 = 8;
+        for y in (first.y..=last.y).step_by(BLOCK as usize) {
+            for x in (first.x..=last.x).step_by(BLOCK as usize) {
+                let end_x = (x + BLOCK - 1).min(last.x);
+                let end_y = (y + BLOCK - 1).min(last.y);
+                let start = self.node(x, y);
+                let end = self.node(end_x, end_y);
+                let middle = start.midpoint(end);
+                let extent = ((end - start) * self.scale).length() * 0.5 + roundoff;
+                if ((middle - from) * self.scale).length_squared() > (bound + extent).powi(2) {
+                    continue;
+                }
+                let clearance = removable.signed_clearance(middle) * stretch + guard;
+                if clearance + extent <= tolerance {
+                    continue;
+                }
+                for j in y..=end_y {
+                    for i in x..=end_x {
+                        if self.value(i, j) <= -guard {
+                            continue;
+                        }
+                        let node = self.node(i, j);
+                        if ((node - from) * self.scale).length_squared() <= bound * bound
+                            && (clearance - extent > tolerance
+                                || removable.signed_clearance(node) * stretch + guard > tolerance)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Whether a sampled material node remains in this component's reachable
@@ -1141,6 +1380,16 @@ mod tests {
     }
 
     #[test]
+    fn remnant_search_keeps_reachable_stock_outside_the_allowance() {
+        let incoming = rectangle([-8.0, 8.0], [-8.0, 8.0]);
+        let outside_reach = rectangle([4.0, 8.0], [-8.0, 8.0]);
+        let inside_reach = rectangle([2.0, 8.0], [-8.0, 8.0]);
+        let raster = Raster::new(&incoming, &incoming, 1.0, 0.3, PI / 4.0, true, 0.05).unwrap();
+        assert!(!raster.may_cut_remnant(Point2::ZERO, &outside_reach, 0.05));
+        assert!(raster.may_cut_remnant(Point2::ZERO, &inside_reach, 0.05));
+    }
+
+    #[test]
     fn local_raster_includes_the_whole_cutter_footprint() {
         let stock = rectangle([-100.0, 100.0], [-100.0, 100.0]);
         let domain = rectangle([-1.0, 1.0], [-1.0, 1.0]);
@@ -1193,6 +1442,7 @@ mod tests {
         }
         assert!(raster.bins.iter().any(|tile| tile.sweeps.len() > 1));
 
+        let mut certified = 0;
         for iy in -101..=101 {
             for ix in -101..=101 {
                 let point = Point2::new(f64::from(ix) * 0.1, f64::from(iy) * 0.1);
@@ -1207,7 +1457,16 @@ mod tests {
                         .fold(incoming, f64::min)
                 };
                 let measured = raster.exact_material(point);
+                assert_eq!(
+                    raster.material_present(point),
+                    raster.refine_material(point, 0.0, raster.min_length) > 0.0,
+                    "{point:?}",
+                );
                 assert_eq!(measured > 1e-9, expected > 1e-9, "{point:?}");
+                if let (_, Some(sign)) = raster.sample_with_sign::<true>(point) {
+                    assert_eq!(sign > 0.0, measured > 0.0, "{point:?}");
+                    certified += 1;
+                }
                 if expected.abs() < raster.pitch {
                     assert!(
                         (measured - expected).abs() < 1e-9,
@@ -1216,6 +1475,7 @@ mod tests {
                 }
             }
         }
+        assert!(certified > 0);
     }
 
     #[test]

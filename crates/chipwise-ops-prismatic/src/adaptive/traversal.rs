@@ -147,7 +147,9 @@ pub(super) fn clear_level(
             shortcut: shortcut_frame.map(|frame| {
                 (
                     frame,
-                    ClearedPlane::new(radius).with_stock_bound(stock_bound),
+                    ClearedPlane::new(radius)
+                        .with_stock_bound(stock_bound)
+                        .with_execution_margin(ctx.tolerance.share(ToleranceStage::Post)),
                 )
             }),
             used_shortcuts: false,
@@ -306,7 +308,7 @@ pub(super) fn clear_level(
         let remaining = MAX_MOVES_PER_LEVEL.saturating_sub(level_moves + helix_moves);
         let needs_clearing = stock.has_reachable_residue(&section.removable, &component, tolerance);
         if needs_clearing {
-            branch.steer(ctx, &mut stock, false, remaining)?;
+            branch.steer(ctx, &mut stock, &section.removable, false, remaining)?;
         }
         if needs_clearing || !full_open_wall {
             branch.finish_walls(
@@ -321,7 +323,7 @@ pub(super) fn clear_level(
             if needs_clearing
                 && stock.has_reachable_residue(&section.removable, &component, tolerance)
             {
-                branch.steer(ctx, &mut stock, true, remaining)?;
+                branch.steer(ctx, &mut stock, &section.removable, true, remaining)?;
                 branch.finish_walls(
                     ctx,
                     &mut stock,
@@ -612,12 +614,23 @@ impl ComponentPass {
         &mut self,
         ctx: &PatternCtx<'_>,
         stock: &mut Raster<'_>,
+        removable: &Region2,
         recovery: bool,
         max: usize,
     ) -> Result<(), PlanError> {
         let stride = if recovery { 2 } else { 5 };
+        let narrow = stock.narrow_stepover();
         self.steer_with(ctx, stock, stride, max, |stock, from, previous| {
-            stock.step(from, previous, recovery)
+            if !narrow {
+                return stock.step(from, previous, recovery);
+            }
+            let next = stock
+                .step(from, previous, recovery)
+                .or_else(|| previous.and_then(|prior| stock.join_next_strip(from, prior)))?;
+            (previous.is_some()
+                || stock.productive_restart(from, next)
+                || stock.may_cut_remnant(from, removable, ctx.tolerance.total()))
+            .then_some(next)
         })
     }
 
@@ -631,10 +644,12 @@ impl ComponentPass {
     ) -> Result<(), PlanError> {
         // Nearby stations can require a long tree retrace without planar
         // shortcut certificates. Keep the original order in that case.
-        let mut frontier = Frontier::new(
-            ctx.cutter.profile().max_radius() / 3.0,
-            self.shortcut.is_some(),
-        );
+        let narrow = stock.narrow_stepover();
+        let local_distance = ctx.cutter.profile().max_radius() / if narrow { 2.0 } else { 3.0 };
+        let mut frontier = Frontier::new(local_distance, self.shortcut.is_some());
+        let mut remnants = Frontier::new(frontier.cell_width, self.shortcut.is_some());
+        let mut deferred_chords = HashMap::new();
+        let minimum_alignment = 148.0_f64.to_radians().cos();
         for index in (0..self.trail.nodes.len()).step_by(stride) {
             frontier.push(index, self.trail.nodes[index].at);
         }
@@ -666,12 +681,39 @@ impl ComponentPass {
                 continue;
             }
             // Use already-cut chords as the certified stay-down route. Each
-            // branch queries admissible directions at its new station. Try
-            // nearby stations first so successive cuts stay together.
+            // Prefer nearby stations with a substantial cut and a forward
+            // approach. A neighbouring pass can then clear a light remnant
+            // before it needs a separate return to its station.
             let Some((source, next)) = (|| {
-                while let Some(source) = frontier.next(&self.trail) {
+                while let Some(source) = frontier.next(&self.trail, narrow) {
+                    let from = self.trail.nodes[source].at;
                     if source != self.trail.current
-                        && let Some(next) = advance(stock, self.trail.nodes[source].at, None)
+                        && let Some(next) = advance(stock, from, None)
+                    {
+                        if !narrow {
+                            return Some((source, next));
+                        }
+                        let arrival = (from - self.trail.point()).normalize_or_zero();
+                        let cut = (next - from).normalize();
+                        if arrival.dot(cut) >= minimum_alignment
+                            && stock.productive_restart(from, next)
+                        {
+                            return Some((source, next));
+                        }
+                        remnants.push(source, from);
+                        deferred_chords.insert(source, (self.trail.nodes.len(), next));
+                    }
+                }
+                while let Some(source) = remnants.next(&self.trail, true) {
+                    // A committed chord adds a track node. Reuse a deferred
+                    // result only while it still describes the current stock.
+                    let cached = deferred_chords
+                        .remove(&source)
+                        .filter(|&(track_size, _)| track_size == self.trail.nodes.len())
+                        .map(|(_, next)| next);
+                    if source != self.trail.current
+                        && let Some(next) =
+                            cached.or_else(|| advance(stock, self.trail.nodes[source].at, None))
                     {
                         return Some((source, next));
                     }
@@ -1107,18 +1149,25 @@ impl Frontier {
     fn push(&mut self, index: usize, at: Point2) {
         self.pending.push(index);
         if let Some(cells) = &mut self.cells {
-            self.active.resize(index + 1, false);
+            if self.active.len() <= index {
+                self.active.resize(index + 1, false);
+            }
             self.active[index] = true;
             let cell = Self::cell(at, self.cell_width);
             cells.entry(cell).or_default().push(index);
         }
     }
 
-    fn next(&mut self, trail: &Trail) -> Option<usize> {
+    fn next(&mut self, trail: &Trail, prefer_forward: bool) -> Option<usize> {
         let Some(cells) = &mut self.cells else {
             return self.pending.pop();
         };
         let current = trail.point();
+        let heading = if prefer_forward {
+            (current - trail.nodes[trail.nodes[trail.current].parent].at).normalize_or_zero()
+        } else {
+            Point2::ZERO
+        };
         let (x, y) = Self::cell(current, self.cell_width);
         let mut nearest = None;
         let radius2 = self.cell_width.powi(2);
@@ -1135,13 +1184,15 @@ impl Frontier {
                     if !self.active[index] {
                         continue;
                     }
-                    let distance = current.distance_squared(trail.nodes[index].at);
+                    let offset = trail.nodes[index].at - current;
+                    let distance = offset.length_squared();
+                    let score = distance + (-offset.dot(heading)).max(0.0) * self.cell_width;
                     if distance <= radius2
                         && nearest.is_none_or(|(best, previous)| {
-                            distance < best || (distance == best && index > previous)
+                            score < best || (score == best && index > previous)
                         })
                     {
-                        nearest = Some((distance, index));
+                        nearest = Some((score, index));
                     }
                 }
             }
