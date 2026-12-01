@@ -285,7 +285,10 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         vec![cylinder(1., 2.), cylinder(5., 2.)],
     )])));
     assert_eq!(full.summary.remaining_mm3, baseline.summary.remaining_mm3);
-    assert_eq!(full.collisions, baseline.collisions);
+    assert_eq!(
+        serde_json::to_value(&full.collisions).unwrap(),
+        serde_json::to_value(&baseline.collisions).unwrap()
+    );
     let original = scoped(&baseline, 0).gouge_volume_mm3;
     let short = scoped(&short, 0).gouge_volume_mm3;
     assert!(short > 0. && short < original, "{short}, {original}");

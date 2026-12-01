@@ -1,16 +1,209 @@
 //! Cutter clearance against the finished part with operation-local volumes removed.
 
-use chipwise_geom::{Aabb3, Point3, RemovalCylinder, Vec3};
+use chipwise_cutter::{Assembly, Profile, ProfilePoint, ProfileSegment, SegmentRole};
+use chipwise_geom::{Aabb3, Point3, RemovalCylinder, Unit3, Vec3};
 
 use super::{
     axial::AxialBounds,
-    narrow::{Distance, Precision, Witness},
+    narrow::{Distance, Precision, Witness, query_distance},
     scene::DistanceSource,
     solid::{MAX_COORDINATE, PlacedTool, Solid, radial_scale},
-    support::{ContactError, invalid},
+    support::{ContactError, ToolPose, invalid},
 };
 
 const MAX_CELLS: usize = 40_000;
+
+/// A cylindrical approach volume independently checked against a part. The
+/// finite cutting allowances can overlap material, so they supply positions
+/// and reach here, and never certify free space by themselves.
+pub(super) struct ClearColumn {
+    bottom: Point3,
+    axis: Vec3,
+    radius: f64,
+    part_top: f64,
+    clearance: f64,
+}
+
+pub(super) fn pilot_columns(
+    source: &dyn DistanceSource,
+    assembly: &Assembly,
+    removal: &[RemovalCylinder],
+    tolerance: f64,
+) -> Vec<ClearColumn> {
+    let Some(bounds) = source.bounds().filter(|bounds| !bounds.is_empty()) else {
+        return Vec::new();
+    };
+    let bands = assembly.bounding_cylinders();
+    let cutter_radius = assembly.cutter().profile().max_radius();
+    let guard = 64.0
+        * f64::EPSILON
+        * (1.0 + bounds.min.abs().max(bounds.max.abs()).max_element() + assembly.reach());
+    removal
+        .iter()
+        .filter_map(|cylinder| {
+            let axis = cylinder.axis_out().get();
+            let tip = cylinder.mouth() - axis * cylinder.depth_mm();
+            let support = Vec3::select(axis.cmpge(Vec3::ZERO), bounds.max, bounds.min);
+            let part_top = (support - tip).dot(axis) + guard;
+            let intersects_part_height = |band: &&chipwise_cutter::BoundingCylinder| {
+                band.role == SegmentRole::NonCutting && band.z_low <= part_top
+            };
+            let low = bands
+                .iter()
+                .filter(intersects_part_height)
+                .map(|band| band.z_low)
+                .min_by(f64::total_cmp)?;
+            let body_radius = bands
+                .iter()
+                .filter(intersects_part_height)
+                .map(|band| band.r_max)
+                .fold(0.0, f64::max);
+            let orbit = (cylinder.radius_mm() - cutter_radius).max(0.0);
+            // A small positive enclosure reserve reduces adaptive pose checks on
+            // a helix; the full enlarged volume still has to clear the part.
+            let reserve = tolerance.min(0.04) / 2.0;
+            let radius = body_radius + orbit + reserve;
+            checked_column(
+                source,
+                tip,
+                cylinder.axis_out(),
+                [low - reserve, part_top + reserve],
+                radius,
+                tolerance,
+            )
+        })
+        .collect()
+}
+
+pub(super) fn headroom_columns(
+    source: &dyn DistanceSource,
+    removal: &[RemovalCylinder],
+    tolerance: f64,
+) -> Vec<ClearColumn> {
+    let Some(bounds) = source.bounds().filter(|bounds| !bounds.is_empty()) else {
+        return Vec::new();
+    };
+    removal
+        .iter()
+        .filter_map(|cylinder| {
+            let axis = cylinder.axis_out().get();
+            let mouth = cylinder.mouth();
+            let support = Vec3::select(axis.cmpge(Vec3::ZERO), bounds.max, bounds.min);
+            let top = (support - mouth).dot(axis);
+            // Leave a thin slice above the actual permission for the full
+            // verifier. This only accelerates the independently clear headroom.
+            let low = tolerance.min(0.1) / 8.0;
+            if top <= low {
+                return None;
+            }
+            checked_column(
+                source,
+                mouth,
+                cylinder.axis_out(),
+                [low, top + low],
+                cylinder.radius_mm() + low,
+                tolerance,
+            )
+        })
+        .collect()
+}
+
+fn checked_column(
+    source: &dyn DistanceSource,
+    origin: Point3,
+    axis: Unit3,
+    [low, high]: [f64; 2],
+    radius: f64,
+    tolerance: f64,
+) -> Option<ClearColumn> {
+    let placed = PlacedTool::new(ToolPose { tip: origin, axis });
+    let profile = Profile::new(vec![
+        ProfileSegment::Line {
+            start: ProfilePoint::new(0.0, low),
+            end: ProfilePoint::new(radius, low),
+            role: SegmentRole::NonCutting,
+        },
+        ProfileSegment::Line {
+            start: ProfilePoint::new(radius, low),
+            end: ProfilePoint::new(radius, high),
+            role: SegmentRole::NonCutting,
+        },
+    ])
+    .ok()?;
+    let enclosure = Solid::full_profile(&profile).ok()?;
+    let checked = query_distance(
+        source,
+        &placed,
+        &enclosure,
+        None,
+        Precision {
+            tolerance,
+            cutoff: 0.0,
+            motion: false,
+        },
+        None,
+        true,
+    )
+    .ok()?;
+    (checked.lower >= 0.0
+        && checked
+            .witness
+            .is_none_or(|(witness, _)| witness.distance >= 0.0))
+    .then_some(ClearColumn {
+        bottom: origin + axis.get() * low,
+        axis: axis.get(),
+        radius,
+        part_top: high - low,
+        clearance: checked.lower,
+    })
+}
+
+impl ClearColumn {
+    fn band_margin(&self, placed: &PlacedTool, low: f64, high: f64, radius: f64) -> f64 {
+        let axis = placed.axis();
+        let bottom = placed.tip() - self.bottom + axis * low;
+        let top = placed.tip() - self.bottom + axis * high;
+        let skew = axis.cross(self.axis).length();
+        let lower = bottom.dot(self.axis).min(top.dot(self.axis)) - skew * radius;
+        let height_clearance = lower - self.part_top;
+        let radial = bottom
+            .cross(self.axis)
+            .length()
+            .max(top.cross(self.axis).length())
+            + radius;
+        let side = self.radius - radial;
+        let axial_gap = lower.min(side);
+        let approach_clearance = if axial_gap >= 0.0 {
+            self.clearance + axial_gap
+        } else {
+            // A band extending outside the column can use only the portion
+            // of the certified clearance that exceeds its extension.
+            self.clearance - (-lower).max(0.0).hypot((-side).max(0.0))
+        };
+        height_clearance.max(approach_clearance)
+    }
+}
+
+pub(super) fn pilot_margin(columns: &[ClearColumn], placed: &PlacedTool, solid: &Solid) -> f64 {
+    if columns.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    solid
+        .cylinders
+        .iter()
+        .map(|band| {
+            columns
+                .iter()
+                .map(|column| {
+                    let margin = column.band_margin(placed, band.z_low, band.z_high, band.r_max);
+                    let scale = column.bottom.abs().max(placed.tip().abs()).max_element()
+                        + band.z_high.abs();
+                    margin - solid.roundoff(scale)
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
 
 pub(super) fn distance(
     source: &dyn DistanceSource,
@@ -19,6 +212,7 @@ pub(super) fn distance(
     precision: Precision,
     axial: Option<&AxialBounds>,
     removal: &[RemovalCylinder],
+    headroom: &[ClearColumn],
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
         witness: None,
@@ -58,7 +252,8 @@ pub(super) fn distance(
             }
             Some(limits)
         });
-    let part_box_bound = box_distance_lower(bounds, placed.bounds(solid)).max(slab_distance_lower(
+    let tool_bounds = placed.bounds(solid);
+    let part_box_bound = box_distance_lower(bounds, tool_bounds).max(slab_distance_lower(
         axis_slab,
         solid.z_low,
         solid.z_high,
@@ -68,7 +263,24 @@ pub(super) fn distance(
         result.continuous_lower = part_box_bound;
         return Ok(result);
     }
-    let layers = layers(placed, solid, removal, axis_slab);
+    if headroom.is_empty()
+        && removal.iter().all(|cylinder| {
+            let axis = cylinder.axis_out().get();
+            let mouth = cylinder.mouth();
+            let end = mouth - axis * cylinder.depth_mm();
+            let radial = radial_scale(axis) * cylinder.radius_mm() + Vec3::splat(pad);
+            let allowed = Aabb3 {
+                min: mouth.min(end) - radial,
+                max: mouth.max(end) + radial,
+            };
+            !allowed.intersects(&tool_bounds)
+        })
+    {
+        // With no allowed volume near the cutter, reuse the original
+        // boundary sweep instead of subdividing correlated permissions.
+        return query_distance(source, placed, solid, None, precision, axial, true);
+    }
+    let layers = layers(placed, solid, removal, headroom, axis_slab);
     let mut cells = MAX_CELLS;
     let mut todo = Vec::new();
     for local in layers {
@@ -81,6 +293,7 @@ pub(super) fn distance(
                 placed,
                 solid,
                 removal,
+                headroom,
                 axis_slab,
                 pad,
                 target,
@@ -136,6 +349,7 @@ fn layers(
     placed: &PlacedTool,
     solid: &Solid,
     removal: &[RemovalCylinder],
+    headroom: &[ClearColumn],
     axis_slab: Option<[f64; 2]>,
 ) -> Vec<Cell> {
     let mut levels = Vec::new();
@@ -147,6 +361,12 @@ fn layers(
         if dot.abs() > 0.95 {
             let mouth = (cylinder.mouth() - placed.tip()).dot(axis) / dot;
             levels.extend([mouth, mouth - cylinder.depth_mm() / dot]);
+        }
+    }
+    for column in headroom {
+        let dot = column.axis.dot(placed.axis());
+        if dot.abs() > 0.95 {
+            levels.push((column.bottom - placed.tip()).dot(column.axis) / dot);
         }
     }
     levels.extend(axis_slab.into_iter().flatten());
@@ -180,6 +400,7 @@ fn cell_bound(
     placed: &PlacedTool,
     solid: &Solid,
     removal: &[RemovalCylinder],
+    headroom: &[ClearColumn],
     axis_slab: Option<[f64; 2]>,
     pad: f64,
     target: f64,
@@ -219,6 +440,12 @@ fn cell_bound(
             f64::max,
         )
         - pad;
+    for column in headroom {
+        let margin = column.band_margin(placed, cell.min.z, cell.max.z, cell.radius);
+        if margin >= 0.0 {
+            permitted = permitted.max(margin - pad);
+        }
+    }
     if permitted >= target {
         return Ok(Bound::Proven(permitted));
     }
@@ -247,6 +474,20 @@ fn cell_bound(
         .nearest_boundary(center_world)
         .ok_or_else(|| invalid(center_world, "The obstacle has no usable boundary point"))?;
     let distance = nearest.point.distance(center_world);
+    let witness_margin = (cutter_distance <= 0.0 && -distance + pad < cutoff).then(|| {
+        let to_permission = removal
+            .iter()
+            .map(|cylinder| cylinder.signed_distance(center_world))
+            .fold(f64::INFINITY, f64::min);
+        -distance.min(to_permission)
+    });
+    let can_witness = witness_margin.is_some_and(|margin| margin + pad < cutoff);
+    // A nearest boundary point cannot prove an exterior gap until the cell
+    // fits within that gap. Avoid winding and open-boundary probes on cells
+    // that must split anyway and whose centres cannot witness penetration.
+    if distance - radius - pad < target && !can_witness {
+        return Ok(Bound::Refine(permitted));
+    }
     let closed = source.signed_distance_is_lipschitz();
     let (inside, exterior) = if closed {
         let inside = distance > pad && source.contains(center_world);
@@ -268,12 +509,7 @@ fn cell_bound(
     if lower >= target {
         return Ok(Bound::Proven(lower));
     }
-    if inside && cutter_distance <= 0.0 {
-        let to_permission = removal
-            .iter()
-            .map(|cylinder| cylinder.signed_distance(center_world))
-            .fold(f64::INFINITY, f64::min);
-        let margin = -distance.min(to_permission);
+    if inside && let Some(margin) = witness_margin {
         // Use the actual pose cutoff for a witnessed violation. The wider
         // refinement target only reserves margin for the continuous sweep.
         if margin + pad < cutoff {

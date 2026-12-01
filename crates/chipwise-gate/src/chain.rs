@@ -104,6 +104,7 @@ pub fn with_plan_env_and_removal<'scene, T>(
     scene
         .add_part("target", input.part, 0.0, allowance)
         .map_err(|e| failure(Stage::Configure, e))?;
+    scene.prepare_removal_clearance(input.assembly, input.tolerance.total());
     for fixture in input.fixtures {
         scene
             .add_mesh(

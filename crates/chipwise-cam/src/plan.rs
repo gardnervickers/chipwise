@@ -72,7 +72,7 @@ pub struct Options {
     /// Depth of the primary gripping band, for an opposite-side profile.
     pub flip_grip: Option<f64>,
     pub setups: Vec<Setup>,
-    /// Use a tap instead of the phase-one thread mill for explicit thread callouts.
+    /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
 }
 
@@ -666,56 +666,28 @@ struct Hole {
     thread: Option<Value>,
 }
 
-/// An internal thread asked for on a hole.
+/// An authored or inferred internal thread on a hole.
 #[derive(Clone)]
 struct Thread {
     spec: String,
+    designation: String,
     major: f64,
     pitch: f64,
     full_depth: Option<f64>,
+    drill: Option<f64>,
+    basis: chipwise_part_insight::ThreadBasis,
+    confidence: chipwise_part_insight::Confidence,
+    left_hand: bool,
+    optional: bool,
 }
 
-/// ISO 261 coarse pitches, as specify-core offers tapped sizes (its `PITCH` table).
-const COARSE_PITCH: [(&str, f64); 13] = [
-    ("M1.6", 0.35),
-    ("M2", 0.4),
-    ("M2.5", 0.45),
-    ("M3", 0.5),
-    ("M4", 0.7),
-    ("M5", 0.8),
-    ("M6", 1.0),
-    ("M8", 1.25),
-    ("M10", 1.5),
-    ("M12", 1.75),
-    ("M16", 2.0),
-    ("M20", 2.5),
-    ("M24", 3.0),
-];
-
-/// (major diameter, pitch) of a metric thread spec (`M5`, `M10x1.25`).
-fn thread_size(spec: &str) -> Option<(f64, f64)> {
-    let (size, fine) = spec
-        .split_once('x')
-        .map_or((spec, None), |(a, b)| (a, Some(b)));
-    let major: f64 = size.strip_prefix('M')?.parse().ok()?;
-    let pitch = match fine {
-        Some(text) => text.parse().ok()?,
-        None => COARSE_PITCH.iter().find(|(name, _)| *name == size)?.1,
-    };
-    (major > 0. && pitch > 0. && pitch < major).then_some((major, pitch))
-}
-
-/// specify-core's default minimum full thread in a blind tapped hole of drill depth `depth`: the
-/// depth less three pitches, rounded down to 0.5 mm, at least one pitch.
-fn full_thread(depth: f64, pitch: f64) -> f64 {
-    let down = ((depth - 3. * pitch) * 2.).floor() / 2.;
-    if down > pitch { down } else { pitch }
-}
-
-/// The internal threads asked for, by hole feature id: from Specify's answers
-/// (`hole.function:<hole or pattern>` = `tapped:M5` or `tapped:M5@5.5`). Threads another tool wrote,
-/// which state no size, and answers that cannot be used become warnings.
+/// Resolve explicit Specify answers before using STEP annotations or diameter evidence.
 fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thread> {
+    use chipwise_part_insight::{
+        Confidence, ThreadBasis, ThreadGuess, recognize_thread_diameter, standard_tap_drill,
+        thread_size,
+    };
+
     let features: Vec<&Value> = analysis["features"]
         .as_array()
         .into_iter()
@@ -731,15 +703,41 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
             .collect()
     };
     let mut found = HashMap::new();
+    let mut answered = std::collections::HashSet::<&str>::new();
     for (key, value) in analysis["resume"]["answers"]
         .as_object()
         .into_iter()
         .flatten()
     {
-        let (Some(target), Some(answer)) = (
-            key.strip_prefix("hole.function:"),
-            value.as_str().and_then(|v| v.strip_prefix("tapped:")),
-        ) else {
+        let Some(target) = key.strip_prefix("hole.function:") else {
+            continue;
+        };
+        let Some(feature) = features.iter().find(|f| f["id"].as_str() == Some(target)) else {
+            if value
+                .as_str()
+                .is_some_and(|value| value.starts_with("tapped:"))
+            {
+                warnings.push(format!(
+                    "{target}: tapped hole selection has no matching feature"
+                ));
+            }
+            continue;
+        };
+        let own = faces_of(feature);
+        let affected = holes.iter().filter(|hole| {
+            if feature["family"] == "holes" {
+                feature["id"] == hole["id"]
+            } else {
+                let faces = faces_of(hole);
+                feature["members"]
+                    .as_array()
+                    .is_some_and(|members| members.contains(&hole["id"]))
+                    || !faces.is_empty() && faces.iter().all(|face| own.contains(face))
+            }
+        });
+        let affected: Vec<_> = affected.filter_map(|hole| hole["id"].as_str()).collect();
+        answered.extend(affected.iter().copied());
+        let Some(answer) = value.as_str().and_then(|v| v.strip_prefix("tapped:")) else {
             continue;
         };
         let (spec, full) = answer
@@ -747,14 +745,14 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
             .map_or((answer, None), |(a, b)| (a, Some(b)));
         let Some((major, pitch)) = thread_size(spec) else {
             warnings.push(format!(
-                "{target}: tapped {spec} is not a metric size this bridge knows; not threaded"
+                "{target}: tapped {spec} has no recognized thread size or pitch"
             ));
             continue;
         };
         let full_depth = match full.filter(|text| !text.is_empty()).map(str::parse::<f64>) {
             None => None,
-            Some(Ok(depth)) => Some(depth),
-            Some(Err(_)) => {
+            Some(Ok(depth)) if depth.is_finite() && depth >= 0. => Some(depth),
+            _ => {
                 warnings.push(format!(
                     "{target}: tapped '{}' has an unreadable depth; not threaded",
                     value.as_str().unwrap_or("")
@@ -762,45 +760,66 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
                 continue;
             }
         };
-        let Some(feature) = features.iter().find(|f| f["id"].as_str() == Some(target)) else {
-            warnings.push(format!(
-                "{target}: tapped {spec}, but the part has no such feature now; not threaded"
-            ));
-            continue;
-        };
         let thread = Thread {
-            spec: spec.to_string(),
+            spec: spec.into(),
+            designation: spec.replace(['x', 'X'], "×"),
             major,
             pitch,
             full_depth,
+            drill: standard_tap_drill(major, pitch),
+            basis: ThreadBasis::AuthoredThread,
+            confidence: Confidence::High,
+            left_hand: false,
+            optional: false,
         };
-        if feature["family"] == "holes" {
-            found.insert(target.to_string(), thread);
-        } else {
-            // A hole pattern or set: the holes whose faces it is made of.
-            let own = faces_of(feature);
-            for hole in &holes {
-                let faces = faces_of(hole);
-                if !faces.is_empty() && faces.iter().all(|x| own.contains(x)) {
-                    found.insert(
-                        hole["id"].as_str().unwrap_or("").to_string(),
-                        thread.clone(),
-                    );
-                }
-            }
+        for id in affected {
+            found.insert(id.to_owned(), thread.clone());
         }
     }
-    for item in analysis["existing"].as_array().into_iter().flatten() {
-        if item["type"] != "internal thread" {
+    for hole in holes {
+        let Some(id) = hole["id"].as_str().filter(|id| !answered.contains(id)) else {
             continue;
-        }
-        let on = faces_of(item);
-        for hole in &holes {
-            let id = hole["id"].as_str().unwrap_or("");
-            if !found.contains_key(id) && faces_of(hole).iter().any(|x| on.contains(x)) {
-                warnings.push(format!("{id}: the file marks an internal thread here but states no size; not threaded (answer it in Specify to thread it)"));
+        };
+        let record = &hole["record"];
+        let guess = analysis["recognized_threads"]
+            .get(id)
+            .and_then(|guess| serde_json::from_value::<ThreadGuess>(guess.clone()).ok())
+            .or_else(|| {
+                recognize_thread_diameter(
+                    record["diameter"].as_f64()?,
+                    record["depth"].as_f64()?,
+                    record["bottom"] == "through",
+                )
+            });
+        let Some(guess) = guess else { continue };
+        let (Some(major), Some(pitch), Some(depth)) = (
+            guess.major_diameter_mm,
+            guess.pitch_mm,
+            guess.thread_depth_mm,
+        ) else {
+            if guess.basis == ThreadBasis::AuthoredThread {
+                warnings.push(format!(
+                    "{id}: supply the STEP thread's size, pitch and usable length in Specify"
+                ));
             }
-        }
+            continue;
+        };
+        let sample = operation_geometry::default_sample_thread(analysis, record, &guess);
+        found.insert(
+            id.to_owned(),
+            Thread {
+                spec: sample.unwrap_or(&guess.designation).to_owned(),
+                designation: guess.designation,
+                major,
+                pitch,
+                full_depth: Some(depth),
+                drill: guess.tap_drill_diameter_mm,
+                basis: guess.basis,
+                confidence: guess.confidence,
+                left_hand: guess.left_hand,
+                optional: sample.is_none() && guess.basis != ThreadBasis::AuthoredThread,
+            },
+        );
     }
     found
 }
@@ -888,8 +907,12 @@ fn hole_geometry(
         .iter()
         .any(|k| truthy(record.get(*k)));
     let mut entries = vec![(axis0, mouth0, false)];
+    let full_length = thread
+        .and_then(|thread| thread.full_depth)
+        .is_none_or(|full| full == 0. || full >= depth - LEVEL_EPS);
     if record["bottom"].as_str() == Some("through")
         && plain
+        && full_length
         && !truthy(record.get("exit_obstructions"))
     {
         entries.push((scale(axis0, -1.), add(mouth0, scale(axis0, depth)), true));
@@ -1012,32 +1035,58 @@ fn hole_geometry(
         }
     }
     if let Some(thread) = thread {
-        // The thread runs down the bore from its top: all of it for a through hole, else the
-        // minimum full thread asked for (specify-core's default when none was).
-        let (top, mut end) = (hole.bore_top_z, hole.bottom_z);
-        let length = top - end;
-        let mut fits = true;
-        if hole.bottom != "through" {
-            let full = thread
-                .full_depth
-                .filter(|d| *d != 0.)
-                .unwrap_or_else(|| full_thread(depth, thread.pitch));
-            if full > length + 1e-9 {
-                warnings.push(format!(
-                    "{id}: {} thread {} mm deep is deeper than the hole ({} mm); not threaded",
-                    thread.spec,
-                    show(full),
-                    show(r(length))
-                ));
-                fits = false;
+        let top = hole.bore_top_z;
+        let length = top - hole.bottom_z;
+        let full = thread.full_depth.filter(|d| *d > 0.).or_else(|| {
+            chipwise_part_insight::inferred_thread_depth(
+                length,
+                thread.pitch,
+                hole.bottom == "through",
+            )
+        });
+        if let Some(full) = full.filter(|full| *full <= length + LEVEL_EPS) {
+            let nominal = thread.basis == chipwise_part_insight::ThreadBasis::NominalMajorDiameter
+                || (hole.diameter - thread.major).abs() <= LEVEL_EPS;
+            let pilot = if nominal {
+                thread.drill
             } else {
-                end = top - full;
+                Some(hole.diameter)
+            };
+            if let Some(pilot) = pilot.filter(|pilot| *pilot < thread.major) {
+                let mut target = json!({
+                    "spec": thread.spec,
+                    "designation": thread.designation,
+                    "major": thread.major,
+                    "pitch": thread.pitch,
+                    "basis": thread.basis,
+                    "confidence": thread.confidence,
+                    "start_diameter": pilot,
+                    "model_diameter": hole.diameter,
+                    "thread_depth_mm": full,
+                    "top_z": top,
+                    "bottom_z": r(top - full),
+                    "pilot_bottom_z": hole.bottom_z,
+                    "through": hole.bottom == "through" && (length - full).abs() <= LEVEL_EPS,
+                    "finished_thread_diameter": nominal,
+                    "optional_thread": thread.optional,
+                    "left_hand": thread.left_hand,
+                });
+                if let Some(limit) = hole.tip_limit_z {
+                    target["tip_limit_z"] = json!(limit);
+                }
+                hole.thread = Some(target);
+            } else if !thread.optional {
+                warnings.push(format!(
+                    "{id}: {} needs a pilot smaller than its major diameter",
+                    thread.spec
+                ));
             }
-        }
-        if fits {
-            hole.thread = Some(
-                json!({"spec": thread.spec, "major": r(thread.major), "pitch": thread.pitch, "top_z": r(top), "bottom_z": r(end)}),
-            );
+        } else if !thread.optional {
+            warnings.push(format!(
+                "{id}: {} thread depth exceeds the available {} mm bore or leaves no usable length",
+                thread.spec,
+                show(r(length))
+            ));
         }
     }
     hole.csink = truthy(record.get("csink")) && !chosen.reversed;
@@ -1058,6 +1107,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             && a.tip_limit_z == b.tip_limit_z
             && a.bottom == b.bottom
             && a.exit_clear.flatten() == b.exit_clear.flatten()
+            && a.thread == b.thread
     };
     let mut groups: Vec<Group> = vec![];
     for h in holes {
@@ -1083,8 +1133,16 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
         .iter()
         .map(|g| {
             let h = g.members[0];
+            let diameter = h
+                .thread
+                .as_ref()
+                .filter(|thread| {
+                    thread["optional_thread"] != true && thread["finished_thread_diameter"] == true
+                })
+                .and_then(|thread| thread["start_diameter"].as_f64())
+                .unwrap_or(h.diameter);
             let mut op = json!({
-                "kind": "holes", "diameter": h.diameter, "top_z": h.top_z, "bore_top_z": h.bore_top_z,
+                "kind": "holes", "diameter": diameter, "top_z": h.top_z, "bore_top_z": h.bore_top_z,
                 "bottom_z": h.bottom_z, "bottom": h.bottom,
                 "centers": g.members.iter().map(|m| m.center.clone()).collect::<Vec<_>>(),
                 "features": g.members.iter().map(|m| m.feature.clone()).collect::<Vec<_>>(),
@@ -1094,6 +1152,9 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
             }
             if let Some(limit) = h.tip_limit_z {
                 op["tip_limit_z"] = json!(limit);
+            }
+            if let Some(thread) = &h.thread {
+                op["thread"] = thread.clone();
             }
             op
         })
@@ -1128,44 +1189,37 @@ fn counterbore_operations(holes: &[Hole]) -> Vec<Value> {
 }
 
 fn thread_operations(holes: &[Hole]) -> Vec<Value> {
-    let key = |h: &Hole, t: &Value| {
-        (
-            t["spec"].as_str().unwrap_or("").to_string(),
-            t["major"].as_f64().unwrap_or(0.),
-            t["pitch"].as_f64().unwrap_or(0.),
-            h.diameter,
-            t["top_z"].as_f64().unwrap_or(0.),
-            t["bottom_z"].as_f64().unwrap_or(0.),
-            h.bottom == "through",
-        )
-    };
     let mut groups: Vec<(_, Vec<&Hole>)> = vec![];
     for h in holes {
         let Some(t) = &h.thread else { continue };
-        let k = key(h, t);
-        match groups.iter_mut().find(|g| g.0 == k) {
+        match groups.iter_mut().find(|g| g.0 == t) {
             Some(g) => g.1.push(h),
-            None => groups.push((k, vec![h])),
+            None => groups.push((t, vec![h])),
         }
     }
     groups.sort_by(|(a, _), (b, _)| {
-        a.0.cmp(&b.0)
-            .then(a.1.total_cmp(&b.1))
-            .then(a.2.total_cmp(&b.2))
-            .then(a.3.total_cmp(&b.3))
-            .then(a.4.total_cmp(&b.4))
-            .then(a.5.total_cmp(&b.5))
-            .then(a.6.cmp(&b.6))
+        a["spec"].as_str().cmp(&b["spec"].as_str()).then_with(|| {
+            ["major", "pitch", "start_diameter", "top_z", "bottom_z"]
+                .iter()
+                .map(|key| {
+                    a[*key]
+                        .as_f64()
+                        .unwrap_or_default()
+                        .total_cmp(&b[*key].as_f64().unwrap_or_default())
+                })
+                .find(|order| !order.is_eq())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     });
     groups
         .into_iter()
-        .map(|(k, members)| {
-            json!({
-                "kind": "thread", "spec": k.0, "major": k.1, "pitch": k.2, "start_diameter": k.3,
-                "top_z": k.4, "bottom_z": k.5, "through": k.6,
-                "centers": members.iter().map(|m| m.center.clone()).collect::<Vec<_>>(),
-                "features": members.iter().map(|m| m.feature.clone()).collect::<Vec<_>>(),
-            })
+        .map(|(thread, members)| {
+            let mut target = thread.clone();
+            target["kind"] = json!("thread");
+            target["centers"] = json!(members.iter().map(|hole| &hole.center).collect::<Vec<_>>());
+            target["features"] =
+                json!(members.iter().map(|hole| &hole.feature).collect::<Vec<_>>());
+            target
         })
         .collect()
 }
@@ -1969,8 +2023,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
     let mut by_setup: HashMap<&'static str, Vec<Hole>> = HashMap::new();
     let mut slots: HashMap<&'static str, Vec<Value>> = HashMap::new();
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
-    let mut asked = threads(analysis, &mut warnings);
-    operation_geometry::add_sample_threads(analysis, &mut asked);
+    let asked = threads(analysis, &mut warnings);
     if mesh.is_none() {
         warnings.push("no mesh: hole approaches and what lies beyond through holes were not checked against the part".to_string());
     }
@@ -2252,7 +2305,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         hole_ops.extend(counterbore_operations(holes));
         let mut thread_ops = thread_operations(holes);
         for thread in &mut thread_ops {
-            if options.tap_threads || operation_geometry::sample_tap(analysis, thread) {
+            if options.tap_threads && thread["left_hand"] != true {
                 thread["kind"] = json!("tap");
             }
         }

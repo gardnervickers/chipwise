@@ -604,63 +604,26 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn sample_thread(analysis: &Value) -> Option<(f64, &'static str)> {
-    // These two frozen STEP samples intentionally represent tap-drill geometry.
-    // Diameter alone does not establish thread intent on another uploaded part.
-    match analysis["binding"]["source_sha256"].as_str() {
+pub(super) fn default_sample_thread(
+    analysis: &Value,
+    record: &Value,
+    guess: &chipwise_part_insight::ThreadGuess,
+) -> Option<&'static str> {
+    // The example jobs intentionally thread only their known tap-drill holes.
+    // Other diameter-inferred features remain available for explicit selection.
+    let (designation, spec) = match analysis["binding"]["source_sha256"].as_str() {
         Some("118a654a7f4e7d6e785a3ad91130f636d32a9db59b8e359142c476f12139bbaf") => {
-            Some((4.2, "M5"))
+            ("M5×0.8", "M5")
         }
         Some("00076182e0a5488ab1c2200235d182e58a6e028860585df1d63a591cf0ad5028") => {
-            Some((6.8, "M8"))
+            ("M8×1.25", "M8")
         }
-        _ => None,
-    }
-}
-
-pub(super) fn add_sample_threads(analysis: &Value, asked: &mut HashMap<String, Thread>) {
-    let Some((diameter, nominal)) = sample_thread(analysis) else {
-        return;
+        _ => return None,
     };
-    let (major, pitch) = thread_size(nominal).expect("sample thread is metric coarse");
-    let answers = &analysis["resume"]["answers"];
-    let Some(features) = analysis["features"].as_array() else {
-        return;
-    };
-    for hole in features {
-        if hole["family"] != "holes"
-            || hole["record"]["bottom"] == "through"
-            || !hole["record"]["diameter"]
-                .as_f64()
-                .is_some_and(|d| (d - diameter).abs() < LEVEL_EPS)
-        {
-            continue;
-        }
-        let Some(id) = hole["id"].as_str() else {
-            continue;
-        };
-        let explicit = answers.get(format!("hole.function:{id}")).is_some()
-            || features.iter().any(|feature| {
-                feature["members"]
-                    .as_array()
-                    .is_some_and(|members| members.contains(&hole["id"]))
-                    && feature["id"].as_str().is_some_and(|pattern| {
-                        answers.get(format!("hole.function:{pattern}")).is_some()
-                    })
-            });
-        if !explicit {
-            asked.entry(id.into()).or_insert_with(|| Thread {
-                spec: nominal.into(),
-                major,
-                pitch,
-                full_depth: None,
-            });
-        }
-    }
-}
-
-pub(super) fn sample_tap(analysis: &Value, thread: &Value) -> bool {
-    sample_thread(analysis).is_some_and(|(_, expected)| thread["spec"] == expected)
+    (record["bottom"] != "through"
+        && guess.basis == chipwise_part_insight::ThreadBasis::TapDrillDiameter
+        && guess.designation == designation)
+        .then_some(spec)
 }
 
 /// Recognize a bottom silhouette enclosed by its vertical outline.

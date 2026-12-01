@@ -476,7 +476,65 @@ impl<'a> Checks<'a, '_, '_> {
 
     fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
         self.above_stock(motion, margin, cutting)
+            || cutting
+                && !self.env.scene.permitted_removal().is_empty()
+                && self.circular_stock_clear(motion, margin)
             || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
+    }
+
+    fn circular_stock_clear(&self, motion: Motion, margin: f64) -> bool {
+        let (Some(stock), Some(stock_bounds)) = (&self.local_stock, self.stock_bounds) else {
+            return false;
+        };
+        let (from, to, center, normal) = match motion.curve {
+            Curve3::Arc {
+                from,
+                to,
+                center,
+                normal,
+            }
+            | Curve3::Helix {
+                from,
+                to,
+                center,
+                normal,
+                ..
+            } => (from, to, center, normal),
+            Curve3::Line { .. } => return false,
+        };
+        let axis = motion.axis.get();
+        let coordinate = axis.abs().max_position();
+        if axis.abs() != Vec3::AXES[coordinate] || normal.get().abs() != axis.abs() {
+            return false;
+        }
+        // Enclose the transverse cutter orbit before adding each neck or
+        // shank radius. The nominal circle uses the smaller endpoint radius.
+        // The shift of its centre and the affine endpoint residual each
+        // contribute at most the radii mismatch, plus coordinate roundoff.
+        let a = (from - center).cross(axis).length();
+        let b = (to - center).cross(axis).length();
+        let guard = 64.0
+            * f64::EPSILON
+            * (1.0
+                + from.abs().max(to.abs()).max(center.abs()).max_element()
+                + self.radius
+                + margin);
+        let radius = a.max(b) + (a - b).abs();
+        let bounds = motion.curve.bounds();
+        self.bands
+            .iter()
+            .filter(|band| band.role == SegmentRole::NonCutting)
+            .all(|band| {
+                let a = band.z_low * axis[coordinate];
+                let b = band.z_high * axis[coordinate];
+                let mut min = center;
+                let mut max = center;
+                min[coordinate] = bounds.min[coordinate] + a.min(b) - margin - guard;
+                max[coordinate] = bounds.max[coordinate] + a.max(b) + margin + guard;
+                max[coordinate] < stock_bounds.min[coordinate]
+                    || min[coordinate] > stock_bounds.max[coordinate]
+                    || stock.excludes_axial_cylinder(min, max, radius + band.r_max + margin + guard)
+            })
     }
 
     fn stock_sweep(

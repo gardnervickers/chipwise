@@ -16,6 +16,7 @@ chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
 chipwise-ops-surface = { path = "../chipwise-ops-surface" }
+chipwise-part-insight = { path = "../chipwise-part-insight" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

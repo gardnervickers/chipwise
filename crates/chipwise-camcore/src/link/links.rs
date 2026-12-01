@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use chipwise_contact::ToolPose;
 use chipwise_geom::Curve3;
 use chipwise_toolpath::{
-    Clearance, InterpRule, MoveKind, MoveTag, PoseSample, RepositionReason, Span,
+    Clearance, InterpRule, MoveKind, MoveTag, PoseSample, RepositionReason, Span, ValidateOptions,
 };
 
 use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
@@ -470,7 +470,10 @@ impl State {
                 .max((to.tip - from.tip).dot(axis) + height),
         );
         let b = raised(to, (a.tip - to.tip).dot(axis).max(height));
-        let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link);
+        // Repeated passes may share a centre to within guide sampling
+        // roundoff. The validator treats a shift this short as continuity.
+        let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link)
+            .filter(|motion| motion.curve.length() > ValidateOptions::default().continuity);
         if let Some(motion) = shift
             && !checks.exterior_transfer(&[motion])?
         {

@@ -79,7 +79,11 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     };
     let analysis = {
         let _timing = timing::stage("STEP analysis");
-        api::analyse(&loaded).map_err(|error| error.to_string())?
+        let mut analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
+        analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
+            &loaded, &analysis
+        ));
+        analysis
     };
     let _timing = timing::stage("STEP mesh");
     // Use a tighter tessellation when STEP's nominal deflection exceeds 0.04 mm.
@@ -110,6 +114,9 @@ pub struct SetupProgram {
     pub toolpaths: Vec<Toolpath>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub allowances: BTreeMap<String, f64>,
+    /// Local cutting permissions keyed by the operation that owns them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub permitted_removal: BTreeMap<String, Vec<chipwise_geom::RemovalCylinder>>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -340,6 +347,10 @@ pub fn operation_catalog() -> Value {
                 "tap_drill_mm",
                 "pitch_mm",
                 "tap_lead_mm",
+                "radial_passes",
+                "spring_passes",
+                "thread_direction",
+                "thread_hand",
             ],
         ),
         (
@@ -401,7 +412,14 @@ pub fn operation_catalog() -> Value {
         (
             "thread",
             "Thread mill",
-            &["tool", "plunge_mm_min", "radial_passes", "spring_passes"],
+            &[
+                "tool",
+                "plunge_mm_min",
+                "radial_passes",
+                "spring_passes",
+                "thread_direction",
+                "thread_hand",
+            ],
         ),
         (
             "wall_finish",
@@ -580,6 +598,19 @@ fn plan_inner(
             primary_frame.stock.max[2] - primary_frame.stock.min[2],
         )
         .filter(|depth| *depth > 0.);
+    let saved_tapping = job
+        .operations
+        .iter()
+        .filter(|operation| {
+            matches!(operation.kind.as_str(), "tap" | "thread")
+                && operation.targets.is_none()
+                && operation.geometry.is_none()
+                && operation
+                    .id
+                    .starts_with(&format!("{}-{}-", operation.setup, operation.kind))
+        })
+        .map(|operation| operation.kind == "tap")
+        .max();
     let options = plan::Options {
         stock: Some(stock),
         rough_from: rough_from.clone(),
@@ -589,14 +620,7 @@ fn plan_inner(
         origin: job.origin,
         finish_outer,
         flip_grip,
-        tap_threads: !job.operations.iter().any(|operation| {
-            operation.kind == "thread"
-                && operation.targets.is_none()
-                && operation.geometry.is_none()
-                && operation
-                    .id
-                    .starts_with(&format!("{}-thread-", operation.setup))
-        }),
+        tap_threads: saved_tapping.unwrap_or(rigid_tap),
         ..plan::Options::default()
     };
     let setup_geometry = {
@@ -672,6 +696,7 @@ fn plan_inner(
         });
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
+        let mut permitted_removal = BTreeMap::new();
         let mut setup_operations = std::mem::take(&mut setup["operations"]);
         for target in setup_operations
             .as_array_mut()
@@ -763,6 +788,9 @@ fn plan_inner(
                             } else {
                                 outcome["status"] = json!("planned");
                                 allowances.insert(id.clone(), result.allowance);
+                                if !result.removal.is_empty() {
+                                    permitted_removal.insert(id.clone(), result.removal);
+                                }
                                 Some(result.path)
                             }
                         }
@@ -814,6 +842,7 @@ fn plan_inner(
             work_offset: offset,
             toolpaths,
             allowances,
+            permitted_removal,
         });
     }
     for op in &mut job.operations {
@@ -883,6 +912,7 @@ fn plan_inner(
         {
             program.toolpaths.retain(|path| path.op.0 != id);
             program.allowances.remove(&id);
+            program.permitted_removal.remove(&id);
         }
         cutting_operations.remove(&id);
         blocking_reasons.push(format!("{id}: {reason}"));
@@ -1097,6 +1127,9 @@ fn normalize_operations(
                 .ok_or("missing operation kind")?
                 .to_owned();
             let operation_id = operation_id(&id, &kind, &geometry);
+            if geometry["optional_thread"] == true && !authored.contains_key(&operation_id) {
+                continue;
+            }
             let mut operation = authored.remove(&operation_id).unwrap_or_default();
             operation.id = operation_id;
             operation.setup = id.clone();

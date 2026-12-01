@@ -12,8 +12,8 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_geom::{
-    Bvh, Chart, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point3, PointIn, Rigid, TriMesh,
-    Unit3, UnitIn, Vec3, tolerance::ToleranceBudget,
+    Bvh, Chart, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point3, PointIn, RemovalCylinder,
+    Rigid, TriMesh, Unit3, UnitIn, Vec3, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::holes::{Hole, HoleKind, HolePlan, Holes};
@@ -59,7 +59,7 @@ pub fn spindle(mut path: Toolpath) -> Toolpath {
     path
 }
 
-fn tool(
+pub(super) fn tool(
     id: &str,
     number: u32,
     kind: ToolKind,
@@ -96,6 +96,7 @@ pub fn settings(center: Point3, kind: HoleKind, diameter: f64, depth: f64) -> Ho
             diameter_mm: diameter,
             through: false,
             thread_pitch_mm: None,
+            thread: None,
             tip_depth_mm: None,
         }],
         axis: Unit3::Z,
@@ -111,6 +112,7 @@ pub fn settings(center: Point3, kind: HoleKind, diameter: f64, depth: f64) -> Ho
         tap_lead_mm: None,
         tap_pilot_diameter_mm: None,
         helix_pitch_mm: Some(0.6),
+        thread_mill: None,
         breakthrough_mm: 0.12,
         axial_stock_mm: 0.0,
         radial_stock_mm: 0.0,
@@ -375,7 +377,13 @@ pub fn plan(
     let chart = PlaneChart::new(chart_frame);
     let mut scene = ClearanceScene::new();
     if protect {
+        scene.set_permitted_removal(
+            case.permitted_removal
+                .get(spec.id)
+                .map_or(&[], Vec::as_slice),
+        );
         scene.add_part("plate", &case.part, 0.0, 0.0).unwrap();
+        scene.prepare_removal_clearance(&assembly, TOL);
     }
     for fixture in &case.fixtures {
         scene
@@ -439,6 +447,16 @@ pub fn plan(
     );
     let result = spec.holes.plan(&op, &mut env, &link)?;
     Ok((result, start.elapsed().as_secs_f64() * 1000.0))
+}
+
+pub(super) fn m6_part() -> TriMesh {
+    let mut mesh = Plate::default();
+    mesh.cell_with_outer(Point3::ZERO, &[(2.5, 0.0), (2.5, BOTTOM)], None, 4.4);
+    mesh.finish()
+}
+
+pub(super) fn m6_envelope(depth: f64) -> RemovalCylinder {
+    RemovalCylinder::new(Point3::ZERO, Unit3::Z, depth, 3.0).unwrap()
 }
 
 fn observations(
@@ -560,8 +578,18 @@ struct Plate {
 
 impl Plate {
     fn cell(&mut self, mouth: Point3, inner: &[(f64, f64)], apex: Option<f64>) {
-        let outer_top = self.ring(mouth, 0.99, 0.0);
-        let outer_bottom = self.ring(mouth, 0.99, BOTTOM - mouth.z);
+        self.cell_with_outer(mouth, inner, apex, 0.99);
+    }
+
+    fn cell_with_outer(
+        &mut self,
+        mouth: Point3,
+        inner: &[(f64, f64)],
+        apex: Option<f64>,
+        outer: f64,
+    ) {
+        let outer_top = self.ring(mouth, outer, 0.0);
+        let outer_bottom = self.ring(mouth, outer, BOTTOM - mouth.z);
         let rings: Vec<_> = inner
             .iter()
             .map(|&(radius, depth)| {

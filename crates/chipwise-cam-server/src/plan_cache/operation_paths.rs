@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use chipwise_cam::engine::OperationPathStore;
+use chipwise_geom::RemovalCylinder;
 use chipwise_toolpath::Toolpath;
 use sha2::{Digest, Sha256};
 
@@ -27,12 +28,12 @@ impl OperationPaths {
 }
 
 impl OperationPathStore for OperationPaths {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)> {
+    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64, Vec<RemovalCylinder>)> {
         let key = Self::key(key);
         PlanCache::read(&self.0.directory.join(format!("{key}-{key}.plan")))
     }
 
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64) {
+    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64, removal: &[RemovalCylinder]) {
         let key = Self::key(key);
         let _ = self.0.store(
             PlanKeys {
@@ -40,7 +41,7 @@ impl OperationPathStore for OperationPaths {
                 reconciled: key,
                 overwrite: true,
             },
-            &(path, allowance),
+            &(path, allowance, removal),
         );
     }
 }
@@ -65,20 +66,26 @@ mod tests {
     }
 
     impl OperationPathStore for CountWrites {
-        fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)> {
+        fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64, Vec<RemovalCylinder>)> {
             self.files.load(key)
         }
 
-        fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64) {
+        fn store(
+            &self,
+            key: [u8; 32],
+            path: &Toolpath,
+            allowance: f64,
+            removal: &[RemovalCylinder],
+        ) {
             self.writes.fetch_add(1, Ordering::Relaxed);
-            self.files.store(key, path, allowance);
+            self.files.store(key, path, allowance, removal);
         }
     }
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
         // The default manifold produces both facing and hole toolpaths.
-        const EXPECTED_PATHS: usize = 6;
+        const EXPECTED_PATHS: usize = 7;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -97,6 +104,11 @@ mod tests {
                     .map(|setup| setup.toolpaths.len())
                     .sum::<usize>(),
                 EXPECTED_PATHS
+            );
+            assert!(
+                plan.programs
+                    .iter()
+                    .any(|setup| !setup.permitted_removal.is_empty())
             );
             serde_json::to_vec(&plan).unwrap()
         };

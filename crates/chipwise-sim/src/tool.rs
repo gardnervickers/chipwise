@@ -104,13 +104,11 @@ impl Tool {
             LibraryKind::ChamferMill | LibraryKind::SpotDrill | LibraryKind::Countersink => {
                 (ToolKind::Chamfer, nominal_diameter)
             }
+            // Replay the tap's major cutting envelope when the catalog has
+            // no explicit replay diameter, matching the native cutter.
             LibraryKind::Tap => (
                 ToolKind::Tap,
-                geometry.tip_diameter.or_else(|| {
-                    geometry
-                        .pitch
-                        .map(|pitch| (10.0 * (nominal_diameter - pitch)).round() / 10.0)
-                })?,
+                geometry.tip_diameter.unwrap_or(nominal_diameter),
             ),
             LibraryKind::FlatEndmill
             | LibraryKind::SingleFluteEndmill

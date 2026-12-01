@@ -31,6 +31,9 @@ const drill = [select('cycle','Cycle',choices(['G81','G81'],['G83','G83 peck'],[
   num('modelBoreDepth','Modeled bore depth','mm'),num('drillTipZ','Drill tip Z','mm'),num('drillDepth','Drill tip travel','mm'),num('fullDiameterDepth','Full-diameter depth','mm')];
 const tapModes = choices(['rigid','Rigid tapping (G33.1)'],['floating','Floating holder (G84)'],['threadMill','Thread mill'],['manual','Manual']);
 const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('pitch','Thread pitch','mm'),num('depth','Depth','mm')];
+const threadMill = [...threads, select('threadDirection','Milling direction',choices(['bottom_up','Bottom-up'],['top_down','Top-down'])),
+  select('threadHand','Thread hand',choices(['right','Right-hand'],['left','Left-hand'])),
+  num('radialPasses','Radial passes','passes',1),num('springPasses','Spring passes','passes',0)];
 const bore = [num('depth','Depth','mm'),stepdown,stepover];
 
 const strategies = {
@@ -47,7 +50,7 @@ const strategies = {
   flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
     num('passes','Passes','passes',1),num('springPasses','Spring passes','passes',0)],
   parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:finish3d, finish3d,
-  drill, peck:drill, spot:drill, tap:threads, threadMill:threads, bore, counterbore:bore,
+  drill, peck:drill, spot:drill, tap:threads, threadMill, bore, counterbore:bore,
   chamfer:[num('chamferWidth','Chamfer width','mm'),num('angle','Angle','°'),num('tipOffset','Tool tip offset','mm'),direction],
 };
 const aliases = {
@@ -160,7 +163,9 @@ export function opPanel(s) {
   const catalog = operationKind(s,kind);
   const canEdit = (key) => catalog ? catalog.editableParams?.includes(key) : kind !== 'tap' || !['feed','plunge'].includes(key);
   const param = (definition) => parameter(op,definition,canEdit(definition[0]));
-  const strategy = (strategies[kind] || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
+  const selectedThreadMill = kind === 'tap' && op.params?.tapMode?.value === 'threadMill';
+  const definitions = selectedThreadMill ? threadMill : strategies[kind];
+  const strategy = (definitions || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
     if (definition[0] === 'tapMode' && !op.params?.tapMode && op.params?.mode) return select('mode','Mode',tapModes);
     if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
       return select('tapMode','Mode',tapModes.filter(([value]) => value !== 'threadMill'));
@@ -169,7 +174,7 @@ export function opPanel(s) {
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','material','tool','wcs','rigidTap','strategy','finishStrategy'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};

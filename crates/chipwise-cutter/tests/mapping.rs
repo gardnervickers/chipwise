@@ -39,7 +39,7 @@ fn maps_every_kind_to_the_expected_revolved_envelope() {
         (ToolKind::SpotDrill, "chamfer"),
         (ToolKind::Drill, "drill"),
         (ToolKind::Tap, "flat"),
-        (ToolKind::ThreadMill, "flat"),
+        (ToolKind::ThreadMill, "slot"),
         (ToolKind::Reamer, "flat"),
         (ToolKind::BoringBar, "flat"),
         (ToolKind::Counterbore, "flat"),

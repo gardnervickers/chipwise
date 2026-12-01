@@ -142,7 +142,13 @@ impl ToolDefinition {
         let invalid = |error: chipwise_cutter::CutterError| {
             Error::Invalid(format!("Tool {}: {error}", self.id()))
         };
-        let cutter = Cutter::new(shape, tool.flute_length.min(tool.stickout)).map_err(invalid)?;
+        let cutter = if self.definition.kind == chipwise_tools::ToolKind::ThreadMill {
+            // The stock sweep uses the same cylindrical cutting volume.
+            // Keep the thread head's cutting shoulder in contact queries.
+            Cutter::from_tool(&self.definition).map_err(invalid)?.cutter
+        } else {
+            Cutter::new(shape, tool.flute_length.min(tool.stickout)).map_err(invalid)?
+        };
         let holder = (!tool.holder.is_empty()).then(|| Holder {
             segments: tool
                 .holder

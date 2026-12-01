@@ -46,7 +46,7 @@ impl<'a> Library<'a> {
                 "drill" | "spot_drill" => &["flute_length", "point_angle"],
                 "tap" => &["flute_length", "pitch_mm"],
                 "reamer" | "boring_bar" | "counterbore" => &["flute_length"],
-                // A single-profile thread mill: `diameter` is the tooth's, on a narrower neck.
+                // The tooth envelope sits on a narrower neck.
                 "thread_mill" => &["tooth_height", "neck_diameter", "neck_length"],
                 "chamfer_mill" => &["flute_length", "angle", "tip_diameter"],
                 other => return Err(format!("tool {name}: unsupported tool type {other:?}")),
@@ -182,14 +182,20 @@ impl<'a> Library<'a> {
         operation: &Operation,
         target: &Value,
         wanted: &Value,
+        stock_top: f64,
         material: &str,
         machine: &MachineProfile,
         coolant: CoolantMode,
     ) -> Result<(&'a Value, &'static str), String> {
         let kind = operation.kind.as_str();
+        let thread_pilot = target["thread"]["optional_thread"] != true
+            && target["thread"]["start_diameter"]
+                .as_f64()
+                .is_some_and(|pilot| (pilot - diameter(target)).abs() < 1e-6);
         let drill = |tool: &Value| {
             let gap = diameter(target) - diameter(tool);
             (-1e-9..=self.drill_tolerance).contains(&gap)
+                || thread_pilot && gap.abs() <= self.drill_tolerance.min(0.035)
                 || kind == "drilling"
                     && gap > 0.0
                     && wanted["pilot_diameter_mm"]
@@ -219,23 +225,40 @@ impl<'a> Library<'a> {
                 .as_f64()
                 .is_none_or(|width| diameter(tool) < width - 0.05)
         };
-        let tap = |tool: &Value| {
+        let tap_diameter = |tool: &Value| {
             target["major"]
                 .as_f64()
                 .is_some_and(|major| (major - diameter(tool)).abs() < 1e-6)
-                && (target["pitch"].is_null() || tool["pitch_mm"] == target["pitch"])
         };
-        let thread = |tool: &Value| {
-            let pitch = target["pitch"].as_f64().unwrap_or(0.);
-            let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.);
-            let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
+        let tap = |tool: &Value| {
+            tap_diameter(tool)
+                && (target["pitch"].is_null()
+                    || tool["pitch_mm"]
+                        .as_f64()
+                        .zip(target["pitch"].as_f64())
+                        .is_some_and(|(tool, thread)| (tool - thread).abs() <= 1e-6))
+        };
+        let thread_diameter = |tool: &Value| {
             let major = target["major"].as_f64().unwrap_or(0.);
             target["start_diameter"].as_f64().is_some_and(|start| {
                 diameter(tool) < start - 0.05
                     && tool["neck_diameter"].as_f64().is_some_and(|neck| {
                         neck / 2. < (start - major + diameter(tool)) / 2. - 0.01
                     })
-            }) && (minimum..=maximum).contains(&pitch)
+            })
+        };
+        let thread = |tool: &Value| {
+            let pitch = target["pitch"].as_f64().unwrap_or(0.);
+            let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.);
+            let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
+            let fixed_pitch = if tool["thread_form"] == "single_point" {
+                None
+            } else {
+                tool["pitch_mm"].as_f64()
+            };
+            thread_diameter(tool)
+                && (minimum..=maximum).contains(&pitch)
+                && fixed_pitch.is_none_or(|tool_pitch| (tool_pitch - pitch).abs() <= 1e-6)
         };
         let finish = |tool: &Value| {
             target["max_tool_diameter"]
@@ -302,18 +325,22 @@ impl<'a> Library<'a> {
                 "counterbore" if shape == "counterbore" && drill(tool) => Some("boring_cycle"),
                 "edge_chamfer" if shape == "chamfer_mill" => Some("chamfer"),
                 "tap" | "tapping"
-                    if shape == "tap" && tap(tool) && wanted["tap_mode"] != "threadMill" =>
+                    if shape == "tap"
+                        && tap_diameter(tool)
+                        && wanted["tap_mode"] != "threadMill" =>
                 {
                     Some("tapping")
                 }
-                "tap"
+                "tap" | "tapping"
                     if shape == "thread_mill"
                         && wanted["tap_mode"] == "threadMill"
-                        && thread(tool) =>
+                        && thread_diameter(tool) =>
                 {
                     Some("thread_mill")
                 }
-                "thread" if shape == "thread_mill" && thread(tool) => Some("thread_mill"),
+                "thread" | "thread_mill" if shape == "thread_mill" && thread_diameter(tool) => {
+                    Some("thread_mill")
+                }
                 _ => None,
             }
         };
@@ -350,7 +377,9 @@ impl<'a> Library<'a> {
                     } else {
                         self.preferred(&["end_mill"], bore)
                     };
-                    if flat_floor || wanted["hole_method"] == "bore" {
+                    if thread_pilot && wanted["hole_method"] != "bore" {
+                        self.preferred(&["drill"], drill)
+                    } else if flat_floor || wanted["hole_method"] == "bore" {
                         mill.or_else(|| {
                             (wanted["hole_method"] != "bore")
                                 .then(|| self.preferred(&["drill"], drill))
@@ -368,12 +397,29 @@ impl<'a> Library<'a> {
                 "counterbore" => self
                     .preferred(&["counterbore"], drill)
                     .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
-                "spot" | "spot_drill" => self.preferred(&["spot_drill"], |_| true),
+                "spot" | "spot_drill" => self
+                    .preferred(&["spot_drill"], |tool| {
+                        let top = target["top_z"].as_f64().unwrap_or(stock_top);
+                        let point = cutting::drill_tip_length(tool).unwrap_or(f64::INFINITY);
+                        tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - top + point
+                    })
+                    .or_else(|| self.preferred(&["spot_drill"], |_| true)),
                 "edge_chamfer" => self.preferred(&["chamfer_mill"], |_| true),
-                "tap" | "tapping" if wanted["tap_mode"] != "threadMill" => {
-                    self.preferred(&["tap"], tap)
-                }
-                "tap" | "thread" => self.preferred(&["thread_mill"], thread),
+                "tap" | "tapping" if wanted["tap_mode"] != "threadMill" => self
+                    .preferred(&["tap"], |tool| {
+                        let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
+                        tap(tool)
+                            && tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - floor
+                    })
+                    .or_else(|| self.preferred(&["tap"], tap)),
+                "tap" | "tapping" | "thread" | "thread_mill" => self
+                    .preferred(&["thread_mill"], |tool| {
+                        let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
+                        let head = tool["tooth_height"].as_f64().unwrap_or(0.);
+                        let neck = tool["neck_length"].as_f64().unwrap_or(0.);
+                        thread(tool) && head + neck >= stock_top - floor
+                    })
+                    .or_else(|| self.preferred(&["thread_mill"], thread)),
                 _ => None,
             }
         };
@@ -467,10 +513,14 @@ impl CutContext<'_> {
             PostCoolant::Air => CoolantMode::Air,
             PostCoolant::Off => CoolantMode::Off,
         };
+        let stock_top = self.setup["stock"]["max"][2]
+            .as_f64()
+            .ok_or("missing setup stock top")?;
         let (tool, kind) = self.tools.select(
             operation,
             target,
             wanted,
+            stock_top,
             self.job_material,
             self.machine,
             coolant,
@@ -490,9 +540,6 @@ impl CutContext<'_> {
             None
         };
         let wanted = fractional_stepover.as_ref().unwrap_or(wanted);
-        let stock_top = self.setup["stock"]["max"][2]
-            .as_f64()
-            .ok_or("missing setup stock top")?;
         let stock_bottom = self.setup["stock"]["min"][2]
             .as_f64()
             .ok_or("missing setup stock bottom")?;
@@ -514,6 +561,8 @@ impl CutContext<'_> {
             let (z, reference) = self.tools.drilling_depth(target, tool, stock_bottom)?;
             (Some(z), reference)
         } else if matches!(kind, "reaming" | "boring_cycle") {
+            (floor, "tip")
+        } else if kind == "tapping" {
             (floor, "tip")
         } else {
             (None, "tip")
@@ -574,6 +623,42 @@ impl CutContext<'_> {
                 &json!(self.preferences.cut_direction),
                 json!("climb"),
             );
+        }
+        if matches!(operation.kind.as_str(), "tap" | "tapping") {
+            settings.resolve("tap_mode", wanted, &Value::Null, json!("rigid"));
+            let mut alternative = wanted.as_object().cloned().unwrap_or_default();
+            alternative.remove("tool");
+            alternative.insert("tap_mode".into(), json!("threadMill"));
+            if self
+                .tools
+                .select(
+                    operation,
+                    target,
+                    &Value::Object(alternative),
+                    stock_top,
+                    self.job_material,
+                    self.machine,
+                    coolant,
+                )
+                .is_ok()
+            {
+                settings.set("thread_mill_alternative", json!(true), "auto");
+            }
+        }
+        if kind == "thread_mill" {
+            let hand = if target["left_hand"] == true {
+                "left"
+            } else {
+                "right"
+            };
+            settings.resolve("thread_hand", wanted, &Value::Null, json!(hand));
+            let direction = if settings.values["thread_hand"] == "left" {
+                "top_down"
+            } else {
+                "bottom_up"
+            };
+            settings.resolve("thread_direction", wanted, &Value::Null, json!(direction));
+            settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }
         let adaptive = matches!(kind, "roughing" | "slot")
             && wanted["strategy"]

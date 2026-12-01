@@ -15,6 +15,7 @@ use std::{
 
 use axum::body::Bytes;
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram};
+use chipwise_geom::{Point3, RemovalCylinder, Unit3};
 use chipwise_kinematics::{Kinematics, Setup};
 use chipwise_sim::{
     lowered,
@@ -173,6 +174,34 @@ impl SetupSimulation {
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = geometry::display_frame(planned, Some(setup_id))?;
+        let part = part.with_permitted_removal(
+            program
+                .toolpaths
+                .iter()
+                .enumerate()
+                .filter_map(|(index, path)| {
+                    let cylinders = program.permitted_removal.get(&path.op.0)?;
+                    Some(
+                        cylinders
+                            .iter()
+                            .map(|cylinder| {
+                                let axis = Unit3::new(Point3::from_array(
+                                    frame.direction(cylinder.axis_out().get().to_array()),
+                                ))?;
+                                RemovalCylinder::new(
+                                    Point3::from_array(frame.work(cylinder.mouth().to_array())),
+                                    axis,
+                                    cylinder.depth_mm(),
+                                    cylinder.radius_mm(),
+                                )
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .map(|cylinders| (index, cylinders)),
+                    )
+                })
+                .collect::<Option<BTreeMap<_, _>>>()
+                .ok_or("Invalid removal cylinder in the setup frame")?,
+        );
         let machine = lowered
             .lowering
             .machine

@@ -64,6 +64,10 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "spot" => "Spot drill holes".into(),
         "holes" => hole_group("Machine"),
         "counterbore" => hole_group("Counterbore"),
+        "tap" if count > 0 && geometry["designation"].is_string() => {
+            let designation = geometry["designation"].as_str().unwrap();
+            format!("Tap {designation} × {count}")
+        }
         "tap" if count > 0 => match (geometry["major"].as_f64(), geometry["pitch"].as_f64()) {
             (Some(major), Some(pitch)) => {
                 format!("Tap {} × {count}", tap_designation(major, pitch))
@@ -72,7 +76,10 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         },
         "tap" | "thread" => {
             let label = if kind == "tap" { "Tap" } else { "Thread mill" };
-            match (geometry["spec"].as_str(), count) {
+            let designation = geometry["designation"]
+                .as_str()
+                .or_else(|| geometry["spec"].as_str());
+            match (designation, count) {
                 (Some(spec), 1..) => format!("{label} {spec} × {count}"),
                 _ => format!("{label} holes"),
             }

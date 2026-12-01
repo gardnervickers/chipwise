@@ -14,6 +14,7 @@ use std::{
 
 use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_feeds::MachineProfile;
+use chipwise_geom::RemovalCylinder;
 use chipwise_stockview::StockView;
 use chipwise_toolpath::Toolpath;
 use serde_json::Value;
@@ -112,6 +113,7 @@ pub struct PlannedOperation {
     pub(crate) path: Toolpath,
     pub(crate) allowance: f64,
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
+    pub(crate) removal: Vec<RemovalCylinder>,
 }
 
 impl PlannedOperation {
@@ -120,6 +122,7 @@ impl PlannedOperation {
             path,
             allowance,
             hole_notes: Vec::new(),
+            removal: Vec::new(),
         }
     }
 }
@@ -147,8 +150,8 @@ pub struct NextRegistry {
 /// Optional backing store for canonical operation paths and their allowances.
 /// A store must namespace its entries by the production planner build.
 pub trait OperationPathStore: Send + Sync {
-    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64)>;
-    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64);
+    fn load(&self, key: [u8; 32]) -> Option<(Toolpath, f64, Vec<RemovalCylinder>)>;
+    fn store(&self, key: [u8; 32], path: &Toolpath, allowance: f64, removal: &[RemovalCylinder]);
 }
 
 impl NextRegistry {
@@ -164,6 +167,8 @@ impl NextRegistry {
             registry.register("drilling", holes::Planner);
             registry.register("reaming", holes::Planner);
             registry.register("tapping", holes::Planner);
+            registry.register("thread_mill", holes::Planner);
+            registry.register("thread", holes::Planner);
             registry.register("counterbore", holes::Planner);
             registry.register("bore", holes::Planner);
             registry.register("spot", holes::Planner);

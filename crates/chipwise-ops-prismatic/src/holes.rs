@@ -9,15 +9,22 @@
 //! adds the drill point height `radius / tan(included_angle / 2)` to reach the
 //! tip. Through drilling adds breakthrough below the full-diameter exit.
 //! Spotting puts the requested spot diameter at the mouth using the same
-//! cone rule. Tapping ends one pitch short of the specified thread length
-//! by default. A supplied lead allowance replaces that default. An explicit
-//! tip depth bypasses these conversions. Axial stock allowance shortens the
-//! resulting depth.
+//! cone rule. A recognized thread sets the tapping stroke to its major
+//! envelope depth. The incoming full-diameter pilot must extend a further
+//! tap lead past that stroke. Legacy holes without a thread envelope reserve
+//! the tap lead within their specified depth. The lead defaults to one pitch.
+//! An explicit tip depth bypasses the default depth conversion. Axial stock
+//! allowance shortens the resulting depth.
 //!
 //! The R plane follows the highest incoming material under the local tool
 //! footprint. The linker certifies the whole approach and each rapid.
 //! A bore larger than the tool enters on an overlapping inner helix and
 //! widens with radial cuts at each level, then returns to the centre.
+//! Thread mills enter the pilot on center and orbit at the thread pitch with
+//! tangent arc leads. A single-point cutter traverses the full depth. A
+//! multi-form cutter with enough flute length for the thread traverses one
+//! pitch. A right-hand bottom-up path climbs with a clockwise
+//! spindle. Top-down reverses the orbital motion while preserving handedness.
 
 mod helix;
 mod parameters;
@@ -35,7 +42,7 @@ use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Point2, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath, ValidateOptions};
 
-use self::{helix::Bores, stock::StockLevels};
+use self::{helix::Interpolated, stock::StockLevels};
 
 /// Detected hole dimensions measured from the mouth along the inward axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,8 +59,45 @@ pub struct Hole {
     pub through: bool,
     /// Thread pitch from the hole feature in millimetres per revolution.
     pub thread_pitch_mm: Option<f64>,
+    /// Recognized internal thread dimensions, when available.
+    pub thread: Option<Thread>,
     /// An explicit final programmed tip depth from the mouth in millimetres.
     pub tip_depth_mm: Option<f64>,
+}
+
+/// Internal thread dimensions measured from the hole mouth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thread {
+    /// Major diameter of the thread in millimetres.
+    pub major_diameter_mm: f64,
+    /// Axial extent of the thread in millimetres.
+    pub depth_mm: f64,
+    /// Pitch of the thread in millimetres per revolution.
+    pub pitch_mm: f64,
+}
+
+/// Internal thread milling parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadMill {
+    /// Number of successive radial cuts up to the thread's major diameter.
+    pub radial_passes: usize,
+    /// Repeats at the final orbit radius.
+    pub spring_passes: usize,
+    /// Start the cutting helix at its upper end.
+    pub top_down: bool,
+    /// Generate a left-hand thread.
+    pub left_hand: bool,
+    /// Type of thread mill selected from the tool catalog.
+    pub form: ThreadMillForm,
+}
+
+/// Axial distribution of a thread mill's cutting teeth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadMillForm {
+    /// One cutting profile follows the entire axial length of the thread.
+    SinglePoint,
+    /// An axial row of profiles cuts the thread in one revolution.
+    MultiForm,
 }
 
 /// The intended hole operation.
@@ -67,6 +111,8 @@ pub enum HoleKind {
     Reaming,
     /// Rigid synchronous tapping.
     Tapping,
+    /// Helical interpolation of a recognized internal thread.
+    ThreadMill,
     /// A counterbore with optional bottom dwell at tool diameter.
     Counterbore,
     /// Finish at tool diameter or interpolate a larger hole.
@@ -98,13 +144,16 @@ pub struct Holes {
     pub bore_stop: bool,
     /// Tool or operation pitch, in millimetres per revolution.
     pub tap_pitch_mm: Option<f64>,
-    /// Portion of the thread length reserved for the lead, in millimetres.
+    /// Extra pilot depth for the tap lead, in millimetres.
+    /// Legacy threads reserve this length within the tap stroke instead.
     pub tap_lead_mm: Option<f64>,
     /// Required open pilot diameter for tapping. When absent, verifying the
     /// pilot is the library caller's responsibility.
     pub tap_pilot_diameter_mm: Option<f64>,
     /// Maximum axial descent per revolution when interpolating a larger hole.
     pub helix_pitch_mm: Option<f64>,
+    /// Helical cutting settings for thread milling.
+    pub thread_mill: Option<ThreadMill>,
     /// Extra full-diameter depth for through drilling, in millimetres.
     pub breakthrough_mm: f64,
     /// Material to leave axially at the final depth, in millimetres.
@@ -153,11 +202,20 @@ struct Cut {
 
 enum CutMode {
     Cycle(HoleCycle),
-    Interpolate { orbit: f64, pitch: f64 },
+    Interpolate {
+        orbit: f64,
+        pitch: f64,
+    },
+    ThreadMill {
+        pilot_orbit: f64,
+        finish_orbit: f64,
+        pitch: f64,
+        settings: ThreadMill,
+    },
 }
 
 impl Holes {
-    /// Plan hole cycles and interpolated bores using the caller's shared scene.
+    /// Plan hole cycles and helical cuts using the caller's shared scene.
     ///
     /// The caller supplies an axis-aligned plane chart. It resolves selection
     /// membership before passing the holes here. Physical avoid zones in the
@@ -258,14 +316,19 @@ impl Holes {
                     .push(HoleNote::AlreadyCleared { mouth: hole.mouth });
                 continue;
             }
-            if self.kind == HoleKind::Tapping
-                && let Some(pilot) = self.tap_pilot_diameter_mm
-            {
+            let pilot = match self.kind {
+                HoleKind::Tapping => hole
+                    .thread
+                    .map_or(self.tap_pilot_diameter_mm, |_| Some(hole.diameter_mm)),
+                HoleKind::ThreadMill => Some(hole.diameter_mm),
+                _ => None,
+            };
+            if let Some(pilot) = pilot {
                 let stock = env.stock.ok_or_else(|| {
                     invalid(
                         job,
                         Some(hole.mouth),
-                        "Tapping needs incoming stock to verify the pilot.",
+                        "Threading needs incoming stock to verify the pilot.",
                     )
                 })?;
                 // Allow the transverse uncertainty of the in-process stock
@@ -288,14 +351,19 @@ impl Holes {
                     )
                 })?;
 
+                let lead = if self.kind == HoleKind::Tapping && hole.thread.is_some() {
+                    self.tap_lead_mm.unwrap_or(self.pitch(job, hole)?)
+                } else {
+                    0.0
+                };
                 if pilot_levels
                     .surface
-                    .is_some_and(|level| level > tip_level + tol)
+                    .is_some_and(|level| level > tip_level - lead + tol)
                 {
                     return Err(invalid(
                         job,
                         Some(hole.mouth),
-                        "Drill a pilot to the required diameter and depth before rigid tapping.",
+                        "Drill a pilot to the required diameter and depth before threading.",
                     ));
                 }
             }
@@ -306,7 +374,9 @@ impl Holes {
                     "The hole has no stock surface.",
                 ));
             };
-            if surface - tip_level > env.assembly.cutter().flute_length() + tol {
+            if self.kind != HoleKind::ThreadMill
+                && surface - tip_level > env.assembly.cutter().flute_length() + tol
+            {
                 return Err(invalid(
                     job,
                     Some(hole.mouth),
@@ -335,8 +405,8 @@ impl Holes {
             return Ok(result);
         }
         let cuts = ordered(cuts);
-        let bores = Bores::new(job, &cuts, self.tool_diameter_mm / 2.0)?;
-        let mut bore_path = if bores.is_empty() {
+        let interpolated = Interpolated::new(job, env, &cuts, self.tool_diameter_mm / 2.0)?;
+        let mut interpolated_path = if interpolated.is_empty() {
             None
         } else {
             let selection = Selection {
@@ -349,14 +419,14 @@ impl Holes {
                     .collect(),
                 ..Selection::default()
             };
-            let bore = OpInput {
-                pattern: &bores,
+            let milling = OpInput {
+                pattern: &interpolated,
                 region: None,
                 policy: &Fixed(self.axis),
                 projection: Projection::CheckOnly,
                 ..job.clone()
             };
-            let selected = bore.with_selection(&selection);
+            let selected = milling.with_selection(&selection);
             Some(pipeline::plan(
                 &selected.as_input(),
                 env,
@@ -370,7 +440,7 @@ impl Holes {
             }
         }
         let mut path = if cycles.is_empty() {
-            bore_path
+            interpolated_path
                 .take()
                 .ok_or_else(|| invalid(job, None, "No hole motion was planned."))?
         } else {
@@ -389,7 +459,7 @@ impl Holes {
                     )
                 })
                 .collect::<Vec<_>>();
-            let finish_at = bore_path.as_ref().and_then(Toolpath::start_pose);
+            let finish_at = interpolated_path.as_ref().and_then(Toolpath::start_pose);
             Toolpath {
                 op: job.op.clone(),
                 tool: job.tool.clone(),
@@ -403,9 +473,9 @@ impl Holes {
                 tolerance: Default::default(),
             }
         };
-        if let Some(bore) = bore_path {
-            path.spans.extend(bore.spans);
-            path.tolerance = bore.tolerance;
+        if let Some(milling) = interpolated_path {
+            path.spans.extend(milling.spans);
+            path.tolerance = milling.tolerance;
         }
         path.tolerance
             .record(ToleranceStage::Orientation, orientation_mm)
@@ -515,7 +585,7 @@ impl Pattern for Holes {
             Stage::Pattern,
             self.holes.first().map(|hole| hole.mouth),
             PlanErrorKind::InvalidInput,
-            "Use the hole strategy entry point to plan cycles and bore passes.",
+            "Use the hole strategy entry point to plan cycles and helical passes.",
         ))
     }
 }

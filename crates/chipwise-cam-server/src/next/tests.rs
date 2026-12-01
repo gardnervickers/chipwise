@@ -120,6 +120,8 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "spot_drill",
             "tap",
             "tapping",
+            "thread",
+            "thread_mill",
             "waterline_finish"
         ])
     );

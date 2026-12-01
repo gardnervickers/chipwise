@@ -368,7 +368,20 @@ pub(super) fn evaluate(
                 cutoff: threshold + motion_margin.unwrap_or(0.0),
                 motion: motion_margin.is_some(),
             };
-            let distance = if is_gouge && exclusion.is_none() && permits_cut {
+            let pilot_margin = if !is_gouge {
+                super::removal::pilot_margin(&obstacle.pilot_columns, &placed, solid)
+            } else {
+                f64::NEG_INFINITY
+            };
+            let distance = if pilot_margin >= precision.cutoff {
+                narrow::Distance {
+                    witness: None,
+                    lower: pilot_margin,
+                    continuous_lower: pilot_margin,
+                    open_probe: None,
+                    legacy_lower_range: None,
+                }
+            } else if is_gouge && exclusion.is_none() && permits_cut {
                 super::removal::distance(
                     source,
                     &placed,
@@ -376,6 +389,7 @@ pub(super) fn evaluate(
                     precision,
                     axial.as_ref(),
                     &scene.permitted_removal,
+                    &obstacle.headroom_columns,
                 )?
             } else {
                 narrow::query_distance(

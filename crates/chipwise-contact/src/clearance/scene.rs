@@ -1,3 +1,4 @@
+use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,6 +9,7 @@ use std::{
 
 use super::{
     axial::AxialCache,
+    removal::{ClearColumn, headroom_columns, pilot_columns},
     support::{ContactError, candidate_triangles, invalid},
 };
 
@@ -370,6 +372,8 @@ pub(super) struct Obstacle<'scene> {
     pub required_clearance: f64,
     pub allowance: f64,
     pub axial_cache: AxialCache,
+    pub pilot_columns: Vec<ClearColumn>,
+    pub headroom_columns: Vec<ClearColumn>,
 }
 
 /// Ordered collection of fixed obstacles for a planning query.
@@ -403,11 +407,36 @@ impl<'scene> ClearanceScene<'scene> {
     /// Non-cutting components, fixtures and stock retain their usual rules.
     pub fn set_permitted_removal(&mut self, removal: &[chipwise_geom::RemovalCylinder]) {
         self.permitted_removal = removal.to_vec();
+        for obstacle in &mut self.obstacles {
+            obstacle.pilot_columns.clear();
+            obstacle.headroom_columns.clear();
+        }
     }
 
     /// The operation-local finite permissions used by cutter gouge checks.
     pub fn permitted_removal(&self) -> &[chipwise_geom::RemovalCylinder] {
         &self.permitted_removal
+    }
+
+    /// Certify air around finite thread removals against the finished part.
+    /// These local proofs cover pilots and headroom. Unresolved volumes
+    /// fall back to the regular clearance query.
+    pub fn prepare_removal_clearance(&mut self, assembly: &Assembly, tolerance: f64) {
+        if self.permitted_removal.is_empty() || !tolerance.is_finite() || tolerance <= 0.0 {
+            return;
+        }
+        for obstacle in &mut self.obstacles {
+            if obstacle.kind == ObstacleKind::Part {
+                obstacle.pilot_columns = pilot_columns(
+                    obstacle.source.as_ref(),
+                    assembly,
+                    &self.permitted_removal,
+                    tolerance,
+                );
+                obstacle.headroom_columns =
+                    headroom_columns(obstacle.source.as_ref(), &self.permitted_removal, tolerance);
+            }
+        }
     }
 
     /// Visit obstacle inputs in insertion order, including tie-breaking order
@@ -479,6 +508,8 @@ impl<'scene> ClearanceScene<'scene> {
             required_clearance,
             allowance,
             axial_cache: AxialCache::default(),
+            pilot_columns: Vec::new(),
+            headroom_columns: Vec::new(),
         });
         Ok(())
     }

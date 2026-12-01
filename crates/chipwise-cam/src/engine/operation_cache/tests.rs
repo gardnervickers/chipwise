@@ -39,6 +39,7 @@ impl NextPlanner for CountingPlanner {
         };
         Ok(PlannedOperation {
             hole_notes: Vec::new(),
+            removal: Vec::new(),
             path: Toolpath {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool.into()),
