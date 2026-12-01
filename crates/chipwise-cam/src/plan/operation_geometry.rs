@@ -4,6 +4,7 @@ use super::*;
 use std::collections::HashSet;
 
 mod chamfer;
+mod wall;
 pub(crate) use chamfer::chamfer_edge_data;
 
 struct Level {
@@ -269,114 +270,6 @@ fn profile(section: &Section<'_>, part: (V3, V3), floor: f64) -> Option<Value> {
     }))
 }
 
-fn inner_walls(section: &Section<'_>, levels: &[Level], thin_wall: Option<f64>) -> Vec<Value> {
-    let mut ops = Vec::new();
-    for level in levels {
-        let loops = section.loops(level.z + 0.03);
-        let parents = parents(&loops);
-        for (i, chain) in loops.iter().enumerate() {
-            let Some(outer_index) = parents[i] else {
-                // A shoulder opens onto the outside of a raised region.
-                // Its floor extends beyond the contour at the raised region.
-                let outside = -area(chain).signum();
-                if chain.iter().any(|cut| floor_on_side(cut, level, outside))
-                    && contained_at_height(section, chain, level.z + 0.04)
-                    && let Some(outer) = section.outline(chain, true)
-                {
-                    let faces = chain
-                        .iter()
-                        .map(|cut| cut.2)
-                        .collect::<std::collections::BTreeSet<_>>();
-                    ops.push(json!({
-                        "kind":"wall_finish", "target_key":format!("shoulder-{i}-{}",level.z),
-                        "outer":outer,"holes":[],"boundaries":"outer","faces":faces,
-                        "floor_z":level.z,"thin_wall_mm":thin_wall,
-                    }));
-                }
-                continue;
-            };
-            if parents[outer_index].is_some() || !adjoins_floor(chain, level, true) {
-                continue;
-            }
-            let host = &loops[outer_index];
-            let (Some(outer), Some(hole)) =
-                (section.outline(host, true), section.outline(chain, false))
-            else {
-                continue;
-            };
-            let islands: Vec<_> = loops
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| parents[*j] == Some(i))
-                .collect();
-            let span = (0..2)
-                .map(|axis| {
-                    let values = chain
-                        .iter()
-                        .map(|cut| if axis == 0 { cut.0.0 } else { cut.0.1 });
-                    let (lo, hi) = values
-                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
-                            (lo.min(x), hi.max(x))
-                        });
-                    hi - lo
-                })
-                .fold(f64::INFINITY, f64::min);
-            let max_diameter = islands
-                .iter()
-                .map(|(_, island)| loop_separation(chain, island))
-                .fold(span, f64::min)
-                - 0.06;
-            if max_diameter <= 0. {
-                continue;
-            }
-            let wall_faces = chain
-                .iter()
-                .map(|cut| cut.2)
-                .collect::<std::collections::BTreeSet<_>>();
-            // Negative bulges on the clockwise pocket boundary turn into the
-            // cavity and constrain the largest cutter that can reach the corner.
-            let corner_radius = hole
-                .iter()
-                .zip(hole.iter().cycle().skip(1))
-                .filter_map(|([x, y, bulge], [nx, ny, _])| {
-                    (*bulge < -1e-6)
-                        .then(|| (nx - x).hypot(ny - y) * (1. + bulge * bulge) / (-4. * bulge))
-                })
-                .reduce(f64::min);
-            let mut wall = json!({
-                "kind":"wall_finish", "target_key":format!("wall-{i}-{}",level.z),
-                "outer":outer,"holes":[hole],"boundaries":"holes", "faces":wall_faces,
-                "floor_z":level.z, "max_tool_diameter":r(max_diameter), "thin_wall_mm":thin_wall,
-                "concave_corner_radius":corner_radius.map(r)
-            });
-            for &(j, island) in &islands {
-                if let Some(outline) = section.outline(island, true) {
-                    let island_faces = island
-                        .iter()
-                        .map(|cut| cut.2)
-                        .collect::<std::collections::BTreeSet<_>>();
-                    ops.push(json!({
-                        "kind":"wall_finish", "target_key":format!("island-{j}-{}",level.z),
-                        "outer":outline,"holes":[],"boundaries":"outer","faces":island_faces,
-                        "floor_z":level.z, "max_tool_diameter":r(max_diameter),"thin_wall_mm":thin_wall,
-                    }));
-                }
-            }
-            // Include the island outlines in the retained region's clearance check.
-            if !islands.is_empty() {
-                wall["islands"] = json!(
-                    islands
-                        .iter()
-                        .filter_map(|(_, island)| section.outline(island, true))
-                        .collect::<Vec<_>>()
-                );
-            }
-            ops.push(wall);
-        }
-    }
-    ops
-}
-
 /// A square-ended slot open at the part perimeter needs its own cutter selection.
 /// Keep the inner corners so verification can distinguish them from a missed cut.
 fn sharp_open_pocket(
@@ -529,7 +422,7 @@ pub(super) fn solids(
             ops.push(flat);
         }
     }
-    ops.extend(inner_walls(&section, &levels, thickness));
+    ops.extend(wall::inner_walls(&section, &levels, thickness));
     if primary && let Some(outside) = profile(&section, part, floor) {
         ops.push(outside);
     }
@@ -670,14 +563,42 @@ pub(super) fn outer_wall_target(
     }
     let target_faces: std::collections::BTreeSet<_> =
         outer.iter().map(|segment| segment.2).collect();
+    let section = Section {
+        triangles,
+        ranges,
+        faces,
+        frame,
+    };
     Ok(boundary(&outer, faces, frame, &frame.rows)?.map(|outline| {
-        json!({
+        let mut geometry = json!({
             "kind":"wall_finish",
             "outer":outline,
             "floor_z":r(floor),
             "profile_stock_mm":(surface_error * 1000.).ceil() / 1000.,
             "needs_roughing":true,
             "target_faces":target_faces,
-        })
+        });
+        wall::exterior(&section, &mut geometry, &outer, floor + 0.05, r(floor));
+        geometry
     }))
+}
+
+pub(super) fn attach_exterior_wall_band(
+    geometry: &mut Value,
+    triangles: &[Tri],
+    ranges: &[Value],
+    faces: &HashMap<u64, &Value>,
+    frame: &Frame,
+    chain: &[Cut],
+    slice_z: f64,
+) {
+    let section = Section {
+        triangles,
+        ranges,
+        faces,
+        frame,
+    };
+    if let Some(floor) = geometry["floor_z"].as_f64() {
+        wall::exterior(&section, geometry, chain, slice_z, floor);
+    }
 }

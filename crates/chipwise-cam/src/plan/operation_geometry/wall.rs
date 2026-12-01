@@ -1,0 +1,500 @@
+//! Resolve fixed-axis wall bands from floor boundaries in the setup frame.
+
+use std::collections::BTreeSet;
+
+use chipwise_geom::plane2d::{Contour2, OffsetOptions, OffsetSide, Region2, Seg2};
+use serde::Serialize;
+
+use super::*;
+
+const SLICE_ABOVE_FLOOR: f64 = 0.03;
+const GEOMETRY_TOLERANCE: f64 = 0.0002;
+
+#[derive(Serialize)]
+struct WallBand {
+    profile: Vec<[f64; 3]>,
+    closed: bool,
+    side: &'static str,
+    top_z: f64,
+    floor_z: f64,
+    faces: BTreeSet<usize>,
+    draft_mm: f64,
+    concave_corner_radius: Option<f64>,
+}
+
+fn z_range(triangles: &[Tri]) -> (f64, f64) {
+    triangles
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[2]), hi.max(p[2]))
+        })
+}
+
+impl WallBand {
+    /// The ordered section keeps material on the left for all wall kinds.
+    fn from_chain(
+        section: &Section<'_>,
+        chain: &[Cut],
+        closed: bool,
+        slice_z: f64,
+        floor_z: f64,
+    ) -> Option<Self> {
+        let side = if closed && area(chain) < 0.0 {
+            "inside"
+        } else {
+            "outside"
+        };
+        let mut profile = Vec::new();
+        let mut top_z = floor_z;
+        // Normal displacement from the low section, on the clear and material sides.
+        let (mut outward, mut inward) = (0.0_f64, 0.0_f64);
+        for run in cuts_by_face(chain, closed) {
+            let [a, b] = [run[0].0, run.last()?.1];
+            let id = run[0].2 as u64;
+            let face = section.faces.get(&id)?;
+            let triangles = section.face(id)?;
+            let (lo, hi) = z_range(triangles);
+            let direction = rotate(&section.frame.rows, v3(&face["direction"]).ok()?);
+            let mut end = [r(b.0), r(b.1), 0.0];
+            let drift_per_z = match face["kind"].as_str()? {
+                "plane" if direction[2].abs() < 0.45 => {
+                    profile.push([r(a.0), r(a.1), 0.0]);
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let right_normal = (direction[0] * dy - direction[1] * dx) / dx.hypot(dy);
+                    -direction[2] / right_normal
+                }
+                kind @ ("cylinder" | "cone") if direction[0].hypot(direction[1]) <= 1e-8 => {
+                    let centre = section.frame.point(v3(&face["origin"]).ok()?);
+                    let radial = |p: V3| (p[0] - centre[0]).hypot(p[1] - centre[1]);
+                    let (radius, slope) = if kind == "cylinder" {
+                        (f(face, "radius").ok()?, 0.0)
+                    } else {
+                        // A coaxial cone's vertex radii vary linearly with setup Z.
+                        let low = triangles
+                            .iter()
+                            .flatten()
+                            .min_by(|a, b| a[2].total_cmp(&b[2]))?;
+                        let high = triangles
+                            .iter()
+                            .flatten()
+                            .max_by(|a, b| a[2].total_cmp(&b[2]))?;
+                        let slope = (radial(*high) - radial(*low)) / (hi - lo);
+                        (radial(*low) + slope * (slice_z - lo), slope)
+                    };
+                    if radius <= 0.0 || slope.abs() > 0.5 {
+                        return None;
+                    }
+                    let (vertices, sweep) = arc_vertices(&run, centre, radius);
+                    profile.extend(vertices);
+                    let angle = (b.1 - centre[1]).atan2(b.0 - centre[0]);
+                    end = [
+                        r(centre[0] + radius * angle.cos()),
+                        r(centre[1] + radius * angle.sin()),
+                        0.0,
+                    ];
+                    slope * sweep.signum()
+                }
+                _ => return None,
+            };
+            if !drift_per_z.is_finite() {
+                return None;
+            }
+            top_z = top_z.max(hi);
+            for z in [floor_z.max(lo), hi] {
+                let drift = drift_per_z * (z - slice_z);
+                outward = outward.max(drift);
+                inward = inward.max(-drift);
+            }
+            if !closed && b == chain.last()?.1 {
+                profile.push(end);
+            }
+        }
+
+        let contour = Contour2::from_bulges(&profile, closed, GEOMETRY_TOLERANCE).ok()?;
+        let corner_radius = concave_corner(&contour);
+        let draft_mm = outward + inward;
+        // Use the low profile if it already encloses the retained wall. For
+        // reverse draft, move the guide onto the clear side by the measured
+        // normal displacement. Whole-part collision checks still apply at joins.
+        // A larger displacement already exceeds every supported job tolerance.
+        let concave_corner_radius = if outward > 1e-8 && draft_mm <= 1.0 {
+            let outline = pull_clear(contour, side, outward)?;
+            profile = outline.to_bulges();
+            corner_radius
+                .into_iter()
+                .chain(concave_corner(&outline))
+                .reduce(f64::min)
+        } else {
+            corner_radius
+        };
+        Some(Self {
+            profile,
+            closed,
+            side,
+            top_z: r(top_z),
+            floor_z,
+            faces: chain.iter().map(|cut| cut.2).collect(),
+            draft_mm,
+            concave_corner_radius,
+        })
+    }
+}
+
+fn pull_clear(contour: Contour2, side: &str, offset: f64) -> Option<Contour2> {
+    let options = OffsetOptions {
+        tolerance_mm: GEOMETRY_TOLERANCE,
+    };
+    if !contour.is_closed() {
+        let contours = contour
+            .offset_open_with_options(offset, OffsetSide::Right, options)
+            .ok()?;
+        let [contour]: [Contour2; 1] = contours.try_into().ok()?;
+        return Some(contour);
+    }
+    let sign = if side == "inside" { -1.0 } else { 1.0 };
+    let offset = Region2::from_contours(vec![contour], GEOMETRY_TOLERANCE)
+        .ok()?
+        .offset(sign * offset, options)
+        .ok()?;
+    let [component] = offset.region.components() else {
+        return None;
+    };
+    if !component.holes.is_empty() {
+        return None;
+    }
+    Some(if side == "inside" {
+        component.outer.reversed()
+    } else {
+        component.outer.clone()
+    })
+}
+
+fn concave_corner(contour: &Contour2) -> Option<f64> {
+    let segments = contour.segments();
+    let joins = segments.len() - usize::from(!contour.is_closed());
+    for (&before, &after) in segments
+        .iter()
+        .zip(segments.iter().cycle().skip(1))
+        .take(joins)
+    {
+        let a = before.tangent_at(1.0).ok()?.get();
+        let b = after.tangent_at(0.0).ok()?.get();
+        // Ignore roundoff at tangent STEP seams.
+        if a.perp_dot(b) < -0.001 {
+            return Some(0.0);
+        }
+    }
+    segments
+        .iter()
+        .filter_map(|seg| match seg {
+            Seg2::Arc {
+                from,
+                center,
+                ccw: false,
+                ..
+            } => Some((*from - *center).length()),
+            _ => None,
+        })
+        .reduce(f64::min)
+}
+
+fn set_bands(geometry: &mut Value, bands: &[WallBand], width: Option<f64>) {
+    geometry["top_z"] = json!(bands.iter().map(|band| band.top_z).reduce(f64::max));
+    geometry["target_faces"] = json!(
+        bands
+            .iter()
+            .flat_map(|band| &band.faces)
+            .collect::<BTreeSet<_>>()
+    );
+    let corner = bands
+        .iter()
+        .filter_map(|band| band.concave_corner_radius)
+        .reduce(f64::min);
+    geometry["concave_corner_radius"] = json!(corner);
+    geometry["max_tool_diameter"] = json!(
+        width
+            .into_iter()
+            .chain(
+                corner
+                    .filter(|corner| *corner > 0.0)
+                    .map(|corner| 2.0 * corner)
+            )
+            .reduce(f64::min)
+    );
+    geometry["wall_bands"] = json!(bands);
+}
+
+fn chain_faces(chain: &[Cut]) -> BTreeSet<usize> {
+    chain.iter().map(|cut| cut.2).collect()
+}
+
+fn unresolved(geometry: &mut Value) {
+    geometry["refusal"] = json!(
+        "The fixed-axis strategy cannot resolve the complete wall band at this floor. Select a supported vertical wall or a surface finishing strategy."
+    );
+}
+
+pub(super) fn inner_walls(
+    section: &Section<'_>,
+    levels: &[Level],
+    thin_wall: Option<f64>,
+) -> Vec<Value> {
+    let mut ops = Vec::new();
+    for level in levels {
+        let slice_z = level.z + SLICE_ABOVE_FLOOR;
+        let loops = section.loops(slice_z);
+        let parents = parents(&loops);
+        for (i, chain) in loops.iter().enumerate() {
+            let Some(host_index) = parents[i] else {
+                let chain = oriented(chain, true);
+                let bands = shoulder_bands(section, &chain, level, slice_z);
+                let outline = section.outline(&chain, true);
+                let legacy_faces = (outline.is_some()
+                    && chain.iter().any(|cut| floor_on_side(cut, level, -1.0))
+                    && contained_at_height(section, &chain, level.z + 0.04))
+                .then(|| chain_faces(&chain));
+                if bands.is_empty() && legacy_faces.is_none() {
+                    continue;
+                }
+                let faces = if bands.is_empty() {
+                    legacy_faces.clone().unwrap_or_default()
+                } else {
+                    bands
+                        .iter()
+                        .flat_map(|band| band.faces.iter().copied())
+                        .collect()
+                };
+                let mut shoulder = json!({
+                    "kind":"wall_finish", "target_key":format!("shoulder-{i}-{}",level.z),
+                    "outer":outline,"holes":[],"boundaries":"outer",
+                    "faces":faces,"floor_z":level.z,"thin_wall_mm":thin_wall,
+                });
+                // Existing jobs fingerprint the full shoulder slice. Preserve that
+                // identity while using only the faces that belong to the riser.
+                if let Some(legacy) = legacy_faces.filter(|legacy| *legacy != faces) {
+                    shoulder["identity_faces"] = json!(legacy);
+                }
+                if bands.is_empty() {
+                    unresolved(&mut shoulder);
+                } else {
+                    set_bands(&mut shoulder, &bands, None);
+                }
+                ops.push(shoulder);
+                continue;
+            };
+            if parents[host_index].is_some() || !adjoins_floor(chain, level, true) {
+                continue;
+            }
+            let chain = oriented(chain, false);
+            let pocket = WallBand::from_chain(section, &chain, true, slice_z, level.z);
+            let outer = section.outline(&loops[host_index], true);
+            let Some(outline) = pocket
+                .as_ref()
+                .map(|band| band.profile.clone())
+                .or_else(|| outer.as_ref().and_then(|_| section.outline(&chain, false)))
+            else {
+                continue;
+            };
+            let islands: Vec<_> = loops
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| parents[*j] == Some(i))
+                .collect();
+            let span = (0..2)
+                .map(|axis| {
+                    let values = chain
+                        .iter()
+                        .map(|cut| if axis == 0 { cut.0.0 } else { cut.0.1 });
+                    let (lo, hi) = values
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                            (lo.min(x), hi.max(x))
+                        });
+                    hi - lo
+                })
+                .fold(f64::INFINITY, f64::min);
+            let width = islands
+                .iter()
+                .map(|(_, island)| loop_separation(&chain, island))
+                .fold(span, f64::min)
+                - 0.06;
+            if width <= 0.0 {
+                continue;
+            }
+            let mut island_outlines = Vec::new();
+            for (j, island) in islands {
+                let island = oriented(island, true);
+                let band = adjoins_floor(&island, level, false)
+                    .then(|| WallBand::from_chain(section, &island, true, slice_z, level.z))
+                    .flatten();
+                let Some(outline) = band
+                    .as_ref()
+                    .map(|band| band.profile.clone())
+                    .or_else(|| section.outline(&island, true))
+                else {
+                    continue;
+                };
+                island_outlines.push(outline.clone());
+                let mut target = json!({
+                    "kind":"wall_finish", "target_key":format!("island-{j}-{}",level.z),
+                    "outer":outline,"holes":[],"boundaries":"outer","faces":chain_faces(&island),
+                    "floor_z":level.z,"thin_wall_mm":thin_wall,
+                });
+                if let Some(band) = band {
+                    set_bands(&mut target, &[band], Some(width));
+                } else {
+                    unresolved(&mut target);
+                }
+                ops.push(target);
+            }
+            let mut target = json!({
+                "kind":"wall_finish", "target_key":format!("wall-{i}-{}",level.z),
+                "outer":outer, "holes":[outline],
+                "boundaries":"holes", "faces":chain_faces(&chain), "floor_z":level.z,
+                "thin_wall_mm":thin_wall,
+            });
+            if !island_outlines.is_empty() {
+                target["islands"] = json!(island_outlines);
+            }
+            if let Some(pocket) = pocket {
+                set_bands(&mut target, &[pocket], Some(width));
+            } else {
+                unresolved(&mut target);
+            }
+            ops.push(target);
+        }
+    }
+    ops
+}
+
+fn oriented(chain: &[Cut], ccw: bool) -> std::borrow::Cow<'_, [Cut]> {
+    if (area(chain) > 0.0) == ccw {
+        std::borrow::Cow::Borrowed(chain)
+    } else {
+        std::borrow::Cow::Owned(reversed(chain))
+    }
+}
+
+fn shoulder_bands(
+    section: &Section<'_>,
+    chain: &[Cut],
+    level: &Level,
+    slice_z: f64,
+) -> Vec<WallBand> {
+    let mut floors = HashMap::new();
+    let mut reaches_floor = |cut: &Cut| {
+        let wall_bottom = *floors.entry(cut.2).or_insert_with(|| {
+            section
+                .face(cut.2 as u64)
+                .map_or(f64::NEG_INFINITY, |tris| z_range(tris).0)
+        });
+        // The outside profile continues below the shoulder and must be excluded.
+        wall_bottom >= level.z - LEVEL_EPS && floor_on_side(cut, level, -1.0)
+    };
+    let wanted: Vec<_> = chain.iter().map(&mut reaches_floor).collect();
+    let Some(gap) = wanted.iter().position(|wanted| !wanted) else {
+        return WallBand::from_chain(section, chain, true, slice_z, level.z)
+            .into_iter()
+            .collect();
+    };
+    let mut bands = Vec::new();
+    let mut run = Vec::new();
+    for i in 1..=chain.len() {
+        let at = (gap + i) % chain.len();
+        if wanted[at] {
+            run.push(chain[at]);
+        } else if !run.is_empty() {
+            bands.extend(WallBand::from_chain(section, &run, false, slice_z, level.z));
+            run.clear();
+        }
+    }
+    bands
+}
+
+pub(super) fn exterior(
+    section: &Section<'_>,
+    geometry: &mut Value,
+    chain: &[Cut],
+    slice_z: f64,
+    floor: f64,
+) {
+    let chain = oriented(chain, true);
+    if let Some(band) = WallBand::from_chain(section, &chain, true, slice_z, floor) {
+        set_bands(geometry, &[band], None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_shoulder_excludes_outer_edges_and_uses_the_clear_side_of_draft() {
+        let bounds = Bounds {
+            min: [0.0, 0.0, -10.0],
+            max: [10.0, 10.0, 0.0],
+        };
+        let frame = Frame::new("top", bounds, bounds, bounds, Origin::default());
+        let low = [0.0, 4.0, -4.0];
+        let high = [0.0, 4.04, 0.0];
+        let triangles = [
+            [[0.0, 0.0, -10.0], [10.0, 0.0, -10.0], [10.0, 0.0, 0.0]],
+            [[10.0, 0.0, -10.0], [10.0, 4.0, -10.0], [10.0, 4.0, 0.0]],
+            [low, [10.0, 4.0, -4.0], [10.0, 4.04, 0.0]],
+            [low, [10.0, 4.04, 0.0], high],
+            [[0.0, 4.0, -10.0], [0.0, 0.0, -10.0], [0.0, 4.0, 0.0]],
+        ];
+        let riser = json!({"kind":"plane","direction":[0.0,1.0,-0.01]});
+        let ranges = [json!([0, 1]), json!([1, 1]), json!([2, 2]), json!([4, 1])];
+        let section = Section {
+            triangles: &triangles,
+            ranges: &ranges,
+            faces: &HashMap::from([(2, &riser)]),
+            frame: &frame,
+        };
+        let level = Level {
+            z: -4.0,
+            faces: vec![4],
+            triangles: vec![
+                [low, [10.0, 4.0, -4.0], [10.0, 10.0, -4.0]],
+                [low, [10.0, 10.0, -4.0], [0.0, 10.0, -4.0]],
+            ],
+        };
+        let section_y = 4.0003;
+        let chain = [
+            ((0.0, 0.0), (10.0, 0.0), 0),
+            ((10.0, 0.0), (10.0, section_y), 1),
+            ((10.0, section_y), (0.0, section_y), 2),
+            ((0.0, section_y), (0.0, 0.0), 3),
+        ];
+        let bands = shoulder_bands(&section, &chain, &level, -3.97);
+        let [band] = bands.as_slice() else {
+            panic!("expected one open riser band");
+        };
+        assert!(!band.closed);
+        assert_eq!(band.side, "outside");
+        assert_eq!(band.faces, BTreeSet::from([2]));
+        assert_eq!((band.top_z, band.floor_z), (0.0, -4.0));
+        assert!((band.draft_mm - 0.04).abs() < 1e-8);
+        assert!(band.profile.iter().all(|p| (p[1] - 4.04).abs() < 1e-8));
+        assert_eq!(band.concave_corner_radius, None);
+    }
+
+    #[test]
+    fn corner_limits_follow_the_material_side() {
+        let closed = |vertices: &[[f64; 3]]| {
+            Contour2::from_bulges(vertices, true, GEOMETRY_TOLERANCE).unwrap()
+        };
+        let square = closed(&[
+            [0.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ]);
+        let circle = closed(&[[3.0, 0.0, -1.0], [-3.0, 0.0, -1.0]]);
+        assert_eq!(concave_corner(&square), Some(0.0));
+        assert_eq!(concave_corner(&circle), Some(3.0));
+        assert_eq!(concave_corner(&square.reversed()), None);
+        assert_eq!(concave_corner(&circle.reversed()), None);
+    }
+}

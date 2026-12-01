@@ -487,7 +487,7 @@ pub(crate) fn snapshot(
                         matches!(
                             note["kind"].as_str(),
                             Some("coolant_fallback" | "flip_needed")
-                        ) || (verification.is_none() && note["target"]["fixture"].is_string())
+                        ) || (verification.is_none() && note["kind"] == "left")
                     })
                     .cloned(),
             );
@@ -523,9 +523,11 @@ pub(crate) fn snapshot(
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
                 }
-                if let Some(fixture) = problem.get("fixture") {
-                    target.insert("fixture".into(), fixture.clone());
-                    target.insert("setup".into(), problem["setup"].clone());
+                for field in ["fixture", "wallLeftover"] {
+                    if let Some(value) = problem.get(field) {
+                        target.insert(field.into(), value.clone());
+                        target.insert("setup".into(), problem["setup"].clone());
+                    }
                 }
                 if missing_stock
                     || kind == "flip_leftover"
@@ -656,14 +658,20 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             .then(|| note["target"]["problem"].as_u64())
             .flatten();
         let fixture = note["target"]["fixture"].as_str().map(str::to_owned);
+        let wall = note["target"]["wallLeftover"].as_str().map(|name| {
+            (
+                note["target"]["op"].as_str().unwrap_or_default().to_owned(),
+                name.to_owned(),
+            )
+        });
         groups
-            .entry((kind, region, fixture))
+            .entry((kind, region, fixture, wall))
             .or_default()
             .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _, fixture), entries)| {
+        .map(|((kind, _, fixture, _), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -2010,6 +2018,29 @@ mod tests {
             assert_eq!(group["text"], format!("Stock near Pocket {problem}"));
             assert_eq!(group["count"], 1);
             assert_eq!(group["targets"], json!([{"problem":problem}]));
+        }
+    }
+
+    #[test]
+    fn readiness_keeps_each_named_wall_leftover() {
+        let notes = [
+            ("wall-a", "Wall band 1 corner 1", "X2.000"),
+            ("wall-a", "Wall band 1 corner 2", "X4.000"),
+            ("wall-b", "Wall band 1 corner 1", "X6.000"),
+        ]
+        .map(|(op, corner, location)| {
+            issue(
+                "left",
+                &format!("{corner} at {location} leaves a 1.000 mm radius."),
+                json!({"op":op,"wallLeftover":corner}),
+            )
+        });
+        let groups = group_notes(notes.to_vec());
+        assert_eq!(groups.len(), notes.len());
+        for (group, note) in groups.iter().zip(notes) {
+            assert_eq!(group["text"], note["text"]);
+            assert_eq!(group["target"], note["target"]);
+            assert_eq!(group["count"], 1);
         }
     }
 }

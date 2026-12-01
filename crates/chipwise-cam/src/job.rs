@@ -329,9 +329,8 @@ impl<'a> Library<'a> {
                 "trace" if matches!(shape, "end_mill" | "bull_mill" | "ball_mill") => {
                     Some("contour")
                 }
-                "wall_finish" | "outside_profile"
-                    if matches!(shape, "end_mill" | "bull_mill") && finish(tool) =>
-                {
+                "wall_finish" if shape == "end_mill" => Some("contour"),
+                "outside_profile" if matches!(shape, "end_mill" | "bull_mill") && finish(tool) => {
                     Some("contour")
                 }
                 "parallel_finish" | "waterline_finish" | "scallop_finish" | "rest"
@@ -460,9 +459,28 @@ impl<'a> Library<'a> {
                             .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
                     })
                 }
-                "wall_finish" | "outside_profile" => {
-                    self.preferred(&["end_mill", "bull_mill"], finish)
+                "wall_finish" => {
+                    let floor = wanted["floor_z_mm"]
+                        .as_f64()
+                        .or_else(|| target["floor_z"].as_f64());
+                    let height = target["top_z"]
+                        .as_f64()
+                        .zip(floor)
+                        .map_or(0.0, |(top, floor)| top - floor);
+                    let reaches = |tool: &Value| {
+                        tool["flute_length"]
+                            .as_f64()
+                            .is_some_and(|flutes| flutes >= height)
+                            && tool["stickout"].as_f64().is_some_and(|stickout| {
+                                floor.is_none_or(|floor| stickout > stock_top - floor)
+                            })
+                    };
+                    self.preferred(&["end_mill"], |tool| finish(tool) && reaches(tool))
+                        .or_else(|| self.preferred(&["end_mill"], finish))
+                        .or_else(|| self.preferred(&["end_mill"], reaches))
+                        .or_else(|| self.preferred(&["end_mill"], |_| true))
                 }
+                "outside_profile" => self.preferred(&["end_mill", "bull_mill"], finish),
                 "parallel_finish" | "waterline_finish" | "scallop_finish" => {
                     let shapes = if target["prefer_corner_radius_tool"] == true {
                         &["bull_mill", "ball_mill"][..]
@@ -596,6 +614,36 @@ fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
     Some(combined)
 }
 
+fn wall_calculation_target(regions: &[Value]) -> Option<Value> {
+    let eligible = regions
+        .iter()
+        .filter(|region| !region["refusal"].is_string());
+    let mut combined = eligible
+        .clone()
+        .filter(|region| region["floor_z"].is_number())
+        .min_by(|a, b| {
+            a["floor_z"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["floor_z"].as_f64().unwrap())
+        })?
+        .clone();
+    if let Some(top) = eligible
+        .clone()
+        .filter_map(|region| region["top_z"].as_f64())
+        .reduce(f64::max)
+    {
+        combined["top_z"] = json!(top);
+    }
+    if let Some(limit) = eligible
+        .filter_map(|region| region["max_tool_diameter"].as_f64())
+        .reduce(f64::min)
+    {
+        combined["max_tool_diameter"] = json!(limit);
+    }
+    Some(combined)
+}
+
 fn flat_tool_limit(target: &Value) -> Option<f64> {
     // A projected span is a sizing hint. The strategy still computes the
     // actual reachable region, including open edges and gaps around walls.
@@ -706,6 +754,7 @@ impl CutContext<'_> {
             let combined = match operation.kind.as_str() {
                 "edge_chamfer" => chamfer_calculation_target(regions, &wanted),
                 "flat_finish" => floor_calculation_target(regions),
+                "wall_finish" => wall_calculation_target(regions),
                 _ => None,
             };
             let (results, values) = if let Some(combined) = combined {
@@ -878,12 +927,9 @@ impl CutContext<'_> {
         let diameter_mm = target["major"]
             .as_f64()
             .or_else(|| target["diameter"].as_f64());
-        let plastic_finish = self
-            .preferences
-            .plastic_finish
-            .unwrap_or(self.job_material == "acetal");
+        let plastic_finish = self.preferences.full_depth_finish(self.job_material);
         let full_depth_finish = plastic_finish && wanted.get("stepdown_mm").is_none();
-        let wall_finish = matches!(operation.kind.as_str(), "outside_profile" | "wall_finish");
+        let outside_profile = operation.kind == "outside_profile";
         let mut cut = json!({
             "kind":kind,
             "top_z_mm":top,
@@ -910,6 +956,27 @@ impl CutContext<'_> {
         let mut vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
         let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
+        if operation.kind == "wall_finish" {
+            let walls = self.preferences.finish_allowance.values().0;
+            cut["engagement_woc_mm"] = json!(walls.max(0.01));
+            // A full-depth preference can fall back to stepped finishing when
+            // the total depth exceeds the exposed cutting length.
+            let reach = num(tool, "flute_length")?.min(num(tool, "stickout")?);
+            let floor = wanted["floor_z_mm"].as_f64().or(floor);
+            cut["full_depth_finish"] = json!(
+                cut["full_depth_finish"] == true
+                    && wanted["stepdown_mm"].is_null()
+                    && floor.is_some_and(|floor| top - floor <= reach)
+            );
+            settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
+            settings.resolve(
+                "bottom_allowance_mm",
+                wanted,
+                &Value::Null,
+                json!(crate::engine::next_wall::DEFAULT_FLOOR_CLEARANCE_MM),
+            );
+            settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
+        }
         if kind == "drilling" {
             settings.resolve(
                 "breakthrough_mm",
@@ -932,10 +999,10 @@ impl CutContext<'_> {
                 settings.set("floor_z_mm", default_floor, "calc");
             }
         }
-        if wall_finish && plastic_finish {
+        if outside_profile && plastic_finish {
             settings.resolve("spring_passes", wanted, &json!(0), Value::Null);
         }
-        if wall_finish && full_depth_finish {
+        if outside_profile && full_depth_finish {
             let floor = cut["floor_z_mm"]
                 .as_f64()
                 .ok_or("Full-depth wall finishing requires a finish floor")?;
@@ -1164,7 +1231,7 @@ impl CutContext<'_> {
             coolant,
         )?;
         let mut values = data.values.clone();
-        if wall_finish && full_depth_finish {
+        if outside_profile && full_depth_finish {
             values["full_depth_finish"] = json!(true);
         }
         values["operation_kind"] = cut["kind"].clone();

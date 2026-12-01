@@ -1,6 +1,6 @@
 //! Locate and group lowered replay findings while retaining their IDs.
 //!
-//! Fixture trims explain intentional leftover alongside the replay findings.
+//! Planning leftovers explain intentional residual stock alongside replay findings.
 
 pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
@@ -65,7 +65,14 @@ pub(crate) fn simulation_evidence(
                         "message":fixture_leftover_message(fixture),
                         "op":outcome["id"], "fixture":fixture, "contact_body":"stock", "what":"",
                     })
-                })
+                }).chain(outcome.wall_leftovers().map(|leftover| {
+                    json!({
+                        "kind":"left", "severity":"note", "source":"wallFinish",
+                        "message":leftover["text"], "wallLeftover":leftover["name"],
+                        "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
+                        "op":outcome["id"], "contact_body":"stock", "what":"",
+                    })
+                }))
             })
             .collect();
         let evidence = match result {
@@ -333,6 +340,8 @@ pub(crate) fn format_verification(
                 "predecessor",
                 "source",
                 "fixture",
+                "wallLeftover",
+                "radiusMm",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();

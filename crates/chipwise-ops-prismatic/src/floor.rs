@@ -448,7 +448,7 @@ impl Pattern for FloorFinish {
     }
 }
 
-fn check_axis(ctx: &PatternCtx<'_>, job: &OpInput<'_>) -> Result<(), PlanError> {
+pub(crate) fn check_axis(ctx: &PatternCtx<'_>, job: &OpInput<'_>) -> Result<(), PlanError> {
     let point = ctx
         .chart
         .lift(Point2::ZERO, 0.0)
@@ -483,7 +483,7 @@ fn check_axis(ctx: &PatternCtx<'_>, job: &OpInput<'_>) -> Result<(), PlanError> 
     {
         return Err(invalid(
             ctx,
-            "Align the fixed cutter axis with setup Z to finish horizontal floors.",
+            "Align the fixed cutter axis with setup Z for finishing.",
         ));
     }
     Ok(())

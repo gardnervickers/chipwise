@@ -1485,18 +1485,15 @@ fn contains(chain: &[Cut], p: (f64, f64)) -> bool {
         == 1
 }
 
-/// A closed loop with its true lines and arcs: [x, y, bulge to the next vertex].
-/// None if a wall is not a flat or a cylinder along the tool.
-fn boundary(
-    chain: &[Cut],
-    faces: &HashMap<u64, &Value>,
-    frame: &Frame,
-    rows: &Rows,
-) -> Result<Option<Vec<[f64; 3]>>, String> {
+fn cuts_by_face(chain: &[Cut], closed: bool) -> Vec<Vec<Cut>> {
     let n = chain.len();
-    let start = (0..n)
-        .find(|i| chain[*i].2 != chain[(i + n - 1) % n].2)
-        .unwrap_or(0);
+    let start = if closed {
+        (0..n)
+            .find(|i| chain[*i].2 != chain[(i + n - 1) % n].2)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let mut runs: Vec<Vec<Cut>> = vec![];
     for i in 0..n {
         let c = chain[(start + i) % n];
@@ -1505,8 +1502,47 @@ fn boundary(
             _ => runs.push(vec![c]),
         }
     }
+    runs
+}
+
+fn arc_vertices(run: &[Cut], centre: V3, radius: f64) -> (Vec<[f64; 3]>, f64) {
+    let angle = |p: (f64, f64)| (p.1 - centre[1]).atan2(p.0 - centre[0]);
+    let mut sweep = 0.;
+    for c in run {
+        let mut step = angle(c.1) - angle(c.0);
+        if step > std::f64::consts::PI {
+            step -= std::f64::consts::TAU;
+        } else if step < -std::f64::consts::PI {
+            step += std::f64::consts::TAU;
+        }
+        sweep += step;
+    }
+    // A bulge is at most a half turn; more is written as equal arcs.
+    let arcs = (sweep.abs() / std::f64::consts::PI).ceil().max(1.);
+    let from = angle(run[0].0);
+    let vertices = (0..arcs as usize)
+        .map(|k| {
+            let at = from + sweep * k as f64 / arcs;
+            [
+                r(centre[0] + radius * at.cos()),
+                r(centre[1] + radius * at.sin()),
+                (sweep / arcs / 4.).tan().clamp(-1., 1.),
+            ]
+        })
+        .collect();
+    (vertices, sweep)
+}
+
+/// A closed loop with its true lines and arcs: [x, y, bulge to the next vertex].
+/// None if a wall is not a flat or a cylinder along the tool.
+fn boundary(
+    chain: &[Cut],
+    faces: &HashMap<u64, &Value>,
+    frame: &Frame,
+    rows: &Rows,
+) -> Result<Option<Vec<[f64; 3]>>, String> {
     let mut vertices = vec![];
-    for run in &runs {
+    for run in cuts_by_face(chain, true) {
         let Some(face) = faces.get(&(run[0].2 as u64)) else {
             return Ok(None);
         };
@@ -1520,28 +1556,7 @@ fn boundary(
                 }
                 let centre = frame.point(v3(&face["origin"])?);
                 let radius = f(face, "radius")?;
-                let angle = |p: (f64, f64)| (p.1 - centre[1]).atan2(p.0 - centre[0]);
-                let mut sweep = 0.;
-                for c in run {
-                    let mut step = angle(c.1) - angle(c.0);
-                    if step > std::f64::consts::PI {
-                        step -= std::f64::consts::TAU;
-                    } else if step < -std::f64::consts::PI {
-                        step += std::f64::consts::TAU;
-                    }
-                    sweep += step;
-                }
-                // A bulge is at most a half turn; more is written as equal arcs.
-                let arcs = (sweep.abs() / std::f64::consts::PI).ceil().max(1.);
-                let from = angle(run[0].0);
-                for k in 0..arcs as usize {
-                    let at = from + sweep * k as f64 / arcs;
-                    vertices.push([
-                        r(centre[0] + radius * at.cos()),
-                        r(centre[1] + radius * at.sin()),
-                        (sweep / arcs / 4.).tan().clamp(-1., 1.),
-                    ]);
-                }
+                vertices.extend(arc_vertices(&run, centre, radius).0);
             }
             _ => return Ok(None),
         }
@@ -1700,9 +1715,19 @@ fn edge_operations(
     if outside {
         let targets: std::collections::BTreeSet<_> =
             outer.iter().map(|segment| segment.2).collect();
-        ops.push(json!({
+        let mut geometry = json!({
             "kind": "wall_finish", "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
-        }));
+        });
+        operation_geometry::attach_exterior_wall_band(
+            &mut geometry,
+            triangles,
+            ranges,
+            faces,
+            frame,
+            &outer,
+            part_top - radius - 0.05,
+        );
+        ops.push(geometry);
     }
     ops.push(json!({
         "kind": "edge_chamfer", "radius": r(radius), "width": r(radius * (2. - 2f64.sqrt())), "top_z": r(part_top),

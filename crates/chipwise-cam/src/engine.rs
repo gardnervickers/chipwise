@@ -32,6 +32,7 @@ pub(crate) mod indexed;
 mod next_floor;
 mod next_surface;
 mod next_swarf;
+pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 mod rest;
@@ -260,6 +261,7 @@ impl NextRegistry {
             registry.register("roughing", roughing::Planner::default());
             registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("swarf_finish", next_swarf::Planner);
+            registry.register("wall_finish", next_wall::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             registry.register("rest_rough", rest::RestPlanner);
             registry.register("rest", rest::RestPlanner);
