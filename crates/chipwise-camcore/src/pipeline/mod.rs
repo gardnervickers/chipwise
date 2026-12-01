@@ -73,7 +73,7 @@ pub struct PlanOptions {
     /// Use the model's conservative stock enclosure when one is available
     /// without building a sampled stock boundary.
     pub local_stock_bounds: bool,
-    /// Clip fixed-axis planar cutting motion against setup fixtures.
+    /// Clip fixed-axis cutting motion on planar charts against setup fixtures.
     /// Tilt, lift and explicit recovery sequences keep their ordered policy.
     pub trim_setup_fixtures: bool,
     /// Smooth contact-policy normals across dihedrals below this angle in radians.

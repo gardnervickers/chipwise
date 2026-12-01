@@ -18,7 +18,8 @@ use crate::{
 };
 
 use super::{
-    EntryStyle, LinkKind, LinkOptions, LinkReport, StandardLinker, StockLinking, TestFault,
+    EntryStyle, FinishStockLimits, LinkKind, LinkOptions, LinkReport, StandardLinker, StockLinking,
+    TestFault,
 };
 
 struct Rows(Vec<Pass>);
@@ -166,6 +167,75 @@ impl Coupon {
             },
             report,
         ))
+    }
+}
+
+#[test]
+fn finish_stock_refuses_excess_height_with_a_midspan_off_axis_witness() {
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.2, 0.1, -0.4),
+            max: Point3::new(0.2, 0.2, 1.0),
+        },
+        vec![row(0, -Point3::X, Point3::X)],
+    );
+    let stock = AnalyticStock::new(coupon.blank, 0.02).unwrap();
+    let error = coupon
+        .try_plan(&stock, finish_options(0.2), None)
+        .unwrap_err();
+    assert_eq!(
+        error.kind,
+        crate::pipeline::PlanErrorKind::ExcessFinishStock
+    );
+    let point = error.location.unwrap();
+    assert!(point.x.abs() < 0.01 && (0.1..0.2).contains(&point.y));
+    assert_eq!(point.z, 0.0);
+    assert!(
+        error.message.contains("Incoming stock stands 1.00 mm"),
+        "{error}"
+    );
+}
+
+#[test]
+fn finish_stock_allows_a_shallow_skin_and_refuses_a_deeper_full_width_slot() {
+    for (height, refused) in [(0.18, false), (0.37, true)] {
+        let coupon = Coupon::new(
+            Aabb3 {
+                min: Point3::new(-0.8, -0.6, -0.4),
+                max: Point3::new(0.8, 0.6, height),
+            },
+            vec![row(0, -Point3::X, Point3::X)],
+        );
+        let stock = AnalyticStock::new(coupon.blank, 0.02).unwrap();
+        let result = coupon.try_plan(&stock, finish_options(0.5), None);
+        if refused {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.kind,
+                crate::pipeline::PlanErrorKind::ExcessFinishStock
+            );
+            assert!(error.location.is_some());
+            assert!(
+                error
+                    .message
+                    .contains("Incoming stock engages 0.42 mm of cutter width"),
+                "{error}"
+            );
+        } else {
+            assert!(result.unwrap().0.cutting_length() > 0.0);
+        }
+    }
+}
+
+fn finish_options(max_depth_mm: f64) -> LinkOptions {
+    LinkOptions {
+        stock_linking: StockLinking::Incoming,
+        finish_stock: Some(FinishStockLimits {
+            max_depth_mm,
+            skin_mm: 0.2,
+            max_width_mm: 0.2,
+        }),
+        ..LinkOptions::default()
     }
 }
 

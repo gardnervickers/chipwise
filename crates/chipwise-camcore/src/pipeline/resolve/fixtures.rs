@@ -6,12 +6,12 @@ use chipwise_contact::{
     ClearanceChecker, ClearanceScene, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
     swept_clearance,
 };
-use chipwise_geom::{Curve3, Unit3, tolerance::ToleranceStage};
+use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::PoseSample;
 
 use super::{
-    FixedAxisCurve, Located, PlanError, ResolveCtx, SplitReason, Stage, WorkGeometry, WorkPass,
-    chart_curve, stats,
+    FixedAxisCurve, Located, PlanError, ResolveCtx, ResolvedPass, SplitReason, Stage, WorkGeometry,
+    WorkPass, chart_curve, stats,
 };
 
 #[derive(Default)]
@@ -31,6 +31,7 @@ pub(super) struct TrimResult {
 }
 
 type Interval = [f64; 2];
+type ClippedChord = (usize, Curve3, Vec<Interval>);
 
 impl<'a> TrimFixtures<'a> {
     pub(super) fn is_empty(&self) -> bool {
@@ -73,9 +74,75 @@ impl<'a> TrimFixtures<'a> {
         located: &mut Located,
     ) -> Result<TrimResult, PlanError> {
         let mut result = TrimResult::default();
-        if located.samples.len() < 2 {
-            return Ok(result);
+        let chords = located
+            .samples
+            .windows(2)
+            .enumerate()
+            .filter(|(i, _)| located.splits[*i].is_none())
+            .map(|(i, pair)| (i, chord(work, located, i, pair), pair[0].axis));
+        let clipped = self.clip_chords(context, chords, &mut result.leftovers)?;
+        if !clipped.is_empty() {
+            rebuild(located, clipped, &mut result);
         }
+        Ok(result)
+    }
+
+    pub(super) fn clip_resolved(
+        &self,
+        context: ResolveCtx<'_, '_, '_>,
+        pass: ResolvedPass,
+        leftovers: &mut BTreeSet<String>,
+        mut keep: impl FnMut(ResolvedPass),
+    ) -> Result<(), PlanError> {
+        let chords = || {
+            pass.samples.windows(2).enumerate().map(|(i, pair)| {
+                let curve = pass.curves.get(i).copied().unwrap_or(Curve3::Line {
+                    from: pair[0].tip,
+                    to: pair[1].tip,
+                });
+                (i, curve, pair[0].axis)
+            })
+        };
+        let clipped = self.clip_chords(context, chords(), leftovers)?;
+        if clipped.is_empty() {
+            keep(pass);
+            return Ok(());
+        }
+        let mut clipped = clipped.into_iter().peekable();
+        let fixture_split = Some(SplitReason::FixtureAvoid);
+        let mut fragment = empty_fragment(&pass, pass.split_before);
+        for (index, curve, _) in chords() {
+            let clipped = clipped.next_if(|(chord, _, _)| *chord == index);
+            let intervals = clipped
+                .as_ref()
+                .map_or(&[[0.0, 1.0]][..], |(_, _, intervals)| intervals.as_slice());
+            for &interval @ [start, end] in intervals {
+                if start > 0.0 {
+                    finish_fragment(&pass, &mut fragment, fixture_split, &mut keep);
+                }
+                let curve = subcurve(curve, interval);
+                if fragment.samples.is_empty() {
+                    push_resolved_sample(&mut fragment, &pass, index, start, curve.start());
+                }
+                if !pass.curves.is_empty() {
+                    fragment.curves.push(curve);
+                }
+                push_resolved_sample(&mut fragment, &pass, index, end, curve.end());
+            }
+            if intervals.last().is_none_or(|interval| interval[1] < 1.0) {
+                finish_fragment(&pass, &mut fragment, fixture_split, &mut keep);
+            }
+        }
+        finish_fragment(&pass, &mut fragment, pass.split_after, &mut keep);
+        Ok(())
+    }
+
+    fn clip_chords(
+        &self,
+        context: ResolveCtx<'_, '_, '_>,
+        chords: impl Iterator<Item = (usize, Curve3, Unit3)>,
+        leftovers: &mut BTreeSet<String>,
+    ) -> Result<Vec<ClippedChord>, PlanError> {
         let options = SweepOptions {
             // Reserve post rounding on new boundaries. Untouched motions
             // retain their original clearance test and coordinates.
@@ -92,11 +159,7 @@ impl<'a> TrimFixtures<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut clipped_chords = Vec::new();
-        for (index, pair) in located.samples.windows(2).enumerate() {
-            if located.splits[index].is_some() {
-                continue;
-            }
-            let curve = chord(work, located, index, pair);
+        for (index, curve, axis) in chords {
             if curve.length() <= 0.0 {
                 continue;
             }
@@ -110,7 +173,7 @@ impl<'a> TrimFixtures<'a> {
                     context,
                     fixture,
                     curve,
-                    axis: pair[0].axis,
+                    axis,
                 };
                 let mut clear = Vec::new();
                 for interval in intervals.iter().copied() {
@@ -124,7 +187,7 @@ impl<'a> TrimFixtures<'a> {
                     }
                 }
                 if clear != intervals {
-                    result.leftovers.insert(fixture.name.to_owned());
+                    leftovers.insert(fixture.name.to_owned());
                 }
                 intervals = clear;
                 if intervals.is_empty() {
@@ -135,10 +198,69 @@ impl<'a> TrimFixtures<'a> {
                 clipped_chords.push((index, curve, intervals));
             }
         }
-        if !clipped_chords.is_empty() {
-            rebuild(located, clipped_chords, &mut result);
-        }
-        Ok(result)
+        Ok(clipped_chords)
+    }
+}
+
+fn empty_fragment(pass: &ResolvedPass, before: Option<SplitReason>) -> ResolvedPass {
+    let mut info = pass.info;
+    if before == Some(SplitReason::FixtureAvoid) {
+        info.prepared_entry = false;
+    }
+    ResolvedPass {
+        info,
+        samples: Vec::new(),
+        curves: Vec::new(),
+        guide_parameters: pass.guide_parameters.as_ref().map(|_| Vec::new()),
+        axis_decisions: Vec::new(),
+        off_contact: Vec::new(),
+        split_before: before,
+        split_after: None,
+    }
+}
+
+fn finish_fragment(
+    original: &ResolvedPass,
+    fragment: &mut ResolvedPass,
+    after: Option<SplitReason>,
+    keep: &mut impl FnMut(ResolvedPass),
+) {
+    let mut finished = std::mem::replace(fragment, empty_fragment(original, after));
+    if finished.samples.len() >= 2 {
+        finished.split_after = after;
+        keep(finished);
+    }
+}
+
+fn push_resolved_sample(
+    fragment: &mut ResolvedPass,
+    source: &ResolvedPass,
+    chord: usize,
+    fraction: f64,
+    tip: Point3,
+) {
+    let i = chord + usize::from(fraction != 0.0);
+    let mut sample = source.samples[i].clone();
+    if fraction > 0.0 && fraction < 1.0 {
+        sample.tip = tip;
+        sample.contact = None;
+        sample.tag.source.clear();
+    }
+    fragment.samples.push(sample);
+    if let (Some(parameters), Some(original)) =
+        (&mut fragment.guide_parameters, &source.guide_parameters)
+    {
+        parameters.push(if fraction > 0.0 && fraction < 1.0 {
+            (original[chord + 1] - original[chord]).mul_add(fraction, original[chord])
+        } else {
+            original[i]
+        });
+    }
+    if let Some(decision) = source.axis_decisions.get(i) {
+        fragment.axis_decisions.push(*decision);
+    }
+    if let Some(lift) = source.off_contact.get(i) {
+        fragment.off_contact.push(*lift);
     }
 }
 
@@ -252,11 +374,7 @@ fn subcurve(curve: Curve3, interval: Interval) -> Curve3 {
     }
 }
 
-fn rebuild(
-    located: &mut Located,
-    clipped_chords: Vec<(usize, Curve3, Vec<Interval>)>,
-    result: &mut TrimResult,
-) {
+fn rebuild(located: &mut Located, clipped_chords: Vec<ClippedChord>, result: &mut TrimResult) {
     let mut output = Located {
         samples: Vec::new(),
         policy_normals: Vec::new(),

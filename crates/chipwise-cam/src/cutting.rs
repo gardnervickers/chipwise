@@ -1,4 +1,5 @@
 //! Resolve feeds and speeds for an operation and its engagement inputs.
+
 use chipwise_feeds::{
     CalculationOptions, CalculationOutcome, CoolantMode, CutPoint, CutResult, ExplainRequest,
     Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile,
@@ -16,6 +17,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
+pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
 
 const POWER_FRACTION: f64 = 0.85;
 pub(crate) const SOLID_ENTRY_ROUGHING_STEP_RATIO: f64 = 0.35;
@@ -746,7 +748,9 @@ fn calculate_cut(
             Some(fixed_width.unwrap_or(0.2).min(diameter)),
         ),
         "flat" | "parallel" if floor_finish => {
-            let allowance = operation["engagement_doc_mm"].as_f64().unwrap_or(0.2);
+            let allowance = operation["engagement_doc_mm"]
+                .as_f64()
+                .unwrap_or(DEFAULT_FLOOR_SKIN_MM);
             let overlap_width =
                 (diameter - 2. * snapshot.tool.corner_radius_mm.unwrap_or(0.)).min(diameter * 0.99);
             (

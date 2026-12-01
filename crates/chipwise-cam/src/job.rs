@@ -438,7 +438,23 @@ impl<'a> Library<'a> {
                 }
                 "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "slot" => self.preferred(&["end_mill"], slot),
-                "flat_finish" | "wall_finish" | "outside_profile" => {
+                "flat_finish" => {
+                    let limit = flat_tool_limit(target).unwrap_or(f64::INFINITY);
+                    self.preferred(&["end_mill", "bull_mill"], |tool| {
+                        finish(tool) && diameter(tool) <= limit
+                    })
+                    .or_else(|| {
+                        self.tools
+                            .iter()
+                            .copied()
+                            .filter(|tool| {
+                                matches!(tool["type"].as_str(), Some("end_mill" | "bull_mill"))
+                                    && finish(tool)
+                            })
+                            .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
+                    })
+                }
+                "wall_finish" | "outside_profile" => {
                     self.preferred(&["end_mill", "bull_mill"], finish)
                 }
                 "parallel_finish" | "waterline_finish" | "scallop_finish" => {
@@ -551,6 +567,69 @@ pub(crate) fn chamfer_tip_offset(wanted: &Value, tool: &Value) -> Result<Option<
     }
 }
 
+fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
+    let eligible = regions
+        .iter()
+        .filter(|region| !region["refusal"].is_string());
+    let lowest = eligible.clone().min_by(|a, b| {
+        flat_level(a)
+            .unwrap_or(f64::INFINITY)
+            .total_cmp(&flat_level(b).unwrap_or(f64::INFINITY))
+    })?;
+    let mut combined = lowest.clone();
+    if let Some(limit) = eligible
+        .clone()
+        .filter_map(|region| region["max_tool_diameter"].as_f64())
+        .min_by(f64::total_cmp)
+    {
+        combined["max_tool_diameter"] = json!(limit);
+    }
+    if let Some(limit) = eligible.filter_map(flat_tool_limit).reduce(f64::min) {
+        combined["channel_tool_diameter"] = json!(limit);
+    }
+    Some(combined)
+}
+
+fn flat_tool_limit(target: &Value) -> Option<f64> {
+    // A projected span is a sizing hint. The strategy still computes the
+    // actual reachable region, including open edges and gaps around walls.
+    let span = target["flat_levels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|level| {
+            let mut min = [f64::INFINITY; 2];
+            let mut max = [f64::NEG_INFINITY; 2];
+            for point in level["triangles"]
+                .as_array()?
+                .iter()
+                .flat_map(|triangle| triangle.as_array().into_iter().flatten())
+            {
+                for axis in 0..2 {
+                    let value = point[axis].as_f64()?;
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+            let diameter = (max[0] - min[0]).min(max[1] - min[1]) - 0.06;
+            (diameter.is_finite() && diameter > 0.0).then_some(diameter)
+        })
+        .reduce(f64::min);
+    span.into_iter()
+        .chain(target["channel_tool_diameter"].as_f64())
+        .reduce(f64::min)
+}
+
+fn flat_level(target: &Value) -> Option<f64> {
+    target["flat_levels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|level| level["z"].as_f64())
+        .min_by(f64::total_cmp)
+        .or_else(|| target["floor_z"].as_f64())
+}
+
 fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
     let eligible = regions
         .iter()
@@ -617,11 +696,13 @@ impl CutContext<'_> {
             }
         };
         let values = if let Some(regions) = target["regions"].as_array() {
-            // This strategy posts one tool and feed set across all edge
-            // groups. Size it for the widest cut and deepest reachable level.
-            let (results, values) = if operation.kind == "edge_chamfer"
-                && let Some(combined) = chamfer_calculation_target(regions, &wanted)
-            {
+            // These strategies post one tool and feed set across every target.
+            let combined = match operation.kind.as_str() {
+                "edge_chamfer" => chamfer_calculation_target(regions, &wanted),
+                "flat_finish" => floor_calculation_target(regions),
+                _ => None,
+            };
+            let (results, values) = if let Some(combined) = combined {
                 let values = calculate(&combined);
                 let results = regions
                     .iter()
@@ -734,16 +815,27 @@ impl CutContext<'_> {
             .as_f64()
             .unwrap_or(self.tools.breakthrough);
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
-        let floor = target["selected_floor_z"]
-            .as_f64()
-            .or_else(|| {
-                (kind == "roughing" && !self.roughing_full_depth)
-                    .then(|| target["feature_floor_z"].as_f64())
-                    .flatten()
-            })
-            .or_else(|| target["floor_z"].as_f64())
-            .or_else(|| target["bottom_z"].as_f64())
-            .or_else(|| target["flat_levels"][0]["z"].as_f64());
+        let floor = if kind == "flat" {
+            // Generated floor_z has a legacy negative offset. Use the actual
+            // floor for display and reach, including for a grouped operation.
+            flat_level(target)
+        } else {
+            None
+        };
+        let floor = floor.or_else(|| {
+            target["selected_floor_z"]
+                .as_f64()
+                .or_else(|| {
+                    if kind == "roughing" && !self.roughing_full_depth {
+                        target["feature_floor_z"].as_f64()
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| target["floor_z"].as_f64())
+                .or_else(|| target["bottom_z"].as_f64())
+                .or_else(|| target["flat_levels"][0]["z"].as_f64())
+        });
         let width = if kind == "chamfer" {
             chamfer_width(target, wanted)
         } else {
@@ -884,6 +976,11 @@ impl CutContext<'_> {
                 "one-way"
             };
             settings.resolve("linking", wanted, &Value::Null, json!(link));
+        }
+        if kind == "flat" {
+            for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
+                settings.resolve(field, wanted, &Value::Null, json!(0.0));
+            }
         }
         if !matches!(kind, "drilling" | "thread_mill" | "tapping" | "bore") {
             settings.resolve(

@@ -264,13 +264,7 @@ pub(super) fn integer_paths(
             let (vertices, _) = c.sample(chord, f64::INFINITY)?;
             let mut path = Vec::with_capacity(vertices.len());
             for p in vertices {
-                let q = (p - origin) / grid;
-                if q.abs().max_element() > 1e14 || !q.is_finite() {
-                    return Err(Plane2dError::Resolution(
-                        "integer coordinate outside construction range",
-                    ));
-                }
-                let point = Point64::new(q.x.round() as i64, q.y.round() as i64);
+                let point = integer_coordinate(p, origin, grid)?;
                 if path.last() != Some(&point) {
                     path.push(point);
                 }
@@ -286,6 +280,16 @@ pub(super) fn integer_paths(
             Ok(path)
         })
         .collect()
+}
+
+pub(super) fn integer_coordinate(p: Point2, origin: Point2, grid: f64) -> Result<Point64> {
+    let q = (p - origin) / grid;
+    if q.abs().max_element() > 1e14 || !q.is_finite() {
+        return Err(Plane2dError::Resolution(
+            "integer coordinate outside construction range",
+        ));
+    }
+    Ok(Point64::new(q.x.round() as i64, q.y.round() as i64))
 }
 
 pub(super) fn integer_result(

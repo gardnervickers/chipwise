@@ -8,7 +8,11 @@ use crate::plan::setup_transform;
 impl NextPlanError {
     pub(crate) fn diagnostic(&self, setup: &Value) -> Value {
         let (code, stage, detail, point) = match self {
-            Self::Pipeline { source, .. } => {
+            Self::Pipeline {
+                source,
+                message: display,
+                ..
+            } => {
                 let message = source.message.as_str();
                 let (code, detail) = match &source.kind {
                     _ if message.contains("exceeds the planning boundary budget of ") => (
@@ -27,6 +31,7 @@ impl NextPlanError {
                             .unwrap_or_default();
                         ("entry_blocked", detail)
                     }
+                    PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::RegionEmpty
                         if message
                             != "No continuous cutting motion remains in the selected region." =>

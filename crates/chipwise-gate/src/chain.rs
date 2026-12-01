@@ -6,7 +6,9 @@ use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
-    pipeline::{self, CancellationToken, OpInput, PlanEnv, PlanError, Stage as PlanStage},
+    pipeline::{
+        self, CancellationToken, OpInput, PlanEnv, PlanError, PlanOptions, Stage as PlanStage,
+    },
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_cutter::Assembly;
@@ -82,7 +84,7 @@ pub fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, Failure> {
-    let options = pipeline::PlanOptions {
+    let options = PlanOptions {
         trim_setup_fixtures: true,
         ..planning_options(&input.link_options)
     };
@@ -101,10 +103,10 @@ pub fn plan_and_link_with_backend<'scene>(
 }
 
 /// Pipeline options for a standard linker's stock model.
-pub fn planning_options(links: &LinkOptions) -> pipeline::PlanOptions {
-    pipeline::PlanOptions {
+pub fn planning_options(links: &LinkOptions) -> PlanOptions {
+    PlanOptions {
         local_stock_bounds: links.local_stock_clearance,
-        ..pipeline::PlanOptions::default()
+        ..PlanOptions::default()
     }
 }
 

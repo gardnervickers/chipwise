@@ -75,6 +75,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             "Fixture blocks drill breakthrough"
         }
+        "finish_stock" => "Too much stock for finishing",
         "wear_lead" => {
             let exit = detail.contains("linear lead-out");
             detail = if exit {

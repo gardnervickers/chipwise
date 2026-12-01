@@ -92,6 +92,55 @@ impl TryFrom<RegionData> for Region2 {
 }
 
 impl Region2 {
+    /// Projected triangle coverage, independent of triangle winding.
+    /// Degenerate projections do not contribute area. When roundoff makes the
+    /// exact outline unsuitable for region topology, retry on a finer grid
+    /// than the supplied construction tolerance.
+    pub fn from_projected_triangles(
+        triangles: impl IntoIterator<Item = [Point2; 3]>,
+        tolerance: f64,
+    ) -> Result<Self> {
+        check_tolerance(tolerance)?;
+        let triangles: Vec<_> = triangles.into_iter().collect();
+        let exact = || {
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+            for &triangle in &triangles {
+                let start = u32::try_from(vertices.len())
+                    .ok()
+                    .filter(|start| *start <= u32::MAX - 2)
+                    .ok_or(Plane2dError::Resolution("too many projected triangles"))?;
+                vertices.extend(triangle);
+                indices.push([start, start + 1, start + 2]);
+            }
+            let contours = crate::region::projected_outline(vertices, indices)?
+                .into_iter()
+                .map(|loop_| {
+                    Contour2::new(
+                        loop_
+                            .points()
+                            .windows(2)
+                            .map(|pair| Seg2::Line {
+                                from: pair[0],
+                                to: pair[1],
+                            })
+                            .collect(),
+                        true,
+                        0.0,
+                    )
+                })
+                .collect::<Result<_>>()?;
+            Self::from_contours(contours, tolerance)
+        };
+        match exact() {
+            Err(_) if tolerance > 0.0 => {
+                let grid = (tolerance / 128.0).max(1.0e-9);
+                super::boolean::quantized_triangle_union(&triangles, grid, tolerance * 0.5)
+            }
+            result => result,
+        }
+    }
+
     /// Builds a region by parity of nesting, regardless of input loop direction.
     ///
     /// Linear topology uses adaptive exact orientation predicates. Circular

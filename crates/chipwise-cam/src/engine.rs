@@ -29,6 +29,7 @@ mod facing;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
+mod next_floor;
 mod next_surface;
 mod next_swarf;
 pub(crate) mod operation_cache;
@@ -253,6 +254,7 @@ impl NextRegistry {
             let mut registry = Self::default();
             registry.register("edge_chamfer", chamfer::Planner);
             registry.register("facing", facing::Planner);
+            registry.register("flat_finish", next_floor::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("roughing", roughing::Planner::default());
@@ -497,8 +499,10 @@ pub(crate) fn run(
             } else if crate::finish_selection::supports_kind(&operation.kind)
                 || crate::operation_targets::rest_kind(&operation.kind)
             {
-                let (path, trimmed) = chain::plan_finishing(op, input, inputs.contact_backend)?;
+                let (path, trimmed, fixture_leftovers) =
+                    chain::plan_finishing(op, input, inputs.contact_backend)?;
                 let mut planned = PlannedOperation::with_path(path, op.allowance);
+                planned.fixture_leftovers = fixture_leftovers;
                 planned.execution = Some(OperationExecution {
                     readouts: serde_json::json!({ "trimmed": trimmed }),
                     notes: Vec::new(),

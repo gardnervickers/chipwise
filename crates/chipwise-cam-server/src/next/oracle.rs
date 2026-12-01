@@ -121,7 +121,12 @@ fn oracle_operation(
         .into_iter()
         .flatten()
         .filter_map(|pass| pass["face"].as_u64());
-    for id in authored.chain(swarf) {
+    let floor = operation.readouts["floorFinish"]["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_u64);
+    for id in authored.chain(swarf).chain(floor) {
         let Ok(id) = u32::try_from(id) else {
             continue;
         };

@@ -2,6 +2,8 @@
 
 mod projection;
 
+pub(crate) use projection::union as projected_outline;
+
 use crate::mesh::{FaceId, MeshBuildOptions, TriMesh};
 use crate::{Chart, GeomError, Part, Point2, PointIn, Polyline2, Rigid, Unit3};
 use serde::{Deserialize, Serialize};
