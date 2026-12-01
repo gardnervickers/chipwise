@@ -466,10 +466,12 @@ struct Interval {
 struct Ray {
     intervals: Arc<Archive>,
     material: Option<Range>,
+    single_live: bool,
 }
 
 impl Ray {
     fn from_intervals(intervals: Vec<Interval>) -> Self {
+        let single_live = intervals.len() == 1 && intervals[0].source == UNCUT;
         let material = intervals
             .first()
             .zip(intervals.last())
@@ -477,6 +479,7 @@ impl Ray {
         Self {
             intervals: Arc::new(Archive::Plain(intervals)),
             material,
+            single_live,
         }
     }
 
@@ -492,6 +495,7 @@ impl Ray {
                     .collect(),
             )),
             material,
+            single_live: material.is_some(),
         }
     }
 
@@ -507,7 +511,13 @@ impl Ray {
     }
 
     fn has_material(&self, range: Range) -> bool {
-        self.intervals.has_material(range)
+        if self
+            .material
+            .is_none_or(|bounds| bounds.high <= range.low || bounds.low >= range.high)
+        {
+            return false;
+        }
+        self.single_live || self.intervals.has_material(range)
     }
 }
 
@@ -596,6 +606,11 @@ impl RaySweep {
     }
 
     fn finish(mut self, compact: bool) -> Ray {
+        // The cached envelope may conservatively retain a snapped edge.
+        // Use it without an archive lookup only when it is the live interval.
+        let single_live = matches!(self.live.as_slice(), [live] if self.material.is_some_and(
+            |bounds| bounds.low == live.low && bounds.high == live.high
+        ));
         self.removed
             .extend(self.live.into_iter().map(|range| Interval {
                 range,
@@ -610,6 +625,7 @@ impl RaySweep {
         Ray {
             intervals: Arc::new(Archive::new(self.removed, compact)),
             material: self.material,
+            single_live,
         }
     }
 }

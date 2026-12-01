@@ -164,20 +164,16 @@ pub fn sweep(
         return Err("Planning history exceeds the sweep index budget".into());
     }
     let offset = previous_sweeps.len() as u32;
-    let mut rays = std::array::from_fn(|_| Vec::new());
-    let mut remaining_mm3 = 0.0;
-    let mut removed_mm3 = 0.0;
-    let mut collisions = BTreeMap::new();
-    for (axis, output) in rays.iter_mut().enumerate() {
+    let sweep_axis = |axis: usize| {
         let initial = previous.map_or_else(
             || {
                 shape
                     .cylinder()
                     .map_or(InitialStock::Box, InitialStock::Cylinder)
             },
-            |stock| InitialStock::Continued(&stock.rays[axis]),
+            |stock| InitialStock::Continued(stock.rays[axis].as_slice()),
         );
-        *output = sweep_grid(
+        sweep_grid(
             grid,
             axis,
             Range::new(min[axis], max[axis]),
@@ -186,7 +182,17 @@ pub fn sweep(
             offset,
             None,
             &NEVER_CANCELED,
-        )?;
+        )
+    };
+    // Each grid reads the same immutable history. Collect in axis order so
+    // removal sums and collision witnesses keep their original order.
+    let grids: Vec<_> = (0..3).into_par_iter().map(sweep_axis).collect();
+    let mut rays = std::array::from_fn(|_| Vec::new());
+    let mut remaining_mm3 = 0.0;
+    let mut removed_mm3 = 0.0;
+    let mut collisions = BTreeMap::new();
+    for (axis, (output, grid_result)) in rays.iter_mut().zip(grids).enumerate() {
+        *output = grid_result?;
         let (u, v) = axes(axis);
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in output.iter().enumerate() {
