@@ -5,6 +5,7 @@
   "peak_torque_rpm": 4000,
   "max_feed_mm_min": 12000,
   "spindle_power_kw": 5,
+  "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
   "axes": [
     "X",
