@@ -45,6 +45,14 @@ impl Pattern for Pencil<'_> {
         self.generate_selected(ctx, &Selection::default(), ctx.region)
     }
 
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _: &[chipwise_geom::plane2d::Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        Err(crate::rest::require_containment_area(ctx))
+    }
+
     fn generate_selected(
         &self,
         ctx: &PatternCtx<'_>,
@@ -113,20 +121,52 @@ impl Pattern for Pencil<'_> {
                     for sign in [-1.0, 1.0] {
                         let run =
                             signed_offset(&trace, sign * f64::from(offset) * self.stepover_mm);
-                        if run.len() < 2 {
-                            continue;
+                        let mut guide = Vec::new();
+                        let flush = |guide: &mut Vec<Point3>,
+                                     result: &mut Vec<Pass>|
+                         -> Result<(), PlanError> {
+                            if guide.len() > 1 {
+                                let path = Polyline3::new(std::mem::take(guide))
+                                    .map_err(|error| invalid(ctx, error.to_string()))?;
+                                if path.points().len() > 1 {
+                                    result.push(Pass::Guide {
+                                        info: PassInfo::cut(result.len() as u32, depth),
+                                        path,
+                                        projection: Some(Projection::ToolAxis),
+                                    });
+                                }
+                            }
+                            guide.clear();
+                            Ok(())
+                        };
+                        for point in run {
+                            if ctx
+                                .region
+                                .is_some_and(|region| region.signed_clearance(point) < 0.0)
+                            {
+                                flush(&mut guide, &mut result)?;
+                                continue;
+                            }
+                            let hit = residue.contact(&locator, point)?;
+                            let selected = hit.triangle.is_some_and(|i| {
+                                chosen_face(selection, self.part.mesh().face_of()[i as usize])
+                            });
+                            if let Some(normal) = hit.cc_normal
+                                && hit.touched
+                                && selected
+                                && residue.frame.local(hit.tip).z >= ctx.depth
+                                && component
+                                    .bounds
+                                    .expanded(radius)
+                                    .contains_point(residue.frame.local(hit.cc_point))
+                                && residue.excess_at(hit.cc_point, normal)?
+                            {
+                                guide.push(residue.frame.point(point, ctx.depth));
+                            } else {
+                                flush(&mut guide, &mut result)?;
+                            }
                         }
-                        let path = Polyline3::new(
-                            run.iter()
-                                .map(|&q| residue.frame.point(q, ctx.depth))
-                                .collect(),
-                        )
-                        .map_err(|error| invalid(ctx, error.to_string()))?;
-                        result.push(Pass::Guide {
-                            info: PassInfo::cut(result.len() as u32, depth),
-                            path,
-                            projection: Some(Projection::ToolAxis),
-                        });
+                        flush(&mut guide, &mut result)?;
                     }
                 }
             }
@@ -135,6 +175,7 @@ impl Pattern for Pencil<'_> {
                     kind: RestNoteKind::Unreachable,
                     location: component.location,
                     volume_mm3: component.volume,
+                    max_thickness_mm: component.thickness,
                 });
             }
         }

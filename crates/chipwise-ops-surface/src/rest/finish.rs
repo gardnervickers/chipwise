@@ -58,6 +58,14 @@ impl Pattern for RestFinish<'_> {
         self.generate_selected(ctx, &Selection::default(), ctx.region)
     }
 
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _: &[chipwise_geom::plane2d::Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        Err(super::require_containment_area(ctx))
+    }
+
     fn generate_selected(
         &self,
         ctx: &PatternCtx<'_>,
@@ -150,9 +158,10 @@ impl Pattern for RestFinish<'_> {
                         }
                         let count = count as usize;
                         let mut samples = Vec::with_capacity(count + 1);
-                        for i in 0..=count {
-                            let point = segment.point_at(i as f64 / count as f64);
-                            let contact = residue.contact(&locator, point)?;
+                        let stations =
+                            (0..=count).map(|i| segment.point_at(i as f64 / count as f64));
+                        let contacts = residue.contacts(&locator, stations.clone())?;
+                        for (point, contact) in stations.zip(contacts) {
                             let keep = if let Some(normal) =
                                 contact.cc_normal.filter(|_| contact.touched)
                             {
@@ -246,6 +255,7 @@ impl Pattern for RestFinish<'_> {
                     kind: RestNoteKind::Unreachable,
                     location: component.location,
                     volume_mm3: component.volume,
+                    max_thickness_mm: component.thickness,
                 });
             }
         }

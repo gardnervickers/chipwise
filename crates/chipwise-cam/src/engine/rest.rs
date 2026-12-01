@@ -10,9 +10,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::{EntryStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
-    },
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::Selection,
 };
 use chipwise_geom::{
@@ -137,7 +135,11 @@ impl NextPlanner for RestPlanner {
             .as_f64()
             .or(number("floor_z_mm")?)
             .unwrap_or(bounds.min.z);
-        let feed = size("feed_mm_min", f64::NAN)?;
+        let feed = size("feed_mm_min", f64::NAN).map_err(|error| {
+            cut["notes"][0]
+                .as_str()
+                .map_or(error, |reason| invalid(reason.into()))
+        })?;
         let plunge = size("plunge_mm_min", feed)?;
         let diameter = input
             .tool
@@ -274,14 +276,12 @@ impl Pattern for RestPasses<'_> {
         self.generate_selected(ctx, &Selection::default(), ctx.region)
     }
 
-    fn generate_on(&self, ctx: &PatternCtx<'_>, _: &[Contour2]) -> Result<Vec<Pass>, PlanError> {
-        Err(PlanError::new(
-            ctx.op,
-            Stage::Pattern,
-            None,
-            PlanErrorKind::InvalidInput,
-            "Rest machining needs a containment area. Use a centre, inside or outside boundary.",
-        ))
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        contours: &[Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.strategy.generate_on(ctx, contours)
     }
 
     fn generate_selected(
@@ -302,7 +302,7 @@ fn rest_notes(notes: &[RestNote]) -> Value {
             RestNoteKind::BelowMinimumVolume => "below_minimum_volume",
             RestNoteKind::Unreachable => "unreachable",
         };
-        json!({"kind": kind, "location": note.location.to_array(), "volumeMm3": note.volume_mm3})
+        json!({"kind": kind, "location": note.location.to_array(), "volumeMm3": note.volume_mm3, "maxThicknessMm": note.max_thickness_mm})
     }).collect();
     json!({"restNotes": notes})
 }

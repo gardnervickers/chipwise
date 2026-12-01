@@ -12,6 +12,7 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ContactError, LocateQuery, Locator, locate::Contact};
 use chipwise_cutter::{Cutter, CutterShape};
+use chipwise_geom::plane2d::Region2;
 use chipwise_geom::{
     Aabb3, Bvh, Chart, FaceId, Part, Point2, Point3, PointIn, Rigid, Unit3, UnitIn,
 };
@@ -57,7 +58,7 @@ pub struct RestSettings {
 pub enum RestNoteKind {
     /// The sampled volume is smaller than the minimum set by the operation.
     BelowMinimumVolume,
-    /// The strategy found no usable cut at the region.
+    /// No reachable cutting pass was found for this region and selection.
     Unreachable,
 }
 
@@ -70,6 +71,8 @@ pub struct RestNote {
     pub location: Point3,
     /// Sampled region volume above the allowance and tolerance, in mm³.
     pub volume_mm3: f64,
+    /// Maximum sampled material thickness beyond the allowance, in mm.
+    pub max_thickness_mm: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -132,6 +135,7 @@ pub(crate) struct Component {
     pub(crate) bounds: Aabb3,
     pub(crate) location: Point3,
     pub(crate) volume: f64,
+    pub(crate) thickness: f64,
 }
 
 pub(crate) struct Residue<'a> {
@@ -190,9 +194,73 @@ impl<'a> Residue<'a> {
         let mut components = Vec::new();
         let mut notes = Vec::new();
         if let Some(stock) = ctx.stock {
-            let regions = stock
-                .rest_regions(part.mesh(), settings.allowance_mm + settings.tolerance_mm)
-                .map_err(|error| invalid(ctx, error.to_string()))?;
+            let radius = ctx.cutter.profile().max_radius() + settings.overlap_mm;
+            let chart_bounds = ctx
+                .region
+                .map(Region2::bounds)
+                .or_else(|| ctx.chart.domain());
+            let scoped = if let Target::Faces(faces) = &selection.target {
+                let selected = Aabb3::from_points(
+                    faces
+                        .iter()
+                        .flat_map(|&face| {
+                            part.mesh()
+                                .face_triangle_ranges(face)
+                                .iter()
+                                .flat_map(|range| range.clone())
+                        })
+                        .flat_map(|i| part.mesh().triangle(i as u32))
+                        .flatten()
+                        .map(|p| frame.local(p)),
+                );
+                if selected.is_empty() {
+                    return Err(invalid(
+                        ctx,
+                        "The rest operation has no matching target faces.",
+                    ));
+                }
+                selected.expanded(radius)
+            } else {
+                let top = local.max.z + local.extent().max_element();
+                let domain = chart_bounds.unwrap_or(chipwise_geom::Aabb2 {
+                    min: local.min.truncate() - Point2::splat(radius),
+                    max: local.max.truncate() + Point2::splat(radius),
+                });
+                Aabb3 {
+                    min: domain.min.extend(ctx.depth),
+                    max: domain.max.extend(top),
+                }
+            };
+            let xy = chart_bounds.map_or(scoped, |region| {
+                let region = region.expanded(radius);
+                Aabb3 {
+                    min: scoped.min.max(region.min.extend(scoped.min.z)),
+                    max: scoped.max.min(region.max.extend(scoped.max.z)),
+                }
+            });
+            let mut world = Aabb3::empty();
+            if !xy.is_empty() {
+                for x in [xy.min.x, xy.max.x] {
+                    for y in [xy.min.y, xy.max.y] {
+                        for z in [xy.min.z.max(ctx.depth), xy.max.z] {
+                            if z <= xy.max.z {
+                                world.include_point(frame.point(Point2::new(x, y), z));
+                            }
+                        }
+                    }
+                }
+            }
+            let regions = if world.is_empty() {
+                Vec::new()
+            } else {
+                stock
+                    .rest_regions_in(
+                        part.mesh(),
+                        settings.allowance_mm + settings.tolerance_mm,
+                        world,
+                    )
+                    .map_err(|error| invalid(ctx, error.to_string()))?
+            };
             for region in regions {
                 ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                 if let Target::Faces(faces) = &selection.target
@@ -217,12 +285,14 @@ impl<'a> Residue<'a> {
                         kind: RestNoteKind::BelowMinimumVolume,
                         location: region.representative,
                         volume_mm3: region.volume_mm3,
+                        max_thickness_mm: region.max_thickness_mm - settings.allowance_mm,
                     });
                 } else {
                     components.push(Component {
                         bounds,
                         location: region.representative,
                         volume: region.volume_mm3,
+                        thickness: region.max_thickness_mm - settings.allowance_mm,
                     });
                 }
             }
@@ -234,6 +304,7 @@ impl<'a> Residue<'a> {
                     local.min.midpoint(local.max).z,
                 ),
                 volume: 0.0,
+                thickness: f64::INFINITY,
             });
         }
         let reference_allowance = reference
@@ -254,15 +325,35 @@ impl<'a> Residue<'a> {
     }
 
     pub(crate) fn contact(&self, locator: &Locator<'_>, q: Point2) -> Result<Contact, PlanError> {
-        let guide = self.frame.point(q, self.heights[0]);
+        let query = self.contact_query(q);
         locator
-            .locate(&LocateQuery::axial(
-                guide,
-                self.frame.axis,
-                0.0,
-                self.heights[1] - self.heights[0],
-            ))
-            .map_err(|error| contact_error(self.ctx, Some(guide), error))
+            .locate(&query)
+            .map_err(|error| contact_error(self.ctx, Some(query.guide), error))
+    }
+
+    pub(crate) fn contacts(
+        &self,
+        locator: &Locator<'_>,
+        points: impl IntoIterator<Item = Point2>,
+    ) -> Result<Vec<Contact>, PlanError> {
+        let queries: Vec<_> = points.into_iter().map(|q| self.contact_query(q)).collect();
+        locator
+            .locate_batch(&queries)
+            .into_iter()
+            .zip(queries)
+            .map(|(result, query)| {
+                result.map_err(|error| contact_error(self.ctx, Some(query.guide), error))
+            })
+            .collect()
+    }
+
+    fn contact_query(&self, q: Point2) -> LocateQuery {
+        LocateQuery::axial(
+            self.frame.point(q, self.heights[0]),
+            self.frame.axis,
+            0.0,
+            self.heights[1] - self.heights[0],
+        )
     }
 
     pub(crate) fn in_stock(&self, point: Point3) -> Result<bool, PlanError> {
@@ -330,7 +421,7 @@ impl<'a> Residue<'a> {
 }
 
 impl ReferenceTool {
-    fn cutter(self, ctx: &PatternCtx<'_>) -> Result<Cutter, PlanError> {
+    pub(crate) fn cutter(self, ctx: &PatternCtx<'_>) -> Result<Cutter, PlanError> {
         let radius = self.diameter_mm / 2.0;
         if !self.diameter_mm.is_finite()
             || self.diameter_mm <= 0.0
@@ -363,6 +454,13 @@ pub(crate) fn chosen_face(selection: &Selection, face: FaceId) -> bool {
         Target::WholePart => true,
         Target::Faces(faces) => faces.contains(&face),
     }
+}
+
+pub(crate) fn require_containment_area(ctx: &PatternCtx<'_>) -> PlanError {
+    invalid(
+        ctx,
+        "Rest machining needs a containment area. Use a centre, inside or outside boundary.",
+    )
 }
 
 pub(crate) fn invalid(ctx: &PatternCtx<'_>, message: impl Into<String>) -> PlanError {

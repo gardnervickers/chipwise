@@ -15,7 +15,10 @@ use chipwise_geom::{
 };
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, PoseSample};
 
-use crate::rest::{Residue, RestNote, RestNoteKind, RestSettings, contact_error, invalid};
+use crate::rest::{
+    ReferenceTool, Residue, RestNote, RestNoteKind, RestSettings, RestSource, contact_error,
+    invalid,
+};
 
 /// A fixed-axis rest roughing pattern using closed offset rings.
 pub struct RestRough<'a> {
@@ -36,6 +39,14 @@ pub struct RestRough<'a> {
 impl Pattern for RestRough<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.generate_selected(ctx, &Selection::default(), ctx.region)
+    }
+
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _: &[chipwise_geom::plane2d::Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        Err(crate::rest::require_containment_area(ctx))
     }
 
     fn generate_selected(
@@ -64,6 +75,16 @@ impl Pattern for RestRough<'_> {
             ctx.tolerance,
         )
         .map_err(|error| contact_error(ctx, None, error))?;
+        let reference_floor = match self.settings.source {
+            RestSource::Reference(tool) if tool.corner_radius_mm == 0.0 => {
+                let cutter = tool.cutter(ctx)?;
+                let contact =
+                    LevelContact::new(self.part, &cutter, tool.allowance_mm, ctx.tolerance)
+                        .map_err(|error| contact_error(ctx, None, error))?;
+                Some((tool, contact))
+            }
+            _ => None,
+        };
         let options = OffsetOptions {
             tolerance_mm: ctx
                 .tolerance
@@ -89,7 +110,14 @@ impl Pattern for RestRough<'_> {
                     ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                     let height = (top - i as f64 * self.stepdown_mm).max(bottom);
                     let mut rings = level_region(
-                        &residue, self.part, &contact, domain, height, radius, options,
+                        &residue,
+                        self.part,
+                        &contact,
+                        reference_floor.as_ref(),
+                        domain,
+                        height,
+                        spacing,
+                        options,
                     )?;
                     let count = (domain.extent().max_element() / spacing).ceil();
                     if count > 10_000.0 {
@@ -127,6 +155,7 @@ impl Pattern for RestRough<'_> {
                     kind: RestNoteKind::Unreachable,
                     location: component.location,
                     volume_mm3: component.volume,
+                    max_thickness_mm: component.thickness,
                 });
             }
         }
@@ -138,26 +167,22 @@ impl Pattern for RestRough<'_> {
     }
 }
 
-/// Compute the admissible tool-centre region for one level independently of
-/// the filler. A future adaptive filler can consume these same regions.
-fn level_region(
+fn free_region(
     residue: &Residue<'_>,
-    part: &Bvh<'_>,
     contact: &LevelContact<'_>,
     domain: Aabb2,
     height: f64,
-    radius: f64,
+    feature: f64,
     options: OffsetOptions,
 ) -> Result<Region2, PlanError> {
     let ctx = residue.ctx;
     let frame = residue.frame;
     let level = PlanarLevel::new(contact, frame.chart_to_part, height)
         .map_err(|error| contact_error(ctx, None, error))?;
-    let feature = radius.max(options.tolerance_mm * 8.0);
+    let feature = feature.max(options.tolerance_mm * 8.0);
     // A grid station can coincide with a mesh seam or a contact
     // tangency. Shift the fibre stations before reporting an unresolved level.
     let mut failed = None;
-    let mut free = None;
     for factor in [0.5, 0.51, 0.43] {
         let result = build_level(
             &level,
@@ -170,26 +195,47 @@ fn level_region(
         )
         .map_err(|error| contact_error(ctx, None, error))?;
         if let Some(region) = result.free {
-            free = Some(region);
-            break;
+            return Ok(region);
         }
         failed = result.unresolved.first().copied();
     }
-    let Some(free) = free else {
-        let Some(spot) = failed else {
-            return Ok(Region2::default());
-        };
-        return Err(PlanError::new(
-            ctx.op,
-            Stage::Contact,
-            Some(frame.point(spot.bounds.center(), height)),
-            PlanErrorKind::ToleranceNotAchievable,
-            format!(
-                "Could not resolve the rest roughing level boundary ({:?}).",
-                spot.reason
-            ),
-        ));
+    let Some(spot) = failed else {
+        return Ok(Region2::default());
     };
+    Err(PlanError::new(
+        ctx.op,
+        Stage::Contact,
+        Some(frame.point(spot.bounds.center(), height)),
+        PlanErrorKind::ToleranceNotAchievable,
+        format!(
+            "Could not resolve the rest roughing level boundary ({:?}).",
+            spot.reason
+        ),
+    ))
+}
+
+/// Compute the admissible tool-centre region for one level independently of
+/// the filler. A future adaptive filler can consume these same regions.
+pub(crate) fn level_region(
+    residue: &Residue<'_>,
+    part: &Bvh<'_>,
+    contact: &LevelContact<'_>,
+    reference: Option<&(ReferenceTool, LevelContact<'_>)>,
+    domain: Aabb2,
+    height: f64,
+    spacing: f64,
+    options: OffsetOptions,
+) -> Result<Region2, PlanError> {
+    let ctx = residue.ctx;
+    let frame = residue.frame;
+    let free = free_region(
+        residue,
+        contact,
+        domain,
+        height,
+        ctx.cutter.profile().max_radius(),
+        options,
+    )?;
     if free.components().is_empty() {
         return Ok(free);
     }
@@ -242,12 +288,38 @@ fn level_region(
     let geometry = |error: chipwise_geom::plane2d::Plane2dError| invalid(ctx, error.to_string());
     let blank = Region2::rectangle(domain.min, domain.max).map_err(geometry)?;
     let stock = section.as_ref().map_or(&blank, |section| &section.region);
-    let material = stock
+    let mut material = stock
         .boolean(&nominal, BooleanOp::Difference, options)
         .map_err(geometry)?
         .region;
+    if let Some((tool, contact)) = reference {
+        // A flat cutter can remove a point at this height exactly when
+        // a valid cutter centre lies within one radius at that height.
+        let radius = tool.diameter_mm * 0.5;
+        let centres = free_region(
+            residue,
+            contact,
+            domain.expanded(radius),
+            sample_height,
+            radius,
+            options,
+        )?;
+        let removed = centres.offset(radius, options).map_err(geometry)?.region;
+        material = material
+            .boolean(&removed, BooleanOp::Difference, options)
+            .map_err(geometry)?
+            .region;
+    }
+    let sample_radius = ctx
+        .cutter
+        .profile()
+        .radius_at(sample_height - height)
+        .unwrap_or(0.0);
+    // Keep the first ring inside the material's cutting footprint. At the
+    // full-radius offset the cutter would only touch the stock boundary.
+    let inset = spacing.min(sample_radius * 0.5);
     let reachable = material
-        .offset(radius + residue.settings.overlap_mm, options)
+        .offset(sample_radius - inset, options)
         .map_err(geometry)?
         .region;
     let mut cut = free
@@ -275,10 +347,12 @@ fn append_ring(
 ) -> Result<(), PlanError> {
     let ctx = residue.ctx;
     let info = PassInfo::cut(result.len() as u32, height);
+    let filtered_by_level = matches!(residue.settings.source,
+        RestSource::Reference(tool) if tool.corner_radius_mm == 0.0);
     if matches!(selection.target, Target::WholePart)
         && selection.slope.is_none()
         && selection.height.is_none()
-        && matches!(residue.settings.source, crate::rest::RestSource::InProcess)
+        && (filtered_by_level || matches!(residue.settings.source, RestSource::InProcess))
     {
         result.push(Pass::Chart {
             info,
@@ -330,7 +404,7 @@ fn append_ring(
                 + normal.get() * (residue.settings.allowance_mm + residue.settings.tolerance_mm);
             let preferred = (residue.frame.local(tip) - residue.frame.local(hit.point)).truncate();
             if !crate::rest::chosen_face(selection, face)
-                || !residue.in_reference(witness, preferred)?
+                || !filtered_by_level && !residue.in_reference(witness, preferred)?
             {
                 flush(&mut samples, result);
                 continue;
