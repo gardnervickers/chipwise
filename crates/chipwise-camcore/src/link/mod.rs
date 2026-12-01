@@ -340,6 +340,7 @@ impl<'a> StandardLinker<'a> {
                     self.stock,
                     local_incoming.as_ref(),
                     limits,
+                    self.options.finish_wall_stock,
                     witness,
                 )
             })

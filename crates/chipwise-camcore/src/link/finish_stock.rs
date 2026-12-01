@@ -17,6 +17,7 @@ pub(super) struct Check<'a, 'job, 'env> {
     stock: &'a dyn StockView,
     scoped: Option<&'a LocalStockClearance<'a>>,
     limits: FinishStockLimits,
+    wall: bool,
 }
 
 impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
@@ -26,6 +27,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         stock: Option<&'a dyn StockView>,
         scoped: Option<&'a LocalStockClearance<'a>>,
         limits: FinishStockLimits,
+        wall: bool,
         witness: Option<Point3>,
     ) -> Result<Self, PlanError> {
         let stock = stock.ok_or_else(|| {
@@ -43,6 +45,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             stock,
             scoped,
             limits,
+            wall,
         })
     }
 
@@ -100,7 +103,12 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         // Wall stock within one radial finishing bite is checked as flank
         // engagement. Keep at least the central half-radius under the depth
         // limit even when the requested stepover is wider.
-        let wall_band = (self.limits.max_width_mm + tolerance).min(floor_radius / 2.0);
+        let width = self.limits.max_width_mm + tolerance;
+        let wall_band = if self.wall {
+            width
+        } else {
+            width.min(floor_radius / 2.0)
+        };
         let sweep_radius = floor_radius - wall_band;
         let path = FixedAxisCurve::new(curve, axis);
         let skin = self.limits.skin_mm + tolerance;
@@ -123,6 +131,16 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 let height = stock_height(self.stock, column, axis)
                     .unwrap_or(offset)
                     .max(offset);
+                if self.wall {
+                    let radial = (column - tip.tip).length();
+                    let thickness = floor_radius - radial;
+                    return Err(self.refusal(
+                        column,
+                        format!(
+                            "Incoming stock stands {height:.2} mm above the programmed tip and extends at least {thickness:.2} mm into the cutter. The wall finishing radial stock limit is {width:.2} mm. Rough this first."
+                        ),
+                    ));
+                }
                 return Err(self.refusal(
                     column,
                     format!(
@@ -131,14 +149,19 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 ));
             }
             StockAbove::Unresolved => {
+                if self.wall {
+                    return Err(self.refusal(
+                        curve.start(),
+                        format!("Could not verify the {width:.2} mm radial stock limit along this wall. Rough this first."),
+                    ));
+                }
                 return Err(self.refusal(
                     curve.start(),
                     format!("Could not verify that incoming stock stays within the {depth:.2} mm finishing depth limit along this cut."),
                 ));
             }
         };
-        let width = self.limits.max_width_mm + tolerance;
-        if top_bound <= skin || width >= 2.0 * radius {
+        if self.wall || top_bound <= skin || width >= 2.0 * radius {
             return Ok(());
         }
 

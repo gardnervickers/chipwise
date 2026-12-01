@@ -282,7 +282,10 @@ impl State {
                 .cancellation
                 .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
             let pass = &passes[item.index];
-            let lead = entry::leads(checks, pass, true)[0];
+            let leads = entry::leads(checks, pass, true);
+            let Some(&lead) = leads.first() else {
+                return Ok(Some(checks.no_entry(at(&pass.samples[0]))));
+            };
             if state
                 .connect(checks, surface, pass, lead, &tag(pass.info.id), false)?
                 .is_none()
@@ -292,13 +295,11 @@ impl State {
             if !checks.cut_enclosed(pass) {
                 break;
             }
-            state.record_tail(
-                pass,
-                entry::leads(checks, pass, false)[0],
-                false,
-                false,
-                item.reversed,
-            );
+            let exits = entry::leads(checks, pass, false);
+            let Some(&exit) = exits.first() else {
+                break;
+            };
+            state.record_tail(pass, exit, false, false, item.reversed);
         }
         Ok(None)
     }

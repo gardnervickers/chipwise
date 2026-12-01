@@ -211,6 +211,10 @@ pub struct LinkOptions {
     /// Refuse cuts that exceed the configured finishing engagement limits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_stock: Option<FinishStockLimits>,
+    /// Measure wall finish stock by radial thickness from the cutter rim.
+    /// The axial limit applies within the remaining inner disc of the cutter.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub finish_wall_stock: bool,
     /// Use local swept-band exclusion when supported by the current stock
     /// snapshot. Inconclusive bounds decline the candidate.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -237,6 +241,10 @@ pub struct LinkOptions {
     pub prefer_local_link: bool,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
+    /// Require a lateral lead on intact ends of a pass. Fixture-trimmed
+    /// ends may use a checked axial approach or departure.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub require_lateral_leads: bool,
     /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
     /// must be in air, and the entire lead still clears the part, fixtures,
     /// and non-cutting tool surfaces. Default is false.
@@ -286,6 +294,7 @@ impl Default for LinkOptions {
         Self {
             stock_linking: StockLinking::Rolling,
             finish_stock: None,
+            finish_wall_stock: false,
             local_stock_clearance: false,
             entry_probe: None,
             ordering: OrderingMode::AsGiven,
@@ -295,6 +304,7 @@ impl Default for LinkOptions {
             lead_out: vec![LeadStyle::None],
             prefer_local_link: false,
             lead_side: LeadSide::Auto,
+            require_lateral_leads: false,
             cutting_leads: false,
             entry: vec![
                 EntryStyle::Helix {
@@ -336,10 +346,18 @@ impl LinkOptions {
         ]
         .into_iter()
         .all(nonnegative)
+            && (!self.finish_wall_stock || self.finish_stock.is_some())
+            && (!self.require_lateral_leads
+                || [&self.lead_in, &self.lead_out].into_iter().all(|styles| {
+                    styles
+                        .first()
+                        .is_some_and(|style| *style != LeadStyle::None)
+                }))
             && self.finish_stock.is_none_or(|limit| {
                 self.stock_linking == StockLinking::Incoming
                     && nonnegative(limit.skin_mm)
-                    && positive(limit.max_depth_mm)
+                    && (positive(limit.max_depth_mm)
+                        || (self.finish_wall_stock && limit.max_depth_mm == 0.0))
                     && limit.skin_mm <= limit.max_depth_mm
                     && positive(limit.max_width_mm)
             })
