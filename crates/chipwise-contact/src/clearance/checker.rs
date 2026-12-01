@@ -1,5 +1,6 @@
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Point3, Unit3};
+use rayon::prelude::*;
 
 use super::{
     pose_query::{Certificate, PoseReport, Query, evaluate, query},
@@ -51,6 +52,13 @@ impl<'scene> ClearanceChecker<'scene> {
             })
     }
 
+    /// Certifies a straight translation by separating enclosing boxes. False
+    /// leaves the clearance unresolved. Use the narrow phase for those moves.
+    pub fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        threshold::enabled()
+            && threshold::translation_clear(self.scene, &self.solids, from, to, axis, self.options)
+    }
+
     /// Certifies collision clearance and permitted gouge at a pose.
     pub fn pose_clear(&self, tip: Point3, axis: Unit3) -> bool {
         if !threshold::enabled() {
@@ -67,10 +75,19 @@ impl<'scene> ClearanceChecker<'scene> {
 
     /// Detailed gouge and collision reports at the same pose.
     pub fn pose_report(&self, tip: Point3, axis: Unit3) -> Result<PoseReport, ContactError> {
+        self.report(ToolPose { tip, axis })
+    }
+
+    /// Detailed gouge and collision reports for prepared poses, in input order.
+    pub fn pose_report_batch(&self, poses: &[ToolPose]) -> Vec<Result<PoseReport, ContactError>> {
+        poses.par_iter().map(|&pose| self.report(pose)).collect()
+    }
+
+    fn report(&self, pose: ToolPose) -> Result<PoseReport, ContactError> {
         query(
             self.scene,
             &self.solids,
-            ToolPose { tip, axis },
+            pose,
             self.options.tolerance,
             Query::All,
         )

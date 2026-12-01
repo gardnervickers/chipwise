@@ -7,7 +7,7 @@ use std::{
 };
 
 use chipwise_contact::{
-    ToolPose,
+    ContactBackend, ToolPose,
     clearance::{BodyAssembly, BodyMesh, ClearanceScene, DistanceSource, SceneObstacle},
 };
 use chipwise_cutter::Assembly;
@@ -91,6 +91,15 @@ struct Body<'a> {
 impl<'a> MachineBodyChecker<'a> {
     /// Prepare the profile's body meshes and resolve the setup transform.
     pub fn new(model: &'a MachineModel, setup: &Setup) -> Result<Self, Error> {
+        Self::with_backend(model, setup, ContactBackend::default())
+    }
+
+    /// Prepare profile meshes with the clearance scene's contact backend.
+    pub fn with_backend(
+        model: &'a MachineModel,
+        setup: &Setup,
+        backend: ContactBackend,
+    ) -> Result<Self, Error> {
         let frame = Frame::new(setup.work_from_part)?;
         let origin = Vec3::from_array(frame.work_point([0.0; 3]));
         let x = Unit3::new(Vec3::from_array(frame.work_vector([1.0, 0.0, 0.0])))
@@ -160,7 +169,7 @@ impl<'a> MachineBodyChecker<'a> {
                         }
                     }
                 };
-                let mesh = BodyMesh::new(&body.mesh);
+                let mesh = BodyMesh::with_backend(&body.mesh, backend);
                 Body {
                     name: &body.name,
                     link,

@@ -523,6 +523,38 @@ impl Solid {
         (score, lift(direction, radial, point.x, point.y))
     }
 
+    pub(super) fn radius_from_tip(&self) -> f64 {
+        self.cylinders
+            .iter()
+            .map(|band| band.r_max.hypot(band.z_low.abs().max(band.z_high.abs())))
+            .fold(0.0, f64::max)
+    }
+
+    // For an axisymmetric solid, support in a world direction depends only
+    // on its angle to the tool axis. Over a tilt interval the maximum is
+    // attained at an endpoint angle or at a meridian point aligned with an
+    // interior angle. The latter contributes its radius from the tip.
+    pub(super) fn support_over_angles(&self, lo: f64, hi: f64) -> f64 {
+        let support = |angle: f64| {
+            let (sin, cos) = angle.sin_cos();
+            self.support(Vec3::new(sin, 0.0, cos)).0
+        };
+        self.edges
+            .iter()
+            .fold(support(lo).max(support(hi)), |max, edge| {
+                [
+                    Some(edge.start),
+                    Some(edge.end),
+                    edge.arc().and_then(|arc| arc.extreme(arc.center)),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|point| (lo..=hi).contains(&point.x.abs().atan2(point.y)))
+                .map(norm2)
+                .fold(max, f64::max)
+            })
+    }
+
     pub fn distance(&self, point: Point3, fast: bool) -> (f64, Point3) {
         let r = norm2(point.truncate());
         let z = point.z;

@@ -79,6 +79,8 @@ pub(super) struct Distance {
 
 #[derive(Default)]
 struct Separation<'a> {
+    threshold_only: bool,
+    simd: bool,
     axial: Option<&'a AxialBounds>,
     cartesian: bool,
 }
@@ -109,6 +111,7 @@ pub(super) fn query_distance(
     precision: Precision,
     axial: Option<&AxialBounds>,
     cartesian: bool,
+    simd: bool,
 ) -> Result<Distance, ContactError> {
     distance_impl(
         source,
@@ -117,7 +120,37 @@ pub(super) fn query_distance(
         exclusion,
         precision,
         true,
-        Separation { axial, cartesian },
+        Separation {
+            axial,
+            cartesian,
+            simd,
+            ..Separation::default()
+        },
+    )
+}
+
+// The machine sweep only consumes the cutoff decision and a blocking witness.
+// Keep the usual distance refinement for callers that report a distance.
+pub(super) fn query_body_threshold(
+    source: &dyn DistanceSource,
+    placed: &PlacedTool,
+    solid: &Solid,
+    precision: Precision,
+    simd: bool,
+) -> Result<Distance, ContactError> {
+    distance_impl(
+        source,
+        placed,
+        solid,
+        None,
+        precision,
+        true,
+        Separation {
+            threshold_only: true,
+            simd,
+            cartesian: true,
+            axial: None,
+        },
     )
 }
 
@@ -144,7 +177,12 @@ fn distance_impl(
     exclusion: Option<Exclusion>,
     precision: Precision,
     fast: bool,
-    Separation { axial, cartesian }: Separation<'_>,
+    Separation {
+        axial,
+        cartesian,
+        simd,
+        threshold_only,
+    }: Separation<'_>,
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
         witness: None,
@@ -235,6 +273,7 @@ fn distance_impl(
         solid,
         exclusion,
         precision,
+        threshold_only,
         fast,
         triangle_support,
         nose_center,
@@ -286,7 +325,7 @@ fn distance_impl(
         if let Some(hit) = nearest_boundary(source, support) {
             scan.sample(placed.local(hit.point), hit.face_id);
         }
-        if precision.can_prune(lower, scan.upper()) {
+        if scan.can_prune(lower) {
             scan.lower = lower;
             separated = true;
         }
@@ -351,6 +390,9 @@ fn distance_impl(
         let clock = super::profile::clock();
         let upper = scan.upper();
         let mut visit = |triangle: BoundaryTriangle| {
+            if threshold_only && scan.upper() <= precision.cutoff {
+                return;
+            }
             #[cfg(test)]
             let clock = super::profile::clock();
             let points = triangle.vertices.map(|p| placed.local(p));
@@ -386,6 +428,7 @@ fn distance_impl(
                 upper,
                 axial.map(|axis| axis.local_range(placed, solid)),
                 &mut visit,
+                simd,
             )?;
         } else {
             source.boundary_candidates(&bounds, &mut visit)?;
@@ -504,12 +547,18 @@ fn distance_impl(
                         "The obstacle returned an invalid occupancy bound",
                     ));
                 }
-                result.open_probe = Some(OpenProbe {
+                let mut probe = OpenProbe {
                     unsigned: distance + pad,
                     inside,
                     outside_radius,
                     threshold: 0.0,
-                });
+                };
+                if let Some(previous) = result.open_probe {
+                    probe.unsigned = probe.unsigned.max(previous.unsigned);
+                    probe.inside |= previous.inside;
+                    probe.outside_radius = probe.outside_radius.min(previous.outside_radius);
+                }
+                result.open_probe = Some(probe);
             }
         }
     }
@@ -612,6 +661,7 @@ struct Scan<'a> {
     solid: &'a Solid,
     exclusion: Option<Exclusion>,
     precision: Precision,
+    threshold_only: bool,
     fast: bool,
     triangle_support: bool,
     nose_center: Option<Point3>,
@@ -634,6 +684,12 @@ pub(super) struct TriangleWork {
 impl Scan<'_> {
     fn upper(&self) -> f64 {
         self.best.map_or(f64::INFINITY, |best| best.distance)
+    }
+
+    fn can_prune(&self, lower: f64) -> bool {
+        let upper = self.upper();
+        (self.threshold_only && (lower > self.precision.cutoff || upper <= self.precision.cutoff))
+            || self.precision.can_prune(lower, upper)
     }
 
     fn sample(&mut self, point: Point3, face: Option<FaceId>) -> f64 {
@@ -699,10 +755,7 @@ impl Scan<'_> {
             if extra_bound - roundoff < self.upper() {
                 self.sample(candidate, face);
             }
-            if self
-                .precision
-                .can_prune(extra_bound - roundoff, self.upper())
-            {
+            if self.can_prune(extra_bound - roundoff) {
                 self.lower = self.lower.min(extra_bound - roundoff);
                 return;
             }
@@ -776,7 +829,7 @@ impl Scan<'_> {
         let mut bound = plane_bound.max(extra_bound);
         if self.triangle_support
             && matches!(self.solid.fast, Some(Fast::Cylinder))
-            && !self.precision.can_prune(bound - roundoff, self.upper())
+            && !self.can_prune(bound - roundoff)
         {
             // Use projections to find a witness and a tight support direction.
             // Each projected point stays on a triangle, and every direction
@@ -789,7 +842,7 @@ impl Scan<'_> {
                     break;
                 }
                 bound = bound.max(support_bound(self.solid, points, point - tool));
-                if self.precision.can_prune(bound - roundoff, self.upper()) {
+                if self.can_prune(bound - roundoff) {
                     self.lower = self.lower.min(bound - roundoff);
                     return;
                 }
@@ -858,7 +911,7 @@ impl Scan<'_> {
             bound = bound.max(band_bound);
         }
         let coarse = bound - roundoff;
-        if self.precision.can_prune(coarse, self.upper()) {
+        if self.can_prune(coarse) {
             self.lower = self.lower.min(coarse);
             return;
         }
@@ -866,7 +919,7 @@ impl Scan<'_> {
         let radius = norm(a - center).max(norm(b - center)).max(norm(c - center));
         let sampled = self.sample(center, face);
         let lower = (sampled - radius).max(bound) - roundoff;
-        let pruned = self.precision.can_prune(lower, self.upper());
+        let pruned = self.can_prune(lower);
         #[cfg(test)]
         if let Some(work) = &mut self.work
             && self.remaining == 0
@@ -1069,6 +1122,7 @@ mod tests {
                                 cutoff: f64::NEG_INFINITY,
                                 motion: false,
                             },
+                            threshold_only: false,
                             fast,
                             triangle_support: fast,
                             nose_center: None,

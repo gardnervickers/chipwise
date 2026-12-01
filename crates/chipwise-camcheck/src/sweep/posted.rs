@@ -80,6 +80,18 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
     }
     let mut motion = Motion {
         cycle_time_s: decoded.total,
+        max_winding_deg: decoded
+            .winding_turns_by_axis
+            .iter()
+            .map(|(&axis, &turns)| (axis.to_ascii_uppercase(), turns * 360.0))
+            .collect(),
+        joint_velocity_warnings: Some(
+            decoded
+                .findings
+                .iter()
+                .filter(|f| f.severity == Severity::Warning && f.code == "tcp_joint_velocity")
+                .count(),
+        ),
         ..Motion::default()
     };
     let mut physical_lines = Vec::new();

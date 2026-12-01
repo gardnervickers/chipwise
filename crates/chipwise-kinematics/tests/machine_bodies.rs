@@ -1,4 +1,7 @@
-use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind};
+use chipwise_contact::{
+    ContactBackend,
+    clearance::{BodyAssembly, ClearanceScene, ObstacleKind},
+};
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_geom::{Point3, Unit3, Vec3};
 use chipwise_kinematics::{
@@ -185,13 +188,29 @@ fn steep_a_trunnion_hits_the_nose_and_reposition_raises_the_retract() {
     assert_eq!(at.tip, collision.tip);
     assert_eq!(collision.second, "trunnion lug");
     let raised = lower(
-        &[path],
+        std::slice::from_ref(&path),
         &model,
         &setup,
         &LowerOptions::default(),
         Some(&provider),
     )
     .unwrap();
+    let scalar_scene = ClearanceScene::with_backend(ContactBackend::Scalar);
+    let scalar_provider = Geometry {
+        assembly: &tool,
+        scene: &scalar_scene,
+    };
+    assert_eq!(
+        raised,
+        lower(
+            &[path],
+            &model,
+            &setup,
+            &LowerOptions::default(),
+            Some(&scalar_provider)
+        )
+        .unwrap()
+    );
     assert_ne!(raised, unchanged);
     let [LoweredItem::Reposition(link)] = raised.items.as_slice() else {
         panic!("missing reposition")

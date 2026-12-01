@@ -190,8 +190,7 @@ impl OperationCache {
         let store = self
             .path_store
             .as_deref()
-            // The persistent store carries canonical motion and allowance.
-            // Chamfer outcomes also carry location-bearing skip notes.
+            // Chamfer skip notes are kept only in the in-memory result.
             .filter(|_| inputs.persist_paths && operation.kind != "edge_chamfer")
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
@@ -205,6 +204,8 @@ impl OperationCache {
             (Ok(cached), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
+            let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
+            let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, operation, target, inputs, stock);
             if let Err(NextPlanError::Pipeline {
                 source,
@@ -234,8 +235,11 @@ impl OperationCache {
             }
             let result =
                 result.and_then(|planned| CachedOperation::new(planned, &inputs, operation));
+            drop(timing);
             let activity = OperationPlanning::planned(start.elapsed());
-            if let (Some((store, key)), Ok(cached)) = (store, &result) {
+            if let (Some((store, key)), Ok(cached)) = (store, &result)
+                && cached.sweep.is_some()
+            {
                 store.store(key, &cached.planned);
             }
             (result, activity)
@@ -286,6 +290,7 @@ impl CachedOperation {
         let sweep = planned
             .path
             .as_ref()
+            .filter(|path| !path.spans.is_empty())
             .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
             .transpose()?;
         let fingerprint = digest(&planned);

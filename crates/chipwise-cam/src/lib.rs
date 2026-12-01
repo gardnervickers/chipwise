@@ -1,10 +1,12 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
+pub mod auto_index;
 mod catalogs;
 pub mod chain;
 pub mod cutting;
 pub mod engine;
 mod feature_coverage;
+pub mod finish_selection;
 pub mod fixtures;
 pub mod job;
 mod job_policy;
@@ -93,9 +95,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
-    let (face_ids, edges) = plan::chamfer_edge_data(&loaded, &mesh["edges"]);
-    mesh["edge_face_ids"] = json!(face_ids);
-    mesh["chamfer_edges"] = json!(edges);
+    plan::chamfer_edge_data(&loaded, &mut mesh);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -270,6 +270,9 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "cut_direction",
                 "containment",
+                "boundary",
+                "avoid",
+                "height",
                 "slope_from_deg",
                 "slope_to_deg",
             ],
@@ -285,6 +288,9 @@ pub fn operation_catalog() -> Value {
                 "floor_z_mm",
                 "cut_direction",
                 "containment",
+                "boundary",
+                "avoid",
+                "height",
                 "slope_from_deg",
                 "slope_to_deg",
             ],
@@ -316,6 +322,12 @@ pub fn operation_catalog() -> Value {
                 "surface_finish_ra",
                 "floor_z_mm",
                 "cut_direction",
+                "containment",
+                "boundary",
+                "avoid",
+                "height",
+                "slope_from_deg",
+                "slope_to_deg",
             ],
         ),
         (
@@ -359,14 +371,49 @@ pub fn operation_catalog() -> Value {
                 "start_point",
             ],
         ),
-        ("spot", "Spot drill", &["tool"]),
-        ("tap", "Tap", &["tool", "tap_mode"]),
+        (
+            "spot",
+            "Spot drill",
+            &["tool", "spot_diameter_mm", "dwell_s", "depth_z_mm"],
+        ),
+        (
+            "tap",
+            "Tap",
+            &[
+                "tool",
+                "tap_mode",
+                "tap_drill_mm",
+                "pitch_mm",
+                "tap_lead_mm",
+            ],
+        ),
+        (
+            "drilling",
+            "Drill",
+            &[
+                "tool",
+                "cycle",
+                "peck_mm",
+                "chip_break_mm",
+                "dwell_s",
+                "depth_z_mm",
+                "pilot_diameter_mm",
+            ],
+        ),
+        (
+            "reaming",
+            "Ream",
+            &["tool", "cycle", "dwell_s", "floor_z_mm"],
+        ),
         (
             "holes",
             "Drill or bore holes",
             &[
                 "tool",
+                "cycle",
                 "peck_mm",
+                "chip_break_mm",
+                "dwell_s",
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
@@ -375,7 +422,14 @@ pub fn operation_catalog() -> Value {
         (
             "counterbore",
             "Counterbore",
-            &["tool", "plunge_mm_min", "stepdown_mm", "stepover_mm"],
+            &[
+                "tool",
+                "plunge_mm_min",
+                "stepdown_mm",
+                "stepover_mm",
+                "dwell_s",
+                "floor_z_mm",
+            ],
         ),
         (
             "slot",
@@ -480,11 +534,18 @@ pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
 /// Caches STEP target recognition and committed operation results during job edits.
 #[derive(Default)]
 pub struct Planner {
+    contact_backend: chipwise_contact::ContactBackend,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
 }
 
 impl Planner {
+    /// Selects the contact backend for operations planned by this instance.
+    pub fn with_contact_backend(mut self, backend: chipwise_contact::ContactBackend) -> Self {
+        self.contact_backend = backend;
+        self
+    }
+
     /// Use a persistent cache for the production registry's canonical paths.
     pub fn with_operation_paths(store: Arc<dyn engine::OperationPathStore>) -> Self {
         Self {
@@ -533,6 +594,9 @@ fn plan_inner(
     registry: &engine::NextRegistry,
     final_stock: bool,
 ) -> Result<Planned, String> {
+    for op in &mut job.operations {
+        finish_selection::normalize_slopes(&mut op.overrides);
+    }
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
@@ -642,7 +706,7 @@ fn plan_inner(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
-    let chain_geometry = std::cell::OnceCell::new();
+    let chain_geometry = engine::ChainGeometry::default();
     let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
@@ -688,19 +752,31 @@ fn plan_inner(
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
-            let operation_index_result =
-                if !operation.enabled || !registry.supports(&operation.kind) {
-                    Ok(None)
-                } else if let Some(mount) = &mount {
-                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
-                } else if operation.orientation.is_some() {
-                    Err(engine::NextPlanError::Input {
-                        operation: id.clone(),
-                        message: "Indexed operations require a rotary profile with TCP".into(),
-                    })
-                } else {
-                    Ok(None)
-                };
+            let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
+                operation.overrides.get(key)
+            });
+            if let Some((_, reason)) = selection_issues.first() {
+                target["refusal"] = json!(reason);
+                outcome["diagnostic"] = json!({
+                    "code":"invalid_selection", "stage":"Selection", "detail":reason,
+                    "settings":selection_issues.iter().cloned().collect::<BTreeMap<_,_>>()
+                });
+            }
+            let operation_index_result = if !operation.enabled
+                || !registry.supports(&operation.kind)
+                || !selection_issues.is_empty()
+            {
+                Ok(None)
+            } else if let Some(mount) = &mount {
+                engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+            } else if operation.orientation.is_some() {
+                Err(engine::NextPlanError::Input {
+                    operation: id.clone(),
+                    message: "Indexed operations require a rotary profile with TCP".into(),
+                })
+            } else {
+                Ok(None)
+            };
             let (index, operation_setup) = match operation_index_result {
                 Ok(Some(index)) if !target["refusal"].is_string() => {
                     match engine::indexed::prepare(
@@ -763,6 +839,11 @@ fn plan_inner(
             let operation = &job.operations[operation_index];
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
+                _ if operation.enabled && !selection_issues.is_empty() => {
+                    outcome["status"] = json!("refused");
+                    outcome["reason"] = target["refusal"].clone();
+                    None
+                }
                 Err(error) => {
                     if operation.enabled {
                         outcome["status"] = json!("unavailable");
@@ -797,12 +878,16 @@ fn plan_inner(
                             chain_geometry: &chain_geometry,
                             cache_scope,
                             persist_paths: registry.revision == 0,
+                            contact_backend: cache.contact_backend,
                         },
                         &mut job_stock,
                     );
                     planning = Some(activity);
                     match result {
                         Ok(result) => {
+                            if !result.hole_notes.is_empty() {
+                                outcome["hole_notes"] = engine::hole_notes(&result.hole_notes);
+                            }
                             if !result.chamfer_notes.is_empty() {
                                 outcome["chamfer_notes"] =
                                     engine::chamfer::notes_json(&result.chamfer_notes);
@@ -812,11 +897,14 @@ fn plan_inner(
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
-                                outcome["reason"] =
+                                outcome["reason"] = if operation.kind == "edge_chamfer" {
                                     outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
                                         || json!("No eligible chamfer edges"),
                                         |message| json!(message),
-                                    );
+                                    )
+                                } else {
+                                    json!("No selected holes require machining in this setup.")
+                                };
                             }
                             Some(result)
                         }
@@ -830,6 +918,13 @@ fn plan_inner(
                 }
             };
             let operation = &mut job.operations[operation_index];
+            if operation.orientation.is_some() && index.is_some() {
+                let frame = operation_setup.as_ref().unwrap_or(setup);
+                operation.readouts["selectionFrame"] = json!({
+                    "rotation": frame["rotation"],
+                    "originModel": frame["origin_model"],
+                });
+            }
             if let Some(planned) = planned {
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
@@ -867,6 +962,9 @@ fn plan_inner(
             }
             if !registry.supports(&operation.kind) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
+            }
+            if let Some(notes) = outcome.get("hole_notes") {
+                operation.readouts["holeNotes"] = notes.clone();
             }
             target["params"] = operation.params.clone();
             target["readouts"] = operation.readouts.clone();
@@ -1454,7 +1552,7 @@ fn apply_workbench_targets(
     }
     let legacy_features = targets["features"].as_array().filter(|ids| !ids.is_empty());
     let legacy_selection = legacy_features
-        .filter(|_| operation_targets::surface_kind(&operation.kind))
+        .filter(|_| finish_selection::supports_kind(&operation.kind))
         .map(|features| json!({"features":features}));
     if let Some(selection) = targets.get("selection").or(legacy_selection.as_ref()) {
         let resolved = serde_json::from_value(selection.clone())

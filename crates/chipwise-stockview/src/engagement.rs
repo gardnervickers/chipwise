@@ -1,14 +1,22 @@
 //! Leading-surface contact, with signed angular intervals by axial band.
 use crate::{
-    AnalyticStock, Pose, Profile, Result, StockBlank, StockError, analytic::linear_angles,
-    commit::Motion, positive,
+    AnalyticStock, Model, Pose, Profile, Result, StockBlank, StockError, analytic::linear_angles,
+    commit::Motion, positive, views::profile_key,
 };
 use chipwise_cutter::{BandSurface, SegmentRole};
 use chipwise_geom::{Point3, Unit3, Vec3, glam::DQuat};
 use chipwise_sim::stock::planning::PlanningStock;
 use rayon::prelude::*;
 use serde::Serialize;
-use std::f64::consts::{PI, TAU};
+use std::{
+    f64::consts::{PI, TAU},
+    sync::Arc,
+};
+
+mod probes;
+use probes::Probes;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct EngagementDensity {
@@ -130,6 +138,37 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    pub(crate) fn cached(
+        model: &impl Model,
+        cutter: &Profile,
+        density: EngagementDensity,
+    ) -> Result<Arc<Self>> {
+        let key = [
+            density.angular_samples as u64,
+            density.axial_step_mm.to_bits(),
+        ]
+        .into_iter()
+        .chain(profile_key(cutter))
+        .collect();
+        density.validate()?;
+        model.cache().engagement.get(key, || {
+            Self::new(cutter, density, model.analytic().is_some())
+        })
+    }
+
+    pub(crate) fn at(&self, model: &impl Model, pose: Pose, heading: Unit3) -> Result<Engagement> {
+        self.evaluate::<false>(
+            pose,
+            heading.get(),
+            Vec3::ZERO,
+            model.analytic(),
+            model
+                .dexel_blank()
+                .map(|blank| (model.pitch() / 2.0_f64.sqrt(), blank)),
+            Probes::scalar(|point| model.contains(point)),
+        )
+    }
+
     pub(crate) fn new(
         profile: &Profile,
         density: EngagementDensity,
@@ -162,14 +201,14 @@ impl Prepared {
         })
     }
 
-    pub(crate) fn evaluate(
+    fn evaluate<const BATCH: bool>(
         &self,
         pose: Pose,
         velocity: Vec3,
         axis_velocity: Vec3,
         analytic: Option<&AnalyticStock>,
         dexel: Option<(f64, StockBlank)>,
-        occupied: impl Fn(Point3) -> bool,
+        probes: Probes<impl Fn(Point3) -> bool, impl Fn(&[Point3], &mut [bool])>,
     ) -> Result<Engagement> {
         if !pose.tip.is_finite() || !(pose.tip.abs() + Vec3::splat(self.extent)).is_finite() {
             return Err(StockError::InvalidInput("Unrepresentable engagement pose"));
@@ -213,6 +252,13 @@ impl Prepared {
             * (velocity.length() + self.extent * axis_velocity.length()).max(1.0);
         let mut resolved = [0.0_f64; 2]; // coverage, equivalent width
         let mut unresolved = [0.0_f64; 2];
+        let occupied = &probes.point;
+        let mut ring_masks = if BATCH {
+            vec![0; self.angles.len().div_ceil(64)]
+        } else {
+            Vec::new()
+        };
+        let mut ring_scratch = BATCH.then(probes::Scratch::default);
         for &ring in &self.rings {
             let center = pose.tip + axis * ring.z;
             // Normal of r(z) is (radial - r'(z)*axis). Rotation also
@@ -230,14 +276,16 @@ impl Prepared {
             let on_ring = |sin: f64, cos: f64| center + ring.r * (cos * u + sin * v);
             let resolution = if dexel.is_some_and(|(axial_resolution, blank)| {
                 let offset = axis * axial_resolution;
+                // The lower probe is only needed after an empty upper probe.
+                // One occupied lower probe ends the ring resolution search.
                 ring.z - self.lowest <= axial_resolution
                     || self.angles.iter().any(|&(_, sin, cos)| {
                         if !forward_test(sin, cos) {
                             return false;
                         }
-                        let p = on_ring(sin, cos);
-                        let upper = p + offset;
-                        blank.contains(upper) && !occupied(upper) && occupied(p - offset)
+                        let point = on_ring(sin, cos);
+                        let upper = point + offset;
+                        blank.contains(upper) && !occupied(upper) && occupied(point - offset)
                     })
             }) {
                 BandResolution::Unresolved
@@ -264,10 +312,26 @@ impl Prepared {
                 let mut result = Vec::new();
                 let step = TAU / self.angles.len() as f64;
                 let inside = |sin, cos| forward_test(sin, cos) && occupied(on_ring(sin, cos));
-                let &(first_angle, first_sin, first_cos) = &self.angles[0];
-                let &(last_angle, last_sin, last_cos) = &self.angles[self.angles.len() - 1];
-                let first = inside(first_sin, first_cos);
-                let last = inside(last_sin, last_cos);
+                if BATCH {
+                    ring_scratch.as_mut().unwrap().sampled_angles(
+                        &mut ring_masks,
+                        &self.angles,
+                        |sin, cos| forward_test(sin, cos).then(|| on_ring(sin, cos)),
+                        probes.batch.as_ref().unwrap(),
+                    );
+                }
+                let sample_inside = |i: usize, sin, cos| {
+                    if BATCH {
+                        ring_masks[i / 64] & (1 << (i % 64)) != 0
+                    } else {
+                        inside(sin, cos)
+                    }
+                };
+                let last_index = self.angles.len() - 1;
+                let (first_angle, first_sin, first_cos) = self.angles[0];
+                let (last_angle, last_sin, last_cos) = self.angles[last_index];
+                let first = sample_inside(0, first_sin, first_cos);
+                let last = sample_inside(last_index, last_sin, last_cos);
                 let seam = (first != last)
                     .then(|| refine_angle(last_angle, first_angle + TAU, last, &inside));
                 let mut previous = first;
@@ -278,8 +342,8 @@ impl Prepared {
                     }
                     start = boundary - TAU;
                 }
-                for &(angle, sin, cos) in &self.angles[1..] {
-                    let current = inside(sin, cos);
+                for (i, &(angle, sin, cos)) in self.angles.iter().enumerate().skip(1) {
+                    let current = sample_inside(i, sin, cos);
                     if previous != current {
                         let boundary = refine_angle(angle - step, angle, previous, &inside);
                         if previous {
@@ -460,6 +524,17 @@ pub(crate) fn along(
     density: EngagementDensity,
     axial_resolution: f64,
 ) -> Result<Vec<EngagementSample>> {
+    along_with::<true>(sim, blank, moves, profile, density, axial_resolution)
+}
+
+fn along_with<const BATCH: bool>(
+    sim: &PlanningStock,
+    blank: StockBlank,
+    moves: &[Motion],
+    profile: &Profile,
+    density: EngagementDensity,
+    axial_resolution: f64,
+) -> Result<Vec<EngagementSample>> {
     let prepared = Prepared::new(profile, density, false)?;
     let mut series = Vec::new();
     let mut count = 0usize;
@@ -530,15 +605,38 @@ pub(crate) fn along(
                             axis,
                         };
                         let time_s = m.t0 + (m.t1 - m.t0) * f;
-                        let engagement = prepared.evaluate(
+                        let engagement = prepared.evaluate::<BATCH>(
                             pose,
                             translation / travel,
                             omega.cross(axis.get()) / travel,
                             None,
                             Some((axial_resolution, blank)),
-                            |point| {
-                                blank.contains(point)
-                                    && !replay.removed_before(point.to_array(), time_s)
+                            Probes {
+                                point: |point: Point3| {
+                                    blank.contains(point)
+                                        && !replay.removed_before(point.to_array(), time_s)
+                                },
+                                batch: BATCH.then_some(|points: &[Point3], flags: &mut [bool]| {
+                                    let mut native = [[0.0; 3]; 64];
+                                    let mut active = 0_u64;
+                                    for (i, (&point, native)) in
+                                        points.iter().zip(&mut native).enumerate()
+                                    {
+                                        if blank.contains(point) {
+                                            *native = point.to_array();
+                                            active |= 1 << i;
+                                        }
+                                    }
+                                    let occupied = active
+                                        & !replay.removed_before_mask(
+                                            &native[..points.len()],
+                                            time_s,
+                                            active,
+                                        );
+                                    for (i, present) in flags.iter_mut().enumerate() {
+                                        *present = occupied & (1 << i) != 0;
+                                    }
+                                }),
                             },
                         )?;
                         Ok(EngagementSample {

@@ -132,3 +132,77 @@ fn time_samples(registry: &NextRegistry) {
         eprintln!("{name} plan SHA-256 {:x}", Sha256::digest(cold_bytes));
     }
 }
+
+#[test]
+#[ignore = "alternating optimized scalar and SIMD sample planning timings"]
+fn sample_contact_backend_timing() {
+    use chipwise_contact::ContactBackend;
+
+    for (name, step) in [
+        (
+            "bracket",
+            &include_bytes!("../../../../../cam/samples/bracket.step")[..],
+        ),
+        (
+            "manifold",
+            &include_bytes!("../../../../../cam/samples/manifold.step")[..],
+        ),
+        (
+            "mold",
+            &include_bytes!("../../../../../cam/samples/mold.step")[..],
+        ),
+    ] {
+        let part = analyse_step(step).unwrap();
+        let mut job = Planner::default()
+            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled &= matches!(
+                operation.kind.as_str(),
+                "parallel_finish" | "waterline_finish" | "outside_profile" | "facing"
+            );
+        }
+        let backends = [ContactBackend::Scalar, ContactBackend::Simd];
+        let baseline_dir = std::env::var_os("CHIPWISE_BASELINE_PLANS");
+        let mut expected = baseline_dir.map(|dir| {
+            std::fs::read(std::path::Path::new(&dir).join(format!("{name}.json"))).unwrap()
+        });
+        let mut durations = [[[0.0; 5]; 2]; 2];
+        for trial in 0..5 {
+            for backend in [trial % 2, 1 - trial % 2] {
+                let mut planner = Planner::default().with_contact_backend(backends[backend]);
+                for (phase, times) in durations[backend].iter_mut().enumerate() {
+                    let start = Instant::now();
+                    let plan = planner.plan_preview(&part, job.clone()).unwrap();
+                    times[trial] = start.elapsed().as_secs_f64() * 1000.0;
+                    let bytes = serde_json::to_vec(&plan).unwrap();
+                    if let Some(expected) = &expected {
+                        let difference = expected.iter().zip(&bytes).position(|(a, b)| a != b);
+                        assert!(
+                            expected == &bytes,
+                            "{name} backend {backend} phase {phase}: first differing byte {difference:?}, lengths {} and {}",
+                            expected.len(),
+                            bytes.len()
+                        );
+                    } else {
+                        expected = Some(bytes);
+                    }
+                }
+            }
+        }
+        let [[scalar_cold, scalar_warm], [simd_cold, simd_warm]] = durations.map(|phases| {
+            phases.map(|mut times| {
+                times.sort_by(f64::total_cmp);
+                times[2]
+            })
+        });
+        println!(
+            "{name}: scalar {scalar_cold:.3} ms cold, {scalar_warm:.3} ms warm; SIMD {simd_cold:.3} ms cold, {simd_warm:.3} ms warm",
+        );
+        println!(
+            "{name} plan SHA-256 {:x}",
+            Sha256::digest(expected.unwrap())
+        );
+    }
+}

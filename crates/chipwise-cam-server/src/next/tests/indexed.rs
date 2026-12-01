@@ -5,7 +5,8 @@ use chipwise_cam::{
     engine::environment::{assembly_for_machine, part_mesh, setup_mount},
 };
 use chipwise_camcheck::{
-    Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
+    Case, Operation as OracleOperation, ToolDefinition, benchmark::enforce_plan_budget,
+    gate::standard_gates, posted::PostedCase,
 };
 use chipwise_geom::{TriMesh, Vec3};
 use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
@@ -33,17 +34,8 @@ const OPERATIONS: [(&str, &str, f64, f64, Vec3); 2] = [
 const SPACING_MM: f64 = 0.5;
 const WARM_BUDGET_MS: f64 = 250.;
 
-#[tokio::test]
-#[ignore = "STEP sample and whole-stock posted replay"]
-async fn indexed_bracket_workbench_job() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
-    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
-    let part = session.lock().unwrap().part.clone().unwrap();
-    let file = format!("{job}/file");
-    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
-    let machine = std::env::var("CHIPWISE_SAMPLE_MACHINE").unwrap_or_else(|_| "xyza-table".into());
+async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &str) -> Value {
+    let mut draft = call(app, "GET", file, Value::Null, StatusCode::OK).await;
     draft["settings"]["machine"]["profileId"] = json!(machine);
     draft["settings"]["origin"] = json!({"x":"center","y":"center","z":"partTop"});
     draft["settings"]["stock"] =
@@ -53,11 +45,7 @@ async fn indexed_bracket_workbench_job() {
     draft["engine"]["setups"] = json!([{"id":"top","side":"top","fixture":"none"}]);
     let typed: Draft = serde_json::from_value(draft.clone()).unwrap();
     let recognized = chipwise_cam::Planner::default()
-        .plan_preview_with_registry(
-            &part,
-            typed.prepare(&part).unwrap(),
-            &NextRegistry::default(),
-        )
+        .plan_preview_with_registry(part, typed.prepare(part).unwrap(), &NextRegistry::default())
         .unwrap();
     draft["engine"]["operations"] = json!(recognized.job.operations);
     let ops = draft["engine"]["operations"].as_array_mut().unwrap();
@@ -70,9 +58,139 @@ async fn indexed_bracket_workbench_job() {
             "id":id,"name":name,"setup":"top","kind":"facing","order":first_index + order,
             "orientation":{"kind":"rotary","a":a},
             "geometry":{"floor_z":floor},
-            "overrides":{"tool":"fm25","stepover_mm":12.5}
+            "overrides":{"tool":"fm25","stepover_mm":12.5,"spindle_rpm":5100.}
         }));
     }
+    draft
+}
+
+#[tokio::test]
+async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
+    // Recognize the default operations without planning their paths.
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let app = super::super::super::router_for(recognized.clone());
+    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let session = recognized.find(job.rsplit('/').next().unwrap()).unwrap();
+    let part = session.lock().unwrap().part.clone().unwrap();
+    let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part, "xyza-table").await;
+    // This third operation follows an actual A90 path. Its winding therefore
+    // differs from what a resolver starting at zero would report.
+    let ops = draft["engine"]["operations"].as_array_mut().unwrap();
+    let third = "243f2170-92a8-406d-851a-9f8eca0bfdf8";
+    ops.push(
+        json!({"id":third,"setup":"top","kind":"facing","order":ops.len(),
+        "geometry":{"floor_z":40.},"enabled":false}),
+    );
+    let app = super::super::super::router(None).unwrap();
+    let (job, opened) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
+    let file = format!("{job}/file");
+    let rev = &opened["rev"];
+    let saved = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    let face = |direction: Vec3| {
+        let f = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["kind"] == "plane"
+                    && serde_json::from_value::<[f64; 3]>(f["direction"].clone())
+                        .is_ok_and(|axis| Vec3::from_array(axis).distance(direction) < 1e-9)
+            })
+            .unwrap();
+        format!("face-{}", f["id"])
+    };
+    let side = format!("{job}/ops/{}", OPERATIONS[1].0);
+    let url = format!("{side}/axis-preview");
+    let body = json!({"face":face(Vec3::Y), "rev":rev});
+    let reachable = call(&app, "POST", &url, body.clone(), StatusCode::OK).await;
+    assert_eq!(reachable["rev"], *rev);
+    assert_eq!(reachable["inTravel"], true);
+    assert_eq!(reachable["codes"], json!([]));
+    assert!(reachable["errorDeg"].as_f64().unwrap() < 1e-6);
+    assert!((reachable["angles"]["A"].as_f64().unwrap() - 90.).abs() < 1e-6);
+    let flipped = call(
+        &app,
+        "POST",
+        &url,
+        json!({"face":body["face"],"flip":true}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(flipped["inTravel"], true);
+    assert!((flipped["angles"]["A"].as_f64().unwrap() + 90.).abs() < 1e-6);
+    let axis: [f64; 3] = serde_json::from_value(flipped["axis"].clone()).unwrap();
+    assert!(Vec3::from_array(axis).distance(-Vec3::Y) < 1e-9);
+    let refused = call(
+        &app,
+        "POST",
+        &url,
+        json!({"face":face(Vec3::X)}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(refused["inTravel"], false);
+    assert_eq!(refused["codes"], json!(["unreachable"]));
+    assert!((refused["errorDeg"].as_f64().unwrap() - 90.).abs() < 1e-6);
+    assert!(refused["angles"]["A"].is_number());
+    assert!(refused["nearestAxis"][0].as_f64().unwrap().abs() < 1e-6);
+    let wrapped = call(
+        &app,
+        "POST",
+        &format!("{job}/ops/{third}/axis-preview"),
+        json!({"orientation":{"kind":"rotary","a":-179.}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        (wrapped["angles"]["A"].as_f64().unwrap() - 181.).abs() < 1e-6,
+        "{wrapped}"
+    );
+    call(
+        &app,
+        "POST",
+        &url,
+        json!({"face":body["face"],"rev":0}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        saved,
+        call(&app, "GET", &file, Value::Null, StatusCode::OK).await
+    );
+    assert_eq!(
+        call(&app, "GET", &job, Value::Null, StatusCode::OK).await["rev"],
+        *rev
+    );
+    let applied = call(
+        &app,
+        "PATCH",
+        &side,
+        json!({"orientation":reachable["orientation"],"rev":rev}),
+        StatusCode::OK,
+    )
+    .await;
+    let planned = applied["job"]["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == OPERATIONS[1].0)
+        .unwrap();
+    assert_eq!(planned["status"], "generated");
+    assert_eq!(reachable["angles"], planned["readouts"]["rotaryIndex"]);
+}
+
+#[tokio::test]
+#[ignore = "STEP sample and whole-stock posted replay"]
+async fn indexed_bracket_workbench_job() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let part = session.lock().unwrap().part.clone().unwrap();
+    let file = format!("{job}/file");
+    let machine = std::env::var("CHIPWISE_SAMPLE_MACHINE").unwrap_or_else(|_| "xyza-table".into());
+    let mut draft = indexed_bracket_draft(&app, &file, &part, &machine).await;
+    let first_index = draft["engine"]["operations"].as_array().unwrap().len() - OPERATIONS.len();
 
     // Change only spindle speed to exercise actual generation with warm
     // target recognition. Keep the resulting path and stock in the same job.
@@ -275,10 +393,7 @@ async fn indexed_bracket_workbench_job() {
     }
     if warm_medians.into_iter().any(|ms| ms > WARM_BUDGET_MS) {
         eprintln!("Indexed bracket warm planning exceeded {WARM_BUDGET_MS} ms per operation");
-        assert!(
-            !std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1"),
-            "{report}"
-        );
+        assert!(!enforce_plan_budget(), "{report}");
     }
 }
 

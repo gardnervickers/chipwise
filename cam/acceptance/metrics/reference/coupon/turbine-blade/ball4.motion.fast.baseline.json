@@ -1,0 +1,30 @@
+{
+  "xyzac-table-table/iso-tcp": {
+    "nominal_cycle_time_s": 460.925384,
+    "cycle_time_s": 1456.923033,
+    "cycle_time_ratio": 3.160865,
+    "max_winding_deg": { "A": 90.0, "C": 305.0 },
+    "joint_velocity_warnings": 0
+  },
+  "xyzac-table-table/linuxcnc-tcp": {
+    "nominal_cycle_time_s": 460.925384,
+    "cycle_time_s": 1456.923033,
+    "cycle_time_ratio": 3.160865,
+    "max_winding_deg": { "A": 90.0, "C": 305.0 },
+    "joint_velocity_warnings": 0
+  },
+  "xyzbc-head-table/iso-tcp": {
+    "nominal_cycle_time_s": 460.925384,
+    "cycle_time_s": 1456.923034,
+    "cycle_time_ratio": 3.160865,
+    "max_winding_deg": { "B": 90.0, "C": 395.0 },
+    "joint_velocity_warnings": 0
+  },
+  "xyzbc-head-table/linuxcnc-tcp": {
+    "nominal_cycle_time_s": 460.925384,
+    "cycle_time_s": 1456.923034,
+    "cycle_time_ratio": 3.160865,
+    "max_winding_deg": { "B": 90.0, "C": 395.0 },
+    "joint_velocity_warnings": 0
+  }
+}

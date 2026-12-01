@@ -17,6 +17,28 @@ const MAX_SWEEP_DEPTH: u8 = 20;
 const MAX_SWEEP_QUERIES: usize = 131_072;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
+type RepositionTrace = Vec<(Joints, Joints, MoveKind)>;
+
+fn reposition_movement(
+    (from, to, semantic): (Joints, Joints, MoveKind),
+    approach_feed: Feed,
+    flags: MoveFlags,
+) -> Motion<'static> {
+    Motion {
+        from,
+        to,
+        semantic,
+        feed: if semantic == MoveKind::Lead {
+            approach_feed
+        } else {
+            Feed::Rapid
+        },
+        curve: None,
+        tag: None,
+        flags,
+    }
+}
+
 impl Context<'_> {
     pub(super) fn xyz_entry(
         &mut self,
@@ -82,6 +104,57 @@ impl Context<'_> {
         approach_feed: Feed,
         at: &Location,
     ) -> Result<(), LoweringError> {
+        let (via, chain) = self.reposition_trace(from, to, via, reason, approach_feed, at)?;
+        let flags = MoveFlags {
+            rewind: reason == RepositionReason::Rewind,
+            singular_hold: from.singular || to.singular,
+            ..MoveFlags::default()
+        };
+        let expanded = chain
+            .into_iter()
+            .map(|leg| self.timed_certified(reposition_movement(leg, approach_feed, flags), at))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.result
+            .items
+            .push(LoweredItem::Reposition(LoweredReposition {
+                reason,
+                via,
+                expanded,
+            }));
+        Ok(())
+    }
+
+    pub(super) fn rewind_is_clear(
+        &self,
+        from: &State,
+        to: &State,
+        via: Clearance,
+        at: &Location,
+        machine_blocker: &mut Option<LoweringError>,
+    ) -> Result<bool, LoweringError> {
+        if self.clearance.is_none() && self.machine_checker.is_none() {
+            return Ok(true);
+        }
+        match self.reposition_trace(from, to, via, RepositionReason::Rewind, Feed::Rapid, at) {
+            Ok(_) => Ok(true),
+            Err(LoweringError::RepositionBlocked { .. }) => Ok(false),
+            Err(error @ LoweringError::MachineCollision { .. }) => {
+                machine_blocker.get_or_insert(error);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reposition_trace(
+        &self,
+        from: &State,
+        to: &State,
+        via: Clearance,
+        reason: RepositionReason,
+        approach_feed: Feed,
+        at: &Location,
+    ) -> Result<(Clearance, RepositionTrace), LoweringError> {
         let failed_at = |tip| LoweringError::RepositionBlocked {
             at: Location { tip, ..at.clone() },
         };
@@ -172,24 +245,6 @@ impl Context<'_> {
                 true
             });
 
-            let flags = MoveFlags {
-                rewind: reason == RepositionReason::Rewind,
-                singular_hold: from.singular || to.singular,
-                ..MoveFlags::default()
-            };
-            let movement = |(from, to, semantic)| Motion {
-                from,
-                to,
-                semantic,
-                feed: if semantic == MoveKind::Lead {
-                    approach_feed
-                } else {
-                    Feed::Rapid
-                },
-                curve: None,
-                tag: None,
-                flags,
-            };
             if self.machine_checker.is_some() {
                 machine_blocker = None;
                 for leg in chain.iter().copied().chain(chain.is_empty().then_some((
@@ -198,7 +253,8 @@ impl Context<'_> {
                     MoveKind::Rapid,
                 ))) {
                     self.control.check()?;
-                    if let Some(hit) = self.machine_hit(&movement(leg)) {
+                    let movement = reposition_movement(leg, approach_feed, MoveFlags::default());
+                    if let Some(hit) = self.machine_hit(&movement) {
                         machine_blocker = Some(hit);
                         break;
                     }
@@ -218,18 +274,7 @@ impl Context<'_> {
                 }
             }
 
-            let expanded = chain
-                .into_iter()
-                .map(|leg| self.timed_certified(movement(leg), at))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.result
-                .items
-                .push(LoweredItem::Reposition(LoweredReposition {
-                    reason,
-                    via: raised,
-                    expanded,
-                }));
-            return Ok(());
+            return Ok((raised, chain));
         }
         Err(machine_blocker.map_or_else(
             || failed_at(blocked_at),
@@ -251,8 +296,9 @@ impl Context<'_> {
 
         let sample = |joints, f| {
             let pose = (tip(joints), self.orientation(joints)?);
-            let margin = provider.pose_margin(pose.0, pose.1);
-            (margin >= 0.0).then_some(Sample { f, pose })
+            (provider.translation_is_clear(pose.0, pose.0, pose.1)
+                || provider.pose_margin(pose.0, pose.1) >= 0.0)
+                .then_some(Sample { f, pose })
         };
 
         let Some(mut first) = sample(start, 0.0) else {
@@ -270,6 +316,12 @@ impl Context<'_> {
             let Some(last) = sample(to, 1.0) else {
                 return Ok(Err(tip(to)));
             };
+            if from[3..] == to[3..]
+                && provider.translation_is_clear(first.pose.0, last.pose.0, first.pose.1)
+            {
+                first = Sample { f: 0.0, ..last };
+                continue;
+            }
             let angular_travel = self.angular_span(from, to);
             let tip_travel = first.pose.0.distance(last.pose.0);
             let position_scale = first.pose.0.abs().max(last.pose.0.abs()).max_element();

@@ -59,6 +59,57 @@ The reduction compares the travel parameter, triangle index, feature, then band 
 Vertex precedes edge, then facet, for equal heights on one triangle.
 The returned witness is deterministic at any Rayon thread count.
 
+## Batch execution
+
+`Locator::with_backend` and `ClearanceScene::with_backend` select
+`ContactBackend::Scalar` or `ContactBackend::Simd`. `Planner::with_contact_backend`
+passes the same choice through app planning. The default uses pulp runtime
+dispatch on x86-64 and AArch64. Pulp's stable x86 dispatch uses the AVX2
+x86-64-v3 feature set, including detection of FMA support. The filter
+kernels use plain add, subtract, multiply, and comparisons, with no fused
+operations. AArch64 uses baseline NEON. Scalar traversal handles other
+targets and machines without the dispatched instruction set.
+
+BVH leaf packets filter triangle bounds in leaf order. Oblique segment
+traversal tests siblings together with conservative slabs and applies the
+exact slab predicate at leaves. Candidate IDs are returned in ascending
+order. Axial grids share one expanded gather per block. Upright blocks
+use exact translated radial and axial bounds. Tilted blocks use inflated
+projected bounds and transform surviving points with the original
+subtract-then-rotate expression. The CPU solves witnesses and tie-breaks.
+[`CandidateCull`](src/locate/grid_filter.rs) is the device extension point
+for conservative radial packets.
+
+Immutable meshes share BVH data across planners. Parallel construction
+preserves serial node and primitive order, and winding moments are built
+on demand. Adaptive guide sampling processes small packets sequentially
+on its guide worker. Stock snapshot engagement also uses point probes
+and distributes independent poses across workers. Chronological replay
+retains ring packets.
+
+On Apple Silicon, the mold fixture gave these release medians in
+milliseconds (scalar / NEON).
+
+| Workload | 1 Rayon worker | 8 Rayon workers |
+|---|---:|---:|
+| Axial grid | 2,168 / 2,206 | 327 / 339 |
+| Directional locate | 2,729 / 2,443 | 387 / 355 |
+| Push fibres | 655 / 657 | 97.8 / 99.2 |
+| Pose clearance | 572 / 544 | 75.1 / 69.9 |
+
+For 600 snapshot engagement poses, the new batch took 3.54 ms with one
+worker and 0.60 ms with eight. Main at `f49af44` took 3.74 and 3.72 ms
+using the per-pose API in input order.
+
+The release timing tests report alternating medians and check equivalent
+outputs. Repeat with `RAYON_NUM_THREADS=1` and `8`.
+
+```sh
+cargo test --locked --release -p chipwise-contact --test locate_mold mold_contact_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-stockview --lib stock_pose_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-cam --lib sample_contact_backend_timing -- --ignored --nocapture
+```
+
 ## Axial solver
 
 A swept cylinder from the offset profile bounds supplies conservative
@@ -290,6 +341,54 @@ Use `ClearanceChecker` when a planner needs both gouge and collision checks.
 For swept motion, `SweepStatus::Clear` certifies the full move. Pose reports
 carry sampled witnesses and conservative bounds. See the clearance module
 documentation for the surface rules and the kinematics and stock interfaces.
+
+### Accessibility maps
+
+`clearance::accessibility_map` takes a scene, a complete tool assembly, and a
+batch of `AccessPoint`s. Each point gives an outward normal and an optional
+fixed part-frame offset to the programmed tip. `MapOptions` configures the
+angular cone about the normal, target cap radius, and distance tolerance.
+The defaults are a hemisphere, a 2° cap radius, and 0.003 mm. A zero-width
+cone queries the exact normal only. The angular resolution ranges from 0.5°
+through 180°.
+
+The grid starts with the eight faces of an octahedron. Great-circle edge
+midpoints split each triangle into four. Roots have stable IDs and two bits
+per subdivision encode the child. A triangle's largest corner angle encloses
+the projected spherical triangle in a cap. The map skips caps disjoint from
+the normal cone and uses the cone again when looking up an exact direction.
+
+- `Clear` means the clearance lower bound is nonnegative throughout the
+  cell. A separating plane or a center-pose bound can prove this. Rotating
+  an axially symmetric solid by at most `a` around the programmed tip moves
+  each of its points by at most `2 R sin(a/2)`, where `R` encloses the
+  solid around the tip. The center certificate pays this distance plus
+  roundoff. The boundary field and coherent closed-source probe distances
+  are 1-Lipschitz. For open sources the clearance calculation also accounts
+  for possible occupancy changes using their certified exterior radii.
+- `Blocked` provides an actual clearance-violation witness at the cell
+  center. A witness outside the intended contact ball can stop subdivision
+  early if it remains negative after adding the cap's travel bound.
+- `Unknown` is a cell at the requested resolution without either proof.
+  `certified_margin` can also use an independently checked cell center or
+  exact normal. These point certificates cover only that direction.
+
+The cutting exception is the same fixed contact ball as in `accessibility`.
+With a zero tip offset it remains invariant in the tool frame, so burial
+probes on clipped tool material can track the same rigid rotation. With a
+nonzero offset, or cutting removal volumes, the point query still checks
+exact samples and the map needs an enclosing-plane proof for an entire
+cutting cell. A conservative result can leave nearby directions unresolved.
+Custom obstacle sources must represent a fixed snapshot, return their
+complete modeled boundary, and enclose their occupied material in their
+bounds when providing the closed-source signed-distance guarantee.
+
+The returned work counters track evaluated, refined, cone-pruned, and reused
+cells. Mask-independent plane certificates can transfer to the next point
+after debiting its tip translation. Batches use fixed chunks and stable
+traversal order. The cell and counter data are independent of Rayon thread
+count. Maps describe clearance of stationary poses, so interpolation and
+lowered machine motion still require swept checks.
 
 ## WP-11 level sections
 

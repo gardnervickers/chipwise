@@ -14,7 +14,7 @@ use chipwise_cam::{
 };
 use chipwise_camcheck::gate::Gate;
 use chipwise_toolpath::ToolpathDocument;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{check_rev, expected};
@@ -30,6 +30,7 @@ mod tests;
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/next/kinds", get(kinds))
+        .route("/api/jobs/{id}/ops/{op}/axis-preview", post(axis_preview))
         .route("/api/jobs/{id}/ops/{op}/next/plan", post(plan_operation))
 }
 
@@ -39,6 +40,61 @@ async fn kinds(State(app): State<Arc<App>>) -> Json<Vec<String>> {
 
 fn missing_operation(id: &str) -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, format!("Unknown operation {id}"))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum AxisRequest {
+    Face {
+        face: String,
+        #[serde(default)]
+        flip: bool,
+    },
+    Orientation {
+        orientation: Value,
+    },
+}
+
+async fn axis_preview(
+    State(app): State<Arc<App>>,
+    Path((id, op)): Path<(String, String)>,
+    headers: HeaderMap,
+    crate::JsonInput(mut body): crate::JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let requested_rev = expected(&headers, &mut body)?;
+    let request = serde_json::from_value(body).map_err(ApiError::internal_json)?;
+    let job = app.find(&id)?;
+    let (rev, part, planned) = {
+        let state = job.lock()?;
+        check_rev(&state, requested_rev)?;
+        if state.draft.is_deleted(&op) {
+            return Err(missing_operation(&op));
+        }
+        (state.rev, state.part.clone(), state.require_plan()?)
+    };
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == op)
+        .ok_or_else(|| missing_operation(&op))?;
+    let orientation = match request {
+        AxisRequest::Face { face, flip } => {
+            let part = part.ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+            Some(chipwise_cam::Orientation::ToolAxis {
+                axis: crate::geometry::face_axis(&part, &face, flip).map_err(ApiError::invalid)?,
+            })
+        }
+        AxisRequest::Orientation { orientation } => {
+            serde_json::from_value(orientation).map_err(ApiError::internal_json)?
+        }
+    };
+    let mut result = planned
+        .axis_preview(operation, orientation)
+        .map_err(ApiError::invalid)?;
+    check_rev(&*job.lock()?, Some(rev))?;
+    result["rev"] = json!(rev);
+    Ok(Json(result))
 }
 
 fn planning_error(error: NextPlanError) -> ApiError {

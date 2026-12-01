@@ -68,13 +68,7 @@ impl NextPlanner for Planner {
             edges.extend(resolved_edges(region, &selection).map_err(invalid)?);
         }
         if edges.is_empty() {
-            return Ok(PlannedOperation {
-                path: None,
-                allowance: 0.0,
-                execution: None,
-                chamfer_notes: Vec::new(),
-                authorized_removal: Default::default(),
-            });
+            return Ok(PlannedOperation::default());
         }
         let tool = input
             .tool
@@ -254,15 +248,19 @@ impl NextPlanner for Planner {
 pub(super) fn checked_path(
     op: &OpInput<'_>,
     input: PlanInput<'_, '_>,
+    backend: chipwise_contact::ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
     let mut error = None;
     let chord_bound = input
         .tolerance
         .share(chipwise_geom::tolerance::ToleranceStage::Tessellation)
         / 4.0;
-    let result = chipwise_gate::chain::with_authorized_removal(op, input, |job, env, linker| {
-        plan(job, env, linker).inspect_err(|err| error = Some(err.clone()))
-    });
+    let result = chipwise_gate::chain::with_authorized_removal_with_backend(
+        op,
+        input,
+        backend,
+        |job, env, linker| plan(job, env, linker).inspect_err(|err| error = Some(err.clone())),
+    );
     let (mut planned, removal) = result.map_err(|failure| {
         let Some(error) = error else {
             return NextPlanError::Strategy {
@@ -323,11 +321,9 @@ fn plan(
         Ok(resolved) => resolved,
         Err(error) if error.kind == PlanErrorKind::RegionEmpty => {
             return Ok(PlannedOperation {
-                path: None,
                 allowance: job.allowance,
-                execution: None,
                 chamfer_notes: notes,
-                authorized_removal: Default::default(),
+                ..Default::default()
             });
         }
         Err(error) => return Err(error),
@@ -360,9 +356,8 @@ fn plan(
                 return Ok(PlannedOperation {
                     path: Some(path),
                     allowance: job.allowance,
-                    execution: None,
                     chamfer_notes: notes,
-                    authorized_removal: Default::default(),
+                    ..Default::default()
                 });
             }
             Err(error)
@@ -398,11 +393,9 @@ fn plan(
         }
     }
     Ok(PlannedOperation {
-        path: None,
         allowance: job.allowance,
-        execution: None,
         chamfer_notes: notes,
-        authorized_removal: Default::default(),
+        ..Default::default()
     })
 }
 

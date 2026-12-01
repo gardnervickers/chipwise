@@ -14,7 +14,7 @@ use chipwise_kinematics::{
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
 
-use super::{ClearanceChoice, LinkOptions, stock::BorrowedDistance};
+use super::{ClearanceChoice, LinkOptions, stock::StockSource};
 use crate::{
     chart::Chart,
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
@@ -71,7 +71,7 @@ impl<'a> ContactPoseClearance<'a> {
                         location: Point3::ZERO,
                         message: format!("Cannot query reposition stock: {error}"),
                     })?;
-                stock_scene(source)
+                stock_scene(source, scene.backend())
             })
             .transpose()?;
         Self::prepare(scene, assembly, stock, options)
@@ -86,7 +86,7 @@ impl<'a> ContactPoseClearance<'a> {
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
         let stock = stock
-            .map(|source| stock_scene(BorrowedDistance(source)))
+            .map(|source| stock_scene(StockSource::Borrowed(source), scene.backend()))
             .transpose()?;
         Self::prepare(scene, assembly, stock, options)
     }
@@ -163,6 +163,14 @@ impl PoseClearance for ContactPoseClearance<'_> {
         fixed.min(stock) - self.options.required_margin
     }
 
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.fixed.translation_is_clear(from, to, axis)
+            && self.stock.as_ref().is_none_or(|scene| {
+                ClearanceChecker::new(scene, self.assembly, self.options)
+                    .is_ok_and(|checker| checker.translation_is_clear(from, to, axis))
+            })
+    }
+
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         let fixed = self.fixed.path_clear(poses, bounds);
         let stock = self.stock.as_ref().map_or(Ok(()), |scene| {
@@ -177,8 +185,11 @@ impl PoseClearance for ContactPoseClearance<'_> {
     }
 }
 
-fn stock_scene<'a>(stock: impl DistanceSource + 'a) -> Result<ClearanceScene<'a>, ContactError> {
-    let mut scene = ClearanceScene::new();
+fn stock_scene<'a>(
+    stock: impl DistanceSource + 'a,
+    backend: chipwise_contact::ContactBackend,
+) -> Result<ClearanceScene<'a>, ContactError> {
+    let mut scene = ClearanceScene::with_backend(backend);
     scene.add_source("reposition stock", ObstacleKind::Fixture, stock, 0.0, 0.0)?;
     Ok(scene)
 }

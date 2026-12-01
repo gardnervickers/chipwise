@@ -163,6 +163,77 @@ fn pass_ids(passes: &[ResolvedPass], steps: &[PieceOrder]) -> Vec<u32> {
         .collect()
 }
 
+fn ring(id: u32, clockwise: bool) -> ResolvedPass {
+    let at = |axis: Vec3| (2.0 * axis, Unit3::new(axis).unwrap());
+    let mut pass = piece(id, 0.0, [at(Vec3::X); 2]);
+    let second = if clockwise { Vec3::NEG_Y } else { Vec3::Y };
+    pass.samples = [Vec3::X, second, Vec3::NEG_X, -second, Vec3::X]
+        .map(|direction| {
+            let (tip, axis) = at(direction);
+            PoseSample {
+                tip,
+                axis,
+                ..pass.samples[0].clone()
+            }
+        })
+        .into();
+    pass.guide_parameters = None;
+    pass
+}
+
+#[test]
+fn winding_balance_uses_incoming_turns_without_changing_piece_order() {
+    let passes = [
+        ring(0, false),
+        ring(1, false),
+        ring(2, true),
+        ring(3, true),
+        ring(4, false),
+    ];
+    with_env(&plane(), |job, env| {
+        let mut options = LinkOptions {
+            winding_balance: Some(WindingBalance { axis: Unit3::Z }),
+            ..LinkOptions::default()
+        };
+        let run = |options: &LinkOptions| {
+            let schedule = order(&passes, job, env, options).unwrap();
+            assert_eq!(pass_ids(&passes, &schedule), vec![0, 1, 2, 3, 4]);
+            schedule
+                .iter()
+                .map(|item| item.reversed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(&options), [false; 5]);
+        options.allow_reverse = true;
+        assert_eq!(run(&options), [false, true, false, true, false]);
+    });
+}
+
+#[test]
+fn winding_balance_keeps_open_and_compensated_pieces_in_their_direction() {
+    let mut open = ring(1, false);
+    open.samples[4].tip += Vec3::Z;
+    let mut compensated = ring(2, false);
+    compensated.samples[1].tag.compensation = CompensationSide::Left;
+    let passes = [ring(0, false), open, compensated, ring(3, false)];
+    with_env(&plane(), |job, env| {
+        let options = LinkOptions {
+            allow_reverse: true,
+            winding_balance: Some(WindingBalance { axis: Unit3::Z }),
+            ..LinkOptions::default()
+        };
+        let schedule = order(&passes, job, env, &options).unwrap();
+        assert_eq!(pass_ids(&passes, &schedule), vec![0, 1, 2, 3]);
+        assert_eq!(
+            schedule
+                .iter()
+                .map(|item| item.reversed)
+                .collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+    });
+}
+
 #[test]
 fn depth_order_and_region_order_keep_separate_level_policies() {
     let passes = [

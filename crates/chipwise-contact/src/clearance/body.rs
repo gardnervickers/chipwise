@@ -3,12 +3,14 @@
 use chipwise_cutter::{Assembly, ComponentKind};
 use chipwise_geom::{Aabb3, Part, Point3, PointIn, Rigid, TriMesh, Vec3};
 
+use crate::ContactBackend;
+
 use super::{
     narrow::{self, Precision},
     pose_query::validate_pose,
     scene::{BoundaryTriangle, DistanceSource, MeshSource},
     solid::{MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly},
-    support::{ContactError, ToolPose},
+    support::{ContactError, ToolPose, candidate_triangles},
     sweep,
 };
 
@@ -21,8 +23,13 @@ pub struct BodyMesh<'mesh> {
 impl<'mesh> BodyMesh<'mesh> {
     /// Prepare local geometry for repeated posed clearance checks.
     pub fn new(mesh: &'mesh TriMesh) -> Self {
+        Self::with_backend(mesh, ContactBackend::default())
+    }
+
+    /// Prepare local geometry with the scene's triangle-candidate backend.
+    pub fn with_backend(mesh: &'mesh TriMesh, backend: ContactBackend) -> Self {
         Self {
-            source: MeshSource::new(mesh),
+            source: MeshSource::with_backend(mesh, backend),
             probes: component_probes(mesh),
         }
     }
@@ -82,13 +89,17 @@ impl<'mesh> BodyMesh<'mesh> {
         }
 
         let source_closed = source.signed_distance_is_lipschitz();
-        if source_closed
-            && self.probes.iter().any(|&probe| {
-                let point = mapped(body_to_source, probe);
-                source_bounds.contains_point(point) && source.contains(point)
-            })
-        {
-            return false;
+        for &probe in &self.probes {
+            let point = mapped(body_to_source, probe);
+            // A body vertex close to the source boundary rejects this
+            // threshold without collecting triangles for the whole sweep box.
+            if (source_closed && source_bounds.contains_point(point) && source.contains(point))
+                || source
+                    .nearest_boundary(point)
+                    .is_some_and(|hit| point.distance(hit.point) <= margin)
+            {
+                return false;
+            }
         }
 
         let body_bvh = self.source.boundary_bvh().expect("mesh index");
@@ -110,9 +121,7 @@ impl<'mesh> BodyMesh<'mesh> {
             }
             let aabb = Aabb3::from_points(points);
             candidates.clear();
-            clear = body_bvh
-                .triangles_in_aabb(&aabb.expanded(margin), &mut candidates)
-                .is_ok()
+            clear = candidate_triangles(body_bvh, &aabb.expanded(margin), &mut candidates).is_ok()
                 && candidates.iter().all(|&i| {
                     body_bvh
                         .mesh()
@@ -187,14 +196,24 @@ impl<'mesh> BodyMesh<'mesh> {
 pub struct BodyAssembly {
     solids: Prepared,
     radius: f64,
+    backend: ContactBackend,
 }
 
 impl BodyAssembly {
     /// Prepare the assembly once for repeated clearance checks.
     pub fn new(assembly: &Assembly) -> Result<Self, ContactError> {
+        Self::with_backend(assembly, ContactBackend::default())
+    }
+
+    /// Prepare the assembly with the scene's contact backend.
+    pub fn with_backend(
+        assembly: &Assembly,
+        backend: ContactBackend,
+    ) -> Result<Self, ContactError> {
         Ok(Self {
             solids: prepare_assembly(assembly)?,
             radius: sweep::radius(assembly.profile()),
+            backend,
         })
     }
 
@@ -244,9 +263,13 @@ impl BodyAssembly {
                 cutoff,
                 motion: true,
             };
-            let Ok(distance) =
-                narrow::query_distance(source, &placed, solid, None, precision, None, true)
-            else {
+            let Ok(distance) = narrow::query_body_threshold(
+                source,
+                &placed,
+                solid,
+                precision,
+                self.backend == ContactBackend::Simd,
+            ) else {
                 return Some(UNKNOWN);
             };
             if distance.lower <= cutoff
@@ -358,17 +381,26 @@ mod tests {
     fn posed_meshes_detect_surface_crossing_containment_and_clearance() {
         let large = box_mesh(Point3::splat(-2.0), Point3::splat(2.0));
         let small = box_mesh(Point3::splat(-0.5), Point3::splat(0.5));
-        let target = BodyMesh::new(&large);
-        let body = BodyMesh::new(&small);
         let rotation = DQuat::from_rotation_z(FRAC_PI_4);
         let at = |x| Rigid::from_rotation_translation(rotation, Vec3::X * x).unwrap();
-        assert!(!body.clear_of(target.source(), &at(0.0), 0.0));
-        assert!(!target.clear_of(body.source(), &at(0.0), 0.0));
-        assert!(!body.clear_of(target.source(), &at(2.6), 0.0));
+        for backend in [ContactBackend::Scalar, ContactBackend::Simd] {
+            let target = BodyMesh::with_backend(&large, backend);
+            let body = BodyMesh::with_backend(&small, backend);
+            assert_eq!(
+                body.source()
+                    .boundary_bvh()
+                    .unwrap()
+                    .simd_candidates_enabled(),
+                backend == ContactBackend::Simd
+            );
+            assert!(!body.clear_of(target.source(), &at(0.0), 0.0));
+            assert!(!target.clear_of(body.source(), &at(0.0), 0.0));
+            assert!(!body.clear_of(target.source(), &at(2.6), 0.0));
 
-        let x = 2.0 + std::f64::consts::FRAC_1_SQRT_2 + 0.2;
-        assert!(body.clear_of(target.source(), &at(x), 0.19));
-        assert!(!body.clear_of(target.source(), &at(x), 0.21));
+            let x = 2.0 + std::f64::consts::FRAC_1_SQRT_2 + 0.2;
+            assert!(body.clear_of(target.source(), &at(x), 0.19));
+            assert!(!body.clear_of(target.source(), &at(x), 0.21));
+        }
     }
 
     #[test]
@@ -401,25 +433,35 @@ mod tests {
 
     #[test]
     fn tool_clearance_reports_the_interfering_assembly_component() {
-        let tool = BodyAssembly::new(&with_holder()).unwrap();
         let mesh = box_mesh(Vec3::new(2.0, -0.5, 6.5), Vec3::new(4.0, 0.5, 7.5));
-        let obstruction = MeshSource::new(&mesh);
+        // This box intersects the holder's AABB but clears the round holder.
+        let near = box_mesh(Vec3::new(2.3, 2.3, 6.5), Vec3::new(2.5, 2.5, 7.5));
         let pose = ToolPose {
             tip: Point3::ZERO,
             axis: Unit3::Z,
         };
-        assert_eq!(tool.blocker(&obstruction, pose, 0.0), Some("holder"));
-        assert_eq!(
-            tool.blocker(
-                &obstruction,
-                ToolPose {
-                    tip: pose.tip + 20.0 * Vec3::Z,
-                    ..pose
-                },
-                0.0
-            ),
-            None
-        );
+        for backend in [ContactBackend::Scalar, ContactBackend::Simd] {
+            let tool = BodyAssembly::with_backend(&with_holder(), backend).unwrap();
+            let obstruction = BodyMesh::with_backend(&mesh, backend);
+            assert_eq!(
+                tool.blocker(obstruction.source(), pose, 0.0),
+                Some("holder")
+            );
+            let near = BodyMesh::with_backend(&near, backend);
+            assert_eq!(tool.blocker(near.source(), pose, 0.2), None);
+            assert_eq!(tool.blocker(near.source(), pose, 0.3), Some("holder"));
+            assert_eq!(
+                tool.blocker(
+                    obstruction.source(),
+                    ToolPose {
+                        tip: pose.tip + 20.0 * Vec3::Z,
+                        ..pose
+                    },
+                    0.0
+                ),
+                None
+            );
+        }
     }
 }
 

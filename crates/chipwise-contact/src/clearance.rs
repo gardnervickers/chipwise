@@ -117,7 +117,9 @@
 //! Source order and the reported face IDs are preserved for diagnostics.
 
 mod access;
+pub mod access_map;
 mod axial;
+mod axial_gouge;
 mod body;
 mod candidates;
 mod checker;
@@ -147,6 +149,10 @@ fn without_motion_pruning<T>(run: impl FnOnce() -> T) -> T {
 }
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
+pub use access_map::{
+    AccessCell, AccessCellId, AccessMap, AccessPoint, AccessStatus, MapCounters, MapOptions,
+    accessibility_map,
+};
 pub use body::{BodyAssembly, BodyMesh};
 pub use checker::ClearanceChecker;
 pub use pose_query::{
@@ -159,7 +165,7 @@ pub use scene::{
 };
 pub use sweep::{
     LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge,
-    SweptReport, swept_clearance, swept_clearance_batch, swept_gouge,
+    SweptReport, swept_clearance, swept_clearance_batch, swept_gouge, swept_gouge_batch,
 };
 
 // WP-11 prepares the complete offset solid instead of splitting by role.

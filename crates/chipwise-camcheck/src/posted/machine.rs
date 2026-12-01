@@ -148,20 +148,21 @@ impl Trace {
         self,
         case: &Case,
     ) -> Result<Option<MachineBodyCollision>, Error> {
-        let checker = MachineBodyChecker::new(&self.machine, &self.setup)
-            .map_err(|error| Error::Oracle(error.to_string()))?;
         let work = self
             .machine
             .kinematics(&Setup::default())
             .map_err(|error| Error::Oracle(error.to_string()))?;
         let blank = initial_stock(case)?;
         let geometry = Geometry::new(case, &self.machine, &blank)?;
+        let backend = geometry.scene.backend();
+        let checker = MachineBodyChecker::with_backend(&self.machine, &self.setup, backend)
+            .map_err(|error| Error::Oracle(error.to_string()))?;
         let obstacles = geometry.scene.obstacles().collect::<Vec<_>>();
         let assemblies = case
             .tools
             .iter()
             .map(|tool| {
-                BodyAssembly::new(&geometry.assemblies[tool.id()])
+                BodyAssembly::with_backend(&geometry.assemblies[tool.id()], backend)
                     .map(|assembly| (tool.number(), assembly))
                     .map_err(|error| Error::Oracle(error.to_string()))
             })

@@ -1,7 +1,10 @@
 //! Lower canonical part-frame motion to explicit TCP commands.
 #![warn(missing_docs)]
 
-use chipwise_contact::clearance::{BodyAssembly, SceneObstacle};
+use chipwise_contact::{
+    ContactBackend,
+    clearance::{BodyAssembly, SceneObstacle},
+};
 
 use crate::{
     MachineBodyChecker, MachineCollision, MachineGeometry, machine_clearance::stock_obstacle,
@@ -35,6 +38,8 @@ mod links;
 mod motion;
 #[path = "lower_select.rs"]
 mod select;
+#[path = "lower_timing.rs"]
+pub mod timing;
 use select::{Arrival, Node, State};
 
 /// Options for one lowering job. Per-operation rewind policy overrides the default.
@@ -125,6 +130,11 @@ impl LowerControl<'_> {
 pub trait PoseClearance: Send + Sync {
     /// Conservative signed margin in mm at a part-frame pose.
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64;
+    /// Optionally certify a straight translation at a constant axis, including
+    /// both endpoints. A false result leaves the motion to the usual checks.
+    fn translation_is_clear(&self, _from: Point3, _to: Point3, _axis: Unit3) -> bool {
+        false
+    }
     /// Certify each adjacent pair using its supplied material travel bound
     /// in mm. Return the index of the first unproved interval.
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize>;
@@ -350,10 +360,13 @@ pub struct TcpMove {
     pub feed: Feed,
     /// Active spindle speed for per-revolution feed.
     pub spindle_rpm: Option<f64>,
-    /// Start time from program start, including preceding dwells, in seconds.
+    /// Start time on the achievable program timeline, including preceding dwells.
     pub start_s: f64,
-    /// Rate-capped move duration in seconds.
+    /// Velocity-only duration in seconds, used to audit and encode feed limits.
     pub duration_s: f64,
+    /// Exact-stop duration in seconds, when the block has shared timing evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub achievable_duration_s: Option<f64>,
     /// Index into [Lowered::tools].
     pub tool: usize,
     /// Index into [Lowered::ops].
@@ -364,6 +377,13 @@ pub struct TcpMove {
     pub tag: Option<MoveTag>,
     /// Lowering decision flags.
     pub flags: MoveFlags,
+}
+
+impl TcpMove {
+    /// Exact-stop duration in seconds, with a velocity-only fallback for older data.
+    pub fn achievable_duration_s(&self) -> f64 {
+        self.achievable_duration_s.unwrap_or(self.duration_s)
+    }
 }
 
 /// Fixed-rotary cycle with the original canned intent and expanded sim moves.
@@ -435,7 +455,7 @@ pub struct Lowered {
     pub tools: Vec<LoweredTool>,
     /// Operations in input order.
     pub ops: Vec<OpId>,
-    /// Sum of all motion and programmed dwell durations in seconds.
+    /// Sum of all achievable motion and programmed dwell durations in seconds.
     pub total_time_s: f64,
     /// Maximum certified angular deviation, in radians.
     pub max_orientation_deviation_rad: f64,
@@ -443,6 +463,9 @@ pub struct Lowered {
     pub max_orientation_deviation_mm: f64,
     /// Maximum curve-to-chord bound for emitted tessellation in mm.
     pub max_tessellation_deviation_mm: f64,
+    /// Maximum absolute commanded angle in degrees by installed rotary address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub max_winding_deg: BTreeMap<String, f64>,
     /// Non-fatal diagnostics in execution order.
     pub findings: Vec<LoweringFinding>,
 }
@@ -526,13 +549,19 @@ pub fn lower_with_control(
     let kin = machine
         .kinematics(setup)
         .map_err(LoweringError::Kinematics)?;
+    let timing_frame =
+        crate::math::Frame::new(setup.work_from_part).map_err(LoweringError::Kinematics)?;
+    let timing_kin = machine
+        .kinematics(&Setup {
+            work_from_part: crate::IDENTITY,
+            ..setup.clone()
+        })
+        .map_err(LoweringError::Kinematics)?;
     let principal = machine
         .principal_kinematics(setup)
         .map_err(LoweringError::Kinematics)?;
-    let machine_checker = (!machine.bodies().is_empty())
-        .then(|| MachineBodyChecker::new(machine, setup))
-        .transpose()
-        .map_err(LoweringError::Kinematics)?;
+    let has_machine_bodies = !machine.bodies().is_empty();
+    let mut machine_checkers = [None, None];
     let admissible = Admissible::for_machine(machine, setup);
     let mut result = Lowered::default();
     let mut current = setup.start_joints.map(|mut joints| {
@@ -581,12 +610,30 @@ pub fn lower_with_control(
         }
         let clearance =
             clearance.map(|provider| provider.for_operation(&path.op.0).unwrap_or(provider));
-        let geometry = machine_checker
+        let geometry = has_machine_bodies
+            .then(|| clearance.and_then(|provider| provider.machine_geometry(&path.tool.0)))
+            .flatten();
+        let backend = geometry
             .as_ref()
-            .and_then(|_| clearance.and_then(|provider| provider.machine_geometry(&path.tool.0)));
+            .map_or_else(ContactBackend::default, |geometry| geometry.scene.backend());
+        let machine_checker = if has_machine_bodies {
+            let slot = &mut machine_checkers[match backend {
+                ContactBackend::Scalar => 0,
+                ContactBackend::Simd => 1,
+            }];
+            if slot.is_none() {
+                *slot = Some(
+                    MachineBodyChecker::with_backend(machine, setup, backend)
+                        .map_err(LoweringError::Kinematics)?,
+                );
+            }
+            slot.as_ref()
+        } else {
+            None
+        };
         let assembly = geometry
             .as_ref()
-            .map(|geometry| BodyAssembly::new(geometry.assembly))
+            .map(|geometry| BodyAssembly::with_backend(geometry.assembly, backend))
             .transpose()
             .map_err(|error| LoweringError::MachineGeometry(error.to_string()))?;
         let obstacles = geometry.as_ref().map_or_else(Vec::new, |geometry| {
@@ -602,10 +649,12 @@ pub fn lower_with_control(
             setup,
             options,
             clearance,
-            machine_checker: machine_checker.as_ref(),
+            machine_checker,
             assembly: assembly.as_ref(),
             obstacles: &obstacles,
             kin: kin.as_ref(),
+            timing_kin: timing_kin.as_ref(),
+            timing_frame,
             principal: principal.as_ref(),
             admissible: &admissible,
             tool,
@@ -658,11 +707,16 @@ pub fn lower_with_control(
                         .filter(|state| entry_clearance.is_none() && !state.matches(&entry.state))
                     {
                         let via = context.generated_clearance(previous.pose, entry.state.pose);
+                        let reason = if context.changes_winding(previous, &entry.state) {
+                            RepositionReason::Rewind
+                        } else {
+                            RepositionReason::Start
+                        };
                         context.reposition(
                             previous,
                             &entry.state,
                             via,
-                            RepositionReason::Start,
+                            reason,
                             Feed::Rapid,
                             &nodes[0].at,
                         )?;
@@ -702,6 +756,11 @@ pub fn lower_with_control(
                     context.cycle(start, axis, cycle, holes, at)?
                 }
                 Action::Reposition(via, reason) => {
+                    let reason = if context.changes_winding(start, &end.state) {
+                        RepositionReason::Rewind
+                    } else {
+                        reason
+                    };
                     context.reposition(start, &end.state, via, reason, Feed::Rapid, at)?
                 }
                 Action::Event(_) => {}
@@ -712,6 +771,24 @@ pub fn lower_with_control(
         current = prior.or(current);
         spindle = context.spindle;
     }
+    result.max_winding_deg = machine
+        .rotaries()
+        .iter()
+        .map(|axis| {
+            let index = axis.name.index();
+            let initial = setup.start_joints.map_or(0.0, |joints| joints[index].abs());
+            let final_angle = current
+                .as_ref()
+                .map_or(0.0, |state| state.joints[index].abs());
+            let max = result
+                .moves()
+                .fold(initial.max(final_angle), |max, movement| {
+                    max.max(movement.from[index].abs())
+                        .max(movement.to[index].abs())
+                });
+            (axis.name.as_str().to_ascii_uppercase(), max)
+        })
+        .collect();
     Ok(result)
 }
 
@@ -726,6 +803,8 @@ struct Context<'a> {
     assembly: Option<&'a BodyAssembly>,
     obstacles: &'a [SceneObstacle<'a>],
     kin: &'a dyn Kinematics,
+    timing_kin: &'a dyn Kinematics,
+    timing_frame: crate::math::Frame,
     principal: &'a dyn Kinematics,
     admissible: &'a Admissible,
     tool: usize,
@@ -792,7 +871,7 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
     let mut actions = Vec::new();
     let mut started = false;
     for (span_index, span) in path.spans.iter().enumerate() {
-        let mut push = |pose: Pose, index: usize, arrival| {
+        let mut push = |pose: Pose, index: usize, arrival, kind, pass| {
             let overflow = |_| LoweringError::InvalidOptions("Canonical source index exceeds u32");
             let at = Location {
                 op,
@@ -801,13 +880,19 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                 index: u32::try_from(index).map_err(overflow)?,
                 tip: pose.tip,
             };
-            nodes.push(Node { pose, at, arrival });
+            nodes.push(Node {
+                pose,
+                at,
+                arrival,
+                kind,
+                pass,
+            });
             Ok(())
         };
         // Events preceding the first geometric span are still emitted before motion.
         if !started {
             if let Some(pose) = span.start_pose() {
-                push(pose, 0, Arrival::Entry)?;
+                push(pose, 0, Arrival::Entry, None, None)?;
                 started = true;
             }
         }
@@ -821,6 +906,8 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                         },
                         index,
                         Arrival::Fixed,
+                        Some(movement.kind),
+                        movement.tag.pass,
                     )?;
                     actions.push(Action::Fixed(movement));
                 }
@@ -834,20 +921,22 @@ fn actions(path: &Toolpath, op: usize) -> Result<(Vec<Node>, Vec<Action<'_>>), L
                         },
                         index,
                         Arrival::Simultaneous(sample.kind),
+                        Some(sample.kind),
+                        sample.tag.pass,
                     )?;
                     actions.push(Action::Simultaneous(sample));
                 }
             }
             Span::Cycle { axis, cycle, holes } => {
                 if let Some(pose) = span.end_pose() {
-                    push(pose, 0, Arrival::Fixed)?;
+                    push(pose, 0, Arrival::Fixed, None, None)?;
                     actions.push(Action::Cycle(*axis, cycle, holes));
                 }
             }
             Span::Reposition {
                 to, via, reason, ..
             } => {
-                push(*to, 0, Arrival::Reposition)?;
+                push(*to, 0, Arrival::Reposition(*via), None, None)?;
                 actions.push(Action::Reposition(*via, *reason));
             }
             Span::Event(event) => actions.push(Action::Event(event)),

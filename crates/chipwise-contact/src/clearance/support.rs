@@ -9,7 +9,7 @@ pub(super) fn candidate_triangles(
     bounds: &Aabb3,
     out: &mut Vec<u32>,
 ) -> Result<(), GeomError> {
-    bvh.triangles_in_aabb(bounds, out)
+    bvh.triangles_in_aabb_with_simd(bounds, out, bvh.simd_candidates_enabled())
 }
 
 pub(super) fn invalid(location: Point3, message: impl Into<String>) -> ContactError {

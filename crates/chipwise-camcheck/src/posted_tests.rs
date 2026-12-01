@@ -1,13 +1,21 @@
 //! Coupon and determinism coverage for the posted replay adapter.
 
-use chipwise_geom::{Point3, Unit3, Vec3};
+use std::collections::BTreeMap;
+
+use chipwise_geom::{Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::{LoweredItem, MachineModel, Setup, lower, profiles};
+use chipwise_post::tcp;
 use chipwise_toolpath::{
     Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
 };
 
-use super::post_case;
-use crate::{Case, L4Options, Operation, RunOptions, cases, run_case_with_l4};
+use super::{PostedCase, post_case, post_with_machine};
+use crate::{
+    Case, L4Options, Operation, RunOptions, cases,
+    coupon::blade::{BLADE_CASE_ID, reference_operation},
+    run_case_with_l4,
+    sweep::{Level, motion},
+};
 
 fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'a> {
     L4Options {
@@ -143,7 +151,16 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
                 .count(),
             6
         );
-        assert!(report.metrics.unwrap().joint_limit_margin.is_some());
+        let metrics = report.metrics.unwrap();
+        assert!(metrics.joint_limit_margin.is_some());
+        assert_eq!(metrics.joint_velocity_warnings, Some(0));
+        let ratio = metrics.cycle_time_s / metrics.nominal_cycle_time_s.unwrap();
+        assert!((metrics.cycle_time_ratio.unwrap() - ratio).abs() < 2e-6);
+        assert_timing_agrees(
+            &posted,
+            metrics.cycle_time_s,
+            &format!("{profile}/{}", case.id),
+        );
         if profile == "xyza-table" {
             let extrema = posted
                 .lowered
@@ -197,6 +214,194 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
                 .nth(ranges[1].first - 1)
                 .unwrap();
             assert!(unwind_block.starts_with("G0 C"), "{unwind_block}");
+        }
+    }
+}
+
+fn assert_timing_agrees(posted: &PostedCase, achievable: f64, label: &str) {
+    let lowered = posted.lowered.total_time_s;
+    let error = (achievable - lowered).abs() / achievable;
+    assert!(
+        error <= 0.01,
+        "{label}: lowered {lowered:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
+        100.0 * error
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct MotionBaseline {
+    nominal_cycle_time_s: f64,
+    cycle_time_s: f64,
+    cycle_time_ratio: f64,
+    max_winding_deg: BTreeMap<String, f64>,
+    joint_velocity_warnings: usize,
+}
+
+#[test]
+fn blade_posted_cycle_and_winding() {
+    let baselines: BTreeMap<String, MotionBaseline> = serde_json::from_str(include_str!(
+        "../../../cam/acceptance/metrics/reference/coupon/turbine-blade/ball4.motion.fast.baseline.json"
+    ))
+    .unwrap();
+    let case = cases()
+        .into_iter()
+        .find(|case| case.id == BLADE_CASE_ID)
+        .unwrap();
+    let mut one_way = case.clone();
+    one_way.operations[0] = reference_operation(None);
+    let nominal = motion(&case, Level::L3).unwrap().cycle_time_s;
+    let warn = tcp::Options {
+        feed_limit: tcp::FeedLimit::Warn,
+        ..tcp::Options::default()
+    };
+    for profile in ["xyzac-table-table", "xyzbc-head-table"] {
+        // Keep the deliberate overspeed winding stress run on the original
+        // bodyless kinematics. The balanced programs below use the full
+        // machine profiles and exercise their collision geometry.
+        let mut profile_data = profiles::named(profile).unwrap().machine().clone();
+        profile_data.additional_fields.remove("bodies");
+        profile_data
+            .additional_fields
+            .remove("body_collision_exclusions");
+        let machine = MachineModel::from_machine(&profile_data).unwrap();
+        let original =
+            post_with_machine(&one_way, machine, "iso-tcp", &warn, Rigid::identity()).unwrap();
+        let decoded_original = original.decode(0.18).unwrap();
+        let before = &decoded_original.motion;
+        assert_timing_agrees(&original, before.cycle_time_s, profile);
+        assert!(before.joint_velocity_warnings.unwrap() > 10_000);
+        assert_eq!(
+            original.program.joint_velocity_warnings.len(),
+            before.joint_velocity_warnings.unwrap(),
+            "{profile}: post and decoder disagree on joint velocity warnings"
+        );
+        assert!(before.max_winding_deg["C"] > 18_000.0);
+
+        let continuous = profile_data
+            .rotaries
+            .iter_mut()
+            .find(|axis| axis.name.eq_ignore_ascii_case("C"))
+            .unwrap();
+        continuous.prefer_unwound = true;
+        let preferred_machine = MachineModel::from_machine(&profile_data).unwrap();
+        let preferred = post_with_machine(
+            &one_way,
+            preferred_machine,
+            "iso-tcp",
+            &warn,
+            Rigid::identity(),
+        )
+        .unwrap();
+        let preferred_winding = preferred.lowered.max_winding_deg["C"];
+        assert!(
+            preferred_winding < 720.0,
+            "{profile}: {preferred_winding} degrees"
+        );
+        let mut rewinds = 0;
+        for item in &preferred.lowered.items {
+            let LoweredItem::Reposition(reposition) = item else {
+                continue;
+            };
+            if reposition.reason != RepositionReason::Rewind {
+                continue;
+            }
+            rewinds += 1;
+            let source = reposition.expanded[0].source;
+            let span = &one_way.operations[0].path.spans[source.span as usize];
+            if let Span::Simultaneous { samples, .. } = span
+                && let Some(before) = source.index.checked_sub(1)
+            {
+                assert!(
+                    samples[before as usize].kind != MoveKind::Cut
+                        || samples[source.index as usize].kind != MoveKind::Cut,
+                    "{profile}: rewind interrupted cut at {source:?}"
+                );
+            }
+        }
+        eprintln!(
+            "{profile} original: {:.6} s, {} warnings, C {:.6} degrees; prefer unwound: C {preferred_winding:.6} degrees, {rewinds} rewinds",
+            before.cycle_time_s,
+            before.joint_velocity_warnings.unwrap(),
+            before.max_winding_deg["C"],
+        );
+
+        for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+            let label = format!("{profile}/{dialect}");
+            let posted = post_case(
+                &case,
+                L4Options {
+                    machine: profile,
+                    dialect,
+                    setup: None,
+                },
+            )
+            .unwrap();
+            let decoded = posted.decode(0.18).unwrap();
+            let actual = &decoded.motion;
+            let expected = &baselines[&label];
+            let check = |field, observed: f64, baseline: f64, relative: f64| {
+                assert!(
+                    (observed - baseline).abs() <= 0.000_002_f64.max(relative * baseline.abs()),
+                    "{label} {field}: observed {observed}, baseline {baseline}"
+                );
+            };
+            check(
+                "nominal_cycle_time_s",
+                nominal,
+                expected.nominal_cycle_time_s,
+                0.000_01,
+            );
+            check(
+                "cycle_time_s",
+                actual.cycle_time_s,
+                expected.cycle_time_s,
+                0.000_01,
+            );
+            check(
+                "cycle_time_ratio",
+                actual.cycle_time_s / nominal,
+                expected.cycle_time_ratio,
+                0.0,
+            );
+            assert_eq!(actual.max_winding_deg.len(), expected.max_winding_deg.len());
+            for (joint, &baseline) in &expected.max_winding_deg {
+                check(
+                    joint.as_str(),
+                    actual.max_winding_deg[joint],
+                    baseline,
+                    0.000_01,
+                );
+            }
+            assert_eq!(
+                actual.joint_velocity_warnings,
+                Some(expected.joint_velocity_warnings)
+            );
+            assert_timing_agrees(&posted, actual.cycle_time_s, &label);
+            assert_eq!(actual.joint_velocity_warnings, Some(0), "{label}");
+            assert!(posted.program.joint_velocity_warnings.is_empty());
+            assert!(
+                actual.cycle_time_s <= case.benchmark.unwrap().cycle_time_s,
+                "{label}: {} s",
+                actual.cycle_time_s
+            );
+            let net_winding = posted
+                .lowered
+                .moves()
+                .next()
+                .zip(posted.lowered.moves().last())
+                .map(|(a, b)| (b.to[5] - a.from[5]).abs())
+                .unwrap();
+            assert!(
+                net_winding <= 360.0 + 1e-8,
+                "{label}: net C {net_winding} degrees"
+            );
+            eprintln!(
+                "{label} balanced and clamped: nominal {nominal:.6} s, achievable {:.6} s, lower {:.6} s, ratio {:.6}, winding {:?}, net C {net_winding:.6}",
+                actual.cycle_time_s,
+                posted.lowered.total_time_s,
+                actual.cycle_time_s / nominal,
+                actual.max_winding_deg,
+            );
         }
     }
 }
@@ -296,7 +501,18 @@ fn run_options_remain_copy_and_l4_accepts_borrowed_cli_strings() {
         dialect: &dialect,
         ..L4Options::new(&machine)
     };
-    assert!(post_case(&case, options).is_ok());
+    let bundled = post_case(&case, options).unwrap();
+    let file_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../chipwise-kinematics/profiles/xyz.json"
+    );
+    let loaded = post_case(&case, L4Options::new(file_path)).unwrap();
+    assert_eq!(
+        bundled.machine.bodies().len(),
+        loaded.machine.bodies().len()
+    );
+    assert_eq!(bundled.lowered, loaded.lowered);
+    assert_eq!(bundled.program.text, loaded.program.text);
 }
 
 #[test]

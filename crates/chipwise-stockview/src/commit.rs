@@ -1,7 +1,7 @@
 //! Lower canonical part-frame motion and append it to an immutable stock state.
 use crate::{
     AnalyticStock, Cache, EngagementDensity, EngagementSample, Model, Occupancy, Result,
-    StockBlank, StockError, nonnegative, positive,
+    StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
 };
 use chipwise_cutter::{Assembly, BandSurface, ComponentKind, SegmentRole};
 use chipwise_geom::{
@@ -16,7 +16,7 @@ use chipwise_sim::{
     tool::Component,
 };
 use chipwise_toolpath::{
-    Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
+    CycleKind, Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -208,6 +208,29 @@ impl DexelStock {
         Ok(self.state.sim.contains(point.to_array(), time_s))
     }
 
+    /// Ordered historical occupancy for points at one time.
+    pub fn occupied_at_batch(&self, points: &[Point3], time_s: f64) -> Vec<Result<bool>> {
+        let invalid = || StockError::InvalidInput("Invalid stock history query");
+        if !time_s.is_finite() || time_s < 0.0 {
+            return vec![Err(invalid()); points.len()];
+        }
+        let mut flags = vec![false; points.len()];
+        native_point_batches(points, &mut flags, |points, flags| {
+            self.state.sim.contains_batch(points, time_s, flags);
+        });
+        points
+            .iter()
+            .zip(flags)
+            .map(|(point, inside)| {
+                if point.is_finite() {
+                    Ok(inside)
+                } else {
+                    Err(invalid())
+                }
+            })
+            .collect()
+    }
+
     pub fn last_commit(&self) -> Option<&CommitRecord> {
         self.history.as_ref().map(|history| &history.record)
     }
@@ -352,6 +375,22 @@ impl DexelStock {
     }
 }
 
+impl DexelStock {
+    fn occupancy_with(&self, point: Point3, probe: impl FnOnce() -> bool) -> Occupancy {
+        if self.state.bounds.contains_point(point) {
+            return Occupancy {
+                inside: probe(),
+                distance_lower_bound_mm: None,
+            };
+        }
+        let gap = self.box_gap(point);
+        Occupancy {
+            inside: false,
+            distance_lower_bound_mm: gap.is_finite().then_some(gap),
+        }
+    }
+}
+
 impl Model for DexelStock {
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
@@ -372,18 +411,27 @@ impl Model for DexelStock {
         self.state.sim.contains(point.to_array(), f64::INFINITY)
     }
 
+    fn contains_batch(&self, points: &[Point3], inside: &mut [bool]) {
+        native_point_batches(points, inside, |points, inside| {
+            self.state.sim.contains_batch(points, f64::INFINITY, inside);
+        });
+    }
+
     fn occupancy(&self, point: Point3) -> Occupancy {
-        if self.state.bounds.contains_point(point) {
-            return Occupancy {
-                inside: self.contains(point),
-                distance_lower_bound_mm: None,
-            };
+        self.occupancy_with(point, || self.contains(point))
+    }
+
+    fn occupancy_batch(&self, points: &[Point3]) -> Vec<Result<Occupancy>> {
+        let mut output = Vec::with_capacity(points.len());
+        let mut inside = [false; 64];
+        for packet in points.chunks(64) {
+            let inside = &mut inside[..packet.len()];
+            self.contains_batch(packet, inside);
+            output.extend(packet.iter().zip(inside).map(|(&point, &mut inside)| {
+                checked_occupancy(point, || self.occupancy_with(point, || inside))
+            }));
         }
-        let gap = self.box_gap(point);
-        Occupancy {
-            inside: false,
-            distance_lower_bound_mm: gap.is_finite().then_some(gap),
-        }
+        output
     }
 
     fn height(&self, point: Point3, axis: Unit3) -> Result<Option<f64>> {
@@ -401,6 +449,12 @@ impl Model for DexelStock {
         self.state
             .sim
             .excludes_box(bounds.min.to_array(), bounds.max.to_array())
+    }
+
+    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
+        self.state
+            .sim
+            .excludes_axial_cylinder(start.to_array(), end.to_array(), radius)
     }
 
     fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
@@ -533,6 +587,7 @@ fn lower(
             op,
             span: span_index,
             item: index,
+            sweep_tool: Some(1),
         };
         match span {
             Span::ConstantAxis { axis, moves } => {
@@ -612,7 +667,16 @@ fn lower(
                         hole.depth,
                     )?;
                     replay.time += cycle.dwell_s.unwrap_or_default();
-                    command.push(
+                    // A straight cycle withdrawal retraces the plunge and
+                    // the rapid approach at exactly the same tool axis.
+                    // Their swept material and collisions are already
+                    // recorded. Keep the timed leg without re-intersecting
+                    // tangent rays in the reverse direction.
+                    let withdrawal = Lowering {
+                        sweep_tool: (cycle.kind == CycleKind::FineBore).then_some(1),
+                        ..command
+                    };
+                    withdrawal.push(
                         &mut replay,
                         [fixed(bottom, *axis), fixed(returned, *axis)],
                         MoveKind::Retract,
@@ -657,6 +721,7 @@ struct Lowering {
     op: usize,
     span: usize,
     item: usize,
+    sweep_tool: Option<u32>,
 }
 
 impl Lowering {
@@ -703,7 +768,7 @@ impl Lowering {
                 from: as_sim(from),
                 to: as_sim(to),
                 rapid: !kind.is_cutting(),
-                tool: Some(1),
+                tool: self.sweep_tool,
                 op: Some(self.op),
                 line: replay.moves.len() + 1,
                 t0: replay.time,

@@ -48,6 +48,87 @@ impl EngagementReplay {
         !self.nodes.is_empty() && self.query(0, point, time)
     }
 
+    /// Fill one removal flag per point using a common time. Each point keeps
+    /// the scalar traversal's left-before-right and leaf sweep order.
+    pub fn removed_before_batch(&self, points: &[Point], time: f64, removed: &mut [bool]) {
+        assert_eq!(points.len(), removed.len());
+        for (points, removed) in points.chunks(64).zip(removed.chunks_mut(64)) {
+            let mask = self.removed_before_mask(points, time, u64::MAX);
+            for (i, removed) in removed.iter_mut().enumerate() {
+                *removed = mask & (1 << i) != 0;
+            }
+        }
+    }
+
+    /// The removal bits for at most 64 points. Only input indices selected
+    /// by `active` are queried. Each result bit uses the same index.
+    pub fn removed_before_mask(&self, points: &[Point], time: f64, active: u64) -> u64 {
+        assert!(points.len() <= 64);
+        let Some(root) = self.nodes.first() else {
+            return 0;
+        };
+        let started = time > root.start;
+        if points.is_empty() || !started {
+            return 0;
+        }
+        let mut active = active & (u64::MAX >> (64 - points.len()));
+        if active.count_ones() >= 16 {
+            return self.query_packet(0, points, time, active);
+        }
+        let mut hit = 0;
+        while active != 0 {
+            let i = active.trailing_zeros();
+            active &= active - 1;
+            if self.query(0, points[i as usize], time) {
+                hit |= 1 << i;
+            }
+        }
+        hit
+    }
+
+    fn query_packet(&self, index: usize, points: &[Point], time: f64, mut live: u64) -> u64 {
+        let node = &self.nodes[index];
+        let started = time > node.start;
+        if live == 0 || !started {
+            return 0;
+        }
+        if live.is_power_of_two() {
+            return if self.query(index, points[live.trailing_zeros() as usize], time) {
+                live
+            } else {
+                0
+            };
+        }
+        let mut inside = 0_u64;
+        while live != 0 {
+            let i = live.trailing_zeros();
+            live &= live - 1;
+            if node.bounds.contains(points[i as usize]) {
+                inside |= 1 << i;
+            }
+        }
+        match node.children {
+            Children::Leaf(first, last) => {
+                let mut hit = 0;
+                while inside != 0 {
+                    let i = inside.trailing_zeros();
+                    inside &= inside - 1;
+                    if self.sweeps[first..last]
+                        .iter()
+                        .any(|s| s.covers(points[i as usize], time))
+                    {
+                        hit |= 1 << i;
+                    }
+                }
+                hit
+            }
+            Children::Branch(right) => {
+                let left = self.query_packet(index + 1, points, time, inside);
+                left | self.query_packet(right, points, time, inside & !left)
+            }
+        }
+    }
+
     fn query(&self, index: usize, p: Point, time: f64) -> bool {
         let node = &self.nodes[index];
         time > node.start

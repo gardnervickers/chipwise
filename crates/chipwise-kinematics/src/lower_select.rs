@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use chipwise_geom::{Unit3, Vec3};
-use chipwise_toolpath::{MoveKind, Pose};
+use chipwise_toolpath::{Clearance, MoveKind, Pose};
 
 use crate::{
     JointName, Joints, Kinematics, OrientationBranch, RotaryTravel,
@@ -15,19 +15,22 @@ use super::{Context, Location, LowerStage, LoweringError};
 
 const MAX_STATES: usize = 4096;
 const ANGULAR_EPS: f64 = 1e-9;
+const WINDING_COST_PER_TURN: f64 = 0.005;
 
 #[derive(Clone, Copy)]
 pub(super) enum Arrival {
     Entry,
     Fixed,
     Simultaneous(MoveKind),
-    Reposition,
+    Reposition(Clearance),
 }
 
 pub(super) struct Node {
     pub pose: Pose,
     pub at: Location,
     pub arrival: Arrival,
+    pub kind: Option<MoveKind>,
+    pub pass: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,14 +79,24 @@ struct Label {
 
 #[derive(Clone, Copy, Default)]
 struct Cost {
+    cut_interruptions: usize,
+    pass_interruptions: usize,
     rewinds: usize,
     seconds: f64,
 }
 
 impl Cost {
+    fn rewind_priority(self) -> (usize, usize, usize) {
+        (
+            self.cut_interruptions,
+            self.pass_interruptions,
+            self.rewinds,
+        )
+    }
+
     fn compare(self, other: Self) -> Ordering {
-        self.rewinds
-            .cmp(&other.rewinds)
+        self.rewind_priority()
+            .cmp(&other.rewind_priority())
             .then_with(|| self.seconds.total_cmp(&other.seconds))
     }
 }
@@ -118,6 +131,23 @@ impl Context<'_> {
             .sum()
     }
 
+    fn winding_cost(&self, joints: Joints) -> f64 {
+        self.machine
+            .rotaries()
+            .iter()
+            .filter(|axis| axis.prefer_unwound)
+            .map(|axis| joints[axis.name.index()].abs() / 360.0 * WINDING_COST_PER_TURN)
+            .sum()
+    }
+
+    pub(super) fn changes_winding(&self, from: &State, to: &State) -> bool {
+        self.machine.rotaries().iter().any(|axis| {
+            let index = axis.name.index();
+            (axis.winding_limit_deg.is_some() || axis.prefer_unwound)
+                && (to.joints[index] - from.joints[index]).abs() > 180.0 + ANGULAR_EPS
+        })
+    }
+
     fn has_short_step(&self, from: Joints, to: Joints) -> bool {
         self.machine.rotaries().iter().all(|axis| {
             let i = axis.name.index();
@@ -140,14 +170,24 @@ impl Context<'_> {
         })
     }
 
-    fn retain_label(&self, labels: &mut Vec<Label>, label: Label) {
+    fn retain_label(
+        &self,
+        labels: &mut Vec<Label>,
+        label: Label,
+        edge_clear: impl FnOnce(&State) -> Result<bool, LoweringError>,
+    ) -> Result<bool, LoweringError> {
         let equivalent = |other: &Label| {
+            // An unbounded axis's turn count affects the soft winding cost but
+            // cannot justify adding a higher-priority cutting interruption.
+            let same_priority = other.cost.rewind_priority() == label.cost.rewind_priority();
             other.state.branch == label.state.branch
                 && self.machine.rotaries().iter().all(|axis| {
                     let i = axis.name.index();
                     let a = other.state.joints[i];
                     let b = label.state.joints[i];
-                    let delta = if axis.travel == RotaryTravel::Continuous {
+                    let delta = if axis.travel == RotaryTravel::Continuous
+                        && (!axis.prefer_unwound || !same_priority)
+                    {
                         nearest_equivalent(a, b) - b
                     } else {
                         a - b
@@ -155,13 +195,32 @@ impl Context<'_> {
                     delta.abs() < ANGULAR_EPS
                 })
         };
-        if let Some(old) = labels.iter_mut().find(|other| equivalent(other)) {
-            if label.cost.compare(old.cost).is_lt() {
-                *old = label;
+        let mut existing = None;
+        let mut multiple = false;
+        for (i, other) in labels.iter().enumerate().filter(|(_, old)| equivalent(old)) {
+            if !label.cost.compare(other.cost).is_lt() {
+                return Ok(true);
+            }
+            if existing.is_none() {
+                existing = Some(i);
+            } else {
+                multiple = true;
+            }
+        }
+        if !edge_clear(&label.state)? {
+            return Ok(false);
+        }
+        if let Some(i) = existing {
+            if multiple {
+                labels.retain(|old| !equivalent(old));
+                labels.insert(i, label);
+            } else {
+                labels[i] = label;
             }
         } else {
             labels.push(label);
         }
+        Ok(true)
     }
 
     fn candidates(
@@ -170,13 +229,14 @@ impl Context<'_> {
         bases: &[Principal],
         reference: Joints,
         hold: Option<JointName>,
+        unwind: bool,
     ) -> Result<Vec<State>, LoweringError> {
         let mut result = Vec::new();
         for base in bases {
             let mut states = vec![base.angles];
             for (axis, winding) in self.machine.rotaries().iter().zip(&base.windings) {
                 let index = axis.name.index();
-                let angles = if hold == Some(axis.name) || base.free[index] {
+                let mut angles = if hold == Some(axis.name) || base.free[index] {
                     vec![fit_angle(axis.travel, reference[index])]
                 } else if let Some((first, last)) = winding.turns {
                     let count = (last - first + 1.0) as usize;
@@ -191,6 +251,22 @@ impl Context<'_> {
                 } else {
                     vec![winding.nearest(reference[index])]
                 };
+                if unwind && axis.prefer_unwound && hold != Some(axis.name) {
+                    let centered = if base.free[index] {
+                        Some(fit_angle(axis.travel, 0.0))
+                    } else if axis.travel == RotaryTravel::Continuous {
+                        Some(winding.nearest(0.0))
+                    } else {
+                        None
+                    };
+                    if let Some(centered) = centered.filter(|angle| {
+                        angles
+                            .iter()
+                            .all(|existing| (existing - angle).abs() > ANGULAR_EPS)
+                    }) {
+                        angles.push(centered);
+                    }
+                }
                 states = states
                     .into_iter()
                     .flat_map(|state| {
@@ -219,7 +295,12 @@ impl Context<'_> {
                     branch: base.branch,
                     singular: hold.is_some(),
                 };
-                if self.valid_axis(&state) {
+                if self.valid_axis(&state)
+                    && self.machine.rotaries().iter().all(|axis| {
+                        axis.winding_limit_deg.is_none()
+                            || axis.travel.contains(joints[axis.name.index()])
+                    })
+                {
                     result.push(state);
                 }
             }
@@ -253,6 +334,8 @@ impl Context<'_> {
                 ..at.clone()
             },
             arrival: Arrival::Entry,
+            kind: None,
+            pass: None,
         };
         let bases = self.bases(&node)?;
         let near = std::array::from_fn(|i| 0.5 * start.joints[i] + 0.5 * end.joints[i]);
@@ -260,7 +343,7 @@ impl Context<'_> {
         if let Some(axis) = hold {
             reference[axis.index()] = start.joints[axis.index()];
         }
-        self.candidates(&node, &bases, reference, hold)?
+        self.candidates(&node, &bases, reference, hold, false)?
             .into_iter()
             .filter(|state| {
                 (state.branch.connects(start.branch) || self.crosses_pole(start, state))
@@ -309,7 +392,7 @@ pub(super) fn pinned(
         });
     }
     let leading_reposition = nodes.get(1).is_some_and(|node| {
-        matches!(node.arrival, Arrival::Reposition)
+        matches!(node.arrival, Arrival::Reposition(_))
             && initial.is_some_and(|state| {
                 state.pose.tip.distance(first.pose.tip) <= 1e-6
                     && state.pose.axis.angle_to(&first.pose.axis) <= ANGULAR_EPS
@@ -379,26 +462,57 @@ pub(super) fn select(
     } else {
         None
     };
-    let mut layers = vec![
-        ctx.candidates(first, &bases, reference, hold)?
-            .into_iter()
-            .filter(|state| !initial_is_entry || initial.is_some_and(|start| start.matches(state)))
-            .map(|state| Label {
-                cost: Cost {
-                    seconds: ctx.axis_cost(reference, state.joints),
-                    ..Cost::default()
-                },
-                state,
-                previous: 0,
-                rewind: None,
-            })
-            .collect::<Vec<_>>(),
-    ];
-    if layers[0].is_empty() {
-        return Err(LoweringError::Singular {
+    let bounded = ctx
+        .machine
+        .rotaries()
+        .iter()
+        .any(|axis| axis.winding_limit_deg.is_some());
+    let preferred = ctx
+        .machine
+        .rotaries()
+        .iter()
+        .any(|axis| axis.prefer_unwound);
+    let winding_policy = bounded || preferred;
+    let mut entry = Vec::new();
+    let mut blocked = false;
+    let mut machine_blocker = None;
+    for state in ctx.candidates(first, &bases, reference, hold, !initial_is_entry)? {
+        if initial_is_entry && initial.is_some_and(|start| !start.matches(&state)) {
+            continue;
+        }
+        if let Some(start) = initial.filter(|start| ctx.changes_winding(start, &state)) {
+            let via = ctx.generated_clearance(start.pose, state.pose);
+            if !ctx.rewind_is_clear(start, &state, via, &first.at, &mut machine_blocker)? {
+                blocked = true;
+                continue;
+            }
+        }
+        entry.push(Label {
+            cost: Cost {
+                seconds: ctx.axis_cost(reference, state.joints) + ctx.winding_cost(state.joints),
+                ..Cost::default()
+            },
+            state,
+            previous: 0,
+            rewind: None,
+        });
+    }
+    if entry.is_empty() {
+        let at = first.at.clone();
+        return Err(if let Some(error) = machine_blocker {
+            error
+        } else if blocked {
+            LoweringError::RepositionBlocked { at }
+        } else {
+            LoweringError::Singular { at }
+        });
+    }
+    if entry.len() > MAX_STATES {
+        return Err(LoweringError::WorkLimit {
             at: first.at.clone(),
         });
     }
+    let mut layers = vec![entry];
     let mut previous_bases = bases;
     for (index, pair) in nodes.windows(2).enumerate() {
         if index > 0 && index % 256 == 0 {
@@ -413,10 +527,20 @@ pub(super) fn select(
         let earlier = &layers[index];
         let mut labels = Vec::new();
         let mut found_target = false;
+        let mut blocked = false;
+        let mut machine_blocker = None;
+        let at_clearance = matches!(from.kind, Some(MoveKind::Rapid | MoveKind::Retract))
+            || matches!(to.kind, Some(MoveKind::Rapid));
+        let pass_boundary = from.at.span != to.at.span
+            || matches!((from.pass, to.pass), (Some(a), Some(b)) if a != b);
         let target_pole =
             ctx.machine
                 .pole_joint(to.pose.axis, ctx.setup, ctx.options.pole_cone_rad);
-        let hold = target_pole.filter(|_| !matches!(to.arrival, Arrival::Reposition));
+        let reposition = match to.arrival {
+            Arrival::Reposition(via) => Some(via),
+            _ => None,
+        };
+        let hold = target_pole.filter(|_| reposition.is_none());
         let bases = if matches!(to.arrival, Arrival::Fixed) {
             Vec::new()
         } else {
@@ -430,41 +554,55 @@ pub(super) fn select(
                 state.joints[..3].copy_from_slice(&to.pose.tip.to_array());
                 vec![state]
             } else {
-                ctx.candidates(to, &bases, start.joints, hold)?
+                ctx.candidates(to, &bases, start.joints, hold, reposition.is_some())?
             };
             found_target |= !candidates.is_empty();
             for state in candidates {
                 if regular(ctx, to.arrival, start, &state) {
-                    ctx.retain_label(
+                    let via = reposition.filter(|_| ctx.changes_winding(start, &state));
+                    let retained = ctx.retain_label(
                         &mut labels,
                         Label {
                             cost: Cost {
-                                rewinds: path.cost.rewinds,
                                 seconds: path.cost.seconds
-                                    + ctx.axis_cost(start.joints, state.joints),
+                                    + ctx.axis_cost(start.joints, state.joints)
+                                    + ctx.winding_cost(state.joints),
+                                ..path.cost
                             },
                             state,
                             previous,
                             rewind: None,
                         },
-                    );
+                        |position| match via {
+                            Some(via) => ctx.rewind_is_clear(
+                                start,
+                                position,
+                                via,
+                                &to.at,
+                                &mut machine_blocker,
+                            ),
+                            None => Ok(true),
+                        },
+                    )?;
+                    blocked |= !retained;
                 }
             }
         }
         let min_incoming = earlier
             .iter()
-            .map(|label| label.cost.rewinds)
+            .map(|label| label.cost.rewind_priority())
             .min()
-            .unwrap_or(0);
+            .unwrap_or_default();
         let all_states_connected = target_pole.is_none()
             && bases.iter().all(|base| !base.continuous)
             && labels.len() == independent_state_count(&bases)
             && labels
                 .iter()
-                .all(|label| label.cost.rewinds == min_incoming);
+                .all(|label| label.cost.rewind_priority() == min_incoming);
+        let reuse_clearance = preferred && at_clearance;
         if allow_rewind
             && found_target
-            && !all_states_connected
+            && (!all_states_connected || reuse_clearance)
             && matches!(to.arrival, Arrival::Simultaneous(_))
         {
             // A rewind reaching a state with the same continuation as
@@ -476,35 +614,74 @@ pub(super) fn select(
             } else {
                 &previous_bases
             };
+            // Preserve the legacy cost for profiles without winding policy. For
+            // bounded windings, prefer clearance and pass breaks before cutting.
+            let interrupts = winding_policy && !at_clearance;
             for (previous, path) in earlier.iter().enumerate() {
-                for alternate in ctx.candidates(from, anchor_bases, path.state.joints, None)? {
+                for alternate in
+                    ctx.candidates(from, anchor_bases, path.state.joints, None, reuse_clearance)?
+                {
                     if path.state.matches(&alternate) {
                         continue;
                     }
-                    for state in ctx.candidates(to, &bases, alternate.joints, hold)? {
+                    let mut clear = None;
+                    for state in ctx.candidates(to, &bases, alternate.joints, hold, false)? {
                         if !regular(ctx, to.arrival, &alternate, &state) {
                             continue;
                         }
-                        ctx.retain_label(
+                        let retained = ctx.retain_label(
                             &mut labels,
                             Label {
                                 cost: Cost {
-                                    rewinds: path.cost.rewinds + 1,
+                                    cut_interruptions: path.cost.cut_interruptions
+                                        + usize::from(interrupts && !pass_boundary),
+                                    pass_interruptions: path.cost.pass_interruptions
+                                        + usize::from(interrupts && pass_boundary),
+                                    rewinds: path.cost.rewinds + usize::from(!reuse_clearance),
                                     seconds: path.cost.seconds
                                         + ctx.axis_cost(path.state.joints, alternate.joints)
-                                        + ctx.axis_cost(alternate.joints, state.joints),
+                                        + ctx.axis_cost(alternate.joints, state.joints)
+                                        + ctx.winding_cost(state.joints),
                                 },
                                 state,
                                 previous,
                                 rewind: Some(alternate.clone()),
                             },
-                        );
+                            |_| {
+                                if !winding_policy {
+                                    return Ok(true);
+                                }
+                                if let Some(clear) = clear {
+                                    return Ok(clear);
+                                }
+                                let via = ctx.generated_clearance(path.state.pose, alternate.pose);
+                                let certified = ctx.rewind_is_clear(
+                                    &path.state,
+                                    &alternate,
+                                    via,
+                                    &to.at,
+                                    &mut machine_blocker,
+                                )?;
+                                clear = Some(certified);
+                                Ok(certified)
+                            },
+                        )?;
+                        if !retained {
+                            blocked = true;
+                            break;
+                        }
                     }
                 }
             }
         }
         if labels.is_empty() {
-            return Err(if !found_target && hold.is_some() {
+            return Err(if let Some(error) = machine_blocker {
+                error
+            } else if blocked {
+                LoweringError::RepositionBlocked {
+                    at: from.at.clone(),
+                }
+            } else if !found_target && hold.is_some() {
                 LoweringError::Singular { at: to.at.clone() }
             } else {
                 LoweringError::WindingExhausted { at: to.at.clone() }
@@ -549,7 +726,7 @@ fn independent_state_count(bases: &[Principal]) -> usize {
 
 fn regular(ctx: &Context<'_>, arrival: Arrival, from: &State, to: &State) -> bool {
     match arrival {
-        Arrival::Entry | Arrival::Fixed | Arrival::Reposition => true,
+        Arrival::Entry | Arrival::Fixed | Arrival::Reposition(_) => true,
         Arrival::Simultaneous(kind) => {
             ctx.has_short_step(from.joints, to.joints)
                 && (from.branch.connects(to.branch)

@@ -25,6 +25,14 @@ pub struct ProgramGeometry {
 
 impl ProgramGeometry {
     pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
+        Self::with_mesh(part, job, || mesh_from_step(part, super::uses_swarf(job)))
+    }
+
+    pub(super) fn with_mesh(
+        part: &Part,
+        job: &Job,
+        mesh: impl FnOnce() -> Result<TriMesh, String>,
+    ) -> Result<Self, String> {
         let tolerance = ToleranceBudget::finishing()
             .scaled_to(job.finish_tolerance_mm)
             .map_err(|e| e.to_string())?;
@@ -37,11 +45,17 @@ impl ProgramGeometry {
             tolerance.total(),
         )
         .map_err(|e| e.to_string())?;
-        let swarf = super::uses_swarf(job);
+        let catalog = crate::catalogs::machine_profile(&job.machine)?;
+        let mut machine = crate::catalogs::machine_model(&job.machine)?;
+        let canned_cycles = catalog
+            .additional_fields
+            .get("canned_cycles")
+            .and_then(|value| value.as_bool());
+        machine.set_cycle_options(job.rigid_tapping(), canned_cycles);
         Ok(Self {
-            part: mesh_from_step(part, swarf)?,
+            part: mesh()?,
             stock,
-            machine: crate::catalogs::machine_model(&job.machine)?,
+            machine,
             tolerance,
         })
     }
@@ -83,11 +97,18 @@ pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
 
 /// Planning chart at the resolved operation origin and axes.
 pub(crate) fn operation_frame(setup: &Value) -> Result<(Rigid<Chart, PartFrame>, Unit3), String> {
-    let rows: [[f64; 3]; 3] = read(&setup["rotation"], "setup rotation")?;
+    let rows = read(&setup["rotation"], "setup rotation")?;
+    let origin = Point3::from_array(read(&setup["origin_model"], "setup origin")?);
+    setup_frame(origin, rows)
+}
+
+fn setup_frame(
+    origin: Point3,
+    rows: [[f64; 3]; 3],
+) -> Result<(Rigid<Chart, PartFrame>, Unit3), String> {
     let [Some(x), Some(y), Some(z)] = rows.map(|row| Unit3::new(Point3::from_array(row))) else {
         return Err("Invalid operation frame axes".into());
     };
-    let origin = Point3::from_array(read(&setup["origin_model"], "setup origin")?);
     let frame = Rigid::from_axes(origin, x, y, 1e-9).map_err(|error| error.to_string())?;
     Ok((frame, z))
 }
@@ -164,6 +185,17 @@ impl ResolvedFixture {
 /// those boxes in the part frame. Setups with no applicable geometry supply
 /// no fixture obstacles.
 pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<ResolvedFixture>, String> {
+    collect_fixture_meshes(setup, |item| {
+        operations
+            .iter()
+            .any(|op| crate::fixtures::applies_to(item, op))
+    })
+}
+
+pub(crate) fn collect_fixture_meshes(
+    setup: &Value,
+    include: impl Fn(&Value) -> bool,
+) -> Result<Vec<ResolvedFixture>, String> {
     let mount = setup_mount(setup)?;
     let origin: [f64; 3] = read(&setup["origin_model"], "setup origin")?;
     let rotation = mount.work_from_part;
@@ -176,11 +208,7 @@ pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<Resolved
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| {
-            operations
-                .iter()
-                .any(|op| crate::fixtures::applies_to(item, op))
-        })
+        .filter(|item| include(item))
         .map(|item| {
             let name = read(&item["id"], "fixture ID")?;
             let Bounds { min, max } =
@@ -245,7 +273,7 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
     mesh_from_step(part, false)
 }
 
-fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
+pub(super) fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
     let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
     let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
     let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
