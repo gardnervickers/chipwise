@@ -193,6 +193,7 @@ impl Planner<'_> {
     }
 
     fn facing(&self, id: &str, floor: f64) -> Toolpath {
+        let direction = LineDirection::Zigzag;
         self.run(
             id,
             "flat",
@@ -203,7 +204,7 @@ impl Planner<'_> {
                     stepdown: 0.4,
                     stepover: 0.52,
                     angle: 0.0,
-                    direction: LineDirection::Zigzag,
+                    direction,
                     cut_direction: CutDirection::Climb,
                     overhang: 0.08,
                     lead_off: 0.08,
@@ -215,7 +216,7 @@ impl Planner<'_> {
             },
             floor,
             Projection::CheckOnly,
-            facing::link_options(),
+            facing::link_options(direction),
         )
     }
 

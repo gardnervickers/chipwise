@@ -255,6 +255,8 @@ pub fn operation_catalog() -> Value {
                 "stepdown_mm",
                 "stepover_mm",
                 "floor_z_mm",
+                "total_depth_mm",
+                "bottom_allowance_mm",
                 "surface_finish_ra",
                 "pattern",
                 "pass_angle_deg",

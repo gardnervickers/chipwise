@@ -337,7 +337,8 @@ impl State {
         tag: &MoveTag,
         cutting_lead: bool,
     ) -> Result<Option<Connection>, PlanError> {
-        if let Some(previous) = self.end
+        if !checks.options.full_retract_between_pieces
+            && let Some(previous) = self.end
             && let Some(link) = self.local(checks, previous, pass, lead, tag)?
         {
             return Ok(Some(link));
@@ -566,7 +567,8 @@ impl State {
         tag: &MoveTag,
     ) -> Result<Option<Connection>, PlanError> {
         let target = access.start;
-        if let Some(previous) = self.end
+        if !checks.options.full_retract_between_pieces
+            && let Some(previous) = self.end
             && previous.pose().axis == target.axis
         {
             if checks.options.prefer_local_link

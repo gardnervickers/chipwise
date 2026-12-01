@@ -50,7 +50,7 @@ const bore = [num('depth','Depth','mm'),stepdown,stepover,
   num('boreFinishAllowance','Radial finish allowance','mm',0),walls,floors];
 
 const strategies = {
-  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),floorZ,pattern,passAngle,linking,direction],
+  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),num('leaveFloors','Top allowance','mm'),floorZ,pattern,passAngle,linking,direction],
   adaptive:pocket, pocket, slot:pocket,
   rough3d:rough, restRough:[stepdown,stepover,...restFields],
   rest:[stepover,stepdown,passAngle,select('finishStrategy','Finishing pattern',options('automatic','parallel','waterline')),
@@ -173,7 +173,7 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
     key === 'springPasses' && op.kind !== 'threadMill';
   const synchronized = op.kind === 'tap' && op.params?.tapMode?.value !== 'threadMill' && ['feed','plunge'].includes(key);
-  const readOnly = synchronized || !editable || attrs.disabled || ['coolant','totalDepth'].includes(key) || source === 'job' && presetField;
+  const readOnly = synchronized || !editable || attrs.disabled || key === 'coolant' || source === 'job' && presetField;
   const numeric = attrs.type === 'number' && !readOnly;
   return field(`param-${key}`,label,numeric && source !== 'override' ? '' : value,{
     ...attrs, type:synchronized ? 'text' : attrs.type, placeholder:numeric || value == null && attrs.type === 'number' ? placeholder : undefined,
@@ -316,7 +316,7 @@ export function opPanel(s) {
   const allowance = finishAllowances(s.job.settings.prefs?.finishAllowance);
   const visibleStrategy = strategy.filter(([key]) => !panelFields.has(key) && (key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value'));
   const essentialKeys = {
-    facing:['totalDepth','stepoverPct','stepover','stepdown'],
+    facing:['totalDepth','leaveFloors','stepoverPct','stepover','stepdown'],
     contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
     flatFinish:['ra','pattern','stepover'],
     wallFinish:['ra','stepdown','cutDirection'],
