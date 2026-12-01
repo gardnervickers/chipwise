@@ -4,13 +4,40 @@ pub(super) fn available(
     ctx: &PatternCtx<'_>,
     edge: &Edge,
     placement: Placement,
-    tolerance: f64,
     notes: &mut Vec<SkipNote>,
 ) -> Result<Vec<Seg2>, PlanError> {
-    if ctx.stock.is_none() && ctx.region.is_none() {
-        return Ok(vec![edge.curve]);
+    let intervals = ctx
+        .region
+        .map_or_else(
+            || Ok(vec![0.0..1.0]),
+            |region| region.segment_intervals(edge.curve),
+        )
+        .map_err(|err| error(ctx, None, err.to_string()))?;
+    let mut result = Vec::new();
+    for interval in intervals {
+        let curve = portion(edge.curve, interval.start, interval.end);
+        if curve.length() <= 1e-10 {
+            continue;
+        }
+        if ctx.stock.is_none() {
+            result.push(curve);
+            continue;
+        }
+        let count = (curve.length() / 0.5).ceil();
+        append_stock_ready(ctx, edge, curve, placement, count, &mut result, notes)?;
     }
-    let count = (edge.curve.length() / 0.5).ceil();
+    Ok(result)
+}
+
+fn append_stock_ready(
+    ctx: &PatternCtx<'_>,
+    edge: &Edge,
+    curve: Seg2,
+    placement: Placement,
+    count: f64,
+    result: &mut Vec<Seg2>,
+    notes: &mut Vec<SkipNote>,
+) -> Result<(), PlanError> {
     if count > 100_000.0 {
         return Err(error(
             ctx,
@@ -20,38 +47,37 @@ pub(super) fn available(
     }
     let count = count as usize;
     let fraction = |i| i as f64 / count as f64;
-    let mut result = Vec::new();
     let mut kept = None;
     let mut stock_skipped = false;
     for index in 0..count {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let t = fraction(index).midpoint(fraction(index + 1));
-        let point = edge.curve.point_at(t);
-        let selected = ctx
-            .region
-            .is_none_or(|region| region.contains(point, tolerance) != Containment::Outside);
-        let has_stock = if selected {
-            stock_ready(ctx, edge.curve, t, placement)?
-        } else {
-            false
-        };
+        let has_stock = stock_ready(ctx, curve, t, placement)?;
         if has_stock {
             kept.get_or_insert(index);
             stock_skipped = false;
         } else {
             if let Some(start) = kept.take() {
-                result.push(portion(edge.curve, fraction(start), fraction(index)));
+                result.push(portion(curve, fraction(start), fraction(index)));
             }
-            if selected && !stock_skipped {
-                notes.push(note(ctx, edge, t, SkipReason::UnpreparedStock)?);
+            if !stock_skipped {
+                notes.push(SkipNote {
+                    edge: edge.id.clone(),
+                    at: lift(
+                        ctx,
+                        curve.point_at(t),
+                        edge.top - edge.modeled.map_or(0.0, |b| b.depth),
+                    )?,
+                    reason: SkipReason::UnpreparedStock,
+                });
             }
-            stock_skipped = selected;
+            stock_skipped = true;
         }
     }
     if let Some(start) = kept {
-        result.push(portion(edge.curve, fraction(start), 1.0));
+        result.push(portion(curve, fraction(start), 1.0));
     }
-    Ok(result)
+    Ok(())
 }
 
 fn stock_ready(
@@ -87,8 +113,9 @@ fn stock_ready(
     // wall that has already been cleared within the stock resolution.
     let wall_probe = 2.0 * tolerance;
     let wall_height = placement.top - placement.depth - tolerance;
-    if !occupied(point + inward * wall_probe, wall_height)?
-        || occupied(point - inward * wall_probe, wall_height)?
+    let wall = point - inward * (placement.wall_draft * (placement.top - wall_height));
+    if !occupied(wall + inward * wall_probe, wall_height)?
+        || occupied(wall - inward * wall_probe, wall_height)?
     {
         return Ok(false);
     }
@@ -96,7 +123,7 @@ fn stock_ready(
     // A probe further out is in the strip this operation is meant to cut.
     let cut_depth = placement.top - placement.depth * 0.5;
     let near_bevel = (placement.width * 0.5 - tolerance * 0.5).max(placement.width * 0.25);
-    let cut_probe = point + inward * near_bevel;
+    let cut_probe = point + inward * (near_bevel - placement.wall_draft * placement.depth * 0.5);
     occupied(cut_probe, cut_depth)
 }
 
@@ -193,4 +220,22 @@ pub(super) fn start_on_straight(contour: &Contour2, min_length: f64) -> Vec<Seg2
     result.extend_from_slice(&segments[..index]);
     result.push(Seg2::Line { from, to: midpoint });
     result
+}
+
+pub(super) fn trim_ends(path: &Contour2, reach: f64) -> Vec<Seg2> {
+    let limit = path.length() - reach;
+    let mut from = 0.0;
+    path.segments()
+        .iter()
+        .filter_map(|&curve| {
+            let length = curve.length();
+            let to = from + length;
+            let lo = from.max(reach);
+            let hi = to.min(limit);
+            let piece = (hi > lo + 1e-10)
+                .then(|| portion(curve, (lo - from) / length, (hi - from) / length));
+            from = to;
+            piece
+        })
+        .collect()
 }

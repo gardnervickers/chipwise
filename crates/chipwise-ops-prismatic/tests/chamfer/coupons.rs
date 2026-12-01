@@ -88,6 +88,7 @@ pub fn boss(round: bool) -> (Case, Vec<Edge>) {
             top: 0.0,
             faces: vec![TOP, WALL],
             modeled: None,
+            wall_draft: 0.0,
         })
         .collect();
     (case, edges)
@@ -288,6 +289,7 @@ pub fn through_hole() -> (Case, Vec<Edge>, chipwise_toolpath::Toolpath) {
             top: 0.0,
             faces: vec![TOP, WALL],
             modeled: None,
+            wall_draft: 0.0,
         })
         .collect();
 
@@ -424,6 +426,7 @@ pub fn rounded_pocket() -> (Case, Vec<Edge>, chipwise_toolpath::Toolpath) {
             top: 0.0,
             faces: vec![TOP, WALL],
             modeled: None,
+            wall_draft: 0.0,
         })
         .collect();
 

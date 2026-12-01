@@ -69,6 +69,16 @@ fn plan(
     chart_mount: Rigid<Part, Part>,
     stock: &dyn StockView,
 ) -> Result<Toolpath, PlanError> {
+    plan_with_authorization(case, pattern, chart_mount, stock, false).map(|(path, _)| path)
+}
+
+fn plan_with_authorization(
+    case: &Case,
+    pattern: &Chamfer,
+    chart_mount: Rigid<Part, Part>,
+    stock: &dyn StockView,
+    authorize: bool,
+) -> Result<(Toolpath, chipwise_geom::removal::RemovalVolumes), PlanError> {
     let mut scene = ClearanceScene::new();
     scene
         .add_part("retained design", &case.part, 0.0, 0.0)
@@ -107,18 +117,23 @@ fn plan(
         model: &machine,
         setup: &setup,
     };
-    let mut env = PlanEnv {
-        part: &case.part,
-        part_bvh: &Bvh::new(&case.part),
-        scene: &scene,
-        pose_obstacles: None,
-        assembly: &assembly,
-        admissible: &admissible,
-        tolerance,
-        stock: Some(stock),
-        cancellation: Default::default(),
-        progress: None,
-    };
+    let part_bvh = Bvh::new(&case.part);
+    macro_rules! environment {
+        () => {
+            PlanEnv {
+                part: &case.part,
+                part_bvh: &part_bvh,
+                scene: &scene,
+                pose_obstacles: None,
+                assembly: &assembly,
+                admissible: &admissible,
+                tolerance,
+                stock: Some(stock),
+                cancellation: Default::default(),
+                progress: None,
+            }
+        };
+    }
     let job = OpInput {
         op: OpId(OP.into()),
         tool: ToolId(case.tools[0].id().into()),
@@ -145,8 +160,26 @@ fn plan(
     };
     let mut options = Chamfer::link_options(0.65);
     options.stock_margin = 0.04;
+    options.local_stock_clearance = authorize;
     let linker = StandardLinker::new(options, Some(stock));
-    pipeline::plan(&job, &mut env, &linker)
+    let removal = if authorize {
+        pipeline::authorized_removal(&job, &environment!())?
+    } else {
+        Default::default()
+    };
+    if !removal.is_empty() {
+        scene.set_authorized_removal(removal.clone());
+    }
+    let path = pipeline::plan_with_options(
+        &job,
+        &mut environment!(),
+        &linker,
+        &pipeline::PlanOptions {
+            local_stock_bounds: authorize,
+            ..Default::default()
+        },
+    )?;
+    Ok((path, removal))
 }
 
 fn cut_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
@@ -674,14 +707,11 @@ fn verify_internal((mut case, edges, prior): (Case, Vec<Edge>, Toolpath), name: 
     baseline(&report, name, arcs);
 }
 
-#[test]
-fn faced_boss_has_a_cold_committed_stock_plan_under_100_ms() {
-    let (mut case, edges) = coupons::boss(false);
+fn prepare_boss_stock(case: &mut Case) -> (DexelStock, Toolpath) {
     let StockShape::Box { max, .. } = &mut case.stock else {
         unreachable!()
     };
     max[2] = 0.2;
-    case.id = "chamfer/faced-boss".into();
     case.tools.push(coupons::prep_tool("face-prep", 1.0));
     let left = -2.25;
     let right = 2.25;
@@ -705,7 +735,15 @@ fn faced_boss_has_a_cold_committed_stock_plan_under_100_ms() {
         Point3::new(left, rows[0], 0.6),
         &stations,
     );
-    let stock = commit_prefix(&case, &prior);
+    let stock = commit_prefix(case, &prior);
+    (stock, prior)
+}
+
+#[test]
+fn faced_boss_has_a_cold_committed_stock_plan_under_100_ms() {
+    let (mut case, edges) = coupons::boss(false);
+    case.id = "chamfer/faced-boss".into();
+    let (stock, prior) = prepare_boss_stock(&mut case);
     let pattern = pattern(edges, Selection::default());
     let start = Instant::now();
     let path = plan(&case, &pattern, Rigid::identity(), &stock).unwrap();
@@ -743,4 +781,69 @@ fn spot_drill_uses_the_conical_flank_for_two_width_passes() {
     assert!((depths[1] - depths[0] - WIDTH * 0.5).abs() < 1e-9);
     assign(&mut case, path);
     assert_pass(&evaluate(&case, XYZ, None));
+}
+
+#[test]
+fn native_sharp_boss_cuts_only_the_authorized_bevel() {
+    let (mut case, mut edges) = coupons::boss(false);
+    let StockShape::Box { min, max } = case.stock else {
+        unreachable!()
+    };
+    case.part = Fixture::box_from_bounds("sharp design", min.into(), max.into())
+        .unwrap()
+        .mesh;
+    // Authorize one source edge, with adjoining walls still belonging to the
+    // sharp design. The probe interval clears the terminal cutter footprint.
+    edges.truncate(1);
+    let source = edges[0].curve;
+    let probe = chipwise_geom::Seg2::Line {
+        from: source.point_at(0.23),
+        to: source.point_at(0.77),
+    };
+    case.expectations = vec![coupons::width_gate(vec![probe])];
+    let (stock, prior) = prepare_boss_stock(&mut case);
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let pattern = pattern(edges.clone(), Selection::default()).protect_sharp_caps();
+                let start = Instant::now();
+                let (path, removal) = plan_with_authorization(
+                    &case,
+                    &pattern,
+                    Rigid::identity(),
+                    &stock.fresh_query_view(),
+                    true,
+                )
+                .unwrap();
+                (path, removal, start.elapsed().as_secs_f64() * 1000.0)
+            })
+    };
+    let (path, removal, ms) = run(4);
+    let (single_thread, single_volume, _) = run(1);
+    assert_eq!(path, single_thread);
+    assert_eq!(removal, single_volume);
+    eprintln!("sharp boss cold against committed stock {ms:.3} ms");
+    assert!(ms < 100.0, "{ms:.3} ms");
+    assert!(!removal.is_empty());
+    assert!(cut_moves(&path).count() >= 1);
+    assign(&mut case, path);
+    case.operations[0].target_faces.clear();
+    prepend(&mut case, prior);
+    let program = post_case(&case, XYZ).unwrap();
+    let authorization = std::sync::Arc::new(move |op, point| {
+        op == 1 && removal.contains(Point3::from_array(point))
+    });
+    let posted = program
+        .replay_with_removal(&case, PITCH, authorization)
+        .unwrap();
+    let metrics = posted.measure(&case, PITCH).unwrap();
+    assert_eq!(metrics.gouge_max_mm, 0.0);
+    assert!(metrics.collisions.is_empty());
+    let gates = chipwise_camcheck::gate::standard_gates(&case, &metrics);
+    assert!(gates.iter().all(|gate| gate.pass), "{gates:#?}");
+    let unscoped = program.replay(&case, PITCH).unwrap();
+    assert!(unscoped.measure(&case, PITCH).unwrap().gouge_max_mm > 0.0);
 }
