@@ -24,7 +24,8 @@ Use the workbench at the supplied URL through a real browser. Use its visible sc
 Use the available Playwright browser tools or open a Node REPL (`node`) with the installed `playwright` package available. In the same running REPL, create a headless persistent Chromium context and open the workbench once. If your environment requires a preinstalled Chromium executable, pass its path as `executablePath` in the launch options.
 
 ```js
-const { chromium } = await import('playwright')
+// require honours NODE_PATH; a dynamic import() does not.
+const { chromium } = require('playwright')
 const { mkdtemp, mkdir } = await import('node:fs/promises')
 const { tmpdir } = await import('node:os')
 const { join } = await import('node:path')
