@@ -84,11 +84,27 @@ async fn wait_for_plan(app: &Router, job: &str) -> Value {
 }
 
 async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value) {
+    upload(app, filename, step, None).await
+}
+
+/// Open a saved draft against its STEP, so only its enabled operations are planned.
+async fn upload(
+    app: &Router,
+    filename: &str,
+    step: &[u8],
+    saved: Option<&Value>,
+) -> (String, Value) {
     let mut body = format!(
         "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"
     )
     .into_bytes();
     body.extend_from_slice(step);
+    if let Some(saved) = saved {
+        body.extend_from_slice(
+            format!("\r\n--test\r\nContent-Disposition: form-data; name=\"saved\"\r\n\r\n{saved}")
+                .as_bytes(),
+        );
+    }
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,
@@ -107,10 +123,12 @@ async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value
 
 #[tokio::test]
 async fn wear_contour_reports_posted_lines_and_spindle_speed() {
-    let app = super::super::router(None).unwrap();
-    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    // Recognize the default operations without planning their paths.
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    let (job, _) = create_job(&recognized, "bracket.step", BRACKET).await;
     let file = format!("{job}/file");
-    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    let mut draft = call(&recognized, "GET", &file, Value::Null, StatusCode::OK).await;
     draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
     draft["settings"]["workholding"] = json!("plate");
     let mut contour = None;
@@ -126,8 +144,8 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
         }
     }
     let contour = contour.unwrap();
-    let updated = call(&app, "PUT", &file, draft, StatusCode::OK).await;
-    let plan = &updated["job"];
+    let app = super::super::router(None).unwrap();
+    let (job, plan) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
     let row = plan["setups"][0]["ops"]
         .as_array()
         .unwrap()

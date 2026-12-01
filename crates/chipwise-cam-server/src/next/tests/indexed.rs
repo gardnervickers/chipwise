@@ -65,13 +65,13 @@ async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part) -> Value {
 
 #[tokio::test]
 async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
+    // Recognize the default operations without planning their paths.
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let app = super::super::super::router_for(recognized.clone());
     let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
-    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let session = recognized.find(job.rsplit('/').next().unwrap()).unwrap();
     let part = session.lock().unwrap().part.clone().unwrap();
-    let file = format!("{job}/file");
-    let mut draft = indexed_bracket_draft(&app, &file, &part).await;
+    let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part).await;
     // This third operation follows an actual A90 path. Its winding therefore
     // differs from what a resolver starting at zero would report.
     let ops = draft["engine"]["operations"].as_array_mut().unwrap();
@@ -80,8 +80,10 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
         json!({"id":third,"setup":"top","kind":"facing","order":ops.len(),
         "geometry":{"floor_z":40.},"enabled":false}),
     );
-    let edit = call(&app, "PUT", &file, draft, StatusCode::OK).await;
-    let rev = &edit["rev"];
+    let app = super::super::super::router(None).unwrap();
+    let (job, opened) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
+    let file = format!("{job}/file");
+    let rev = &opened["rev"];
     let saved = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     let face = |direction: Vec3| {
         let f = part.analysis["faces"]
