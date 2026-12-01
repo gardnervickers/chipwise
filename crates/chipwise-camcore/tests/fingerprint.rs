@@ -525,6 +525,14 @@ fn projection_fit_smoothing_and_link_options_change_the_key() {
             base,
             op_fingerprint_with_options(&job, &env, None, &smoothed).unwrap()
         );
+        let cutter_normals = PlanOptions {
+            contact_normal_crease_rad: None,
+            ..PlanOptions::default()
+        };
+        assert_ne!(
+            base,
+            op_fingerprint_with_options(&job, &env, None, &cutter_normals).unwrap()
+        );
         let options = PlanOptions::default();
         let default_linker = StandardLinker::new(LinkOptions::default(), None);
         let changed_linker = StandardLinker::new(

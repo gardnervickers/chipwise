@@ -355,6 +355,7 @@ fn rotating_axis_tip_chords_match_closed_form_sloped_plane() {
         .unwrap();
     assert!(result.stats.max_orientation_deviation > 0.0);
     assert!(result.stats.max_orientation_deviation <= FINISH.share(ToleranceStage::Orientation));
+    assert!(result.samples.len() <= 33, "{:?}", result.stats);
     let n = Vec3::new(-slope, 0.0, 1.0).normalize();
     let normal_offset = n.z * intercept;
     assert_dense_chord_bound(&result, path.length(), |s| {
