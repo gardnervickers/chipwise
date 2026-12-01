@@ -10,4 +10,5 @@ pub mod pencil;
 pub mod rest;
 pub mod rest_rough;
 pub mod scallop;
+mod smooth_guide;
 pub mod waterline;

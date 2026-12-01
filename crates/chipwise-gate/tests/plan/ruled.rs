@@ -78,6 +78,7 @@ fn ruled_wall_uses_authored_flank_poses() {
         PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
     let op = operation(&case, "ruled-wall", &chart, &RulingPoses, &UnusedPolicy);
     let report = GateRun::verify(&Slice {
+        preparation: &[],
         case: &case,
         operation: &op,
         machine: "xyzbc-head-head",

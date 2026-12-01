@@ -10,7 +10,7 @@ use chipwise_post::{
     WorkOffset,
     tcp::{self, Posted, Request, ToolAssignment},
 };
-use chipwise_sim::stock::{RemovalAuthorization, StockShape};
+use chipwise_sim::stock::{RemovalAuthorization, Simulation, StockShape};
 
 use crate::{
     Case, Error,
@@ -58,12 +58,22 @@ pub struct DecodedProgram {
 impl DecodedProgram {
     /// Simulate the decoded motion against this program's original case.
     pub fn simulate(self, case: &Case) -> Result<PostedReplay, Error> {
-        self.simulate_program(case, None)
+        self.simulate_program(case, None, None)
+    }
+
+    /// Simulate against the final material and sampling grid from an earlier replay.
+    pub fn simulate_from_stock(
+        self,
+        case: &Case,
+        incoming: Simulation,
+    ) -> Result<PostedReplay, Error> {
+        self.simulate_program(case, Some(Box::new(incoming)), None)
     }
 
     fn simulate_program(
         self,
         case: &Case,
+        incoming: Option<Box<Simulation>>,
         removal: Option<RemovalAuthorization>,
     ) -> Result<PostedReplay, Error> {
         let machine_collision = self
@@ -71,7 +81,8 @@ impl DecodedProgram {
             .map(|trace| trace.first_collision(case))
             .transpose()?
             .flatten();
-        let mut sweep = crate::sweep::sweep_motion(case, self.motion, self.spacing_mm, removal)?;
+        let mut sweep =
+            crate::sweep::sweep_motion(case, self.motion, self.spacing_mm, incoming, removal)?;
         sweep.machine_collision = machine_collision;
         Ok(PostedReplay {
             sweep,
@@ -153,7 +164,7 @@ impl PostedCase {
         removal: impl Into<RemovalAuthorization>,
     ) -> Result<PostedReplay, Error> {
         self.decode(spacing_mm)?
-            .simulate_program(case, Some(removal.into()))
+            .simulate_program(case, None, Some(removal.into()))
     }
 }
 

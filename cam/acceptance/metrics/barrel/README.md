@@ -20,17 +20,25 @@ All eight replays passed. ISO TCP and LinuxCNC TCP produced the same metrics
 for each profile and cutter. The per-dialect rows and full program times are
 in the [posted baseline](blade.posted.fast.baseline.json).
 
-| Profile | Cutter | Passes | Stepover (mm) | Cutting length (mm) | Finish (s) | Peak cusp (mm) | Coverage | Gouge (mm) | Collisions |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `xyzac-table-table` | Ball4 | 53 | 1.297115 | 3323.430 | 1458.386 | 0.222497 | 100% | 0 | 0 |
-| `xyzac-table-table` | Barrel | 45 | 1.519318 | 3297.631 | 1766.757 | 0.133029 | 100% | 0 | 0 |
-| `xyzbc-head-table` | Ball4 | 53 | 1.297115 | 3323.430 | 1458.386 | 0.222497 | 100% | 0 | 0 |
-| `xyzbc-head-table` | Barrel | 45 | 1.519318 | 3297.631 | 1766.510 | 0.133029 | 100% | 0 | 0 |
+| Profile | Cutter | Passes | Stepover (mm) | Cutting length (mm) | Points | Finish (s) | Peak cusp (mm) | Coverage | Gouge (mm) | Collisions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `xyzac-table-table` | Ball4 | 53 | 1.297115 | 3323.430 | 12,773 | 1458.386 | 0.222497 | 100% | 0 | 0 |
+| `xyzac-table-table` | Barrel | 45 | 1.519318 | 3297.588 | 10,845 | 1181.295 | 0.133029 | 100% | 0 | 0 |
+| `xyzbc-head-table` | Ball4 | 53 | 1.297115 | 3323.430 | 12,773 | 1458.386 | 0.222497 | 100% | 0 | 0 |
+| `xyzbc-head-table` | Barrel | 45 | 1.519318 | 3297.588 | 10,845 | 1181.027 | 0.133029 | 100% | 0 | 0 |
 
-The barrel's spanwise stepover is 1.17× the Ball4 stepover. The achievable
-finish takes about 21% longer on either profile. The barrel planner used
-25,965 cutting samples and 0.186 s of elapsed setup and planning in the
-recorded run. Timing is advisory unless the plan budget is enabled.
+The barrel's spanwise stepover is 1.17× the Ball4 stepover. Its original
+equal-azimuth sampling crowded points around the rounded edges and left
+long chords across the faces where the barrel axis changes pitch. Sampling
+uniformly in the mean of section angle and normal azimuth reduces the path
+from 576 to 240 cutting chords per ring. Quarter-chord probes measured at
+most 0.004202 mm of tip error and 0.003488 mm of axis error at assembly reach.
+
+With exact-stop timing, the barrel finish on the AC profile dropped from
+1766.757 s to 1181.295 s. The BC profile dropped from 1766.510 s to
+1181.027 s. The barrel now finishes about 19% faster than Ball4 on both
+profiles. Barrel setup and planning took 0.061 s in the recorded run.
+The wall-clock planning budget is enforced in opt-in runs.
 
 ```sh
 CHIPWISE_ENFORCE_PLAN_BUDGET=1 nix develop ~/src/github.com/gardnervickers/chipwise -c \

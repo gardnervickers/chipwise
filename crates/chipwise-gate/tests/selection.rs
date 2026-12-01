@@ -177,6 +177,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
         let selected = operation.with_selection(selection);
         let operation = selected.as_input();
         GateRun::run(&Slice {
+            preparation: &[],
             case: &case,
             operation: &operation,
             machine: "xyz",

@@ -13,10 +13,11 @@ mod tests;
 use std::{collections::BTreeMap, f64::consts::FRAC_PI_2};
 
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
+use chipwise_kinematics::IDENTITY;
 use chipwise_sim::{
     part::PartMesh,
     stock::{
-        PoseMove, RemovalAuthorization, Settings, Simulation,
+        PoseMove, RemovalAuthorization, Settings, Simulation, StockTransfer,
         simulate_poses_with_transfer_and_removal,
     },
 };
@@ -233,7 +234,7 @@ pub fn motion(case: &Case, level: Level) -> Result<Motion, Error> {
 /// Fixture witnesses are derived from the same emitted pose pairs as stock.
 pub fn sweep(case: &Case, level: Level, spacing_mm: f64) -> Result<Sweep, Error> {
     let motion = motion(case, level)?;
-    sweep_motion(case, motion, spacing_mm, None)
+    sweep_motion(case, motion, spacing_mm, None, None)
 }
 
 /// Replay canonical motion with the supplied operation-scoped removal volumes.
@@ -244,18 +245,19 @@ pub fn sweep_with_removal(
     removal: impl Into<RemovalAuthorization>,
 ) -> Result<Sweep, Error> {
     let motion = motion(case, level)?;
-    sweep_motion(case, motion, spacing_mm, Some(removal.into()))
+    sweep_motion(case, motion, spacing_mm, None, Some(removal.into()))
 }
 
 pub(crate) fn sweep_motion(
     case: &Case,
     motion: Motion,
     spacing_mm: f64,
+    incoming: Option<Box<Simulation>>,
     removal: Option<RemovalAuthorization>,
 ) -> Result<Sweep, Error> {
     // Capture raw deviation evidence. Gates apply tolerance and spacing once,
     // after querying the measured results.
-    let simulation = simulate(case, &motion, spacing_mm, 0.0, removal)?;
+    let simulation = simulate(case, &motion, spacing_mm, 0.0, incoming.as_deref(), removal)?;
     let fixture_collisions = fixture::collisions(case, &motion)?;
     let part_collisions = if case.benchmark.is_some() {
         fixture::part_collisions(case, &motion)?
@@ -276,6 +278,7 @@ pub(crate) fn simulate(
     motion: &Motion,
     spacing_mm: f64,
     finish_tolerance: f64,
+    incoming: Option<&Simulation>,
     removal: Option<RemovalAuthorization>,
 ) -> Result<Simulation, Error> {
     if !spacing_mm.is_finite() || spacing_mm <= 0.0 {
@@ -302,6 +305,12 @@ pub(crate) fn simulate(
         case.part.face_of().iter().map(|id| id.0 as usize).collect(),
     )
     .map_err(Error::Oracle)?;
+    let transfer = incoming
+        .map(|stock| {
+            StockTransfer::new(stock, IDENTITY)
+                .ok_or_else(|| Error::Oracle("Stock transfer requires a rigid mounting".into()))
+        })
+        .transpose()?;
     let removal = if case.authorized_removal.is_empty() {
         removal
     } else {
@@ -330,10 +339,10 @@ pub(crate) fn simulate(
         &tools,
         Some(&part),
         Settings {
-            spacing: Some(spacing_mm),
+            spacing: incoming.is_none().then_some(spacing_mm),
             finish_tolerance,
         },
-        None,
+        transfer,
         removal,
     )
     .map_err(Error::Oracle)

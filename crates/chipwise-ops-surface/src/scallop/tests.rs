@@ -1,4 +1,6 @@
-use chipwise_camcore::{chart::PlaneChart, pipeline::CancellationToken, select::Target};
+use chipwise_camcore::{
+    axis::Fixed, chart::PlaneChart, pipeline::CancellationToken, select::Target,
+};
 use chipwise_cutter::{Cutter, CutterShape};
 use chipwise_geom::{FaceInfo, MeshBuildOptions, Rigid, SurfaceHint, tolerance::ToleranceBudget};
 use chipwise_toolpath::OpId;
@@ -188,4 +190,69 @@ fn point_source_connects_nested_levels_as_one_guide() {
     let points = path.points();
     assert!(points[0].truncate().length() < 0.25);
     assert!(points.last().unwrap().truncate().length() > 1.75);
+}
+
+#[test]
+fn smoothed_straight_contact_guide_compensates_a_tilted_ball_nose() {
+    let mesh = TriMesh::new(
+        vec![
+            Point3::new(-1.0, -1.0, 0.0),
+            Point3::new(2.0, -1.0, 0.0),
+            Point3::new(0.0, 2.0, 0.0),
+        ],
+        vec![[0, 1, 2]],
+        vec![FaceId(0)],
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Plane {
+                normal: Unit3::Z,
+                offset_mm: 0.0,
+            },
+        }],
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
+    let radius = 2.0;
+    let (sin, cos) = 20.0_f64.to_radians().sin_cos();
+    let policy = Fixed(Unit3::new(Point3::new(sin, 0.0, cos)).unwrap());
+    let cutter = Cutter::new(
+        CutterShape::Ball {
+            diameter: 2.0 * radius,
+        },
+        8.0,
+    )
+    .unwrap();
+    let tolerance = ToleranceBudget::finishing();
+    let ctx = PatternCtx {
+        op: &OpId("scallop-smoothed-straight".into()),
+        chart: &chart,
+        region: None,
+        cutter: &cutter,
+        tolerance: &tolerance,
+        stock: None,
+        depth: 0.0,
+        cancellation: &CancellationToken::default(),
+    };
+    let pattern = Scallop::new(&mesh, 0.04)
+        .with_cusp_metric(&policy, None)
+        .with_smoothed_contact_guides();
+    let guide = pattern
+        .prepare_guide(
+            &ctx,
+            &Bvh::new(&mesh),
+            &Surface::new(&mesh),
+            vec![Point3::ZERO, 0.5 * Point3::Y, Point3::Y],
+            Nose::new(&cutter),
+            PassInfo::cut(0, 0.0),
+        )
+        .unwrap();
+
+    let floor = radius * (1.0 - cos) - 2.0 * tolerance.share(ToleranceStage::Contact);
+    for point in guide.points() {
+        assert!((point.x + radius * sin).abs() < 1.0e-12, "{point:?}");
+        assert!((point.z - floor).abs() < 1.0e-12, "{point:?}");
+    }
+    assert_eq!(guide.points()[0].y, 0.0);
+    assert_eq!(guide.points().last().unwrap().y, 1.0);
 }
