@@ -585,6 +585,9 @@ pub struct CutConstraints {
     pub max_deflection_mm: Option<f64>,
     #[serde(default)]
     pub radial_chip_thinning: Option<bool>,
+    /// Require the modeled maximum chip thickness to meet the chipload range minimum.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enforce_min_chip_thickness: bool,
     #[serde(default)]
     pub max_cutting_force_n: Option<f64>,
     #[serde(default)]

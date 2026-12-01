@@ -1,4 +1,7 @@
-use chipwise_feeds::*;
+use chipwise_feeds::{
+    calculator::{builtin_material, builtin_strategy},
+    *,
+};
 use serde_json::{json, Value};
 
 fn profiles(profile: &str) -> ProfileSnapshot {
@@ -28,6 +31,65 @@ fn options(profile: &str) -> ProfiledOptions {
         restarts: 4,
         ..Default::default()
     }
+}
+
+#[test]
+fn plastics_finish_respects_the_minimum_chip_at_light_radial_engagement() {
+    let mut p = profiles("wall_finishing");
+    p.strategy = builtin_strategy("profile_finishing");
+    p.material = builtin_material("acetal").unwrap();
+    p.tool.diameter_mm = 12.0;
+    p.tool.flutes = 3;
+    p.tool.max_deflection_mm = 0.05;
+    p.tool.material_overrides.clear();
+    p.machine.min_rpm = 3_000.0;
+    p.machine.max_rpm = 24_000.0;
+    p.machine.max_feed_mm_min = 3_500.0;
+    p.machine.speed_ranges.clear();
+    let inputs = ProfiledOptions {
+        fixed_doc_mm: Some(5.0),
+        fixed_woc_mm: Some(0.3),
+        cut_load_percent: 100.0,
+        ..options("wall_finishing")
+    };
+    let corrected = calculate_profiled(&p, &inputs).unwrap().calculation;
+    let result = corrected
+        .result
+        .expect("slower compensated finish must fit");
+    let floor = corrected.request.constraints.chipload_mm.minimum;
+    let speed_floor_rpm = 305.0 * 1.05 * 1000.0 / (std::f64::consts::PI * p.tool.diameter_mm);
+    let radial_ratio: f64 = 0.3 / 12.0;
+    let thinning = 2.0 * (radial_ratio * (1.0 - radial_ratio)).sqrt();
+    let max_chip = thinning * result.feed_mm_min / (result.rpm * f64::from(p.tool.flutes));
+    assert!(result.rpm >= p.machine.min_rpm);
+    assert!(result.rpm < speed_floor_rpm);
+    assert!(result.feed_mm_min <= p.machine.max_feed_mm_min);
+    assert!(max_chip >= floor - 1e-9, "{max_chip} < {floor}");
+    assert!(
+        (result
+            .feed_diagnostics
+            .unwrap()
+            .max_chip_thickness_mm
+            .unwrap()
+            - max_chip)
+            .abs()
+            < 1e-9
+    );
+    assert!(corrected
+        .warnings
+        .iter()
+        .all(|note| !note.contains("may rub")));
+
+    p.machine.min_rpm = 9_000.0;
+    let fallback = calculate_profiled(&p, &inputs).unwrap().calculation;
+    let result = fallback
+        .result
+        .expect("an uncompensated finish can still fit");
+    assert!(result.rpm >= p.machine.min_rpm);
+    assert!(fallback
+        .warnings
+        .iter()
+        .any(|note| note.contains("may rub")));
 }
 
 #[test]

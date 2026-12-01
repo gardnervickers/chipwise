@@ -261,10 +261,16 @@ impl<'a> Evaluator<'a> {
         if feed_factor <= 0.0 {
             return invalid(point, "feed_factor");
         }
+        // Use the contact diameter consistently when enforcing the actual chip floor.
+        let engagement_radius = if constraints.enforce_min_chip_thickness {
+            effective_diameter_mm / 2.0
+        } else {
+            radius
+        };
         let engagement = if drill_like {
             180.0
         } else {
-            (1.0 - point.woc_mm.min(tool.diameter_mm) / radius)
+            (1.0 - point.woc_mm.min(engagement_radius * 2.0) / engagement_radius)
                 .clamp(-1.0, 1.0)
                 .acos()
                 .to_degrees()
@@ -434,6 +440,14 @@ impl<'a> Evaluator<'a> {
             }
         };
         violations.sort_by_key(|(name, _)| doc_first(name));
+        let chip_below_minimum =
+            !drill_like && max_chip < constraints.chipload_mm.minimum * (1.0 - 1e-9);
+        if constraints.enforce_min_chip_thickness && chip_below_minimum {
+            violations.push((
+                "max_chip_thickness_min".into(),
+                (constraints.chipload_mm.minimum - max_chip) / constraints.chipload_mm.minimum,
+            ));
+        }
         if rpm < machine.min_rpm {
             violations.push((
                 "rpm_min".into(),
@@ -620,7 +634,7 @@ impl<'a> Evaluator<'a> {
         {
             warnings.push(format!("The tool deflects about {deflection:.3} mm, {:.1}x its {:.3} mm limit{}. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.", deflection / tool.max_deflection_mm, tool.max_deflection_mm, constraints.max_deflection_mm.map(|cap| format!(" (roughing allows up to {cap:.3} mm)")).unwrap_or_default()));
         }
-        if !drill_like && max_chip < constraints.chipload_mm.minimum * (1.0 - 1e-9) {
+        if chip_below_minimum {
             warnings.push(format!("Actual maximum chip thickness {max_chip:.4} mm is below the chipload range minimum {:.4} mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.", constraints.chipload_mm.minimum));
         }
         CutResult {
@@ -1211,7 +1225,18 @@ fn boundary_starts(
                 if low > high {
                     continue;
                 }
-                for speed in sorted_unique(vec![low, (low + high) / 2.0, high]) {
+                let mut speeds = vec![low, (low + high) / 2.0, high];
+                if c.enforce_min_chip_thickness {
+                    // A compensated cut can need a narrow speed window. Seed
+                    // the edges of each available RPM range and its torque knee.
+                    speeds.extend(machine.speed_ranges.iter().flat_map(|range| {
+                        [range.min_rpm, range.peak_torque_rpm, range.max_rpm]
+                            .map(|rpm| (rpm * PI * diameter / 1000.0).clamp(low, high))
+                    }));
+                    speeds
+                        .push((machine.peak_torque_rpm * PI * diameter / 1000.0).clamp(low, high));
+                }
+                for speed in sorted_unique(speeds) {
                     let point = CutPoint {
                         surface_speed_m_min: speed,
                         chipload_mm: chip,

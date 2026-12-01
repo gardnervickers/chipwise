@@ -554,6 +554,7 @@ pub(crate) fn calculate_adjusted(
                 .radial_chip_thinning
                 .unwrap_or(strategy.resolved_radial_chip_thinning()),
         ),
+        enforce_min_chip_thickness: false,
         max_cutting_force_n: None,
         max_cusp_height_mm: options.max_cusp_height_mm,
         min_relative_tool_life: options.min_relative_tool_life,
