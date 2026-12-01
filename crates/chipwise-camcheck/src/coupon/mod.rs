@@ -7,8 +7,9 @@ mod pocket;
 pub mod scallop;
 mod sphere;
 mod stepped;
+pub mod swarf;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_geom::{Curve3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
 use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag};
@@ -29,6 +30,11 @@ pub fn cases() -> Vec<Case> {
         scallop::acceptance_case(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
         scallop::acceptance_case(scallop::Surface::Sphere)
             .expect("built-in scallop sphere is valid"),
+        swarf::tilted_plane().expect("built-in tilted plane wall is valid"),
+        swarf::drafted_wall().expect("built-in drafted boss is valid"),
+        swarf::cylinder().expect("built-in swarf cylinder is valid"),
+        swarf::cone().expect("built-in swarf cone is valid"),
+        swarf::twisted().expect("built-in twisted ruled wall is valid"),
     ]
 }
 
@@ -53,6 +59,13 @@ impl MeshBuilder {
     }
 
     pub(super) fn build(self) -> Result<TriMesh, Error> {
+        self.build_with_hints(BTreeMap::new())
+    }
+
+    pub(super) fn build_with_hints(
+        self,
+        hints: BTreeMap<FaceId, SurfaceHint>,
+    ) -> Result<TriMesh, Error> {
         let faces: BTreeSet<_> = self.face_ids.iter().copied().collect();
         TriMesh::new(
             self.vertices,
@@ -62,7 +75,7 @@ impl MeshBuilder {
                 .into_iter()
                 .map(|id| FaceInfo {
                     id,
-                    hint: SurfaceHint::Freeform,
+                    hint: hints.get(&id).copied().unwrap_or(SurfaceHint::Freeform),
                 })
                 .collect(),
             MeshBuildOptions {

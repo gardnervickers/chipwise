@@ -12,6 +12,8 @@ mod ruled;
 mod sphere;
 #[path = "plan/spline.rs"]
 mod spline;
+#[path = "plan/swarf.rs"]
+mod swarf;
 
 use chipwise_camcheck::{Case, ToolDefinition, coupon};
 use chipwise_camcore::{

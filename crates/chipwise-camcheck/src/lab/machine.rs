@@ -159,6 +159,9 @@ pub(super) fn replay(case: &Case, motion: &Motion) -> Result<Replay, Error> {
                 .ok_or_else(|| Error::Invalid("Missing pocket mounting".into()))?;
             ("xyzbc-head-table", seated(case, side.rigid, 0.0)?)
         }
+        id if id.starts_with("coupon/swarf-") => {
+            ("xyzbc-head-head", seated(case, Rigid::identity(), 0.0)?)
+        }
         _ => ("xyz", seated(case, Rigid::identity(), 0.0)?),
     };
     let lowering = lower_case(case, profile, mounting)?;
