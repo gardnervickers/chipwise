@@ -618,6 +618,20 @@ bracket contour and manifold restart regressions passed. The final mold
 replay reproduced all three R2 witness measurements and the typed
 unreachable volume.
 
+### Hand-off merge
+
+Merge `5fa4f846` integrates the pending main snapshot `2fde316d`. It keeps
+the rest and pencil registrations, scoped batched link certificates, and
+rolling replay alongside main's native hole clearance and stock checks.
+The Nix build and 134 focused tests passed. The independent posted mold
+replay found zero gouge, collisions, and rapids through stock. R2 blend
+residue measured 0.006–0.010 mm, with 9.814 mm³ reported as unreachable.
+
+`scripts/check.sh --fast` passed with 1,279 Rust tests, all 16 fast CAM
+cases, zero failing baseline changes, and 2,072 Python tests. The frozen
+feeds fixtures matched. The known shallow mold roughing timing gap remains
+open from pass 4.
+
 ## Upstream gaps
 
 - WP-22 can use the per-level centre region. The current radial spacing
