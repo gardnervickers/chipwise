@@ -6,6 +6,12 @@ profile's kinematics and the linker's `PoseClearance`, and emits NC through
 the TCP dialect registry. Camcheck decodes the emitted text and runs the
 stock and fixture oracles on those decoded moves.
 
+`Slice::preparation` accepts prior canonical operations in the same part
+frame. The planner and lowerer query a dexel snapshot made by committing
+these paths. Camcheck separately replays the preparation and transfers its
+final stock into the posted finish replay. The cycle time and stock-removal
+gate measure the finish from that point.
+
 `GateRun::run` reports completed stages, the first failure, available path
 artifacts, arc counts, and gate verdicts, and repeats passing runs to compare
 posted bytes. `GateRun::verify` returns an error if the report has a failure.

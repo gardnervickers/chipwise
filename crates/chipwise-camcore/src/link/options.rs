@@ -269,7 +269,10 @@ pub struct LinkOptions {
     pub reposition_axis_change: f64,
     /// Clearance to uncut stock in mm. The default of 0.4 is twice the roughing planner pitch.
     pub stock_margin: f64,
-    /// Permit rapids within the original stock bound when the stock is proved clear. Default is false.
+    /// Permit rapids within the original stock bound when the stock is proved clear.
+    /// Also use rapid for certified air portions of axial approaches and retracts.
+    /// Try shallow inclined entries where a local stock sweep finds clearance.
+    /// Default is false.
     pub allow_rapids_inside_stock_bound: bool,
 }
 

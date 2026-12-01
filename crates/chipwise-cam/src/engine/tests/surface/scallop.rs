@@ -1,12 +1,13 @@
 //! Constant-cusp finishing through contact, linking, posting and replay.
 
 use chipwise_camcheck::coupon::{
-    blade::{AIRFOIL_FACES, BLADE_CASE_ID, BladeParams},
+    blade::{AIRFOIL_FACES, BladeParams, prepared_ball_case},
     scallop::{self, BALL_RADIUS_MM, CUSP_MM, FACE, RIM_MM, Surface},
 };
 use chipwise_camcore::{
+    axis::{AxisCtx, AxisRequest, PassPoint},
     chart::{ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
-    link::StockLinking,
+    link::{LeadStyle, StockLinking},
     select::Target,
 };
 use chipwise_geom::{GeomError, Vec2};
@@ -281,6 +282,7 @@ fn scallop_mold_preview_plan_budget() {
     assert!(total.0 >= 0.95 * total.1, "{areas:?}");
     assert!(floor.0 >= 0.95 * floor.1);
     verified(GateRun::run(&Slice {
+        preparation: &[],
         case: &case,
         operation: &op,
         machine: "xyz",
@@ -555,16 +557,28 @@ impl Chart for BladeChart {
     }
 }
 
+// The analytic chart is the coupon's normal reference. Contact location
+// and collision checks still run against the full tessellated part.
+struct ChartLeadLean(LeadLean);
+
+impl AxisPolicy for ChartLeadLean {
+    fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
+        self.0.axis(at, ctx)
+    }
+}
+
 #[test]
-#[ignore = "blade LeadLean replays but its nominal cycle time is 1.07e6 s against 1800 s; follow-up"]
+#[ignore = "prepared AC/ISO finish exceeds 1800 s at 2353.62 s exact-stop and 2973.02 s jerk-limited"]
 fn scallop_blade_lead_lean_posts_and_replays() {
-    let mut case = coupon(BLADE_CASE_ID);
+    let mut case = prepared_ball_case().unwrap();
+    // The authored Ball4 finish is replaced by the scallop under test.
+    let (_, preparation) = case.operations.split_last().unwrap();
     case.cusp.clear();
     let chart = BladeChart(BladeParams::default());
-    let policy = LeadLean {
+    let policy = ChartLeadLean(LeadLean {
         lead: 2.0_f64.to_radians(),
         lean: -5.0_f64.to_radians(),
-    };
+    });
     // The framework's chart silhouette requires orthogonal chart metrics.
     // The twisted blade supplies a part-frame airfoil patch directly while
     // the full solid remains in the framework's contact and clearance scene.
@@ -575,7 +589,9 @@ fn scallop_blade_lead_lean_posts_and_replays() {
     let airfoil = chipwise_geom::region::restrict_faces(&case.part, &faces)
         .materialize(&case.part)
         .unwrap();
-    let pattern = Scallop::new(&airfoil, 0.08).with_cusp_metric(&policy, None);
+    let pattern = Scallop::new(&airfoil, 0.08)
+        .with_cusp_metric(&policy, None)
+        .with_smoothed_contact_guides();
     let mut op = operation(&case, "scallop-blade", &chart, &pattern, &policy, 0.0);
     op.allowance = 0.015;
     op.feeds.cut = 600.0;
@@ -583,7 +599,13 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         max_tilt: 20.0_f64.to_radians(),
         directions: 8,
     };
+    // Enter and leave the remaining finishing allowance on fed ramps.
+    let ramp = LeadStyle::Ramp {
+        length: 1.5,
+        angle: 35.0_f64.to_radians(),
+    };
     let report = GateRun::run(&Slice {
+        preparation,
         case: &case,
         operation: &op,
         machine: "xyzac-table-table",
@@ -591,8 +613,24 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         setup: Setup::default(),
         target_faces: &AIRFOIL_FACES.map(str::to_owned),
         spacing_mm: 0.22,
-        link_options: links(OrderingMode::AsGiven),
+        link_options: LinkOptions {
+            stock_linking: StockLinking::Incoming,
+            allow_rapids_inside_stock_bound: true,
+            cutting_leads: true,
+            lead_in: vec![ramp, LeadStyle::None],
+            lead_out: vec![ramp, LeadStyle::None],
+            ..links(OrderingMode::AsGiven)
+        },
         assembly: None,
     });
+    if let Some(lowered) = &report.lowered {
+        let mut by_kind = BTreeMap::<_, (usize, f64)>::new();
+        for motion in lowered.moves() {
+            let (count, seconds) = by_kind.entry(format!("{:?}", motion.semantic)).or_default();
+            *count += 1;
+            *seconds += motion.achievable_duration_s();
+        }
+        eprintln!("blade scallop achievable time by move kind: {by_kind:?}");
+    }
     verified(report);
 }

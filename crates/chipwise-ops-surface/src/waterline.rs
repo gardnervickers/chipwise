@@ -1,7 +1,6 @@
 //! Chart-oriented waterline finishing using the contact engine's level sets.
 
 mod flats;
-mod guide;
 mod levels;
 
 use chipwise_camcore::{
@@ -544,10 +543,12 @@ fn append_passes(
                         (tip - inset * axis.get(), axis)
                     })
                     .collect();
-                let (points, directions): (Vec<_>, Vec<_>) =
-                    guide::smooth(vertices, ctx.tolerance.share(ToleranceStage::Fitting))
-                        .into_iter()
-                        .unzip();
+                let (points, directions): (Vec<_>, Vec<_>) = crate::smooth_guide::with_directions(
+                    vertices,
+                    ctx.tolerance.share(ToleranceStage::Fitting),
+                )
+                .into_iter()
+                .unzip();
                 let path =
                     Polyline3::new(points).map_err(|error| invalid(ctx, error.to_string()))?;
                 if path.points().len() != directions.len() {

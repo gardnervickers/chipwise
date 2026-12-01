@@ -268,6 +268,80 @@ fn axial_withdrawal_feeds_until_clear_when_stock_gap_is_inside_motion_budget() {
     }
 }
 
+#[test]
+fn axial_access_rapids_only_over_the_certified_air_segment() {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([-1.0, 0.45, -0.2], [7.0, 1.0, 0.2])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let (path, _) = linked(
+        &milling,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            allow_rapids_inside_stock_bound: true,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    let [rapid_in, plunge, cut, lead, rapid_out] = moves.as_slice() else {
+        panic!("Expected two axial access segments on each side of the cut: {moves:?}");
+    };
+    assert_eq!(cut.kind, MoveKind::Cut);
+    assert_eq!(plunge.kind, MoveKind::Plunge);
+    assert_eq!(lead.kind, MoveKind::Lead);
+    assert_eq!(plunge.curve.end(), START);
+    assert_eq!(lead.curve.start(), END);
+    for rapid in [rapid_in, rapid_out] {
+        assert_eq!(rapid.kind, MoveKind::Rapid);
+        assert_eq!(rapid.feed, Feed::Rapid);
+    }
+    assert_eq!(rapid_in.curve.end(), plunge.curve.start());
+    assert_eq!(rapid_out.curve.start(), lead.curve.end());
+    for height in [plunge.curve.start().z, lead.curve.end().z] {
+        assert!((0.2..=0.65).contains(&height), "split height {height} mm");
+    }
+}
+
+#[test]
+fn inclined_entry_tries_local_stock_clearance_before_global_support() {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([-0.25, -1.0, -0.2], [0.25, 1.0, 18.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let tilt = DQuat::from_rotation_y(0.75);
+    let entry_length = |allow_rapids_inside_stock_bound| {
+        let (path, _) = linked(
+            &milling,
+            Some(&stock),
+            &[],
+            tilt,
+            LinkOptions {
+                allow_rapids_inside_stock_bound,
+                entry: vec![EntryStyle::RampZigzag {
+                    ramp_angle: 35.0_f64.to_radians(),
+                }],
+                ..LinkOptions::default()
+            },
+        )
+        .unwrap();
+        fixed_moves(&path)
+            .filter(|movement| movement.kind == MoveKind::Ramp)
+            .map(|movement| movement.curve.length())
+            .sum::<f64>()
+    };
+    let local = entry_length(true);
+    let global = entry_length(false);
+    assert!((0.0..3.0).contains(&local), "local ramp {local} mm");
+    assert!(global > 20.0, "global ramp {global} mm");
+}
+
 fn lead_options() -> LinkOptions {
     LinkOptions {
         lead_in: vec![

@@ -282,7 +282,14 @@ pub(super) fn axial_approach(
         return Ok(Some(Vec::new()));
     };
     if checks.approach_stock_clear(motion)? && checks.line_clear(motion)? {
-        Ok(Some(vec![motion]))
+        if checks.options.allow_rapids_inside_stock_bound {
+            let clear = checks.rapid_axial_breakpoint(to, from)?;
+            let rapid = Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid);
+            let plunge = Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge);
+            Ok(Some(rapid.into_iter().chain(plunge).collect()))
+        } else {
+            Ok(Some(vec![motion]))
+        }
     } else {
         Ok(None)
     }
@@ -299,22 +306,34 @@ pub(super) fn candidates(
     let stock_top = checks.entry_stock_top(target) + 4.0 * CURVE_EPS;
     let rise = (stock_top + checks.options.stock_margin).max(4.0 * CURVE_EPS);
     let ramp_rises = || {
-        // Try a fed descent in local air before committing to a long ramp
-        // from the global stock enclosure. The caller sweeps the descent.
-        let heights = checks.options.finish_stock.map_or([rise; 4], |limits| {
+        // Candidate descent heights above the entry, lowest first; the global
+        // rise from the stock enclosure is always last. Finishing tries a fed
+        // descent in local air before committing to a long ramp. With rapids
+        // allowed inside the stock bound, the axial sweep suggests a local
+        // height. Each height only proposes an entry: the caller still sweeps
+        // the descent and its access against stock and scene.
+        let mut heights = Vec::with_capacity(5);
+        if let Some(limits) = checks.options.finish_stock {
             let top = stock_top.max(4.0 * CURVE_EPS);
             let tolerance = checks.env.tolerance;
-            [
+            heights.extend([
                 tolerance.share(ToleranceStage::Contact).min(top),
                 (limits.skin_mm + tolerance.total()).min(top),
                 top,
-                rise,
-            ]
-        });
-        heights
-            .into_iter()
-            .enumerate()
-            .filter_map(move |(i, height)| (i == 0 || height > heights[i - 1]).then_some(height))
+            ]);
+        }
+        if checks.options.allow_rapids_inside_stock_bound {
+            let upper = raised(target, rise);
+            let near = checks.rapid_axial_breakpoint(target, upper)?;
+            if near.tip != upper.tip {
+                heights.push(near.tip.distance(target.tip).max(4.0 * CURVE_EPS));
+            }
+        }
+        heights.retain(|&height| height < rise);
+        heights.sort_by(f64::total_cmp);
+        heights.dedup_by(|later, earlier| *later <= *earlier);
+        heights.push(rise);
+        Ok::<_, PlanError>(heights)
     };
     let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
     let frame = if let Some(motion) = first_lead {
@@ -357,14 +376,14 @@ pub(super) fn candidates(
         } => {
             if let Some(frame) = frame {
                 let radius = diameter * radius_fraction;
-                let turns = (rise / (TAU * radius * ramp_angle.tan())).ceil().max(1.0);
-                if turns <= f64::from(MAX_ENTRY_TURNS) {
+                let sides = frame.sides(&samples[0], checks.options.lead_side);
+                for rise in ramp_rises()? {
+                    let turns = (rise / (TAU * radius * ramp_angle.tan())).ceil().max(1.0);
+                    if turns > f64::from(MAX_ENTRY_TURNS) {
+                        continue;
+                    }
                     let from = raised(target, rise).tip;
-                    for side in frame
-                        .sides(&samples[0], checks.options.lead_side)
-                        .into_iter()
-                        .flatten()
-                    {
+                    for side in sides.into_iter().flatten() {
                         if let Some(curve) = exact_helix(
                             from,
                             target.tip,
@@ -394,7 +413,7 @@ pub(super) fn candidates(
                     },
                     |motion| motion.curve.length(),
                 );
-                for rise in ramp_rises() {
+                for rise in ramp_rises()? {
                     let length = rise / ramp_angle.tan();
                     if length <= travel {
                         if let Some(motion) = Motion::line(
@@ -423,7 +442,7 @@ pub(super) fn candidates(
             }
         }
         EntryStyle::RampFollowingPass { ramp_angle } => {
-            for rise in ramp_rises() {
+            for rise in ramp_rises()? {
                 if let Some(moves) = ramp_following_pass(pass, target, rise, *ramp_angle) {
                     add(moves);
                 }

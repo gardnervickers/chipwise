@@ -361,6 +361,7 @@ fn replay(
     op.allowance = 0.0;
     op.depth = -0.2;
     GateRun::run(&Slice {
+        preparation: &[],
         case,
         operation: &op,
         machine,

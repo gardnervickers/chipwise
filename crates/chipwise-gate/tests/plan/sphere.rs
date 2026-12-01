@@ -68,6 +68,7 @@ fn sphere_contours_on_all_three_five_axis_profiles() {
         ("xyzbc-head-head", "iso-tcp"),
     ] {
         let report = GateRun::verify(&Slice {
+            preparation: &[],
             case: &case,
             operation: &op,
             machine,
