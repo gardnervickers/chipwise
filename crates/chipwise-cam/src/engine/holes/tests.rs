@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Instant,
+};
 
 use chipwise_camcheck::{
     Case, Operation as CheckedOperation, ToolDefinition, benchmark::report_plan_budget, gate,
@@ -244,6 +249,141 @@ fn production_thread_mill_samples() {
     production_samples(true);
 }
 
+#[test]
+#[ignore = "full bracket plan and fine posted stock replay"]
+fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
+    let part = analyse_step(BRACKET).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "setups":[{"id":"top","side":"top","fixture":"vise"}],
+        "fixtures":{"vise":{"underStockClearance":6.0},"items":[]},
+    }))
+    .unwrap();
+    let plan = JobPlanner::default().plan_preview(&part, job).unwrap();
+    let resolved = &plan.plan["setups"][0];
+    let program = &plan.programs[0];
+    let (case, posted) = post_hole_job("bracket", &part, &plan, program, resolved);
+    let targets = resolved["operations"].as_array().unwrap();
+    let operation = |kind: &str, diameter: f64| {
+        let target = targets
+            .iter()
+            .find(|target| target["kind"] == kind && target["diameter"] == diameter)
+            .expect("recognized bracket hole operation");
+        let index = program
+            .toolpaths
+            .iter()
+            .position(|path| target["id"] == path.op.0)
+            .unwrap_or_else(|| panic!("Operation did not plan: {target}"));
+        (index, target)
+    };
+    let (peck, drill9) = operation("holes", 9.);
+    let (drill6, _) = operation("holes", 6.);
+    assert_eq!(drill9["top_z"], -1.);
+    assert_eq!(drill9["bore_top_z"], -9.);
+    assert_eq!(drill9["bottom_z"], -26.);
+    let (round_pocket, pocket) = operation("holes", 20.);
+    let (counterbore, counter) = operation("counterbore", 15.);
+    assert!(peck < counterbore);
+    let lines: Vec<_> = posted.program.text.lines().collect();
+    for (index, cycle, expected_z) in [(peck, "G83", -29.7039), (drill6, "G81", -28.8026)] {
+        let blocks: BTreeSet<_> = posted
+            .program
+            .move_lines
+            .iter()
+            .filter(|row| row.operation == index)
+            .filter_map(|row| row.lines)
+            .flat_map(|linespan| &lines[linespan.first - 1..linespan.last])
+            .filter(|line| line.split_whitespace().any(|word| word == cycle))
+            .collect();
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        for line in blocks {
+            let word = |axis: char| {
+                line.split_whitespace()
+                    .find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+                    .unwrap()
+            };
+            assert!((word('Z') - expected_z).abs() < 1e-6, "{line}");
+            assert!(word('R') > word('Z'), "{line}");
+            eprintln!("{line}");
+        }
+    }
+
+    let replay = posted.replay(&case, 0.1).unwrap();
+    let stock = &replay.sweep.simulation;
+    for collision in &stock.collisions {
+        assert!(
+            !collision
+                .op
+                .is_some_and(|op| [peck, drill6, round_pocket, counterbore].contains(&op)),
+            "Hole operation contacts stock at NC line {:?}: {collision:?}",
+            replay.physical_lines.get(collision.line.saturating_sub(1))
+        );
+    }
+    for hit in &replay.sweep.fixture_collisions {
+        let origin = replay.sweep.motion.origin(hit.line).unwrap();
+        assert!(
+            ![peck, drill6, round_pocket, counterbore]
+                .iter()
+                .any(|&op| program.toolpaths[op].op.0 == origin.op_id),
+            "{hit:?}"
+        );
+    }
+
+    let (frame, axis) = environment::operation_frame(resolved).unwrap();
+    let chart = PlaneChart::new(frame);
+    for (index, target, pilot_radius) in
+        [(round_pocket, pocket, 0.0_f64), (counterbore, counter, 4.5)]
+    {
+        let radius = target["diameter"].as_f64().unwrap() / 2.;
+        let top = target["top_z"].as_f64().unwrap();
+        let floor = target["bottom_z"]
+            .as_f64()
+            .or_else(|| target["floor_z"].as_f64())
+            .unwrap();
+        let errors = stock
+            .deviation_metrics(chipwise_sim::stock::DeviationScope {
+                operation: Some(index),
+                faces: None,
+            })
+            .unwrap();
+        assert!(errors.gouge_max_mm <= case.tolerance_mm, "{errors:?}");
+        let mut max: f64 = 0.;
+        for center in target["centers"].as_array().unwrap() {
+            let [x, y]: [f64; 2] = serde_json::from_value(center.clone()).unwrap();
+            let center = Point2::new(x, y);
+            for outward in [Unit3::X, Unit3::Y, Unit3::NEG_X, Unit3::NEG_Y] {
+                let direction = Point2::new(outward.get().x, outward.get().y);
+                for fraction in [0.2, 0.5, 0.8] {
+                    let wall = chart
+                        .lift(center + direction * radius, top + fraction * (floor - top))
+                        .unwrap()
+                        .point;
+                    let error = gate::signed_thickness(stock, wall, -outward)
+                        .unwrap()
+                        .unwrap();
+                    max = max.max(error.abs());
+                }
+                let annulus = pilot_radius.midpoint(radius);
+                let floor_point = chart
+                    .lift(center + direction * annulus, floor)
+                    .unwrap()
+                    .point;
+                let error = gate::signed_thickness(stock, floor_point, axis)
+                    .unwrap()
+                    .unwrap();
+                max = max.max(error.abs());
+            }
+        }
+        eprintln!(
+            "{}: maximum wall/floor error {max:.3} mm, gouge {:.3} mm",
+            program.toolpaths[index].tool.0, errors.gouge_max_mm
+        );
+        assert!(
+            max <= case.tolerance_mm,
+            "Bore wall/floor error {max} mm: {target}"
+        );
+    }
+}
+
 fn production_samples(thread_mill: bool) {
     let output = std::env::var_os("CHIPWISE_HOLES_SAMPLE_OUT");
     let mut samples = Vec::new();
@@ -408,29 +548,20 @@ fn production_samples(thread_mill: bool) {
     }
 }
 
-fn replay(
+fn post_hole_job(
     name: &str,
     part: &Part,
     plan: &Planned,
     program: &SetupProgram,
-    thread_mill: bool,
-) -> Value {
+    resolved: &Value,
+) -> (Case, PostedCase) {
     let env = ProgramGeometry::new(part, &plan.job).unwrap();
     let library = import_library(&effective_tool_library(&plan.job).unwrap()).unwrap();
-    let resolved = plan.plan["setups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|setup| setup["id"] == program.setup)
-        .unwrap();
     let mut setup = setup_mount(resolved).unwrap();
-    let (frame, axis) = environment::operation_frame(resolved).unwrap();
-    let chart = PlaneChart::new(frame);
     let mut assemblies = BTreeMap::new();
     let mut tools = BTreeMap::new();
     let mut assignments = BTreeMap::new();
     let mut names = BTreeMap::new();
-    let mut expected = BTreeMap::<&str, usize>::new();
     let bounds = plan.job.stock.bounds(part.bbox).unwrap();
     let mut case = Case::from_mesh(
         format!("holes/{name}/{}", program.setup),
@@ -443,7 +574,6 @@ fn replay(
     );
     case.tolerance_mm = plan.job.finish_tolerance_mm;
     case.authorized_removal = program.authorized_removal.clone();
-    assert!(!case.authorized_removal.is_empty());
     for path in &program.toolpaths {
         let operation = plan
             .job
@@ -486,21 +616,6 @@ fn replay(
             allowance_mm: 0.,
             target_faces: vec![],
         });
-        for span in &path.spans {
-            if let Span::Cycle { cycle, holes, .. } = span {
-                let word = match cycle.kind {
-                    CycleKind::Drill => "G81",
-                    CycleKind::Dwell => "G82",
-                    CycleKind::Peck => "G83",
-                    CycleKind::ChipBreak => "G73",
-                    CycleKind::Bore => "G85",
-                    CycleKind::BoreDwell => "G89",
-                    CycleKind::RigidTap => "G33.1",
-                    _ => continue,
-                };
-                *expected.entry(word).or_default() += holes.len();
-            }
-        }
     }
     case.tools = tools.into_values().collect();
     let lower_tools = assemblies
@@ -515,7 +630,14 @@ fn replay(
             )
         })
         .collect();
-    let scene = chain::clearance_scene(&env.part, &[], 0.).unwrap();
+    let operation_ids: Vec<_> = program
+        .toolpaths
+        .iter()
+        .map(|path| path.op.0.as_str())
+        .collect();
+    let fixtures = environment::fixture_meshes(resolved, &operation_ids).unwrap();
+    let fixture_meshes: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+    let scene = chain::clearance_scene(&env.part, &fixture_meshes, 0.).unwrap();
     let lowering = chain::lower(
         chain::LowerInput {
             paths: &program.toolpaths,
@@ -532,6 +654,7 @@ fn replay(
         },
     )
     .unwrap();
+    drop(scene);
     let posted = chain::post(
         &lowering,
         chain::PostInput {
@@ -544,8 +667,66 @@ fn replay(
         },
     )
     .unwrap();
+    assert_setup_sheet(name, program, &posted, &names);
+    let posted = PostedCase::from_program(
+        lowering.machine,
+        setup,
+        lowering.lowered,
+        posted,
+        assemblies
+            .iter()
+            .map(|(id, assembly)| (id.clone(), assembly.reach()))
+            .collect(),
+    )
+    .unwrap();
+    case.fixtures = fixtures
+        .into_iter()
+        .map(|fixture| chipwise_camcheck::case::Fixture {
+            name: fixture.name,
+            mesh: fixture.mesh,
+        })
+        .collect();
+    (case, posted)
+}
+
+fn replay(
+    name: &str,
+    part: &Part,
+    plan: &Planned,
+    program: &SetupProgram,
+    thread_mill: bool,
+) -> Value {
+    let resolved = plan.plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["id"] == program.setup)
+        .unwrap();
+    let (frame, axis) = environment::operation_frame(resolved).unwrap();
+    let chart = PlaneChart::new(frame);
+    let (case, posted) = post_hole_job(name, part, plan, program, resolved);
+    assert!(!case.authorized_removal.is_empty());
+    let posted_bytes = posted.program.text.len();
+    let mut expected = BTreeMap::<&str, usize>::new();
+    for path in &program.toolpaths {
+        for span in &path.spans {
+            if let Span::Cycle { cycle, holes, .. } = span {
+                let word = match cycle.kind {
+                    CycleKind::Drill => "G81",
+                    CycleKind::Dwell => "G82",
+                    CycleKind::Peck => "G83",
+                    CycleKind::ChipBreak => "G73",
+                    CycleKind::Bore => "G85",
+                    CycleKind::BoreDwell => "G89",
+                    CycleKind::RigidTap => "G33.1",
+                    _ => continue,
+                };
+                *expected.entry(word).or_default() += holes.len();
+            }
+        }
+    }
     let mut words = BTreeMap::new();
-    for word in posted.text.split_whitespace() {
+    for word in posted.program.text.split_whitespace() {
         if matches!(
             word,
             "G73" | "G81" | "G82" | "G83" | "G85" | "G86" | "G89" | "G33.1"
@@ -556,6 +737,7 @@ fn replay(
     words.insert(
         "G80".into(),
         posted
+            .program
             .text
             .lines()
             .filter(|line| line.trim() == "G80")
@@ -566,7 +748,7 @@ fn replay(
             words.get(*word),
             Some(count),
             "{name} {word} in {}",
-            posted.text
+            posted.program.text
         );
     }
     assert_eq!(
@@ -576,7 +758,7 @@ fn replay(
     let mut helical_blocks = 0;
     if thread_mill {
         assert!(!words.contains_key("G33.1"));
-        let text: Vec<_> = posted.text.lines().collect();
+        let text: Vec<_> = posted.program.text.lines().collect();
         for (index, path) in program.toolpaths.iter().enumerate() {
             if !case.authorized_removal.contains_key(&path.op.0) {
                 continue;
@@ -587,6 +769,7 @@ fn replay(
                 ))
             )));
             let count = posted
+                .program
                 .move_lines
                 .iter()
                 .filter(|row| row.operation == index)
@@ -604,19 +787,6 @@ fn replay(
     } else {
         assert!(words.get("G33.1").is_some_and(|count| *count > 0));
     }
-    assert_setup_sheet(name, program, &posted, &names);
-    let posted_bytes = posted.text.len();
-    let posted = PostedCase::from_program(
-        lowering.machine,
-        setup,
-        lowering.lowered,
-        posted,
-        assemblies
-            .iter()
-            .map(|(id, assembly)| (id.clone(), assembly.reach()))
-            .collect(),
-    )
-    .unwrap();
     let replay_started = Instant::now();
     let replay = posted.replay(&case, SPACING).unwrap();
     eprintln!(
