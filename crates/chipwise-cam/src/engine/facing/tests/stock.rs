@@ -4,6 +4,72 @@ use super::*;
 use crate::{Origin, OriginZ, Stock, Workholding};
 
 #[test]
+fn facing_one_way_returns_above_oversize_stock() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let job = Job {
+        setups: vec![JobSetup::default()],
+        stock: Stock::Offsets {
+            min: [2.0, 2.0, 1.0],
+            max: [2.0, 2.0, 1.6],
+        },
+        workholding: Some(Workholding::None),
+        ..Job::default()
+    };
+    let stock_top = job.stock.bounds(part.bbox).unwrap().max[2];
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    for op in &mut job.operations {
+        op.enabled = op.kind == "facing";
+        if op.enabled {
+            op.overrides.insert("linking".into(), json!("one-way"));
+            op.overrides.insert("stepover_mm".into(), json!(5.0));
+            op.overrides.insert("stepdown_mm".into(), json!(1.0));
+        }
+    }
+
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let [path] = planned.programs[0].toolpaths.as_slice() else {
+        panic!("Expected one facing path: {:?}", planned.operation_outcomes);
+    };
+    let moves: Vec<_> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::Event(_) => [].iter(),
+            Span::ConstantAxis { moves, .. } => moves.iter(),
+            _ => panic!("Unexpected span in fixed-axis facing: {span:?}"),
+        })
+        .collect();
+    let rows: Vec<_> = moves
+        .iter()
+        .enumerate()
+        .filter_map(|(index, motion)| (motion.kind == MoveKind::Cut).then_some(index))
+        .collect();
+    assert!(rows.len() >= 3);
+    let links = link_options(LineDirection::OneWay);
+    let min_return_z = stock_top + links.safe_distance + links.retract_distance + CLEARANCE_MARGIN;
+    for pair in rows.windows(2) {
+        let mut traversed = false;
+        for motion in &moves[pair[0] + 1..pair[1]] {
+            let bounds = motion.curve.bounds();
+            if bounds.extent().truncate().max_element() <= 1e-8 {
+                continue;
+            }
+            assert!(
+                bounds.min.z >= min_return_z,
+                "Facing return below {min_return_z}: {motion:?}"
+            );
+            assert_eq!(motion.kind, MoveKind::Rapid, "{motion:?}");
+            traversed = true;
+        }
+        assert!(traversed, "Missing return between facing rows {pair:?}");
+    }
+}
+
+#[test]
 fn facing_committed_stock_matches_posted_replay() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {

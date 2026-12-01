@@ -594,8 +594,7 @@ impl<'a> StandardLinker<'a> {
                         // An accepted prefix may already have opened this entry.
                         // Commit just that prefix and retry the unchanged piece.
                         Err(error)
-                            if scoped.is_some()
-                                && simulate
+                            if simulate
                                 && linked > 0
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry =>
                         {

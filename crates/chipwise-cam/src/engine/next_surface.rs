@@ -280,6 +280,7 @@ impl NextPlanner for FinishingPlanner {
             });
             let mut options = LinkOptions {
                 stock_linking: StockLinking::Incoming,
+                full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 ..LinkOptions::default()
             };
             // A straight raster can usually enter across the blank edge.

@@ -170,7 +170,11 @@ impl Pattern for Adaptive<'_> {
             return Err(error(
                 ctx,
                 PlanErrorKind::RegionEmpty,
-                "The incoming stock and retained part leave no usable roughing passes.",
+                if ctx.region.is_some() {
+                    "No toolpath can remove remaining material in the picked roughing region with this tool and these allowances."
+                } else {
+                    "The incoming stock and retained part leave no usable roughing passes."
+                },
             ));
         }
         Ok(passes)
