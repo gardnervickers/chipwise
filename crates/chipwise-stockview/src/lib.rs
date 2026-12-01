@@ -222,6 +222,12 @@ pub trait StockView: Send + Sync {
         None
     }
 
+    /// Cheap native occupancy bounds for an entry refusal probe. These must
+    /// equal the distance-source bounds, so generated access paths match.
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        None
+    }
+
     /// Prove that the interior of a box contains no remaining stock.
     /// False leaves the query inconclusive. Callers pad closed swept bounds.
     fn excludes_clearance_box(&self, _bounds: Aabb3) -> bool {
@@ -248,6 +254,9 @@ const MAX_CELLS: usize = 64_000_000;
 
 trait Model: Sync + Sized {
     fn bounds(&self) -> Aabb3;
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        None
+    }
     fn pitch(&self) -> f64;
     fn native_dimensions(&self) -> Option<[usize; 3]> {
         None
@@ -324,6 +333,7 @@ struct Cache {
     cylinders: Cached<CylinderSection>,
     bitmaps: Cached<Bitmap>,
     engagement: Cached<engagement::Prepared>,
+    entry_probe_bounds: OnceLock<Option<Aabb3>>,
     mesh: OnceLock<Result<Option<TriMesh>>>,
 }
 
@@ -521,6 +531,13 @@ impl<M: Model + Send> StockView for M {
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
         Some(self.bounds())
+    }
+
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        *self
+            .cache()
+            .entry_probe_bounds
+            .get_or_init(|| Model::entry_probe_bounds(self))
     }
 
     fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {

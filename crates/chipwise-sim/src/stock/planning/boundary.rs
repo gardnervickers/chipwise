@@ -41,6 +41,56 @@ fn fits_lattice_budget(dims: [usize; 3]) -> bool {
         .is_some_and(|count| count <= MAX_VOXELS)
 }
 
+// Match the outer midpoint arithmetic used by marching tetrahedra. The
+// f32 export can move a boundary outside the original sampling grid.
+pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
+    let grid = sim.grid;
+    let within = |axis: usize, low: f64, high: f64| {
+        f64::from(low as f32) >= grid.min[axis] && f64::from(high as f32) <= grid.max[axis]
+    };
+    if let Some(rectangle) = retained_box(sim) {
+        return rectangle.iter().enumerate().all(|(axis, range)| {
+            let first = grid.coordinate(axis, range.start);
+            let pitch = grid.pitch[axis];
+            within(
+                axis,
+                first - 0.5 * pitch,
+                first + (range.len() as f64 - 0.5) * pitch,
+            )
+        });
+    }
+    let direct = |candidate: Grid| {
+        (0..3).all(|axis| {
+            let end = candidate.dims[axis];
+            within(
+                axis,
+                0.5 * ((candidate.min[axis] - 0.5 * candidate.pitch[axis])
+                    + candidate.coordinate(axis, 0)),
+                0.5 * (candidate.coordinate(axis, end - 1) + candidate.coordinate(axis, end)),
+            )
+        })
+    };
+    let fits = fits_lattice_budget(grid.dims);
+    if fits && !direct(grid) {
+        return false;
+    }
+    if !box_blank {
+        return fits;
+    }
+    // Compressed contour retains the first and last centres even if all
+    // intervening slices can be omitted.
+    let compressed = (0..3).all(|axis| {
+        let end = grid.dims[axis];
+        within(
+            axis,
+            (grid.min[axis] - 0.5 * grid.pitch[axis]).midpoint(grid.coordinate(axis, 0)),
+            grid.coordinate(axis, end - 1)
+                .midpoint(grid.coordinate(axis, end)),
+        )
+    });
+    compressed && (fits || coarse_grids(grid).all(direct))
+}
+
 fn sampled_contour(
     sim: &Simulation,
     grid: Grid,
@@ -240,21 +290,7 @@ fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<St
 /// native cell around it, is then stock, so the mesh encloses the native
 /// contour. Coarsen further if the triangle budget is exceeded.
 fn coarse_bound(sim: &Simulation) -> Result<StockMesh, String> {
-    let native = sim.grid;
-    let coarse_dims = |factor: usize| native.dims.map(|n| n.div_ceil(factor));
-    let mut factor = 2;
-    while !fits_lattice_budget(coarse_dims(factor)) {
-        factor += 1;
-    }
-    for factor in factor..factor + 8 {
-        let dims = coarse_dims(factor);
-        let pitch = std::array::from_fn(|i| (native.max[i] - native.min[i]) / dims[i] as f64);
-        let coarse = Grid {
-            min: native.min,
-            max: native.max,
-            dims,
-            pitch,
-        };
+    for coarse in coarse_grids(sim.grid) {
         let classes = coarse_classes(sim, coarse);
         if let Some(mesh) =
             contour::contour_bounded(coarse, &classes, &NEVER_CANCELED, MAX_TRIANGLES)
@@ -265,6 +301,24 @@ fn coarse_bound(sim: &Simulation) -> Result<StockMesh, String> {
     Err(format!(
         "Incoming stock exceeds the planning boundary budget of {MAX_TRIANGLES} triangles even on a coarsened lattice"
     ))
+}
+
+fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
+    let coarse_dims = move |factor: usize| native.dims.map(|n| n.div_ceil(factor));
+    let mut factor = 2;
+    while !fits_lattice_budget(coarse_dims(factor)) {
+        factor += 1;
+    }
+    (factor..factor + 8).map(move |factor| {
+        let dims = coarse_dims(factor);
+        let pitch = std::array::from_fn(|i| (native.max[i] - native.min[i]) / dims[i] as f64);
+        Grid {
+            min: native.min,
+            max: native.max,
+            dims,
+            pitch,
+        }
+    })
 }
 
 fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {

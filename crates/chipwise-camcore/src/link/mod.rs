@@ -39,7 +39,9 @@ use crate::pipeline::{
 use crate::select::obstacles::AvoidMeshes;
 
 use self::{
-    check::{Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
+    check::{
+        Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, StockCertificates, SupportCache,
+    },
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
     stock::{LocalStock, StockScenes, corners},
@@ -250,9 +252,21 @@ impl<'a> StandardLinker<'a> {
             self.local_stock
                 || self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
         });
+        let probe_stock = self.stock.filter(|_| {
+            probe.is_some()
+                && local_stock.is_none()
+                && avoids.is_none()
+                && verified_arcs
+                && passes
+                    .iter()
+                    .flat_map(|pass| &pass.samples)
+                    .all(|s| s.axis == chipwise_geom::Unit3::Z)
+        });
+        let probe_bounds = probe_stock.and_then(StockView::entry_probe_bounds);
+        let probe_stock = probe_stock.filter(|_| probe_bounds.is_some());
         let initial = self
             .stock
-            .filter(|_| local_stock.is_none())
+            .filter(|_| local_stock.is_none() && probe_stock.is_none())
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
@@ -269,9 +283,12 @@ impl<'a> StandardLinker<'a> {
                 .flat_map(corners)
                 .collect(),
             (None, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
-            (None, None) => env
-                .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
-                .collect(),
+            (None, None) => match probe_bounds {
+                Some(bounds) => corners(bounds).into(),
+                None => env
+                    .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
+                    .collect(),
+            },
         };
         let stock_bounds = (!stock_support.is_empty()).then(|| Aabb3::from_points(&stock_support));
         // In the absence of an occupancy source, use a solid enclosing box
@@ -344,6 +361,7 @@ impl<'a> StandardLinker<'a> {
             let from = state.spans.len();
             let last = chunk.last() == schedule.last();
             {
+                let stock_certificates = StockCertificates::default();
                 let updated = snapshot
                     .as_deref()
                     .filter(|_| !self.local_stock)
@@ -358,12 +376,14 @@ impl<'a> StandardLinker<'a> {
                     .map(|source| StockScenes::new(source, env.scene.backend()))
                     .transpose()
                     .map_err(|err| contact_error(job, witness, err))?;
+                let probe_source;
+                let probe_scenes;
                 let local = snapshot
                     .as_deref()
                     .filter(|_| self.local_stock)
                     .or(local_stock)
                     .map(|stock| LocalStock::new(stock, self.local_stock, env.scene.backend()));
-                let checks = Checks {
+                let mut checks = Checks {
                     job,
                     env,
                     options: &self.options,
@@ -372,6 +392,7 @@ impl<'a> StandardLinker<'a> {
                     stock_support: &stock_support,
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
+                    stock_certificates: &stock_certificates,
                     virtual_stock: self.stock.is_none(),
                     #[cfg(test)]
                     test_fault: self.test_fault,
@@ -380,10 +401,26 @@ impl<'a> StandardLinker<'a> {
                     stock_bounds,
                     stock: stock.as_ref(),
                     local_stock: local,
+                    entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
                 };
+                if let Some(view) = probe_stock {
+                    if let Some(probe) = probe
+                        && let Some(refusal) =
+                            screen_entry_prefix(&mut checks, surface, passes, chunk, view)?
+                    {
+                        probe.refuse();
+                        return Err(refusal);
+                    }
+                    // The screen could not prove a refusal. Use the normal
+                    // stock scene and the ordinary ordered linker.
+                    probe_source = view.distance_source().map_err(error)?;
+                    probe_scenes = StockScenes::new(&probe_source, env.scene.backend())
+                        .map_err(|err| contact_error(job, witness, err))?;
+                    checks.stock = Some(&probe_scenes);
+                }
                 let checked_piece = |item: &order::PieceOrder| {
                     let pass = &passes[item.index];
                     let pass = if item.reversed {
@@ -546,6 +583,56 @@ impl Linker for StandardLinker<'_> {
         self.link_pieces(passes.as_slice(), job, env, passes.verified_in(env))
             .map(|(spans, _)| spans)
     }
+}
+
+fn screen_entry_prefix<'a>(
+    checks: &mut Checks<'a, '_, '_>,
+    surface: Clearance,
+    passes: &[ResolvedPass],
+    schedule: &[order::PieceOrder],
+    stock: &'a dyn StockView,
+) -> Result<Option<PlanError>, PlanError> {
+    // Prior connections cannot change the next endpoint or stock snapshot.
+    // The pipeline already checked these cutting poses and curves.
+    let plain_leads = [&checks.options.lead_in, &checks.options.lead_out]
+        .into_iter()
+        .all(|styles| styles.first().is_none_or(|style| *style == LeadStyle::None));
+    if !plain_leads
+        || checks.fixture_relink
+        || checks.options.spline_stay_down
+        || schedule.iter().any(|item| {
+            let pass = &passes[item.index];
+            item.reversed
+                || pass.info.wear.is_some()
+                || pass.samples.iter().any(|sample| !sample.kind.is_cutting())
+        })
+    {
+        return Ok(None);
+    }
+    let start = stats::enabled().then(std::time::Instant::now);
+    for sweep_cutting_entries in [false, true] {
+        checks.entry_screen = Some(EntryScreen {
+            stock,
+            sweep_cutting_entries,
+        });
+        let result = links::State::screen_entries(checks, surface, passes, schedule);
+        checks.entry_screen = None;
+        match result {
+            Ok(Some(refusal)) => {
+                if let Some(start) = start {
+                    eprintln!(
+                        "chipwise-cam timing: {} entry refusal screen {:.3} ms",
+                        checks.job.op.0,
+                        start.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+                return Ok(Some(refusal));
+            }
+            Err(error) if error.kind == PlanErrorKind::Cancelled => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 fn job_check(

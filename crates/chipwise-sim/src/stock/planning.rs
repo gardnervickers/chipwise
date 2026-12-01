@@ -345,6 +345,12 @@ impl PlanningStock {
         self.stock.sampling_grid()
     }
 
+    /// Whether the exported boundary is enclosed by the sampling grid.
+    /// Test the contour coordinate arithmetic without constructing the mesh.
+    pub fn boundary_within_grid(&self) -> bool {
+        boundary::boundary_within_grid(&self.stock, self.box_blank)
+    }
+
     pub fn remaining_mm3(&self) -> f64 {
         self.stock.summary.remaining_mm3
     }

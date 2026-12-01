@@ -223,6 +223,58 @@ impl State {
             self.spans
                 .extend(out.motions(false).map(|m| motion_span(m, checks.job, &tag)));
         }
+        self.record_tail(pass, out, cutting_exit, checks.options.spline_stay_down);
+        self.reports.push(PieceLinkReport {
+            piece_index: item.index,
+            pass_id: pass.info.id,
+            reversed: item.reversed,
+            incoming: connection.kind,
+            lead_in: lead.selection,
+            lead_out: out.selection,
+            entry: connection.entry,
+        });
+        Ok(())
+    }
+
+    // Endpoints and recent cut chords in this restricted prefix depend on the
+    // resolved cuts alone. Thus a failed entry with all ambiguous stock and
+    // fixed-scene checks relaxed also fails after any accepted prior links.
+    pub(super) fn screen_entries(
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        passes: &[ResolvedPass],
+        schedule: &[PieceOrder],
+    ) -> Result<Option<PlanError>, PlanError> {
+        let mut state = Self::default();
+        for item in schedule {
+            checks
+                .env
+                .cancellation
+                .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
+            let pass = &passes[item.index];
+            let lead = entry::leads(checks, pass, true)[0];
+            if state
+                .connect(checks, surface, pass, lead, &tag(pass.info.id), false)?
+                .is_none()
+            {
+                return Ok(Some(checks.no_entry(lead.outer)));
+            }
+            if !checks.cut_enclosed(pass) {
+                break;
+            }
+            state.record_tail(pass, entry::leads(checks, pass, false)[0], false, false);
+        }
+        Ok(None)
+    }
+
+    fn record_tail(
+        &mut self,
+        pass: &ResolvedPass,
+        out: Lead,
+        cutting_exit: bool,
+        spline_stay_down: bool,
+    ) {
+        let last = &pass.samples[pass.samples.len() - 1];
         for (index, pair) in pass.samples.windows(2).enumerate() {
             // Matching poses certify a straight replay only if the original
             // cut swept the same straight chord.
@@ -238,7 +290,7 @@ impl State {
         }
         self.end = Some(Endpoint {
             lead: out,
-            tangent: if checks.options.spline_stay_down {
+            tangent: if spline_stay_down {
                 endpoint_tangent(pass, out, false)
             } else {
                 None
@@ -251,16 +303,6 @@ impl State {
                 .as_ref()
                 .and_then(|s| s.last().copied()),
         });
-        self.reports.push(PieceLinkReport {
-            piece_index: item.index,
-            pass_id: pass.info.id,
-            reversed: item.reversed,
-            incoming: connection.kind,
-            lead_in: lead.selection,
-            lead_out: out.selection,
-            entry: connection.entry,
-        });
-        Ok(())
     }
 
     fn connect(

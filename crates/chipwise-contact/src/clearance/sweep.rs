@@ -370,7 +370,7 @@ pub fn swept_clearance_batch<C: PoseCurve>(
         .collect()
 }
 
-fn sweep_collision(
+pub(super) fn sweep_collision(
     scene: &ClearanceScene<'_>,
     solids: &Prepared,
     radius: f64,
@@ -432,7 +432,7 @@ pub fn swept_gouge_batch<C: PoseCurve>(
         .collect()
 }
 
-fn sweep_cutting(
+pub(super) fn sweep_cutting(
     scene: &ClearanceScene<'_>,
     profile: &Profile,
     solids: &Prepared,

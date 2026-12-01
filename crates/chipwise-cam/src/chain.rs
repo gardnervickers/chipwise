@@ -13,7 +13,7 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Point2, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, MachineModel, PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
@@ -67,12 +67,25 @@ pub(crate) fn plan_finishing(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
+    let prefix = input.link_options.entry_probe.is_some()
+        && operation
+            .chart
+            .lift(Point2::ZERO, 0.0)
+            .is_ok_and(|point| point.normal == Unit3::Z)
+        && input.stock.entry_probe_bounds().is_some();
     chipwise_gate::chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
         |op, env, linker| {
-            let resolved = pipeline::resolve(op, env)?;
+            let resolved = pipeline::resolve_with_options(
+                op,
+                env,
+                &pipeline::PlanOptions {
+                    local_stock_bounds: prefix,
+                    ..pipeline::PlanOptions::default()
+                },
+            )?;
             let path = pipeline::link_resolved(op, env, linker, &resolved)?;
             Ok((path, resolved.trimmed))
         },

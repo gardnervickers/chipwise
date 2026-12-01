@@ -445,6 +445,10 @@ impl Model for DexelStock {
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
     }
+
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        (!self.is_empty() && self.state.sim.boundary_within_grid()).then_some(self.bounds())
+    }
     fn pitch(&self) -> f64 {
         self.spacing().into_iter().fold(0.0, f64::max)
     }
