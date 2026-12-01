@@ -1,6 +1,7 @@
 import { h, tag } from '../ui.js';
-import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, gateDiff, mutationProof, playbackAt, sourceAt } from './logic.js';
+import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, gateDiff, movePose, mutationProof, playbackAt, sourceAt } from './logic.js';
 import { LabScene } from './scene.js';
+import { jointNames, machineHead, mapTime, nearLimit } from './machine.js';
 
 const node = (name) => document.getElementById('lab-' + name);
 const capture = new URL(location.href).searchParams.get('capture') === '1';
@@ -13,9 +14,15 @@ const timeInput = node('time');
 const playButton = node('play');
 const playSpeed = node('speed');
 const sceneHost = node('scene');
+const machineButton = node('machine-view');
+const partButton = node('part-view');
+const jumpEvent = node('jump-event');
+const motionStatus = node('motion-event');
 const cases = [];
 let selectedId, bundle, caseRequest, reportRequest;
 let playing = false, playhead = 0, lastFrame;
+let machineView = false, machineAnchor, jointOutputs = [], toolChanges = [];
+let scrubTimer;
 
 const number = (value) => Number.isFinite(value) ? String(Number(value.toFixed(6))) : '—';
 const verdict = (pass) => pass == null ? tag('Unrun','off') : tag(pass ? 'Pass' : 'Fail',pass ? 'ok' : 'bad');
@@ -51,7 +58,7 @@ async function read(url, signal) {
     throw new Error(failure?.error || 'HTTP ' + response.status);
   }
   const payload = await response.json();
-  if (payload.schema_version !== 1) throw new Error('Unsupported Lab data version ' + payload.schema_version);
+  if (![1,2].includes(payload.schema_version)) throw new Error('Unsupported Lab data version ' + payload.schema_version);
   return payload;
 }
 
@@ -77,6 +84,12 @@ function renderLegend(comparison) {
   const swatches = Object.entries(MOVE_STYLES).map(([kind,{label,color}]) => ({kind,label,color}));
   swatches.push({label:'Tool axis',color:AXIS_COLOR});
   if (comparison) swatches.push({kind:'link',label:'Reference path',color:COMPARISON_COLOR});
+  if (machineView && bundle.machine.events.some(({kind}) => kind === 'reposition')) {
+    swatches.push({kind:'link',label:'Reposition',color:'#ffbc66'});
+    if (bundle.machine.events.some(({reason}) => reason === 'rewind')) {
+      swatches.push({kind:'link',label:'Rewind',color:'#f3b4e6'});
+    }
+  }
   node('legend').innerHTML = swatches.map(({kind,label,color}) =>
     `<li><i data-dash="${kind || ''}" style="--swatch:${color}"></i>${label}</li>`).join('');
 }
@@ -220,29 +233,137 @@ function renderReport({report,baseline,baseline_error}) {
   ${transforms ? '<section class="lab-section"><div class="lab-section-heading"><h3>Transforms</h3></div>' + transforms + '</section>' : ''}`;
 }
 
+const duration = () => machineView ? bundle.machine.total_s : bundle.timeline.total_s;
+
+function updatePlaybackControls() {
+  const count = machineView ? bundle.machine.moves.length : bundle.timeline.tool.length;
+  timeInput.max = duration();
+  playButton.disabled = capture || duration() <= 0 || !count;
+  timeInput.disabled = !count;
+}
+
+function partTimeAt(time) {
+  return mapTime(bundle.machine.moves,time,'times','part_times',bundle.machine.total_s,bundle.timeline.total_s);
+}
+
+function machineTimeAt(time) {
+  return mapTime(bundle.machine.moves,time,'part_times','times',bundle.timeline.total_s,bundle.machine.total_s);
+}
+
+function eventLabel(event) {
+  if (event.kind === 'tool_change') return 'Tool change · T' + event.tool;
+  return event.reason === 'rewind' ? 'Rewind' : 'Reposition · ' + title(event.reason);
+}
+
+function setupMachineControls() {
+  const machine = bundle.machine;
+  machineButton.disabled = !scene.machine;
+  node('machine-view-help').title = scene.machine ? '' : bundle.machine_error || 'Machine replay is unavailable for this case.';
+  node('machine-controls').hidden = true;
+  node('machine-profile').textContent = machine?.profile ?? '';
+  jointOutputs = jointNames.map((name) => {
+    const label = document.createElement('span');
+    label.textContent = name + '  —';
+    const limit = machine?.joints.find((joint) => joint.name === name);
+    return {label,limit};
+  });
+  node('joints').replaceChildren(...jointOutputs.map(({label}) => label));
+  toolChanges = machine?.events.filter(({kind}) => kind === 'tool_change') ?? [];
+  jumpEvent.replaceChildren(new Option('Jump to machine event',''),...(machine?.events ?? []).map((event) =>
+    new Option(event.time_s.toFixed(3) + ' s · ' + eventLabel(event),event.time_s)));
+  jumpEvent.disabled = jumpEvent.options.length <= 1;
+}
+
+function setView(enable) {
+  if (machineView === enable || (enable && machineButton.disabled)) return;
+  let nextTime;
+  if (enable) {
+    nextTime = machineAnchor?.part === playhead ? machineAnchor.machine : machineTimeAt(playhead);
+  } else {
+    nextTime = partTimeAt(playhead);
+    machineAnchor = {part:nextTime,machine:playhead};
+  }
+  machineView = enable;
+  scene.setMachineView(enable);
+  endScrub();
+  partButton.setAttribute('aria-pressed',String(!enable));
+  machineButton.setAttribute('aria-pressed',String(enable));
+  node('machine-controls').hidden = !enable;
+  node('fit').textContent = enable ? 'Fit machine' : 'Fit to part';
+  lastFrame = undefined;
+  renderLegend(node('show-comparison'));
+  updatePlaybackControls();
+  seek(nextTime);
+  scene.fit();
+}
+
+function seekMachine(time) {
+  const head = machineHead(bundle.machine,time);
+  const move = bundle.machine.moves[head.index];
+  const joints = scene.seekMachine(head,move,partTimeAt(head.time));
+  const reposition = head.time <= move.times[1] && move.reposition;
+  const change = toolChanges.findLast(({time_s}) => time_s <= head.time);
+  const labels = [];
+  if (change && head.time - change.time_s < .4) labels.push(eventLabel(change));
+  if (reposition) {
+    const turn = [3,4,5].some((i) => move.from[i] !== move.to[i]);
+    const leg = turn ? 'turn at clearance' : move.kind;
+    labels.push(move.rewind ? 'Rewind · ' + leg : 'Reposition · ' + title(reposition) + ' · ' + leg);
+  }
+  const message = labels.join(' / ');
+  if (motionStatus.textContent !== message) motionStatus.textContent = message;
+  motionStatus.classList.toggle('rewind',Boolean(reposition && move.rewind));
+  for (const [i,{label,limit}] of jointOutputs.entries()) {
+    if (!limit) continue;
+    const unit = i < 3 ? ' mm' : '°';
+    const text = limit.name + '  ' + joints[i].toFixed(2) + unit;
+    if (label.textContent !== text) label.textContent = text;
+    const near = nearLimit(limit,joints[i]);
+    if (label.classList.contains('near-limit') !== near) {
+      label.classList.toggle('near-limit',near);
+      label.title = near ? 'Near travel limit' : '';
+    }
+  }
+  return {head,source:move};
+}
+
 function seek(time) {
   if (!bundle || !Number.isFinite(time)) return;
-  const head = playbackAt(bundle.timeline,time);
+  let head, source;
+  if (machineView) {
+    ({head,source} = seekMachine(time));
+  } else {
+    head = playbackAt(bundle.timeline,time);
+    if (machineAnchor && machineAnchor.part !== head.time) machineAnchor = undefined;
+    source = sourceAt(bundle.timeline,head.index);
+    scene.seek(head);
+  }
   playhead = head.time;
   timeInput.value = playhead;
-  node('clock').textContent = playhead.toFixed(3) + ' / ' + bundle.timeline.total_s.toFixed(3) + ' s';
-  const source = sourceAt(bundle.timeline,head.index);
+  node('clock').textContent = playhead.toFixed(3) + ' / ' + duration().toFixed(3) + ' s';
   node('active-line').textContent = source ? 'Line ' + (head.index+1) + ' · ' + source.op_id + ' · ' + source.kind : 'No replay moves';
-  scene.seek(head);
 }
 
 function setPlaying(value) {
+  if (playing === value) return;
   playing = value;
   lastFrame = undefined;
   playButton.textContent = playing ? 'Pause' : 'Play';
+  scene.setReplayMotion(machineView && (playing || scrubTimer !== undefined));
   if (playing) scene.render();
+}
+
+function endScrub() {
+  clearTimeout(scrubTimer);
+  scrubTimer = undefined;
+  scene.setReplayMotion(machineView && playing);
 }
 
 scene.onFrame = (now) => {
   if (!playing) return false;
   seek(playhead+(lastFrame == null ? 0 : (now-lastFrame)*.001*Number(playSpeed.value)));
   lastFrame = now;
-  if (playhead >= bundle.timeline.total_s) setPlaying(false);
+  if (playhead >= duration()) setPlaying(false);
   return playing;
 };
 
@@ -291,6 +412,12 @@ async function openCase(id) {
   caseRequest?.abort();
   reportRequest?.abort();
   setPlaying(false);
+  machineView = false;
+  endScrub();
+  machineAnchor = undefined;
+  machineButton.setAttribute('aria-pressed','false');
+  partButton.setAttribute('aria-pressed','true');
+  node('fit').textContent = 'Fit to part';
   selectedId = id;
   bundle = undefined;
   renderList();
@@ -318,9 +445,8 @@ async function openCase(id) {
     node('case').hidden = false;
     scene.setCase(data);
     bundle = data;
-    timeInput.max = bundle.timeline.total_s;
-    playButton.disabled = capture || bundle.timeline.total_s <= 0 || !bundle.timeline.tool.length;
-    timeInput.disabled = !bundle.timeline.tool.length;
+    setupMachineControls();
+    updatePlaybackControls();
     seek(0);
     renderComparison(bundle.comparison);
     caseStatus('');
@@ -345,15 +471,29 @@ window.addEventListener('hashchange',openHash);
 tier.addEventListener('change',() => { if (bundle) void openReport(); });
 playButton.addEventListener('click',() => {
   if (!bundle) return;
-  if (!playing && playhead >= bundle.timeline.total_s) seek(0);
+  if (!playing && playhead >= duration()) seek(0);
   setPlaying(!playing);
 });
 playSpeed.addEventListener('change',() => { lastFrame = undefined; });
 timeInput.addEventListener('input',() => {
   setPlaying(false);
+  if (machineView) {
+    clearTimeout(scrubTimer);
+    scrubTimer = setTimeout(endScrub, 150);
+    scene.setReplayMotion(true);
+  }
   seek(Number(timeInput.value));
 });
 node('fit').addEventListener('click',() => scene.fit());
+partButton.addEventListener('click',() => setView(false));
+machineButton.addEventListener('click',() => setView(true));
+jumpEvent.addEventListener('change',() => {
+  if (jumpEvent.value === '') return;
+  setPlaying(false);
+  endScrub();
+  seek(Number(jumpEvent.value));
+  jumpEvent.value = '';
+});
 for (const control of document.querySelectorAll('[data-layer]')) {
   control.addEventListener('change',() => scene.setLayer(control.dataset.layer,control.checked));
 }
@@ -380,10 +520,17 @@ if (capture) {
       seek(seconds);
     },
     resetCamera:() => scene.resetCamera(),
+    finishFrame:() => scene.renderer.getContext().finish(),
+    partPose(seconds) {
+      const {index,fraction} = playbackAt(bundle.timeline,seconds);
+      return movePose(bundle.timeline,index,fraction);
+    },
     state() {
       return {
         caseId:bundle?.case_id,
-        duration:bundle?.timeline.total_s,
+        duration:bundle && duration(),
+        time:playhead,
+        machine:scene.machineCapture(),
         target:scene.center.toArray(),
         highlightedLines:scene.highlightedLines,
         highlightedSources:scene.highlightedLines?.map((line) => sourceAt(bundle.timeline,line-1)),
