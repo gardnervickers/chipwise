@@ -326,6 +326,15 @@ async fn flat_finish_fresh_samples_require_roughing() {
                 .expect("default facing precedes the floor finish");
             if expected_z == -1.0 {
                 assert_eq!(floor["status"], "generated", "{floor}");
+                let timing = &floor["timeBreakdown"];
+                let cutting = timing["cutting"].as_f64().unwrap();
+                let ramps = timing["ramps"].as_f64().unwrap();
+                eprintln!(
+                    "{sample} {}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+                    setup["side"],
+                    floor["playbackTime"].as_f64().unwrap(),
+                );
+                assert!(ramps < 0.75 * cutting, "{floor}");
                 continue;
             }
             assert_eq!(floor["status"], "refused", "{floor}");

@@ -15,7 +15,7 @@ use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
 use chipwise_sim::stock::{Settings, StockShape};
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
-use chipwise_toolpath::{MoveKind, Span};
+use chipwise_toolpath::{Feed, MoveKind, Span};
 
 use chipwise_camcheck::{
     Case, CaseReport, Error, L4Options, Operation, RunOptions, Tier,
@@ -44,18 +44,52 @@ fn floor_fixtures_plan_deterministically_with_budget() {
         assert_eq!(finish, again, "{} planning changed", case.id);
         let mut depths = Vec::new();
         let mut ramps = 0;
+        let mut stay_down = 0;
+        let mut cut_seconds = 0.0;
+        let mut ramp_seconds = 0.0;
+        let mut total_seconds = 0.0;
         for span in &finish.path.spans {
             if let Span::ConstantAxis { moves, .. } = span {
                 for motion in moves {
+                    let feed = match motion.feed {
+                        Feed::PerMinute(feed) => feed,
+                        Feed::Rapid => 3000.0,
+                        _ => panic!("expected a programmed feed"),
+                    };
+                    let seconds = 60.0 * motion.curve.length() / feed;
+                    total_seconds += seconds;
                     match motion.kind {
-                        MoveKind::Cut => depths.push(motion.curve.end().z),
-                        MoveKind::Ramp => ramps += 1,
+                        MoveKind::Cut => {
+                            depths.push(motion.curve.end().z);
+                            cut_seconds += seconds;
+                        }
+                        MoveKind::Ramp => {
+                            ramps += 1;
+                            ramp_seconds += seconds;
+                        }
+                        MoveKind::Lead
+                            if (motion.curve.start().z - motion.curve.end().z).abs() < 1e-9 =>
+                        {
+                            stay_down += 1;
+                        }
                         _ => {}
                     }
                 }
             }
         }
         assert!(ramps > 0, "{} has 0.4 mm of axial stock to cut", case.id);
+        assert!(stay_down > 0, "{} should connect passes at depth", case.id);
+        eprintln!(
+            "{} cycle at programmed feeds: {ramp_seconds:.2} s ramps in {total_seconds:.2} s total, {cut_seconds:.2} s cutting",
+            case.id
+        );
+        if matches!(kind, Coupon::TwoLevels) {
+            assert!(
+                ramp_seconds < cut_seconds,
+                "{} repeats too many entries",
+                case.id
+            );
+        }
         depths.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         let expected = match kind {
             Coupon::FilletedIsland => &[-1.5][..],

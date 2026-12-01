@@ -73,6 +73,14 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         Ok(())
     }
 
+    pub(super) fn link_clear(&self, curve: Curve3, axis: Unit3) -> Result<bool, PlanError> {
+        match self.curve(curve, axis) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind == PlanErrorKind::ExcessFinishStock => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn curve(&self, curve: Curve3, axis: Unit3) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let tool = self.env.assembly.cutter();

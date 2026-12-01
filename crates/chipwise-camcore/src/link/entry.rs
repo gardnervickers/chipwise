@@ -2,7 +2,7 @@ use std::f64::consts::TAU;
 
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
+use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
 use chipwise_toolpath::{MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
 
 use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
@@ -296,8 +296,26 @@ pub(super) fn candidates(
 ) -> Result<Vec<Access>, PlanError> {
     let samples = &pass.samples;
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
-    let rise = (checks.stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
-        .max(4.0 * CURVE_EPS);
+    let stock_top = checks.stock_top(target) + 4.0 * CURVE_EPS;
+    let rise = (stock_top + checks.options.stock_margin).max(4.0 * CURVE_EPS);
+    let ramp_rises = || {
+        // Try a fed descent in local air before committing to a long ramp
+        // from the global stock enclosure. The caller sweeps the descent.
+        let heights = checks.options.finish_stock.map_or([rise; 4], |limits| {
+            let top = stock_top.max(4.0 * CURVE_EPS);
+            let tolerance = checks.env.tolerance;
+            [
+                tolerance.share(ToleranceStage::Contact).min(top),
+                (limits.skin_mm + tolerance.total()).min(top),
+                top,
+                rise,
+            ]
+        });
+        heights
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(i, height)| (i == 0 || height > heights[i - 1]).then_some(height))
+    };
     let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
     let frame = if let Some(motion) = first_lead {
         let tangent = motion.curve.tangent_at(0.0);
@@ -366,48 +384,49 @@ pub(super) fn candidates(
         }
         EntryStyle::RampAlongPass { ramp_angle } | EntryStyle::RampZigzag { ramp_angle } => {
             if let Some(frame) = frame {
-                let length = rise / ramp_angle.tan();
                 let travel = first_lead.map_or_else(
                     || {
                         straight_run(
                             pass,
                             frame,
-                            checks
-                                .env
-                                .tolerance
-                                .share(chipwise_geom::tolerance::ToleranceStage::Contact),
+                            checks.env.tolerance.share(ToleranceStage::Contact),
                         )
                     },
                     |motion| motion.curve.length(),
                 );
-                if length <= travel {
-                    if let Some(motion) = Motion::line(
-                        raised(target, rise).tip + frame.tangent.get() * length,
-                        target.tip,
-                        target.axis,
-                        MoveKind::Ramp,
-                    ) {
-                        add(vec![motion]);
-                    }
-                } else if matches!(style, EntryStyle::RampZigzag { .. }) && travel > CURVE_EPS {
-                    let legs = (length / travel / 2.0).ceil().max(1.0) * 2.0;
-                    if legs <= f64::from(MAX_ENTRY_TURNS) * 2.0 {
-                        let run = length / legs;
-                        let points = (0..=legs as u32)
-                            .map(|i| {
-                                let axial = rise * (1.0 - f64::from(i) / legs);
-                                let lateral = f64::from(i % 2) * run;
-                                raised(target, axial).tip + frame.tangent.get() * lateral
-                            })
-                            .collect::<Vec<_>>();
-                        add(lines(&points, target.axis, MoveKind::Ramp));
+                for rise in ramp_rises() {
+                    let length = rise / ramp_angle.tan();
+                    if length <= travel {
+                        if let Some(motion) = Motion::line(
+                            raised(target, rise).tip + frame.tangent.get() * length,
+                            target.tip,
+                            target.axis,
+                            MoveKind::Ramp,
+                        ) {
+                            add(vec![motion]);
+                        }
+                    } else if matches!(style, EntryStyle::RampZigzag { .. }) && travel > CURVE_EPS {
+                        let legs = (length / travel / 2.0).ceil().max(1.0) * 2.0;
+                        if legs <= f64::from(MAX_ENTRY_TURNS) * 2.0 {
+                            let run = length / legs;
+                            let points = (0..=legs as u32)
+                                .map(|i| {
+                                    let axial = rise * (1.0 - f64::from(i) / legs);
+                                    let lateral = f64::from(i % 2) * run;
+                                    raised(target, axial).tip + frame.tangent.get() * lateral
+                                })
+                                .collect::<Vec<_>>();
+                            add(lines(&points, target.axis, MoveKind::Ramp));
+                        }
                     }
                 }
             }
         }
         EntryStyle::RampFollowingPass { ramp_angle } => {
-            if let Some(moves) = ramp_following_pass(pass, target, rise, *ramp_angle) {
-                add(moves);
+            for rise in ramp_rises() {
+                if let Some(moves) = ramp_following_pass(pass, target, rise, *ramp_angle) {
+                    add(moves);
+                }
             }
         }
         EntryStyle::FromOutsideStock { max_distance } => {

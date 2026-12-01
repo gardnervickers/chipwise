@@ -50,6 +50,10 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Preceding pass whose end can connect to this start within the pattern's
+    /// finishing region. The linker still checks the swept assembly and stock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_link_from: Option<u32>,
     /// Controller wear side for a cutting piece with checked linear lead-in and lead-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<CompensationSide>,
@@ -64,6 +68,7 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            finish_link_from: None,
             wear: None,
         }
     }

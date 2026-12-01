@@ -70,7 +70,7 @@ pub enum LinkKind {
     Start,
     /// Short fed chord through cleared space.
     Direct,
-    /// Small-lift fed link through cleared space.
+    /// Small-lift link in air or a fed connection within the finishing region.
     StayDown,
     /// Local retraction and approach over stock support.
     MinimumLift,
@@ -381,6 +381,7 @@ impl<'a> StandardLinker<'a> {
                     stock: stock.as_ref(),
                     local_stock: local,
                     incoming_stock: self.stock.filter(|_| !rolling),
+                    finish_stock: finish_stock.as_ref(),
                     count: &count,
                     radius,
                 };

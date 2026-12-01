@@ -2,6 +2,8 @@
 
 mod geometry;
 
+use std::collections::BTreeSet;
+
 use chipwise_camcore::{
     axis::{AxisCtx, AxisFreedom, PassPoint},
     chart::StandardChart,
@@ -91,6 +93,7 @@ impl FloorFinish {
                 max_width_mm: self.options.stepover_mm,
             }),
             local_stock_clearance: true,
+            min_lift_height: 0.25,
             entry: vec![
                 EntryStyle::RampAlongPass { ramp_angle },
                 EntryStyle::RampFollowingPass { ramp_angle },
@@ -253,6 +256,7 @@ impl FloorFinish {
         options: OffsetOptions,
         passes: &mut Vec<Pass>,
     ) -> Result<(), PlanError> {
+        let first = passes.len();
         let stepover = self.options.stepover_mm;
         match self.options.pattern {
             FloorPattern::Parallel { angle_rad, zigzag } => {
@@ -318,8 +322,88 @@ impl FloorFinish {
                 }
             }
         }
-        contours(ctx, region, !self.climb(), passes)
+        if matches!(
+            self.options.pattern,
+            FloorPattern::Parallel { zigzag: true, .. }
+        ) {
+            order_zigzag_rows(ctx, region, stepover, &mut passes[first..])?;
+        }
+        contours(ctx, region, !self.climb(), passes)?;
+        let mut previous = None;
+        for pass in &mut passes[first..] {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let Pass::Chart { info, path, .. } = pass else {
+                unreachable!("floor passes are chart paths");
+            };
+            let to = path.segments[0].from();
+            if let Some((id, from)) = previous
+                && can_link(region, from, to, stepover)
+            {
+                info.finish_link_from = Some(id);
+            }
+            previous = Some((info.id, path.segments.last().unwrap().to()));
+        }
+        Ok(())
     }
+}
+
+fn can_link(region: &Region2, from: Point2, to: Point2, stepover: f64) -> bool {
+    let connector = Seg2::Line { from, to };
+    let length = connector.length();
+    length > 1e-9
+        && length <= 2.0 * stepover
+        && region.segment_intervals(connector).is_ok_and(|intervals| {
+            matches!(intervals.as_slice(), [whole] if whole.start == 0.0 && whole.end == 1.0)
+        })
+}
+
+fn order_zigzag_rows(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    stepover: f64,
+    rows: &mut [Pass],
+) -> Result<(), PlanError> {
+    // Near islands, a row can have multiple pieces. Continue along the same
+    // side when a short connector stays in the region. Preserve each row's
+    // direction and keep wall passes after the fill.
+    const NEIGHBORHOOD: usize = 8;
+    let endpoints: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            Pass::Chart { path, .. } => {
+                (path.segments[0].from(), path.segments.last().unwrap().to())
+            }
+            _ => unreachable!("parallel lines are chart paths"),
+        })
+        .collect();
+    let mut pending: BTreeSet<_> = (0..rows.len()).collect();
+    let mut previous: Option<usize> = None;
+    let mut order = Vec::with_capacity(rows.len());
+    while let Some(&first) = pending.first() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let next = previous
+            .and_then(|i| {
+                let from = endpoints[i].1;
+                pending
+                    .range(i.saturating_sub(NEIGHBORHOOD)..=i.saturating_add(NEIGHBORHOOD))
+                    .copied()
+                    .find(|&j| can_link(region, from, endpoints[j].0, stepover))
+            })
+            .unwrap_or(first);
+        pending.remove(&next);
+        previous = Some(next);
+        order.push(next);
+    }
+    let mut source = rows.to_vec();
+    for (row, index) in rows.iter_mut().zip(order) {
+        let id = row.info().id;
+        std::mem::swap(row, &mut source[index]);
+        let Pass::Chart { info, .. } = row else {
+            unreachable!("parallel lines are chart paths");
+        };
+        info.id = id;
+    }
+    Ok(())
 }
 
 impl Pattern for FloorFinish {

@@ -364,6 +364,19 @@ fn assert_params(op: &Value, expected: &Value) {
     }
 }
 
+fn assert_efficient_floor(op: &Value) {
+    assert_eq!(op["status"], "generated", "{op}");
+    let timing = &op["timeBreakdown"];
+    let cutting = timing["cutting"].as_f64().unwrap();
+    let ramps = timing["ramps"].as_f64().unwrap();
+    eprintln!(
+        "{}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+        op["toolId"],
+        op["playbackTime"].as_f64().unwrap(),
+    );
+    assert!(ramps < 0.75 * cutting, "{op}");
+}
+
 async fn bracket() -> (Job, Value) {
     let job = Job::sample("bracket").await;
     let snapshot = job.plan(1).await;
@@ -490,7 +503,8 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let selected = job.plan(rev(&patched)).await;
     let flat = op_by_id(&selected, id);
     assert_eq!(flat["targets"], targets);
-    assert_eq!(flat["status"], "unavailable", "{flat}");
+    assert_efficient_floor(flat);
+    assert_eq!(flat["targetsAuthored"], true);
     assert_eq!(flat["params"]["cutDirection"]["source"], "override");
 
     let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
@@ -824,9 +838,11 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
             rev(&added),
         )
         .await;
-    assert_eq!(changed["op"]["status"], "unavailable", "{}", changed["op"]);
-    assert_eq!(changed["op"]["toolId"], tool_id);
-    assert_eq!(changed["op"]["toolNumber"], tool["number"]);
+    let planned = job.plan(rev(&changed)).await;
+    let finish = op_by_id(&planned, finish["id"].as_str().unwrap());
+    assert_efficient_floor(finish);
+    assert_eq!(finish["toolId"], tool_id);
+    assert_eq!(finish["toolNumber"], tool["number"]);
 
     let edited = job
         .edit(
@@ -891,7 +907,8 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
     current = job.plan(rev(&selected)).await;
     let before = op_by_id(&current, &id);
     assert_eq!(before["name"], names[1]);
-    assert_eq!(before["status"], "unavailable", "{before}");
+    assert_efficient_floor(before);
+    assert_eq!(before["targets"], targets);
     assert_eq!(before["toolId"], "em4");
     assert_eq!(before["params"]["feed"]["value"], 1111);
     assert_eq!(before["params"]["feed"]["source"], "override");
@@ -1514,12 +1531,24 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
     let mut snapshot = job.plan(1).await;
+    let floor = ops(&snapshot)
+        .find(|op| op["kind"] == "flatFinish" && op["status"] == "generated")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let registered = get("/api/next/kinds").await;
     let registered = registered.as_array().unwrap();
     let planned: Vec<_> = ops(&snapshot)
         .filter(|op| {
+            // Leave the floor enabled to exercise a registered operation
+            // with no toolpath once facing no longer removes the top skin.
+            if op["id"] == floor {
+                return false;
+            }
             let kind = match op["kind"].as_str() {
                 Some("contour") => json!("outside_profile"),
+                Some("flatFinish") => json!("flat_finish"),
                 _ => op["kind"].clone(),
             };
             registered.contains(&kind)
@@ -1541,8 +1570,15 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     let revision = rev(&snapshot);
     assert_eq!(snapshot["programEmpty"], true);
     assert_eq!(snapshot["programMessage"], MESSAGE);
-    assert!(ops(&snapshot).any(|op| op["enabled"] == true));
-    for op in ops(&snapshot).filter(|op| op["enabled"] == true) {
+    let floor = op_by_id(&snapshot, &floor);
+    assert_eq!(floor["enabled"], true);
+    assert_eq!(floor["status"], "refused", "{floor}");
+    assert_eq!(floor["refusal"]["code"], "finish_stock", "{floor}");
+    let unavailable: Vec<_> = ops(&snapshot)
+        .filter(|op| op["enabled"] == true && op["kind"] != "flatFinish")
+        .collect();
+    assert!(!unavailable.is_empty());
+    for op in unavailable {
         assert_eq!(op["status"], "unavailable", "{op}");
         assert!(
             op["reason"]

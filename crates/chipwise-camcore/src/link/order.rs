@@ -295,6 +295,7 @@ fn input_error(job: &OpInput<'_>, tip: Option<Point3>, message: &str) -> PlanErr
 
 pub(super) fn reverse_piece(piece: &ResolvedPass) -> ResolvedPass {
     let mut result = piece.clone();
+    result.info.finish_link_from = None;
     result.info.direction = match piece.info.direction {
         DirectionHint::Forward => DirectionHint::Reverse,
         DirectionHint::Reverse => DirectionHint::Forward,

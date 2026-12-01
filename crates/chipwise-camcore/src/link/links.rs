@@ -35,6 +35,7 @@ struct Endpoint {
     lead: Lead,
     cut_here: bool,
     pass: u32,
+    reversed: bool,
     split: Option<SplitReason>,
     guide_end: Option<f64>,
 }
@@ -239,6 +240,7 @@ impl State {
             lead: out,
             cut_here: cutting_exit || (out.motion.is_none() && last.kind.is_cutting()),
             pass: pass.info.id,
+            reversed: item.reversed,
             split: pass.split_after,
             guide_end: pass
                 .guide_parameters
@@ -298,10 +300,23 @@ impl State {
                 {
                     continue;
                 }
+                let margin = if checks.finish_stock.is_some()
+                    && matches!(
+                        style,
+                        EntryStyle::RampAlongPass { .. }
+                            | EntryStyle::RampFollowingPass { .. }
+                            | EntryStyle::RampZigzag { .. }
+                    ) {
+                    // A swept feed descent can approach right up to the
+                    // stock boundary. Transfers keep the configured margin.
+                    0.0
+                } else {
+                    checks.options.stock_margin
+                };
                 for access in entry::candidates(checks, pass, index, cutting_lead.then_some(lead))?
                 {
                     stats::link_candidate();
-                    if checks.station_air(access.start, checks.options.stock_margin)?
+                    if checks.station_air(access.start, margin)?
                         && checks.path(&access.moves, true, 0.0)?
                         && let Some(connection) = self.access(checks, surface, &access, tag)?
                     {
@@ -385,6 +400,28 @@ impl State {
                 checks.checked(motion, false, margin)?
             } {
                 let mut connection = Connection::new(LinkKind::Direct);
+                connection.add([motion], checks, tag);
+                return Ok(Some(connection));
+            }
+        }
+        if let Some(stock) = checks.finish_stock
+            && pass.info.finish_link_from == Some(previous.pass)
+            && !previous.reversed
+            && previous.cut_here
+            && previous.lead.motion.is_none()
+            && lead.motion.is_none()
+            && previous.split.is_none()
+            && pass.split_before.is_none()
+            && d <= checks.options.max_stay_down_distance
+            && (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
+            && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
+        {
+            stats::link_candidate();
+            if checks.stock_clear(motion, true, 0.0)?
+                && stock.link_clear(motion.curve, motion.axis)?
+                && checks.line_clear(motion)?
+            {
+                let mut connection = Connection::new(LinkKind::StayDown);
                 connection.add([motion], checks, tag);
                 return Ok(Some(connection));
             }

@@ -153,6 +153,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) local_stock: Option<LocalStock<'a>>,
     pub(super) incoming_stock: Option<&'a dyn StockView>,
+    pub(super) finish_stock: Option<&'a super::finish_stock::Check<'a, 'job, 'env>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
 }
