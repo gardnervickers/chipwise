@@ -952,23 +952,6 @@ fn plan_with_assemblies(
     let mut operation_outcomes: Vec<OperationOutcome> = Vec::with_capacity(job.operations.len());
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
-    if let Some(refusal) = geometry.get("flip_refusal") {
-        let reason = format!(
-            "{} {}",
-            refusal["detail"]
-                .as_str()
-                .unwrap_or("Automatic flip workholding is unavailable."),
-            refusal["suggestion"]
-                .as_str()
-                .unwrap_or("Choose a fixture for the second setup."),
-        );
-        blocking_reasons.push(reason.clone());
-        blockers.push(json!({
-            "kind":"flip_workholding_refused", "severity":"error", "text":reason,
-            "target":{"setup":refusal["setup"], "faces":refusal["face_ids"]},
-            "diagnostic":refusal,
-        }));
-    }
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
     let mut incomplete_preparation = HashSet::new();
@@ -994,13 +977,14 @@ fn plan_with_assemblies(
             .as_str()
             .ok_or("setup has no work offset")?
             .to_owned();
-        let flip_blocker = if let Some(predecessor) = setup["automatic_flip"]["predecessor"]
-            .as_str()
-            .filter(|_| !outline)
-        {
-            if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
-                failed_sweeps.push(error);
-            }
+        let flip_blocker = if let Some(predecessor) =
+            setup["automatic_flip"]["predecessor"].as_str().filter(|_| {
+                !outline
+                    && job
+                        .operations
+                        .iter()
+                        .any(|op| op.setup == setup_id && op.enabled && registry.supports(&op.kind))
+            }) {
             let previous_cuts_ready = programs.last().is_some_and(|program: &SetupProgram| {
                 program.setup == predecessor && !program.toolpaths.is_empty()
             }) && !incomplete_preparation.contains(predecessor)
@@ -1011,7 +995,18 @@ fn plan_with_assemblies(
                 && !failed_sweeps
                     .iter()
                     .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor);
-            let blocker = match previous_cuts_ready.then(|| job_stock.query_view()).flatten() {
+            let carried_stock = if previous_cuts_ready {
+                match job_stock.settle(&mut cache.operations.commits) {
+                    Ok(()) => job_stock.query_view(),
+                    Err(error) => {
+                        failed_sweeps.push(error);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let blocker = match carried_stock {
                 Some(stock) => fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm)
                     .err()
                     .map(|refusal| {
@@ -1745,7 +1740,22 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
-    if let Some(candidate) = geometry.get("flip_candidate")
+    if let Some(refusal) = geometry.get("flip_refusal") {
+        let reason = format!(
+            "{} {}",
+            refusal["detail"]
+                .as_str()
+                .unwrap_or("Automatic flip workholding is unavailable."),
+            refusal["suggestion"]
+                .as_str()
+                .unwrap_or("Choose a fixture for the second setup."),
+        );
+        notes.push(json!({
+            "kind":"flip_workholding_refused", "severity":"warning", "text":reason,
+            "target":{"setup":geometry["flip_candidate"]["primary_setup"], "oppositeSide":refusal["setup"], "faces":refusal["face_ids"]},
+            "diagnostic":refusal,
+        }));
+    } else if let Some(candidate) = geometry.get("flip_candidate")
         && !geometry["setups"].as_array().is_some_and(|setups| {
             setups
                 .iter()

@@ -12,8 +12,8 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ, Part,
-    Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin, OriginXY,
+    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -503,18 +503,42 @@ impl Draft {
                 if !["top", "bottom", "front", "back", "left", "right"].contains(&side) {
                     return Err("unknown setup side".into());
                 }
-                if self.engine.setups.iter().any(|setup| setup.side == side) {
-                    return Err(format!("{side} setup already exists"));
-                }
-                let fixture = optional_text(body, "fixture")?;
-                self.engine.setups.push(Setup {
+                let fixture = optional_text(body, "fixture")?
+                    .map(setup_fixture)
+                    .transpose()?;
+                let mut manual = Setup {
                     id: side.into(),
                     side: side.into(),
-                    fixture: fixture.map(setup_fixture).transpose()?,
+                    fixture,
                     secondary_roughing: side == "bottom",
                     ..Setup::default()
-                });
-                json!({"setupId":side})
+                };
+                let setup_id = if let Some(existing) = self
+                    .engine
+                    .setups
+                    .iter_mut()
+                    .find(|setup| setup.side == side)
+                {
+                    if existing.generated != Some(GeneratedSetup::Flip) {
+                        return Err(format!("{side} setup already exists"));
+                    }
+                    manual.id.clone_from(&existing.id);
+                    manual.work_offset.clone_from(&existing.work_offset);
+                    let id = manual.id.clone();
+                    *existing = manual;
+                    self.setup_fixtures.remove(&id);
+                    // Rebuild the fixture-dependent defaults. Keep operations the
+                    // operator explicitly authored on this side.
+                    self.engine
+                        .operations
+                        .retain(|op| op.setup != id || is_authored(op));
+                    id
+                } else {
+                    let id = manual.id.clone();
+                    self.engine.setups.push(manual);
+                    id
+                };
+                json!({"setupId":setup_id})
             }
             _ => return Err(format!("unknown edit action {action}")),
         };

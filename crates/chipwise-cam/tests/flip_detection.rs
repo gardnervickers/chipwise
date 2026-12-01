@@ -94,7 +94,7 @@ fn flip_detection_finds_underside_faces_without_secondary_roughing() {
 
 #[test]
 fn flip_detection_distinguishes_a_holding_web_from_a_finished_blank() {
-    let part = analyse_step(CUBE).unwrap();
+    let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
     let job = Job {
@@ -108,6 +108,11 @@ fn flip_detection_distinguishes_a_holding_web_from_a_finished_blank() {
     let bottom = &with_web.plan["flip_candidate"]["bottom"];
     assert_eq!(bottom["allowance_mm"], 0., "{bottom}");
     assert!(bottom["holding_web_mm"].as_f64().unwrap() > 0., "{bottom}");
+
+    let part = analyse_step(CUBE).unwrap();
+    let rectangular = planner.outline(&part, Job::default(), registry).unwrap();
+    assert_eq!(rectangular.job.setups.len(), 1);
+    assert!(rectangular.plan.get("flip_candidate").is_none());
 
     let job = Job {
         stock: Stock::Explicit {
@@ -220,14 +225,19 @@ fn bracket_flip_respects_explicit_setups_and_refuses_unmodeled_workholding() {
         "flip_fixture_unsupported"
     );
     assert!(
-        refused.readiness["blockers"]
+        refused.readiness["notes"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|blocker| blocker["kind"] == "flip_workholding_refused"),
+            .any(|note| {
+                note["kind"] == "flip_workholding_refused"
+                    && note["severity"] == "warning"
+                    && note["diagnostic"]["code"] == "flip_fixture_unsupported"
+            }),
         "{}",
         refused.readiness
     );
+    assert_eq!(refused.readiness["blockers"], serde_json::json!([]));
 }
 
 #[test]

@@ -10,7 +10,7 @@ This is sequential machining on a fixed revision. The planning model assumes the
 
 Use part insight's sampled directional face access on the CAM tessellation. Compare the current approach with its `opposite_of` direction. Record reachable underside faces and feature IDs. Separate the nominal bottom face from deeper features such as underside pockets. Combine the access evidence with the primary profile's depth, the vise side limit, and the stock and part bounds. The same outer wall can be visible from both directions while the lower segment is beyond the primary jaw limit. Even with zero bottom allowance, a profile or roughing floor above nominal bottom can retain a web. Conversely, a full-depth cut and a finished bottom require actual coverage evidence before the need for a flip can be cleared.
 
-The access map samples part visibility. Tool diameter, holder clearance, and fixture interference are evaluated when planning and verifying the setup. Report sampled access and expected remaining stock as evidence for a proposal. Missing tessellation or inconclusive coverage needs further review.
+The access map samples part visibility. A rectangular part whose faces all lie on its bounding planes follows the single-setup stock-preparation workflow. Tool diameter, holder clearance, and fixture interference are evaluated when planning and verifying the setup. Report sampled access and expected remaining stock as evidence for a proposal. Missing tessellation or inconclusive coverage needs further review.
 
 ## Resolve the setup and its cuts
 
@@ -28,7 +28,7 @@ When a viable holder or required cut cannot be resolved, return a typed reason w
 
 ## Availability, operations and safeguards
 
-- For availability, preserve the current single-setup workflow when automatic flips are disabled. Keep an unresolved proposal visible so the operator can set up a viable fixture manually.
+- For availability, preserve the current single-setup workflow when automatic flips are disabled or the workholding proposal is unresolved. Show the typed refusal and suggested change in readiness. Setup 1 remains eligible for posting after it passes its own checks.
 - Reuse setup geometry caching, incremental stock commits, and server replay caching to reduce replanning time. The plan and replay must agree whether their caches hit or miss.
 - Use revision-matched verification and an explicit setup-sheet handoff to reduce the risk of running the programs out of order or touching off on the wrong reference. The operator still controls the physical refixture.
 
@@ -54,4 +54,4 @@ The incoming dexel boundary can exceed the full mesh budget. Facing can use a co
 
 ## Mold workholding refusal
 
-The default G54 profile stops at Z−30 with a 7 mm web and 1 mm nominal jaw clearance. The available wall patches allow 6 mm of continuous nominal grip. The two top levels are 10 mm apart, and the planner cannot find a common machined plane that seats the part and stock centers between both parallels. Readiness reports `flip_no_stable_seat` with the available contact, affected cleanup faces, and the failed fixture component. The post result is export-ineligible and lists the refusal as a finding to resolve. A soft-jaw nest with supports at both seating heights or a primary cut that establishes a common seating plane would provide a new candidate for stock and clearance verification.
+The default G54 profile stops at Z−30 with a 7 mm web and 1 mm nominal jaw clearance. The available wall patches allow 6 mm of continuous nominal grip. The two top levels are 10 mm apart, and the planner cannot find a common machined plane that seats the part and stock centers between both parallels. Readiness reports `flip_no_stable_seat` as a warning with the available contact, affected cleanup faces, and the failed fixture component. The verified G54 program remains export-eligible. A soft-jaw nest with supports at both seating heights or a primary cut that establishes a common seating plane would provide a new candidate for stock and clearance verification.

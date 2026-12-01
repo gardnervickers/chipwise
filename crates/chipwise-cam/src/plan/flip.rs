@@ -79,6 +79,20 @@ pub(super) fn detect(
             triangles.get(start..start.checked_add(len)?)
         })
         .collect::<Option<Vec<_>>>()?;
+    // The standard offsets on a rectangular blank describe stock preparation.
+    // Every part face is already on the blank's envelope, so the nominal vise
+    // limit alone isn't evidence for a second machining setup.
+    if faces.iter().flat_map(|face| face.iter()).all(|triangle| {
+        (0..3).any(|axis| {
+            [part.min[axis], part.max[axis]].into_iter().any(|bound| {
+                triangle
+                    .iter()
+                    .all(|p| (p[axis] - bound).abs() <= LEVEL_EPS)
+            })
+        })
+    }) {
+        return None;
+    }
     let [primary_access, opposite_access] = sampled_face_access(
         &faces,
         [direction(primary_side)?, direction(opposite)?],

@@ -156,8 +156,13 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
     let mut draft = call(&recognized, "GET", &file, Value::Null, StatusCode::OK).await;
     draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
     draft["settings"]["workholding"] = json!("plate");
-    draft["settings"]["prefs"]["autoFlip"] = json!(false);
-    let primary = draft["engine"]["setups"][0]["id"].clone();
+    let primary = draft["engine"]["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["side"] == "top")
+        .unwrap()["id"]
+        .clone();
     let mut contour = None;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
         let selected = op["setup"] == primary && op["kind"] == "outside_profile";
@@ -171,10 +176,11 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
     let contour = contour.unwrap();
     let app = super::super::router(None).unwrap();
     let (job, plan) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
-    let row = plan["setups"][0]["ops"]
+    let row = plan["setups"]
         .as_array()
         .unwrap()
         .iter()
+        .flat_map(|setup| setup["ops"].as_array().into_iter().flatten())
         .find(|op| op["id"] == contour)
         .unwrap();
     assert_eq!(row["status"], "generated", "{row}");

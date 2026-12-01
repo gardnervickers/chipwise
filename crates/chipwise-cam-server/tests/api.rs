@@ -880,16 +880,16 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
 }
 
 #[tokio::test]
-async fn default_mold_flip_refuses_an_unstable_seat() {
+async fn default_mold_flip_warns_about_an_unstable_seat_and_posts_g54() {
     let job = Job::sample("mold").await;
     let plan = job.plan(1).await;
     assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
     assert_eq!(plan["setups"][0]["wcs"], "G54");
-    let refusal = plan["readiness"]["blockers"]
+    let refusal = plan["readiness"]["notes"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|blocker| blocker["kind"] == "flip_workholding_refused")
+        .find(|note| note["kind"] == "flip_workholding_refused")
         .expect("Mold should identify the automatic flip workholding failure");
     let diagnostic = &refusal["diagnostic"];
     assert_eq!(diagnostic["code"], "flip_no_stable_seat");
@@ -903,20 +903,16 @@ async fn default_mold_flip_refuses_an_unstable_seat() {
             .unwrap()
             .contains("soft-jaw nest")
     );
-    assert_eq!(refusal["safetyCritical"], true);
-    assert_eq!(refusal["postDisposition"], "resolve");
+    assert_eq!(refusal["severity"], "warning");
+    assert_eq!(refusal["target"]["setup"], plan["setups"][0]["id"]);
+    assert_eq!(refusal["target"]["oppositeSide"], "bottom");
+    assert!(refusal["text"].as_str().unwrap().contains("soft-jaw nest"));
     let report = job.verify(1).await;
     assert_simulation_available(&report);
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
-    assert_eq!(post["export"]["eligible"], false, "{post}");
-    assert_eq!(post["export"]["canPostAnyway"], false, "{post}");
-    assert!(
-        post["export"]["mustResolveReasons"]
-            .as_array()
-            .unwrap()
-            .contains(&refusal["text"]),
-        "{post}"
-    );
+    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
+    assert_eq!(post["files"].as_array().unwrap().len(), 1);
+    assert_eq!(post["files"][0]["setup"], plan["setups"][0]["id"]);
 }
 
 #[tokio::test]
@@ -1050,6 +1046,77 @@ async fn bracket_flip_preference_can_be_disabled_and_reenabled() {
     assert_eq!(plan["setups"].as_array().unwrap().len(), 2);
     assert_eq!(plan["setups"][1]["id"], initial["setups"][1]["id"]);
     assert_eq!(plan["setups"][1]["wcs"], "G55");
+}
+
+#[tokio::test]
+async fn manual_setup_replaces_generated_flip_across_history_and_file_restore() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let bottom = &initial["setups"][1];
+    assert_eq!(bottom["side"], "bottom");
+    let automatic = get(&job.path("/file")).await;
+    assert_eq!(automatic["engine"]["setups"][1]["generated"], "flip");
+
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"side":"bottom","fixture":"plate"}),
+            1,
+        )
+        .await;
+    assert_eq!(added["setup"]["id"], bottom["id"]);
+    let manual = job.plan(rev(&added)).await;
+    assert_eq!(manual["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(manual["setups"][1]["fixture"], "plate");
+    assert_eq!(manual["setups"][1]["wcs"], bottom["wcs"]);
+    let manual_file = get(&job.path("/file")).await;
+    assert!(manual_file["engine"]["setups"][1]["generated"].is_null());
+
+    let undone = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId":job.id,"rev":rev(&manual)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rev(&undone), rev(&manual) + 1);
+    job.plan(rev(&undone)).await;
+    assert_eq!(
+        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
+        "flip"
+    );
+
+    let redone = json_request(
+        "POST",
+        "/api/redo",
+        json!({"jobId":job.id}),
+        Some(rev(&undone)),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rev(&redone), rev(&undone) + 1);
+    assert_eq!(
+        job.plan(rev(&redone)).await["setups"][1]["fixture"],
+        "plate"
+    );
+
+    let restored = job.edit("PUT", "/file", automatic, rev(&redone)).await;
+    assert_eq!(
+        job.plan(rev(&restored)).await["setups"][1]["fixture"],
+        "vise"
+    );
+    assert_eq!(
+        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
+        "flip"
+    );
+    let restored = job.edit("PUT", "/file", manual_file, rev(&restored)).await;
+    assert_eq!(
+        job.plan(rev(&restored)).await["setups"][1]["fixture"],
+        "plate"
+    );
+    assert!(get(&job.path("/file")).await["engine"]["setups"][1]["generated"].is_null());
 }
 
 #[tokio::test]
@@ -1994,6 +2061,7 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     assert_eq!(initial["file"]["name"], "test-cube.step");
+    assert_eq!(initial["setups"].as_array().unwrap().len(), 1);
     let setup = initial["setups"][0]["id"].as_str().unwrap();
     let original = facing(&initial)["id"].as_str().unwrap();
     let added = job
@@ -2121,15 +2189,12 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     let suggested = job.plan(rev(&suggested)).await;
     assert_eq!(op_by_id(&suggested, op)["name"], "Proof pass");
 
-    let manual = job
-        .settings(json!({"prefs":{"autoFlip":false}}), rev(&suggested))
-        .await;
     let add_setup = job
         .edit(
             "POST",
             "/setups",
             json!({"side":"bottom","fixture":"vise"}),
-            rev(&manual),
+            rev(&suggested),
         )
         .await;
     assert_eq!(add_setup["setup"]["side"], "bottom");

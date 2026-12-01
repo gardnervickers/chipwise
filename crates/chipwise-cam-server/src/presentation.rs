@@ -486,7 +486,7 @@ pub(crate) fn snapshot(
                     .filter(|note| {
                         matches!(
                             note["kind"].as_str(),
-                            Some("coolant_fallback" | "flip_needed")
+                            Some("coolant_fallback" | "flip_needed" | "flip_workholding_refused")
                         ) || (verification.is_none() && note["kind"] == "left")
                     })
                     .cloned(),
@@ -702,9 +702,13 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     target
                 })
                 .collect::<Vec<_>>();
-            json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
+            let mut note = json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
                 "severity":first["severity"],
-                "detail":(same_reason && text != first_text).then_some(first_text)})
+                "detail":(same_reason && text != first_text).then_some(first_text)});
+            if let Some(diagnostic) = first.get("diagnostic") {
+                note["diagnostic"] = diagnostic.clone();
+            }
+            note
         })
         .collect()
 }
