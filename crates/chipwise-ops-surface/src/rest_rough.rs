@@ -300,14 +300,24 @@ pub(crate) fn level_region(
         .map(|stock| stock.section(&section_frame, Some(domain), residue.settings.tolerance_mm))
         .transpose()
         .map_err(|error| invalid(ctx, error.to_string()))?;
-    let section_weld = ctx.tolerance.share(ToleranceStage::Tessellation).min(0.005);
-    let nominal = part
-        .section_plane(
-            frame.point(Point2::ZERO, sample_height),
-            frame.axis,
-            section_weld,
-        )
-        .map_err(|error| invalid(ctx, error.to_string()))?;
+    let weld_budget = ctx.tolerance.share(ToleranceStage::Tessellation);
+    let origin = frame.point(Point2::ZERO, sample_height);
+    let part_section = |weld| {
+        part.section_plane(origin, frame.axis, weld)
+            .map_err(|error| invalid(ctx, error.to_string()))
+    };
+    let mut nominal = part_section(weld_budget.min(0.005))?;
+    // Keep seams and small features as distinct as the mesh permits. If
+    // independent faces leave open loops, use the remaining weld budget.
+    for weld in [0.01, weld_budget] {
+        if nominal.iter().all(|path| path.closed) || weld_budget <= 0.005 {
+            break;
+        }
+        nominal = part_section(weld.min(weld_budget))?;
+        if weld >= weld_budget {
+            break;
+        }
+    }
     if nominal.iter().any(|path| !path.closed) {
         return Err(PlanError::new(
             ctx.op,
