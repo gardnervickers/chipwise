@@ -436,3 +436,27 @@ Do:
    number so it is not mistaken for plan time.
 4. Rerun focused tests and `scripts/check.sh --fast`. Update Status (replace
    the timing tables) and Upstream gaps. Commit; do not push.
+
+## Pass 3: Workbench API regression (review finding)
+
+The reviewer's own `scripts/check.sh --fast` run (load average 12 to 30 on
+the box) failed 5 of 16 tests in `chipwise-cam-server --test api` after
+1,238 s: four hit the 300 s "job plan completed" wait (api.rs:215) and
+`edit_response_publishes_plan_and_verification_tracks_each_revision`
+timed out waiting for verification. Pass 2 saw the same timeouts. Treat
+this as a regression from this branch until shown otherwise.
+
+1. Run one failing test alone (for example
+   `readiness_names_operations_without_a_strategy_until_disabled`) at
+   `eeae19c` (the pre-WP-23 base, in a scratch worktree under
+   `~/src/github.com/gardnervickers/chipwise-wt/`) and at HEAD. Report both
+   wall times.
+2. If HEAD is slower, find where the server-side default job plan and
+   verification spend their time now that hole operations are registered
+   (likely: stock commit/boundary after each hole op, posted replay or
+   verification of cycles, or later operations' stock against hole-cut
+   stock). Fix it so the server tests finish within their existing waits
+   with margin, without raising the waits. Keep the Pass 2 gates.
+3. Rerun the whole `chipwise-cam-server` test target and
+   `scripts/check.sh --fast`. Add the before/after times to Status. Commit;
+   do not push. Remove the scratch worktree when done.
