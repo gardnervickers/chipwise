@@ -5,7 +5,10 @@
 //! zero contour. Entry and linking supply their accepted cutting sweeps in
 //! execution order.
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::{
+    cell::Cell,
+    f64::consts::{FRAC_PI_2, PI},
+};
 
 use chipwise_geom::{Aabb2, Point2, Vec2, plane2d::Region2};
 
@@ -13,6 +16,7 @@ const MAX_NODES: usize = 8_000_000;
 const ANGLES: usize = 32;
 const VERIFY_ANGLES: usize = 96;
 const SWEEPS_PER_BLOCK: usize = 16;
+const CENTRE_TILE_CELLS: i32 = 2;
 
 #[derive(Clone, Copy)]
 struct Capsule {
@@ -85,11 +89,12 @@ pub(super) trait SectionGeometry {
 struct PlanarSection<'a> {
     stock: &'a Region2,
     centre_domain: &'a Region2,
+    bounds: Aabb2,
 }
 
 impl SectionGeometry for PlanarSection<'_> {
     fn bounds(&self) -> Aabb2 {
-        self.stock.bounds().union(&self.centre_domain.bounds())
+        self.bounds
     }
 
     fn stock_clearance(&self, at: Point2) -> f64 {
@@ -124,6 +129,9 @@ pub(super) struct Raster<'a> {
     bins_y: i32,
     bins: Vec<Tile>,
     tile_uncertainty: f64,
+    centre_tiles: Vec<Cell<f64>>,
+    centre_tile_size: [i32; 2],
+    centre_tile_uncertainty: f64,
     sweeps: Vec<Capsule>,
     angles: [Vec2; ANGLES + 1],
     verify_angles: [Vec2; VERIFY_ANGLES + 1],
@@ -152,6 +160,32 @@ impl<'a> Raster<'a> {
             PlanarSection {
                 stock,
                 centre_domain,
+                bounds: stock.bounds().union(&centre_domain.bounds()),
+            },
+            radius,
+            stepover,
+            engagement_angle,
+            climb,
+            tolerance,
+        )
+    }
+
+    /// A local pass only samples material within the cutter's padded reach
+    /// of its centre domain. The stock section still answers exact queries.
+    pub(super) fn new_local(
+        stock: &'a Region2,
+        centre_domain: &'a Region2,
+        radius: f64,
+        stepover: f64,
+        engagement_angle: f64,
+        climb: bool,
+        tolerance: f64,
+    ) -> Result<Self, String> {
+        Self::from_section(
+            PlanarSection {
+                stock,
+                centre_domain,
+                bounds: centre_domain.bounds(),
             },
             radius,
             stepover,
@@ -234,8 +268,15 @@ impl<'a> Raster<'a> {
         // A tile centre bounds each signed distance throughout the tile by
         // its physical half-diagonal, rounded outward for chart arithmetic.
         let coordinate_bound = bounds.min.abs().max(bounds.max.abs()) * scale;
-        let tile_uncertainty = (bin_spacing * scale).length() * 0.5
-            + 32.0 * f64::EPSILON * (coordinate_bound.max_element() + radius);
+        let roundoff = 32.0 * f64::EPSILON * (coordinate_bound.max_element() + radius);
+        let tile_uncertainty = (bin_spacing * scale).length() * 0.5 + roundoff;
+        let centre_tile_size = if period.is_none() {
+            size.map(|n| (n + CENTRE_TILE_CELLS - 1) / CENTRE_TILE_CELLS)
+        } else {
+            [0; 2]
+        };
+        let centre_tile_uncertainty =
+            (spacing * scale).length() * (f64::from(CENTRE_TILE_CELLS) * 0.5) + roundoff;
         let arc = |i: usize, count: usize| {
             let angle = -FRAC_PI_2 + PI * i as f64 / count as f64;
             let (sin, cos) = angle.sin_cos();
@@ -264,6 +305,12 @@ impl<'a> Raster<'a> {
             bins_y,
             bins,
             tile_uncertainty,
+            centre_tiles: vec![
+                Cell::new(f64::NAN);
+                (centre_tile_size[0] * centre_tile_size[1]) as usize
+            ],
+            centre_tile_size,
+            centre_tile_uncertainty,
             sweeps: Vec::new(),
             angles: std::array::from_fn(|i| arc(i, ANGLES)),
             verify_angles: std::array::from_fn(|i| arc(i, VERIFY_ANGLES)),
@@ -340,7 +387,14 @@ impl<'a> Raster<'a> {
 
     fn sample(&self, at: Point2) -> f64 {
         let point = (self.wrap(at) - self.origin) / self.spacing;
-        let [x, y] = point.floor().as_ivec2().to_array();
+        // Truncation is floor on the positive grid. Probes outside the
+        // padded raster still need the ordinary signed floor.
+        let cell = if point.min_element() >= 0.0 {
+            point
+        } else {
+            point.floor()
+        };
+        let [x, y] = cell.as_ivec2().to_array();
         let fx = point.x - f64::from(x);
         let fy = point.y - f64::from(y);
         let [a, b, c, d] = if x >= 0 && y >= 0 && x + 1 < self.size[0] && y + 1 < self.size[1] {
@@ -533,15 +587,43 @@ impl<'a> Raster<'a> {
     /// range that affects a decision. Query the section in the boundary band.
     fn centre_clearance(&self, at: Point2, low: f64, high: f64) -> f64 {
         let point = self.wrap(at);
-        if let Some(tile) = self.tile(point) {
-            let clearance = tile.centre_clearance;
-            let lower = clearance - self.tile_uncertainty;
+        let decide = |clearance: f64, uncertainty| {
+            let lower = clearance - uncertainty;
+            let upper = clearance + uncertainty;
             if lower >= high {
-                return lower;
+                Some(lower)
+            } else if upper < low {
+                Some(upper)
+            } else {
+                None
             }
-            let upper = clearance + self.tile_uncertainty;
-            if upper < low {
-                return upper;
+        };
+        if let Some(distance) = self
+            .tile(point)
+            .and_then(|tile| decide(tile.centre_clearance, self.tile_uncertainty))
+        {
+            return distance;
+        }
+        // Steering repeatedly queries the same narrow strips next to the
+        // wall. Lazily refine those tiles against the exact section once.
+        // Ambiguous queries still use the exact clearance at their point.
+        if self.period.is_none() {
+            let spacing = self.spacing * f64::from(CENTRE_TILE_CELLS);
+            let indices = ((point - self.origin) / spacing).floor().as_ivec2();
+            let [x, y] = indices.to_array();
+            if (0..self.centre_tile_size[0]).contains(&x)
+                && (0..self.centre_tile_size[1]).contains(&y)
+            {
+                let cell = &self.centre_tiles[(y * self.centre_tile_size[0] + x) as usize];
+                let mut clearance = cell.get();
+                if clearance.is_nan() {
+                    let centre = self.origin + (indices.as_dvec2() + Vec2::splat(0.5)) * spacing;
+                    clearance = self.section.centre_clearance(centre);
+                    cell.set(clearance);
+                }
+                if let Some(distance) = decide(clearance, self.centre_tile_uncertainty) {
+                    return distance;
+                }
             }
         }
         self.section.centre_clearance(point)
@@ -888,19 +970,43 @@ impl<'a> Raster<'a> {
         }
         let first = ((low - self.origin) / self.spacing).ceil().as_ivec2();
         let last = ((high - self.origin) / self.spacing).floor().as_ivec2();
-        for y in first.y..=last.y {
-            for x in first.x.max(0)..=last.x.min(self.size[0] - 1) {
-                if self.value(x, y) <= 0.0 {
+        let columns = first.x.max(0)..=last.x.min(self.size[0] - 1);
+        // Region2 clearance is in chart coordinates. Scaling by the
+        // minimum stretch keeps the field 1-Lipschitz in physical space.
+        let stretch = self.scale.min_element();
+        let roundoff =
+            32.0 * f64::EPSILON * ((low.abs().max(high.abs()) * self.scale).max_element() + reach);
+        const BLOCK: i32 = 8;
+        for y in (first.y..=last.y).step_by(BLOCK as usize) {
+            for x in columns.clone().step_by(BLOCK as usize) {
+                let end_x = (x + BLOCK - 1).min(*columns.end());
+                let end_y = (y + BLOCK - 1).min(last.y);
+                let start = self.node(x, y);
+                let end = self.node(end_x, end_y);
+                let middle = start.midpoint(end);
+                let uncertainty = ((end - start) * self.scale).length() * 0.5 + roundoff;
+                let removal = removable.signed_clearance(middle) * stretch;
+                if removal + uncertainty <= clearance_margin {
                     continue;
                 }
-                let p = self.node(x, y);
-                // Region2 clearance is in chart coordinates. The smallest
-                // stretch gives a conservative nearest-distance bound.
-                let min_stretch = self.scale.min_element();
-                if removable.signed_clearance(p) * min_stretch > clearance_margin
-                    && component.signed_clearance(p) * min_stretch >= -reach
-                {
-                    return true;
+                let centre = component.signed_clearance(middle) * stretch;
+                if centre + uncertainty < -reach {
+                    continue;
+                }
+                for j in y..=end_y {
+                    for i in x..=end_x {
+                        if self.value(i, j) <= 0.0 {
+                            continue;
+                        }
+                        let point = self.node(i, j);
+                        if (removal - uncertainty > clearance_margin
+                            || removable.signed_clearance(point) * stretch > clearance_margin)
+                            && (centre - uncertainty >= -reach
+                                || component.signed_clearance(point) * stretch >= -reach)
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -919,6 +1025,22 @@ mod tests {
 
     fn rectangle(x: [f64; 2], y: [f64; 2]) -> Region2 {
         Region2::rectangle(Point2::new(x[0], y[0]), Point2::new(x[1], y[1])).unwrap()
+    }
+
+    #[test]
+    fn local_raster_includes_the_whole_cutter_footprint() {
+        let stock = rectangle([-100.0, 100.0], [-100.0, 100.0]);
+        let domain = rectangle([-1.0, 1.0], [-1.0, 1.0]);
+        let radius = 2.0;
+        let mut raster = Raster::new_local(&stock, &domain, radius, 0.5, 0.8, true, 0.01).unwrap();
+        let from = Point2::new(-0.9, -0.8);
+        let to = Point2::new(0.9, 0.8);
+        assert!(raster.legal(from, to));
+        assert!(raster.engagement(from, to).unwrap().to_degrees() > 179.0);
+        raster.stamp(from, to);
+        let outside_domain = to + Point2::X * (radius - 0.01);
+        assert!(raster.material(outside_domain, true) <= 0.0);
+        assert!(raster.material(to + Point2::X * (radius + 0.01), true) > 0.0);
     }
 
     #[test]

@@ -96,14 +96,8 @@ impl Helix {
         }
         let advance = TAU * radius * RAMP_ANGLE.tan() * (1.0 - 128.0 * f64::EPSILON);
         let turns = (descent / advance).ceil().max(1.0) as usize;
-        if turns > MAX_TURNS {
-            return None;
-        }
         let max_angle = 2.0 * (1.0 - (tolerance / radius).min(0.5)).acos();
         let segments_per_turn = (TAU / max_angle).ceil().max(24.0) as usize;
-        if segments_per_turn.saturating_mul(turns + 1) > 200_000 {
-            return None;
-        }
         Some(Self {
             center: best.1,
             radius,
@@ -111,6 +105,10 @@ impl Helix {
             turns,
             clockwise,
         })
+    }
+
+    pub(super) fn within_motion_budget(&self) -> bool {
+        self.turns <= MAX_TURNS && self.segments_per_turn.saturating_mul(self.turns + 1) <= 200_000
     }
 
     pub(super) fn point(&self, vertex: usize) -> Point2 {
@@ -245,6 +243,22 @@ mod tests {
         assert!(ramp.points.iter().any(|p| p.x <= -7.0));
         assert!(descent / ramp.distance <= RAMP_ANGLE.tan());
         assert!(ramp.turns < helix.turns / 10);
+    }
+
+    #[test]
+    fn narrow_long_entry_can_ramp_after_the_helix_exceeds_its_budget() {
+        let centre =
+            Region2::rectangle(Point2::new(-7.0, -0.024), Point2::new(7.0, 0.024)).unwrap();
+        let descent = 13.0;
+        let helix = Helix::fit(&centre, 6.0, descent, 0.005, true).unwrap();
+        assert!(!helix.within_motion_budget());
+
+        let ramp = contour_ramp(&centre, &helix, 6.0, descent, 0.005, true, |a, b| {
+            centre.signed_clearance(a) > 0.0 && centre.signed_clearance(b) > 0.0
+        })
+        .unwrap();
+        assert!(ramp.turns < 20);
+        assert!(descent / ramp.distance <= RAMP_ANGLE.tan());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod entry;
 mod levels;
 mod raster;
+mod refinement;
 mod traversal;
 
 pub use levels::{AdaptiveSection, LevelFamily, PlanarLevels, RoughingLevel};
@@ -18,8 +19,6 @@ use chipwise_cutter::CutterShape;
 use rayon::prelude::*;
 
 use crate::facing::CutDirection;
-
-const LEVELS_PER_BATCH: usize = 4;
 
 /// Dimensions and cutting limits of a roughing operation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,27 +111,59 @@ impl Pattern for Adaptive<'_> {
             ));
         };
         let top = first.top;
-        let mut passes = Vec::new();
-        // Each level reads the same committed incoming stock and owns its
-        // raster. Bound concurrent scratch and keep error and pass order
-        // independent of the number of workers.
-        for batch in schedule.chunks(LEVELS_PER_BATCH) {
-            let results: Vec<_> = batch
-                .par_iter()
-                .map(|&level| self.generate_level(ctx, level, top))
-                .collect();
-            for result in results {
-                for mut pass in result? {
-                    let id = u32::try_from(passes.len()).map_err(|err| {
-                        error(ctx, PlanErrorKind::ToleranceNotAchievable, err.to_string())
-                    })?;
-                    match &mut pass {
-                        Pass::Chart { info, .. }
-                        | Pass::Guide { info, .. }
-                        | Pass::Poses { info, .. } => info.id = id,
-                    }
-                    passes.push(pass);
+        let sections: Vec<_> = schedule
+            .par_iter()
+            .map(|&level| self.levels.section(ctx, level, &params))
+            .collect();
+        let sections: Vec<_> = sections.into_iter().collect::<Result<_, _>>()?;
+        // All levels read the same incoming stock. Each owns its sweep
+        // history, so cavity preparation can also overlap the base kernels.
+        let (mut results, extra) = rayon::join(
+            || {
+                schedule
+                    .par_iter()
+                    .zip(&sections)
+                    .map(|(&level, section)| {
+                        (
+                            level.depth,
+                            self.generate_level(ctx, level, top, section, false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+            || {
+                if !self.levels.refines_sloping_pockets() {
+                    return Ok(Vec::new());
                 }
+                let additional = refinement::levels(ctx, self, &schedule, &sections)?;
+                Ok::<_, PlanError>(
+                    additional
+                        .par_iter()
+                        .map(|(level, section)| {
+                            (
+                                level.depth,
+                                self.generate_level(ctx, *level, top, section, true),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            },
+        );
+        // Restore depth order before consuming results and assigning pass IDs.
+        results.extend(extra?);
+        results.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut passes = Vec::new();
+        for (_, result) in results {
+            for mut pass in result? {
+                let id = u32::try_from(passes.len()).map_err(|err| {
+                    error(ctx, PlanErrorKind::ToleranceNotAchievable, err.to_string())
+                })?;
+                match &mut pass {
+                    Pass::Chart { info, .. }
+                    | Pass::Guide { info, .. }
+                    | Pass::Poses { info, .. } => info.id = id,
+                }
+                passes.push(pass);
             }
         }
         if passes.is_empty() {
@@ -152,6 +183,8 @@ impl Adaptive<'_> {
         ctx: &PatternCtx<'_>,
         level: RoughingLevel,
         top: f64,
+        section: &AdaptiveSection,
+        local: bool,
     ) -> Result<Vec<Pass>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         if level.top - level.depth > ctx.cutter.flute_length() + ctx.tolerance.total() {
@@ -161,10 +194,11 @@ impl Adaptive<'_> {
                 "A roughing level exceeds the usable flute length. Reduce the stepdown.",
             ));
         }
-        let section = self.levels.section(ctx, level, &self.params)?;
         let mut passes = Vec::new();
-        if !section.removable.components().is_empty() {
-            traversal::clear_level(self, ctx, level, top, &section, &mut passes)?;
+        if !section.removable.components().is_empty()
+            && (!local || !section.centre_domain.components().is_empty())
+        {
+            traversal::clear_level(self, ctx, level, top, section, local, &mut passes)?;
         }
         Ok(passes)
     }

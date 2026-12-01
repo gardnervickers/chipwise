@@ -57,6 +57,11 @@ pub trait LevelFamily: Sync {
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError>;
 
+    /// Whether the family can insert extra depths for narrowing enclosed pockets.
+    fn refines_sloping_pockets(&self) -> bool {
+        false
+    }
+
     /// Whether lifting is identical to the supplied chart, so the planner
     /// can also emit analytic curves directly in that chart.
     fn uses_chart_lift(&self) -> bool {
@@ -88,6 +93,10 @@ pub struct PlanarLevels<'a> {
 const MAX_LEVELS: f64 = 10_000.0;
 
 impl LevelFamily for PlanarLevels<'_> {
+    fn refines_sloping_pockets(&self) -> bool {
+        true
+    }
+
     fn uses_chart_lift(&self) -> bool {
         true
     }

@@ -32,6 +32,7 @@ pub(super) fn clear_level(
     level: RoughingLevel,
     top: f64,
     section: &AdaptiveSection,
+    local: bool,
     passes: &mut Vec<Pass>,
 ) -> Result<(), PlanError> {
     let timings = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
@@ -42,7 +43,12 @@ pub(super) fn clear_level(
     let tolerance = ctx.tolerance.total();
     let climb = strategy.params.cut_direction == CutDirection::Climb;
     let geometry = |detail: String| error(ctx, PlanErrorKind::ToleranceNotAchievable, detail);
-    let mut stock = Raster::new(
+    let build_raster = if local {
+        Raster::new_local
+    } else {
+        Raster::new
+    };
+    let mut stock = build_raster(
         &section.stock,
         &section.centre_domain,
         radius,
@@ -176,6 +182,9 @@ pub(super) fn clear_level(
             let Some(helix) =
                 Helix::fit(&component, radius, descent, wall_tolerance.max(1e-7), climb)
             else {
+                if local {
+                    continue;
+                }
                 return Err(error(
                     ctx,
                     PlanErrorKind::NoAdmissibleEntry,
@@ -214,6 +223,16 @@ pub(super) fn clear_level(
                     MAX_MOVES_PER_LEVEL - level_moves,
                 )?;
             } else {
+                if !helix.within_motion_budget() {
+                    if local {
+                        continue;
+                    }
+                    return Err(error(
+                        ctx,
+                        PlanErrorKind::NoAdmissibleEntry,
+                        "The enclosed roughing helix exceeds the entry motion budget.",
+                    ));
+                }
                 if timings {
                     eprintln!(
                         "roughing level {:.3} component {index}: enclosed helix at {:?}, radius {:.3} mm",
@@ -332,7 +351,7 @@ pub(super) fn clear_level(
             material_before,
         );
     }
-    if passes.len() == first {
+    if passes.len() == first && !local {
         return Err(error(
             ctx,
             PlanErrorKind::NoAdmissibleEntry,
