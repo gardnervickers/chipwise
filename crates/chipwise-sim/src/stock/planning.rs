@@ -232,6 +232,7 @@ pub fn sweep(
         part_columns: Vec::new(),
         part: None,
         finish_tolerance: settings.finish_tolerance,
+        removal: None,
     };
     let geometry = if moves.is_empty() {
         prior_geometry

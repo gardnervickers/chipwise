@@ -1,4 +1,4 @@
-use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3};
+use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3, removal::RemovalVolumes};
 use serde::{Deserialize, Serialize};
 use std::{
     f64::consts::{PI, TAU},
@@ -433,6 +433,7 @@ pub(super) struct Obstacle<'scene> {
 #[derive(Default)]
 pub struct ClearanceScene<'scene> {
     pub(super) obstacles: Vec<Obstacle<'scene>>,
+    pub(super) authorized_removal: RemovalVolumes,
 }
 
 /// Read-only obstacle inputs in a clearance scene.
@@ -453,6 +454,12 @@ impl<'scene> ClearanceScene<'scene> {
     /// Creates an empty scene. An empty scene has unbounded clearance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set the closed volumes where cutting surfaces may enter the part.
+    /// Fixtures, stock, and non-cutting surfaces retain their original rules.
+    pub fn set_authorized_removal(&mut self, volumes: RemovalVolumes) {
+        self.authorized_removal = volumes;
     }
 
     /// Returns the boundary index for the supplied part mesh, if registered.

@@ -1,6 +1,10 @@
 use super::*;
 use serde::Serialize;
 
+mod import;
+use import::EdgeGeometry;
+pub(crate) use import::edge_data as chamfer_edge_data;
+
 /// Recognized edge geometry before cutter compensation.
 #[derive(Clone, Debug, Serialize)]
 struct ChamferPath {
@@ -8,6 +12,10 @@ struct ChamferPath {
     start: [f64; 2],
     end: [f64; 2],
     arc: Option<([f64; 2], f64)>,
+    faces: Vec<u64>,
+    features: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_draft: Option<f64>,
 }
 
 impl ChamferPath {
@@ -67,6 +75,8 @@ struct Edge {
     id: String,
     points: Vec<V3>,
     z: f64,
+    faces: Vec<u64>,
+    sharp: Option<(ChamferPath, u64)>,
 }
 
 impl Edge {
@@ -119,8 +129,51 @@ impl Edge {
             start,
             end,
             arc,
+            faces: self.faces.clone(),
+            features: Vec::new(),
+            wall_draft: None,
         })
     }
+}
+
+fn sharp_path(
+    frame: &Frame,
+    edge_id: &str,
+    faces: &[u64],
+    geometry: EdgeGeometry,
+) -> Option<(ChamferPath, u64)> {
+    let axis = frame.rows[2];
+    let side = geometry
+        .sides
+        .iter()
+        .find(|side| dot(axis, side.top_normal) >= 1.0 - AXIS_TOLERANCE)?;
+    let [a, b] = [frame.point(geometry.start), frame.point(geometry.end)];
+    if (a[2] - b[2]).abs() > LEVEL_EPS {
+        return None;
+    }
+    let arc = if let Some(circle) = geometry.circle {
+        let alignment = dot(circle.axis, axis);
+        if alignment.abs() < 1.0 - AXIS_TOLERANCE {
+            return None;
+        }
+        let [x, y, _] = frame.point(circle.center);
+        Some(([x, y], circle.sweep * alignment.signum()))
+    } else {
+        None
+    };
+    let mut path = ChamferPath {
+        edge_id: edge_id.to_owned(),
+        start: [a[0], a[1]],
+        end: [b[0], b[1]],
+        arc,
+        faces: faces.to_vec(),
+        features: Vec::new(),
+        wall_draft: Some(side.wall_draft),
+    };
+    if !side.forward {
+        path.reverse();
+    }
+    Some((path, side.wall))
 }
 
 fn circle_center(points: &[V3]) -> Option<[f64; 2]> {
@@ -164,6 +217,11 @@ struct Group {
 
 impl Group {
     fn operation(self) -> Value {
+        let faces: std::collections::BTreeSet<_> = self
+            .paths
+            .iter()
+            .flat_map(|path| path.faces.iter().copied())
+            .collect();
         let mut result = json!({
             "kind": "edge_chamfer",
             "target_key": format!("{}-{}-{}-{}", self.filter, self.top, self.width, self.angle),
@@ -174,6 +232,7 @@ impl Group {
             "modeled": self.modeled,
             "edge_ids": self.paths.iter().map(|path| &path.edge_id).collect::<Vec<_>>(),
             "edge_labels": self.path_labels,
+            "faces": faces,
             "features": self.features,
             "chamfer_paths": self.paths,
         });
@@ -239,7 +298,7 @@ fn modeled(
         let normal = face["direction"]
             .as_array()
             .and_then(|_| v3(&face["direction"]).ok())
-            .map(|model| rotate(section.frame.rows, model));
+            .map(|model| rotate(&section.frame.rows, model));
         let (center, planar_outward) = match (face["kind"].as_str(), normal) {
             (Some("plane"), Some(n)) if n[2] > 0.01 && n[2] < 0.9999 => (None, Some([n[0], n[1]])),
             (Some("cone"), Some(n)) if n[2].abs() > 0.999 => {
@@ -328,16 +387,22 @@ fn modeled(
             if group.paths.iter().any(|p| p.edge_id == edge.id) {
                 continue;
             }
-            group.paths.push(path);
             if let Some(id) = feature["id"].as_str() {
+                path.features.push(id.into());
                 group.features.push(id.into());
             }
+            group.paths.push(path);
         }
     }
     (groups, all_modeled_edges)
 }
 
-fn hole_groups(edges: &[Edge], holes: &[Hole], modeled_edges: &HashSet<String>) -> Vec<Group> {
+fn hole_groups(
+    edges: &[Edge],
+    holes: &[Hole],
+    modeled_edges: &HashSet<String>,
+    imported: bool,
+) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for hole in holes {
         let (Some(x), Some(y)) = (hole.center[0].as_f64(), hole.center[1].as_f64()) else {
@@ -366,15 +431,24 @@ fn hole_groups(edges: &[Edge], holes: &[Hole], modeled_edges: &HashSet<String>) 
                 {
                     continue;
                 }
-                let Some(mut path) = edge.path(Some([x, y])) else {
+                let path = if imported {
+                    edge.sharp.as_ref().map(|(path, _)| path.clone())
+                } else {
+                    edge.path(Some([x, y]))
+                };
+                let Some(mut path) = path else {
                     continue;
                 };
                 let Some((_, sweep)) = path.arc else {
                     continue;
                 };
                 if sweep > 0. {
+                    if imported {
+                        continue;
+                    }
                     path.reverse();
                 }
+                path.features.push(hole.feature.clone());
                 let group = if let Some(group) = groups.iter_mut().find(|group| {
                     group.top == edge.z
                         && group.opening_radial_clearance == clearance
@@ -454,6 +528,7 @@ fn sharp_groups(
     levels: &[Level],
     edges: &[Edge],
     existing: &HashSet<String>,
+    imported: bool,
 ) -> Vec<Group> {
     let mut groups = Vec::new();
     let bottom = section
@@ -472,90 +547,67 @@ fn sharp_groups(
         .flatten()
         .map(|point| point[2])
         .fold(f64::NEG_INFINITY, f64::max);
-    for level in levels {
-        let loops = section.loops(level.z - 0.06);
-        let parents = parents(&loops);
-        let walls: Vec<_> = loops
+    let mut heights: Vec<_> = if imported {
+        edges
             .iter()
-            .enumerate()
-            .flat_map(|(i, cuts)| {
-                cuts.iter().map({
-                    let parents = &parents;
-                    move |cut| (parents[i].is_none(), cut)
-                })
-            })
-            .filter(|(_, cut)| {
-                let Some(face) = section.faces.get(&(cut.2 as u64)) else {
-                    return false;
-                };
-                let Ok(direction) = v3(&face["direction"]) else {
-                    return false;
-                };
-                let n = rotate(section.frame.rows, direction)[2].abs();
-                face["kind"] == "plane" && n < 0.001 || face["kind"] == "cylinder" && n > 0.999
-            })
-            .collect();
+            .filter(|edge| edge.sharp.is_some() && !existing.contains(&edge.id))
+            .map(|edge| edge.z)
+            .collect()
+    } else {
+        levels.iter().map(|level| level.z).collect()
+    };
+    heights.sort_by(|a, b| b.total_cmp(a));
+    heights.dedup();
+    for top in heights {
+        let legacy_level = (!imported)
+            .then(|| levels.iter().find(|level| level.z == top))
+            .flatten();
+        let legacy_walls = legacy_level
+            .map(|_| section.loops(top - 0.06))
+            .unwrap_or_default();
+        let parents = parents(&legacy_walls);
+        let recessed = top < highest - LEVEL_EPS;
         let mut outer = Group {
-            top: level.z,
+            top,
             width: 0.5,
             angle: 45.,
             filter: "allOuterTopEdges",
-            machining_paths: (level.z < highest - LEVEL_EPS).then(Vec::new),
-            max_tool_diameter: (level.z < highest - LEVEL_EPS).then_some(4.0),
+            machining_paths: recessed.then(Vec::new),
+            max_tool_diameter: recessed.then_some(4.0),
             ..Group::default()
         };
         let mut inner = Group {
-            top: level.z,
+            top,
             width: 0.5,
             angle: 45.,
             filter: "edgeSelection",
             ..Group::default()
         };
-        for edge in edges
-            .iter()
-            .filter(|edge| (edge.z - level.z).abs() < LEVEL_EPS && !existing.contains(&edge.id))
-        {
-            let Some(mut path) = edge.path(None) else {
-                continue;
+        for edge in edges.iter().filter(|edge| {
+            let same_level = if imported {
+                edge.z == top
+            } else {
+                (edge.z - top).abs() < LEVEL_EPS
             };
-            let ([x, y], [dx, dy]) = path.tangent_midpoint();
-            let Some(&(is_outer, _)) = walls
-                .iter()
-                .find(|(_, cut)| segment_distance((x, y), cut.0, cut.1) < 0.04)
-            else {
-                continue;
-            };
-            let left = on_floor((x - dy * 0.11, y + dx * 0.11), level);
-            let right = on_floor((x + dy * 0.11, y - dx * 0.11), level);
-            if left == right {
-                continue;
-            }
-            let outward = if left { 1. } else { -1. };
-            if !left {
-                path.reverse();
-            }
-            if blocked_above(
-                section.triangles,
-                (x + dy * outward * 0.9, y - dx * outward * 0.9),
-                level.z,
-                0.45,
-            ) {
-                continue;
-            }
-            // A side-open slot can merge with the exterior of a section at
-            // one Z without becoming part of the outside profile. Bulk
-            // exterior deburring follows the blank's full-depth footprint.
-            let rim = is_outer
-                && exterior.is_some_and(|outline| {
-                    nearest((x, y), outline) < 0.065
-                        && edge
-                            .points
-                            .iter()
-                            .all(|point| nearest((point[0], point[1]), outline) < 0.065)
+            same_level && !existing.contains(&edge.id)
+        }) {
+            let selected = if let Some((path, wall)) = &edge.sharp {
+                let rim = exterior.is_some_and(|outline| {
+                    outline.iter().any(|cut| cut.2 as u64 == *wall)
+                        || on_outline(edge, path, outline)
                 });
+                Some((path.clone(), rim))
+            } else if let Some(level) = legacy_level {
+                legacy_sharp_path(section, level, edge, &legacy_walls, &parents, exterior)
+            } else {
+                None
+            };
+            let Some((path, rim)) = selected else {
+                continue;
+            };
             if rim {
                 if let Some(paths) = &mut outer.machining_paths {
-                    let segments = recessed_segments(section, &path, level.z);
+                    let segments = recessed_segments(section, &path, top);
                     let length: f64 = segments.iter().map(ChamferPath::length).sum();
                     if length < path.length() - 0.01 {
                         outer.clipped.push(path.edge_id.clone());
@@ -569,12 +621,72 @@ fn sharp_groups(
         }
         groups.extend([outer, inner].into_iter().filter(|g| {
             !g.paths.is_empty()
-                && g.machining_paths
-                    .as_ref()
-                    .is_none_or(|paths| !paths.is_empty())
+                && (imported
+                    || g.machining_paths
+                        .as_ref()
+                        .is_none_or(|paths| !paths.is_empty()))
         }));
     }
     groups
+}
+
+fn on_outline(edge: &Edge, path: &ChamferPath, outline: &[Cut]) -> bool {
+    let [x, y] = path.tangent_midpoint().0;
+    nearest((x, y), outline) < 0.065
+        && edge
+            .points
+            .iter()
+            .all(|point| nearest((point[0], point[1]), outline) < 0.065)
+}
+
+// Compatibility with externally produced plan inputs that predate B-rep
+// metadata. The native STEP importer always supplies the exact edge data.
+fn legacy_sharp_path(
+    section: &Section<'_>,
+    level: &Level,
+    edge: &Edge,
+    walls: &[Vec<Cut>],
+    parents: &[Option<usize>],
+    exterior: Option<&Vec<Cut>>,
+) -> Option<(ChamferPath, bool)> {
+    let mut path = edge.path(None)?;
+    let ([x, y], [dx, dy]) = path.tangent_midpoint();
+    let is_outer = walls.iter().zip(parents).find_map(|(wall, parent)| {
+        wall.iter()
+            .any(|cut| {
+                if segment_distance((x, y), cut.0, cut.1) >= 0.04 {
+                    return false;
+                }
+                let Some(face) = section.faces.get(&(cut.2 as u64)) else {
+                    return false;
+                };
+                let Ok(direction) = v3(&face["direction"]) else {
+                    return false;
+                };
+                let n = rotate(&section.frame.rows, direction)[2].abs();
+                face["kind"] == "plane" && n < 0.001 || face["kind"] == "cylinder" && n > 0.999
+            })
+            .then_some(parent.is_none())
+    })?;
+    let left = on_floor((x - dy * 0.11, y + dx * 0.11), level);
+    let right = on_floor((x + dy * 0.11, y - dx * 0.11), level);
+    if left == right {
+        return None;
+    }
+    let outward = if left { 1. } else { -1. };
+    if !left {
+        path.reverse();
+    }
+    if blocked_above(
+        section.triangles,
+        (x + dy * outward * 0.9, y - dx * outward * 0.9),
+        level.z,
+        0.45,
+    ) {
+        return None;
+    }
+    let rim = is_outer && exterior.is_some_and(|outline| on_outline(edge, &path, outline));
+    Some((path, rim))
 }
 
 pub(super) fn operations(
@@ -584,6 +696,7 @@ pub(super) fn operations(
     features: &[Value],
     holes: &[Hole],
 ) -> Vec<Value> {
+    let imported = mesh["chamfer_edges"].as_array();
     let edges: Vec<_> = mesh["edges"]
         .as_array()
         .into_iter()
@@ -596,17 +709,27 @@ pub(super) fn operations(
                 .map(|p| section.frame.point([p[0], p[1], p[2]]).map(r))
                 .collect::<Vec<_>>();
             let z = points.first()?[2];
-            (points.len() > 1 && points.iter().all(|p| (p[2] - z).abs() < LEVEL_EPS)).then_some(
-                Edge {
-                    id: id.to_string(),
-                    points,
-                    z,
-                },
-            )
+            if points.len() < 2 || points.iter().any(|p| (p[2] - z).abs() >= LEVEL_EPS) {
+                return None;
+            }
+            let faces: Vec<_> =
+                serde_json::from_value(mesh["edge_face_ids"][id].clone()).unwrap_or_default();
+            let id_text = id.to_string();
+            let sharp = imported
+                .and_then(|records| records.get(id))
+                .and_then(|record| serde_json::from_value(record.clone()).ok())
+                .and_then(|geometry| sharp_path(section.frame, &id_text, &faces, geometry));
+            Some(Edge {
+                id: id_text,
+                points,
+                z,
+                faces,
+                sharp,
+            })
         })
         .collect();
     let (mut groups, mut existing) = modeled(section, &edges, features);
-    let holes = hole_groups(&edges, holes, &existing);
+    let holes = hole_groups(&edges, holes, &existing, imported.is_some());
     existing.extend(
         holes
             .iter()
@@ -614,6 +737,12 @@ pub(super) fn operations(
             .map(|p| p.edge_id.clone()),
     );
     groups.extend(holes);
-    groups.extend(sharp_groups(section, levels, &edges, &existing));
+    groups.extend(sharp_groups(
+        section,
+        levels,
+        &edges,
+        &existing,
+        imported.is_some(),
+    ));
     groups.into_iter().map(Group::operation).collect()
 }

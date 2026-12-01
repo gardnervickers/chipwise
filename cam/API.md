@@ -9,8 +9,9 @@ revision that built the current plan and is null while planning is pending.
 Workspaces cache same-input canonical plans in `.chipwise-cache/plans-v2`.
 
 The strategy registry is the sole planner. A setup's program consists of
-canonical toolpaths in operation order. The production registry is empty
-pending the first strategies. Enabled operations without a strategy report
+canonical toolpaths in operation order. The production registry includes
+facing, contour, trace, parallel finishing, and waterline finishing.
+Enabled operations without a strategy report
 `no strategy available yet for <kind>` as an informational status. Job editing,
 tool and cutting-data resolution, and geometry remain available.
 
@@ -36,7 +37,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
 | `GET /api/jobs/{id}/features` | Optional `setup`. | Array of `{id,kind,name,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
-| `GET /api/next/kinds` | | Array of registered operation kind IDs, currently `[]` |
+| `GET /api/next/kinds` | | Array of registered operation kind IDs |
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}`. Unsupported kinds return **422** with `details.kind`. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
@@ -85,9 +86,9 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `PATCH /settings` | Partial settings, with nested objects merged and arrays replaced. `origin.custom` replaces axis-based origin selection. | `job` |
 | `PUT /tools/{toolId}` | Add or update a job cutter with flat metric geometry. Optional `copyFrom` names a library cutter to duplicate into a new ID. | `toolId,job` |
 | `PUT /fixtures` | Entire `{vise?,items:[...]}` payload. | `job` |
-| `POST /ops` | `{kind,setup,after?,targets?,params?}` | `op,job` |
+| `POST /ops` | `{kind,setup,after?,targets?,params?,orientation?}` | `op,job` |
 | `PATCH /ops/bulk-feeds` | `{scope,field,value}` for one revisioned bulk edit. | `bulkEdit:{applied,skipped},job` |
-| `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+| `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?,orientation?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
 | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
@@ -104,6 +105,27 @@ The snapshot's `toolLibrary` includes the complete job library before carousel f
 Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. A filter array selects the union, so one chamfer operation can target both top-outer and hole edges. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. A parameter value of `{"source":"calc"}` also clears its override. The server retains failed edits so clients can display the original value and its validation result.
 
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
+
+Set `orientation` on a fixed-axis operation in a rotary setup with
+`{"kind":"rotary","a":90}`, `{"kind":"rotary","a":35,"c":25}`, or
+`{"kind":"tool_axis","axis":[0,0.6,0.8]}`. Rotary angles are in degrees
+and use the machine's joint letters `a`, `b`, and `c`. A tool-axis vector
+is in model coordinates and points from the tip toward the spindle.
+Rotary angles specify a direction. The planner selects an equivalent machine
+position within travel limits using the preceding operation's index.
+Send `"orientation":null` to restore the setup's default orientation.
+The operation snapshot includes the authored `orientation` and the planned
+physical positions in `readouts.rotaryIndex`, keyed by uppercase joint
+letter. Rotary machine picker records list their letters in `rotaryAxes`.
+The Workbench's Rotary index controls author joint angles. The setup sheet
+lists the planned positions for each operation.
+In the saved job's `engine.operations`, directly authored indexed geometry
+uses coordinates relative to the setup origin in the indexed chart. A
+`trace` operation takes `geometry.points` as XY pairs, `geometry.floor_z`,
+and optional `geometry.top_z`. A directly authored `outside_profile` takes
+`geometry.outer` or `geometry.holes` as closed planar loops with `[x,y,bulge]` rows
+and a `geometry.floor_z`; set `geometry.boundaries` to `holes` or `all` to
+include holes.
 
 An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, `leadInType`, `leadInSize`, `leadOutType`, `leadOutSize`, `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Pocket and 3D roughing operations accept `strategy` and `radialEngagementPct`. 3D roughing also accepts `floorZ`. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
 

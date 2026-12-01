@@ -9,4 +9,5 @@ pub mod parallel;
 pub mod pencil;
 pub mod rest;
 pub mod rest_rough;
+pub mod scallop;
 pub mod waterline;

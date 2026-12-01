@@ -15,7 +15,7 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
-    Point2, Point3, Rigid, Unit3, Vec3,
+    Point2, Vec3,
     plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
@@ -37,17 +37,10 @@ impl NextPlanner for Planner {
         let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
             .map_err(|error| configure_error(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| configure_error(&input, Some(origin), message);
-        let mount = super::environment::setup_mount(input.resolved_setup).map_err(invalid)?;
-        let [x, y, z] = [0, 4, 8].map(|i| {
-            let rows = &mount.work_from_part;
-            Unit3::new(Vec3::new(rows[i], rows[i + 1], rows[i + 2]))
-                .ok_or_else(|| invalid("Invalid setup axes".into()))
-        });
-        let chart = PlaneChart::new(
-            Rigid::from_axes(Point3::from_array(origin), x?, y?, 1e-9)
-                .map_err(|error| invalid(error.to_string()))?,
-        );
-        let policy = Fixed(z?);
+        let (frame, axis) =
+            super::environment::operation_frame(input.operation_setup).map_err(invalid)?;
+        let chart = PlaneChart::new(frame);
+        let policy = Fixed(axis);
         let operation = input.operation;
         let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
         let tool = input
@@ -64,17 +57,17 @@ impl NextPlanner for Planner {
         let settings = Value::Object(operation.overrides.clone());
         let sizing = |field: &str| number(settings.get(field).unwrap_or(&calculated[field]), field);
         let resolved = |field: &str| number(&operation.params[field]["value"], field);
-        let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
+        let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         let top = stock.max[2];
         let mut floor = resolved("floor_z_mm").map_err(invalid)?;
         let breakthrough = optional_number(settings.get("breakthrough_mm"), "breakthrough", 0.)
             .map_err(invalid)?;
         if breakthrough > 0. {
-            let part = crate::plan::stock_bounds(input.part.bbox, input.resolved_setup, false)
+            let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
                 .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
             if (stock.min[2] - part.min[2]).abs() > 1e-6
-                || crate::fixtures::lowest_side_depth(input.resolved_setup).is_some()
+                || crate::fixtures::lowest_side_depth(input.operation_setup).is_some()
                 || settings.get("floor_z_mm").is_some()
             {
                 return Err(invalid(
@@ -340,13 +333,15 @@ impl NextPlanner for Planner {
                 notes,
             });
         }
-        planned.path.spans.insert(
-            0,
-            Span::Event(MachineEvent::Spindle {
-                rpm: spindle,
-                direction: SpindleDirection::Cw,
-            }),
-        );
+        if let Some(path) = &mut planned.path {
+            path.spans.insert(
+                0,
+                Span::Event(MachineEvent::Spindle {
+                    rpm: spindle,
+                    direction: SpindleDirection::Cw,
+                }),
+            );
+        }
         Ok(planned)
     }
 }

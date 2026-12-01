@@ -13,6 +13,71 @@ fn example_part() -> Part {
 }
 
 #[test]
+fn rotary_orientation_can_be_authored_restored_and_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.operations.push(Operation {
+        id: "generated".into(),
+        kind: "facing".into(),
+        setup: "top".into(),
+        ..Operation::default()
+    });
+    let rotary = json!({"kind":"rotary","a":90.0});
+    draft
+        .edit(
+            "edit",
+            Some("generated"),
+            &json!({"orientation":rotary}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let mut restored: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let job = restored.prepare(&part).unwrap();
+    assert_eq!(job.operations.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&job.operations[0].orientation).unwrap(),
+        rotary
+    );
+
+    let axis = json!({"kind":"tool_axis","axis":[0.0,0.6,0.8]});
+    restored
+        .edit_op("generated", &json!({"orientation":axis}))
+        .unwrap();
+    let malformed = json!({"orientation":{"kind":"tool_axis","axis":[0,1]}});
+    assert!(restored.edit_op("generated", &malformed).is_err());
+    assert_eq!(
+        serde_json::to_value(&restored.engine.operations[0].orientation).unwrap(),
+        axis
+    );
+    restored
+        .edit_op("generated", &json!({"orientation":null}))
+        .unwrap();
+    assert!(restored.prepare(&part).unwrap().operations.is_empty());
+
+    restored.engine.setups.push(Setup::default());
+    let added = restored
+        .edit(
+            "add",
+            None,
+            &json!({"kind":"facing","setup":"top","orientation":rotary}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = restored.prepare(&part).unwrap();
+    let operation = native
+        .operations
+        .iter()
+        .find(|operation| added["opId"] == operation.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&operation.orientation).unwrap(),
+        rotary
+    );
+}
+
+#[test]
 fn stock_frame_keepout_stays_in_work_coordinates() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);

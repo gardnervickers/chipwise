@@ -258,10 +258,8 @@ thread_local! {
     static MEASURE_REST: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(in crate::engine) fn measure_rest(op: &OpInput<'_>) -> bool {
-    MEASURE_REST.get()
-        && !op.op.0.contains("waterline_finish")
-        && !op.op.0.contains("parallel_finish")
+pub(in crate::engine) fn measure_rest(op: &crate::Operation) -> bool {
+    MEASURE_REST.get() && matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil")
 }
 
 pub(in crate::engine) fn plan_measured(
@@ -310,9 +308,5 @@ pub(in crate::engine) fn plan_measured(
         )
     })?;
     eprintln!("{} PlanTimings {:?}", op.op.0, stats.timings);
-    Ok(PlannedOperation {
-        path,
-        allowance: op.allowance,
-        execution: None,
-    })
+    Ok(PlannedOperation::with_path(path, op.allowance))
 }

@@ -74,6 +74,33 @@ const common = [
   select('coolant','Coolant',choices(['job','Job setting'],...coolantModes)),
 ];
 const advancedProfile = new Set(['breakthrough','compensation','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
+const indexedKinds = new Set(['facing','contour','trace','parallel','waterline']);
+
+export function indexAtAngle(op, joint, angle) {
+  const previous = op.orientation?.kind === 'rotary' ? op.orientation : Object.fromEntries(
+    Object.entries(op.readouts?.rotaryIndex || {}).map(([axis,value]) => [axis.toLowerCase(),value]),
+  );
+  return { ...previous, kind:'rotary', [joint.toLowerCase()]:angle };
+}
+
+function rotaryIndexControls(op, kind, joints) {
+  if (!joints?.length || !indexedKinds.has(kind)) return '';
+  const authored = op.orientation;
+  const rotary = authored?.kind === 'rotary';
+  const resolved = op.readouts?.rotaryIndex;
+  const value = (joint) => rotary ? authored[joint.toLowerCase()] ?? 0 : resolved?.[joint];
+  const fields = joints.map((joint) => field(`index-${joint}`,`${joint} angle`,value(joint),{
+    type:'number',unit:'°',bind:`index-angle:${op.id}:${joint}`,
+  })).join('');
+  const positions = joints.filter((joint) => Number.isFinite(resolved?.[joint]));
+  const planned = rotary && positions.some((joint) => Math.abs(resolved[joint] - value(joint)) > 1e-6)
+    ? hint(`Planned ${positions.map((joint) => joint + fmt(resolved[joint],'°')).join(', ')}`) : '';
+  const vector = authored?.kind === 'tool_axis' ? hint(
+    `Tool axis [${authored.axis.map((part) => displayNumber(part,4)).join(', ')}]. Editing an angle replaces the vector.`,
+  ) : '';
+  const clear = authored ? link('Use setup orientation','clear-index',{value:op.id}) : '';
+  return section('Rotary index', fields + planned + vector + clear);
+}
 
 function operationKind(s, kind) {
   return s.operationKinds?.find((entry) => entry.id === kind);
@@ -195,7 +222,8 @@ export function opPanel(s) {
   });
   const regionalTools = new Set((op.regions || []).map((region) => region.toolId).filter(Boolean));
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
-  const power = s.job.settings.machine?.powerKw ?? s.machines.find((m) => m.id === s.job.settings.machine?.profileId)?.powerKw;
+  const machine = s.machines.find((m) => m.id === s.job.settings.machine?.profileId);
+  const power = s.job.settings.machine?.powerKw ?? machine?.powerKw;
   const selectedFilters = targetFilters(op.targets?.filter);
   const geometry = [
     ...selectedFilters.map((id) => filters.find(([key]) => key === id)?.[1] || id),
@@ -271,6 +299,7 @@ export function opPanel(s) {
       <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
+      ${rotaryIndexControls(op,kind,machine?.rotaryAxes)}
       ${op.edgeNotes?.length ? section('Edges to review',`<ul>${op.edgeNotes.map(({id,reason}) => {
         const edge = s.features.find((feature) => feature.id === id);
         return `<li>${h(edge ? `${featureLabel(edge)} · ${id}` : id)}. ${h(reason)}</li>`;

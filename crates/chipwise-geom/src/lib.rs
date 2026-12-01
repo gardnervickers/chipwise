@@ -14,6 +14,7 @@ pub mod frame;
 pub mod mesh;
 pub mod polyline;
 pub mod region;
+pub mod removal;
 pub mod tolerance;
 pub mod vector;
 
