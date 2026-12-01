@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { loadSimulationVolume } from '../simulation.js';
 import { Viewport } from '../viewport.js';
 import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, POSE_STRIDE, axisTicks, moveClass, movePose, sourceAt } from './logic.js';
+import { machineKinematics } from './machine.js';
 
 const up = new THREE.Vector3(0,0,1);
 const vertical = new THREE.Vector3(0,1,0);
@@ -56,6 +57,17 @@ function stockMesh(stock) {
   const model = new THREE.Mesh(geometry,material);
   model.position.copy(center);
   return model;
+}
+
+function machineBody({shape,size,diameter,length,axis,center}, color) {
+  const geometry = shape === 'box' ? new THREE.BoxGeometry(...size) :
+    new THREE.CylinderGeometry(diameter/2,diameter/2,length,32);
+  if (axis) geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(vertical,vec(axis).normalize()));
+  const body = new THREE.Mesh(geometry,shaded(color));
+  body.position.set(...center);
+  body.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry,24),
+    new THREE.LineBasicMaterial({color:0x263035})));
+  return body;
 }
 
 function toolModel(tool) {
@@ -167,6 +179,12 @@ export class LabScene extends Viewport {
     this.onSource = onSource;
     this.capture = capture;
     this.stockMode = 'initial';
+    this.machineGroup = new THREE.Group();
+    this.machineGroup.visible = false;
+    this.scene.add(this.machineGroup);
+    this.machinePaths = new THREE.Group();
+    this.machinePaths.visible = false;
+    this.partFrame.add(this.machinePaths);
     for (const name of [...Object.keys(MOVE_STYLES),'Axis','Comparison','Deviation']) {
       this.layers[name] = new THREE.Group();
       this.partFrame.add(this.layers[name]);
@@ -176,6 +194,7 @@ export class LabScene extends Viewport {
       return;
     }
     if (capture) this.renderer.setPixelRatio(1);
+    this.stillPixelRatio = this.renderer.getPixelRatio();
     const canvas = this.renderer.domElement;
     canvas.setAttribute('aria-label','Toolpath viewport');
     this.bindCamera(canvas);
@@ -238,6 +257,14 @@ export class LabScene extends Viewport {
     this.displayedHead = null;
     this.bounds = undefined;
     this.activeTool = undefined;
+    this.machineGroup.visible = false;
+    dispose(this.machineGroup);
+    this.machinePaths.visible = false;
+    dispose(this.machinePaths);
+    this.machine = null;
+    this.machineHead = null;
+    this.partFrame.matrix.identity();
+    this.partFrame.matrixWorldNeedsUpdate = true;
     this.disposeVolumeCache();
     this.layers.Tool.clear();
     for (const model of Object.values(this.models || {})) dispose(model);
@@ -262,6 +289,7 @@ export class LabScene extends Viewport {
     this.layers.Stock.add(stockMesh(bundle.stock));
     for (const fixture of Object.values(bundle.fixtures)) this.layers.Fixtures.add(mesh(fixture,shaded(0x576d72,.85)));
     for (const tool of bundle.tools) this.models[tool.number] = toolModel(tool);
+    if (bundle.machine?.moves.length) this.setMachine(bundle.machine);
     const extent = this.bounds.getSize(new THREE.Vector3()).length() || 20;
     const scale = Math.max(1,extent/60);
     const paths = Object.fromEntries(Object.keys(MOVE_STYLES).map((kind) => [kind,{positions:[],indices:[]}]));
@@ -291,6 +319,71 @@ export class LabScene extends Viewport {
     this.resetCamera();
   }
 
+  setMachine(profile) {
+    const frames = new Map();
+    for (const mount of ['fixed','spindle',...profile.rotaries.map(({name}) => name)]) {
+      const frame = new THREE.Group();
+      frame.matrixAutoUpdate = false;
+      frames.set(mount,frame);
+      this.machineGroup.add(frame);
+    }
+    frames.get('fixed').matrix.makeTranslation(...profile.work_offset);
+    for (const body of profile.bodies) {
+      const color = body.mount === 'fixed' ? 0x536270 : 0x789095;
+      frames.get(body.mount)?.add(machineBody(body,color));
+    }
+    let nose;
+    if (profile.spindle_nose) {
+      const {diameter,length} = profile.spindle_nose;
+      nose = machineBody({shape:'cylinder',diameter,length,axis:[0,0,1],center:[0,0,length/2]},0x617387);
+      frames.get('spindle').add(nose);
+    }
+    const clearance = [], rewinds = [];
+    for (const move of profile.moves) {
+      if (move.reposition) (move.rewind ? rewinds : clearance).push(...move.tcp_from,...move.tcp_to);
+    }
+    if (clearance.length) this.machinePaths.add(line(clearance,'#ffbc66',[.7,.35],.7,4));
+    if (rewinds.length) this.machinePaths.add(line(rewinds,'#f3b4e6',[.7,.35],.9,5));
+    this.machine = {solve:machineKinematics(profile),frames,nose};
+  }
+
+  setMachineView(enabled) {
+    this.machineGroup.visible = enabled;
+    this.machinePaths.visible = enabled && this.layers.rapid.visible;
+    if (!enabled) {
+      this.machineHead = null;
+      this.partFrame.matrix.identity();
+      this.partFrame.matrixWorldNeedsUpdate = true;
+    }
+  }
+
+  setReplayMotion(moving) {
+    if (!this.renderer) return;
+    // Keep all layers during scrub and play. Restore full resolution on pause.
+    const ratio = moving ? this.stillPixelRatio / 2 : this.stillPixelRatio;
+    if (ratio !== this.renderer.getPixelRatio()) {
+      this.renderer.setPixelRatio(ratio);
+      this.render();
+    }
+  }
+
+  fit() {
+    if (!this.machineGroup.visible) {
+      super.fit();
+      return;
+    }
+    const bounds = new THREE.Box3().setFromObject(this.machineGroup);
+    this.partFrame.updateWorldMatrix(true,false);
+    for (const name of ['Part','Fixtures','Stock','Tool']) bounds.expandByObject(this.layers[name]);
+    if (bounds.isEmpty()) return;
+    bounds.getCenter(this.center);
+    this.span = bounds.getSize(new THREE.Vector3()).length()*1.12;
+    this.fitted = true;
+    this.regionZoom = false;
+    this.cameraDirty = true;
+    this.render();
+  }
+
   resetCamera() {
     this.finding.visible = false;
     this.selectLines([]);
@@ -304,6 +397,7 @@ export class LabScene extends Viewport {
       this.stockVisibility();
     } else {
       this.layers[layer].visible = visible;
+      if (layer === 'rapid') this.machinePaths.visible = this.machineGroup.visible && visible;
     }
     this.render();
   }
@@ -351,16 +445,68 @@ export class LabScene extends Viewport {
     this.displayedHead = head;
     if (!this.renderer || head.index < 0) return;
     const number = this.timeline.tool[head.index];
+    this.showTool(number);
+    const {tip,axis} = movePose(this.timeline,head.index,head.fraction);
+    this.layers.Tool.position.set(...tip);
+    this.layers.Tool.quaternion.setFromUnitVectors(up,vec(axis));
+    this.seekStock(head.time);
+    this.render();
+  }
+
+  showTool(number) {
     if (this.activeTool !== number) {
       this.activeTool = number;
       this.layers.Tool.clear();
       if (this.models[number]) this.layers.Tool.add(this.models[number]);
     }
-    const {tip,axis} = movePose(this.timeline,head.index,head.fraction);
-    this.layers.Tool.position.set(...tip);
-    this.layers.Tool.quaternion.setFromUnitVectors(up,vec(axis));
-    if (this.volumeMesh) this.volumeMesh.material.uniforms.playhead.value = head.time;
+  }
+
+  seekStock(time) {
+    this.stockTime = time;
+    if (this.volumeMesh) this.volumeMesh.material.uniforms.playhead.value = time;
+  }
+
+  seekMachine(head, move, partTime) {
+    if (!this.machine) return;
+    const {solve,frames,nose} = this.machine;
+    const pose = solve(head);
+    this.machineHead = head;
+    this.machinePose = pose;
+    this.partFrame.matrix.copy(pose.part);
+    this.partFrame.matrixWorldNeedsUpdate = true;
+    for (const [name,frame] of frames) {
+      if (name === 'fixed') continue;
+      frame.matrix.copy(name === 'spindle' ? pose.spindle : pose.stages[name]);
+      frame.matrixWorldNeedsUpdate = true;
+    }
+    const rewinding = move.rewind && head.time <= move.times[1];
+    if (nose) nose.material.emissive.setHex(rewinding ? 0x713765 : 0x000000);
+    this.showTool(move.tool);
+    this.layers.Tool.position.copy(pose.tip);
+    this.layers.Tool.quaternion.setFromUnitVectors(up,pose.axis);
+    this.displayedHead = {time:partTime};
+    this.seekStock(partTime);
     this.render();
+    return pose.joints;
+  }
+
+  machineCapture() {
+    if (!this.machineHead) return null;
+    const transform = this.partFrame.matrix;
+    const inverse = transform.clone().invert();
+    const tip = this.layers.Tool.position.clone();
+    const axis = up.clone().applyQuaternion(this.layers.Tool.quaternion);
+    const volume = this.volumeMesh;
+    return {
+      ...this.machineHead,
+      joints:[...this.machinePose.joints],
+      worldTip:tip.toArray(),
+      worldAxis:axis.toArray(),
+      partTip:tip.applyMatrix4(inverse).toArray(),
+      partAxis:axis.transformDirection(inverse).toArray(),
+      partMatrix:transform.toArray(),
+      stockTime:volume ? volume.material.uniforms.playhead.value : this.stockTime,
+    };
   }
 
   hitTest(point) {

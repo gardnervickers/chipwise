@@ -302,7 +302,7 @@ export function opPanel(s) {
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
   const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
-    ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
+    ? hint('Every pass runs in the same direction, with retracts between passes.') : '') +
     (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>

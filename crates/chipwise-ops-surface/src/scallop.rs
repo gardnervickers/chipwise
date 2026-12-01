@@ -1,0 +1,450 @@
+//! Geodesic constant-cusp finishing guides on a tessellated surface.
+
+mod field;
+mod levels;
+mod mesh;
+mod metric;
+mod selection;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use chipwise_camcore::{
+    axis::{AxisEnv, AxisPolicy},
+    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pipeline::{PlanError, PlanErrorKind, Stage},
+    select::Selection,
+};
+use chipwise_geom::{
+    Bvh, FaceId, Point3, Polyline3, TriMesh, Unit3, mesh::subdivide::subdivide, plane2d::Region2,
+    tolerance::ToleranceStage,
+};
+
+use self::{
+    field::Marcher,
+    levels::Guide,
+    metric::{MetricAxis, Nose, Surface},
+};
+
+const MIN_COVERAGE: f64 = 0.95;
+const MAX_WORKING_TRIANGLES: usize = 2_000_000;
+
+/// Geodesic front initialization and resulting cut order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Source {
+    /// Advance in from the open boundary of each selected component.
+    #[default]
+    OutsideIn,
+    /// Advance out from the given points, projected to the selected surface.
+    /// At least one point must resolve to each selected component.
+    InsideOut(Vec<Point3>),
+}
+
+/// Geometry and timing from the most recent guide generation.
+#[derive(Debug, Clone, Default)]
+pub struct Diagnostics {
+    /// Fraction of selected surface area supported by the extracted guides.
+    pub coverage: f64,
+    /// Fraction supported on each selected source face.
+    pub face_coverage: BTreeMap<FaceId, f64>,
+    /// Working triangles after trimming and subdivision.
+    pub triangles: usize,
+    /// Near-coincident exposed edges with unresolved CAD edge identity.
+    pub unresolved_seam_edges: usize,
+    /// CAD faces incident to those exposed edges.
+    pub unresolved_seam_faces: Vec<FaceId>,
+    /// Working vertices whose local curvature model required a spacing bound
+    /// or the nominal spacing proxy.
+    pub bounded_metric_vertices: usize,
+    /// Elapsed wall time for both marches and the local metric.
+    pub field_time: Duration,
+    /// Elapsed wall time for level extraction, coverage and guide construction.
+    pub guide_time: Duration,
+}
+
+impl Diagnostics {
+    /// Planning notes suitable for the operation readout.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.unresolved_seam_edges > 0 {
+            notes.push(format!(
+                "Scallop found {} exposed edges that may be unresolved tessellation seams on faces {:?}. Fronts follow the imported connectivity.",
+                self.unresolved_seam_edges,
+                self.unresolved_seam_faces.iter().map(|id| id.0).collect::<Vec<_>>(),
+            ));
+        }
+        if self.bounded_metric_vertices > 0 {
+            notes.push(format!(
+                "Scallop bounded or used nominal spacing at {} working vertices where the swept curvature model was outside its fitted range.",
+                self.bounded_metric_vertices,
+            ));
+        }
+        notes
+    }
+}
+
+/// A surface pattern for [camcore's operation pipeline](chipwise_camcore::pipeline::OpInput).
+///
+/// The mesh is in the part frame, with CAD face IDs matching the pipeline's
+/// part. Attach the shared operation selection for witness-based limits.
+/// Supply the same axis policy to the pattern and operation to account for
+/// tilted cutter geometry in the metric. Camcore still resolves, checks and
+/// links every guide using the operation's projection and axis policy.
+pub struct Scallop<'a> {
+    surface: &'a TriMesh,
+    cusp_mm: f64,
+    axis: MetricAxis<'a>,
+    uniform_spacing_mm: Option<f64>,
+    spiral: bool,
+    /// Boundary or point sources for the geodesic field.
+    pub source: Source,
+    diagnostics: Mutex<Option<Diagnostics>>,
+}
+
+impl<'a> Scallop<'a> {
+    /// Create an outside-in pattern for a positive crest height, in mm.
+    ///
+    /// The default weighted metric supports ball and bull-nose cutters. Its
+    /// nominal spindle direction follows the chart unless a policy is supplied.
+    pub fn new(surface: &'a TriMesh, cusp_mm: f64) -> Self {
+        Self {
+            surface,
+            cusp_mm,
+            axis: MetricAxis::default(),
+            uniform_spacing_mm: None,
+            spiral: false,
+            source: Source::OutsideIn,
+            diagnostics: Mutex::new(None),
+        }
+    }
+
+    /// Evaluate local cutter geometry with the operation's policy and
+    /// optionally its reachable-axis projection and scene services.
+    pub fn with_cusp_metric(
+        mut self,
+        policy: &'a dyn AxisPolicy,
+        env: Option<AxisEnv<'a>>,
+    ) -> Self {
+        self.axis = MetricAxis {
+            policy: Some(policy),
+            env,
+        };
+        self
+    }
+
+    /// Use a constant geodesic stepover in mm. This bypasses local cusp weighting.
+    pub fn with_uniform_spacing(mut self, stepover_mm: f64) -> Self {
+        self.uniform_spacing_mm = Some(stepover_mm);
+        self
+    }
+
+    /// Connect a single family of nested closed levels through short
+    /// transitions. A split front, open level or long transition is refused.
+    pub fn with_spiral(mut self, spiral: bool) -> Self {
+        self.spiral = spiral;
+        self
+    }
+
+    /// Get the latest working mesh and guide diagnostics from this instance.
+    pub fn diagnostics(&self) -> Option<Diagnostics> {
+        self.diagnostics.lock().unwrap().clone()
+    }
+
+    fn plan_guides(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        chart_region: Option<&Region2>,
+        refine: bool,
+    ) -> Result<Vec<Pass>, String> {
+        let nose = Nose::new(ctx.cutter);
+        let nominal = match self.uniform_spacing_mm {
+            Some(step) => step,
+            None => {
+                if !self.cusp_mm.is_finite() || self.cusp_mm <= 0.0 {
+                    return Err("Enter a positive scallop cusp height in millimetres.".into());
+                }
+                nose.ok_or("Constant-cusp scallop needs a ball or bull-nose cutter.")?
+                    .nominal_spacing(self.cusp_mm)
+            }
+        };
+        if !nominal.is_finite() || nominal <= 0.0 {
+            return Err("Enter a finite positive scallop stepover.".into());
+        }
+        let selected = selection::select(self.surface, ctx, selection)?;
+        let selected = selection::height(selected, ctx, selection.height)?;
+        let seams =
+            mesh::unresolved_seams(&selected, ctx.tolerance.share(ToleranceStage::Tessellation));
+        let working = if refine {
+            subdivide(&selected, nominal, MAX_WORKING_TRIANGLES).map_err(|error| {
+                format!(
+                    "The scallop mesh could not be refined at a {nominal:.4} mm stepover. {error}"
+                )
+            })?
+        } else {
+            selected
+        };
+        let working = selection::chart_region(working, ctx, chart_region)?;
+
+        let started = Instant::now();
+        let topology_error = |message| format!("{message}{}", seam_suffix(seams.edges));
+        let marcher = Marcher::new(&working, ctx.cancellation).map_err(topology_error)?;
+        let (vertices, seeds): (Vec<_>, &[_]) = match &self.source {
+            Source::OutsideIn => (
+                marcher.boundary_edges().iter().flatten().copied().collect(),
+                &[],
+            ),
+            Source::InsideOut(points) => (Vec::new(), points),
+        };
+        let first = marcher
+            .solve(&vertices, seeds, None)
+            .map_err(topology_error)?;
+        let surface = Surface::new(&working);
+        let (field, scale, bounded) = match (self.uniform_spacing_mm, nose) {
+            (None, Some(nose)) => {
+                let (scale, bounded) = surface.scale(ctx, &first, self.axis, nose, self.cusp_mm)?;
+                let field = marcher.solve(&vertices, seeds, Some(&scale))?;
+                (field, Some(scale), bounded)
+            }
+            _ => (first, None, 0),
+        };
+        let interval = if scale.is_some() { 1.0 } else { nominal };
+        let field_time = started.elapsed();
+
+        let started = Instant::now();
+        let levels = levels::extract(&marcher, &field, interval, nominal, scale.as_deref())?;
+        let mut diagnostics = Diagnostics {
+            coverage: levels.coverage,
+            face_coverage: levels.face_coverage,
+            triangles: working.triangles().len(),
+            unresolved_seam_edges: seams.edges,
+            unresolved_seam_faces: seams.faces.into_iter().collect(),
+            bounded_metric_vertices: bounded,
+            field_time,
+            guide_time: started.elapsed(),
+        };
+        *self.diagnostics.lock().unwrap() = Some(diagnostics.clone());
+        if diagnostics.coverage < MIN_COVERAGE {
+            return Err(format!(
+                "Scallop guides reach only {:.1}% of the selected surface. Check the face boundaries and seam connectivity, or use a parallel finish for this region.{}",
+                100.0 * diagnostics.coverage,
+                seam_suffix(diagnostics.unresolved_seam_edges),
+            ));
+        }
+
+        let mut guides = levels.guides;
+        if self.spiral {
+            guides = vec![spiral(
+                guides,
+                nominal * if scale.is_some() { 4.0 } else { 1.0 },
+            )?];
+        }
+        let bvh = Bvh::new(&working);
+        let passes = guides
+            .into_iter()
+            .enumerate()
+            .map(|(id, guide)| {
+                ctx.cancellation
+                    .check(ctx.op, Stage::Pattern)
+                    .map_err(|error| error.to_string())?;
+                let info = PassInfo::cut(
+                    u32::try_from(id).map_err(|_| "Too many scallop guides.")?,
+                    ctx.depth,
+                );
+                let path = self.prepare_guide(ctx, &bvh, &surface, guide.points, nose, info)?;
+                Ok(Pass::Guide {
+                    info,
+                    path,
+                    projection: None,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        diagnostics.guide_time = started.elapsed();
+        *self.diagnostics.lock().unwrap() = Some(diagnostics);
+        Ok(passes)
+    }
+
+    fn prepare_guide(
+        &self,
+        ctx: &PatternCtx<'_>,
+        bvh: &Bvh<'_>,
+        surface: &Surface<'_>,
+        points: Vec<Point3>,
+        nose: Option<Nose>,
+        info: PassInfo,
+    ) -> Result<Polyline3, String> {
+        let mut parameter = 0.0;
+        let mut result = Vec::with_capacity(points.len());
+        let contact_share = ctx.tolerance.share(ToleranceStage::Contact);
+        let count = points.len();
+        for (i, &point) in points.iter().enumerate() {
+            let hit = bvh
+                .closest_point(point, contact_share)
+                .ok_or("A scallop guide could not be placed on its working surface.")?;
+            let n = surface.normal(&hit);
+            let before = points[i.saturating_sub(1)];
+            let after = points[(i + 1).min(count - 1)];
+            let feed = Unit3::new(after - before)
+                .or_else(|| Unit3::new(point - before))
+                .unwrap_or_else(|| Unit3::new(n.get().any_orthonormal_vector()).unwrap());
+            parameter += point.distance(before);
+            let axis = self.axis.at(ctx, point, n, feed, info, parameter)?;
+            let q = ctx
+                .chart
+                .to_chart(point)
+                .map_err(|error| error.to_string())?;
+            let lift = ctx
+                .chart
+                .nominal_axis(q, ctx.depth)
+                .map_err(|error| error.to_string())?;
+            // Seed the locate with the support tip, slightly below the
+            // working surface along the nominal projection direction. The
+            // framework locates against the complete part and allowance.
+            let tip = nose.map_or(point, |nose| nose.tip(point, n, axis));
+            let tip = tip - lift.get() * (2.0 * contact_share);
+            if result.last() != Some(&tip) {
+                result.push(tip);
+            }
+        }
+        let simplified = simplify(result, ctx.tolerance.share(ToleranceStage::Fitting) * 0.25);
+        Polyline3::new(simplified).map_err(|error| format!("Invalid scallop guide. {error}"))
+    }
+}
+
+impl Pattern for Scallop<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.generate_selected(ctx, &Selection::default(), ctx.region)
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        explicit: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        *self.diagnostics.lock().unwrap() = None;
+        let spatial = !selection.containment.is_empty()
+            || selection.avoid.iter().any(|zone| {
+                matches!(
+                    zone.geometry,
+                    chipwise_camcore::select::AvoidGeometry::Boundary { .. }
+                )
+            });
+        // The shared target silhouette may represent several sheets at the
+        // same chart location. Face eligibility is decided directly on the mesh.
+        let chart_region = if spatial {
+            ctx.region.or(explicit)
+        } else {
+            explicit
+        };
+        match self.plan_guides(ctx, selection, chart_region, true) {
+            Ok(passes) => Ok(passes),
+            Err(message) => {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                Err(PlanError::new(
+                    ctx.op,
+                    Stage::Pattern,
+                    None,
+                    PlanErrorKind::ToleranceNotAchievable,
+                    message,
+                ))
+            }
+        }
+    }
+}
+
+fn seam_suffix(edges: usize) -> String {
+    if edges == 0 {
+        String::new()
+    } else {
+        format!(" The import has {edges} exposed edges that may be unresolved seams.")
+    }
+}
+
+// Remove vertices only where the entire intervening polyline stays within
+// the chord budget. Preserve both sides of closed guides and sharp turns.
+fn simplify(points: Vec<Point3>, tolerance: f64) -> Vec<Point3> {
+    if points.len() < 3 || tolerance <= 0.0 {
+        return points;
+    }
+    let last = points.len() - 1;
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[last] = true;
+    let mut pending = vec![(0, last)];
+    while let Some((a, b)) = pending.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let start = points[a];
+        let delta = points[b] - start;
+        let inv = delta.length_squared().recip();
+        let (mut far, mut split) = (0.0, a + 1);
+        for (i, &point) in points.iter().enumerate().take(b).skip(a + 1) {
+            let t = if inv.is_finite() {
+                ((point - start).dot(delta) * inv).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let distance = point.distance_squared(start + t * delta);
+            if distance > far {
+                far = distance;
+                split = i;
+            }
+        }
+        if far > tolerance * tolerance {
+            keep[split] = true;
+            pending.extend([(a, split), (split, b)]);
+        }
+    }
+    points
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(point, keep)| keep.then_some(point))
+        .collect()
+}
+
+fn spiral(guides: Vec<Guide>, max_gap: f64) -> Result<Guide, String> {
+    let mut rows = guides.into_iter();
+    let Some(mut spiral) = rows.next() else {
+        return Err("No scallop levels can be connected into a spiral.".into());
+    };
+    if !spiral.closed {
+        return Err("A scallop spiral requires closed levels.".into());
+    }
+    let mut level = spiral.level;
+    for mut row in rows {
+        if !row.closed || row.level != level + 1 || row.component != spiral.component {
+            return Err(
+                "The scallop front splits or opens. Use separate scallop passes on this region."
+                    .into(),
+            );
+        }
+        let end = *spiral.points.last().unwrap();
+        row.points.pop();
+        let Some((start, distance)) = row
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, &point)| (i, point.distance(end)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            return Err("A scallop spiral level contains no usable guide.".into());
+        };
+        if distance > max_gap * 1.5 {
+            return Err("Two scallop levels are too far apart to form a spiral.".into());
+        }
+        row.points.rotate_left(start);
+        let last = row.points[0];
+        spiral.points.extend(row.points);
+        spiral.points.push(last);
+        level = row.level;
+    }
+    spiral.closed = false;
+    Ok(spiral)
+}

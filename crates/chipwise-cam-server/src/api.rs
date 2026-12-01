@@ -163,7 +163,8 @@ async fn asset(uri: Uri) -> Response {
         "lab/main.js",    // WP-07 Lab
         "lab/logic.js",   // WP-07 Lab
         "lab/scene.js",   // WP-07 Lab
-        "lab/lab.css",    // WP-07 Lab
+        "lab/machine.js",
+        "lab/lab.css", // WP-07 Lab
     );
     (
         [(

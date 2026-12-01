@@ -651,6 +651,17 @@ fn valid_lead(
     cutting: bool,
 ) -> Result<bool, PlanError> {
     stats::link_candidate();
+    if checks.options.cutting_leads {
+        if lead.motion.is_some() && !entry::air(checks, lead.outer)? {
+            return Ok(false);
+        }
+        for motion in lead.motions(incoming) {
+            if !checks.checked(motion, true, 0.0)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
     for motion in lead.motions(incoming) {
         if !checks.checked(motion, cutting, checks.options.stock_margin)? {
             return Ok(false);

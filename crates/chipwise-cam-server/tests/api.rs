@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
-use base64::Engine;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chipwise_cam_server::router;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -148,6 +148,66 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(changed["op"]["params"]["feed"]["source"], "override");
     assert_eq!(changed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(3).await["rev"], 3);
+}
+
+#[tokio::test]
+async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let id = facing(&initial)["id"].as_str().unwrap();
+    let update = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"linking":"oneWay","cutDirection":"climb","stepover":5}}),
+            1,
+        )
+        .await;
+    let planned = job.plan(rev(&update)).await;
+    let op = op_by_id(&planned, id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["pattern"]["value"], "zigzag");
+    assert_params(op, &json!({"linking":"oneWay","cutDirection":"climb"}));
+
+    let paths = get(&job.path("/toolpaths")).await;
+    let path = paths["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|path| path["id"] == id)
+        .unwrap();
+    let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+    let mut previous_y = None;
+    let mut retracted = false;
+    let mut repositioned = false;
+    let mut rows = 0;
+    for (kind, segment) in path["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(segments.chunks_exact(24))
+    {
+        let [x, y, z, next_x, next_y, next_z]: [f32; 6] = std::array::from_fn(|i| {
+            f32::from_le_bytes(segment[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        if kind == "cut" {
+            assert!(next_x < x && next_y == y && next_z == z);
+            if let Some(previous_y) = previous_y {
+                // Rows advance toward +Y, putting remaining stock to the right
+                // of the -X cut for the clockwise spindle.
+                assert!(y > previous_y && retracted && repositioned);
+            }
+            previous_y = Some(y);
+            retracted = false;
+            repositioned = false;
+            rows += 1;
+        } else if next_z > z && x == next_x && y == next_y {
+            retracted = true;
+        } else if retracted && next_z == z && next_x > x {
+            repositioned = true;
+        }
+    }
+    assert!(rows >= 3);
 }
 
 struct Job {
@@ -484,9 +544,7 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     let paths = get(&job.path(&format!("/toolpaths?ops={}", finish["n"]))).await;
     let path = &paths["ops"][0];
     assert_eq!(path["id"], id);
-    let segments = base64::engine::general_purpose::STANDARD
-        .decode(path["segments"].as_str().unwrap())
-        .unwrap();
+    let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
     let kinds = path["kinds"].as_array().unwrap();
     assert_eq!(segments.len(), kinds.len() * 24);
     let mut entries = 0;

@@ -138,7 +138,7 @@ impl CommitCache {
 struct CachedOperation {
     planned: PlannedOperation,
     fingerprint: Option<Key>,
-    sweep: Arc<Sweep>,
+    sweep: Option<Arc<Sweep>>,
 }
 
 impl OperationCache {
@@ -181,12 +181,15 @@ impl OperationCache {
         let store = self
             .path_store
             .as_deref()
-            .filter(|_| inputs.persist_paths)
+            // The persistent store carries canonical motion and allowance.
+            // Chamfer outcomes also carry location-bearing skip notes.
+            .filter(|_| inputs.persist_paths && operation.kind != "edge_chamfer")
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
             let cached = CachedOperation::new(planned, &inputs, operation).ok()?;
-            (cached.planned.allowance.is_finite() && cached.sweep.validates(&cached.planned.path))
+            let path = cached.planned.path.as_ref()?;
+            (cached.planned.allowance.is_finite() && cached.sweep.as_ref()?.validates(path))
                 .then_some(cached)
         });
         let (result, activity) = if let Some(cached) = persisted {
@@ -214,8 +217,10 @@ impl OperationCache {
                 candidate.overrides.insert("lead_in_mm".into(), 2.0.into());
                 *linear_lead_proven =
                     run(planner, &candidate, target, inputs, stock).is_ok_and(|planned| {
-                        prepare_sweep(&inputs, &candidate, &planned.path)
-                            .is_ok_and(|sweep| stock.commit(&planned.path, &sweep).is_ok())
+                        planned.path.as_ref().is_some_and(|path| {
+                            prepare_sweep(&inputs, &candidate, path)
+                                .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
+                        })
                     });
             }
             let result =
@@ -228,9 +233,15 @@ impl OperationCache {
         };
         if let Some(key) = key {
             let payload_bytes = match &result {
-                Ok(cached) => serde_json::to_vec(&cached.planned)
-                    .ok()
-                    .map(|bytes| bytes.len() * 2),
+                Ok(cached) => serde_json::to_vec(&cached.planned).ok().map(|bytes| {
+                    bytes.len() * 2
+                        + cached
+                            .planned
+                            .chamfer_notes
+                            .iter()
+                            .map(|note| size_of_val(note) + note.edge.capacity())
+                            .sum::<usize>()
+                }),
                 Err(error) => Some(error.to_string().len()),
             };
             if let Some(payload_bytes) = payload_bytes {
@@ -251,7 +262,9 @@ fn publish(
     stock: &mut JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let CachedOperation { planned, sweep, .. } = result?;
-    stock.stage(planned.path.clone(), sweep);
+    if let (Some(path), Some(sweep)) = (&planned.path, sweep) {
+        stock.stage(path.clone(), sweep);
+    }
     Ok(planned)
 }
 
@@ -261,7 +274,11 @@ impl CachedOperation {
         inputs: &JobInputs<'_>,
         operation: &Operation,
     ) -> Result<Self, NextPlanError> {
-        let sweep = Arc::new(prepare_sweep(inputs, operation, &planned.path)?);
+        let sweep = planned
+            .path
+            .as_ref()
+            .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
+            .transpose()?;
         let fingerprint = digest(&planned);
         Ok(Self {
             planned,

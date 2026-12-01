@@ -23,7 +23,7 @@ use chipwise_geom::{
 use chipwise_stockview::{PlaneFrame, StockView};
 use chipwise_toolpath::{Feed, MoveKind, PoseSample};
 
-/// Preferred one-way cut direction with a clockwise spindle and increasing row offset.
+/// One-way cut direction with a clockwise spindle and increasing row offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutDirection {
     /// Travel against the chart tangent with the uncut strip on the right.
@@ -45,7 +45,7 @@ pub struct FacingParams {
     pub angle: f64,
     /// One-way or alternating scan rows.
     pub direction: LineDirection,
-    /// Preferred cutting direction for one-way rows.
+    /// Cutting direction for one-way rows.
     pub cut_direction: CutDirection,
     /// Transverse stock silhouette overhang.
     pub overhang: f64,
@@ -407,10 +407,10 @@ impl LevelRows<'_, '_> {
                 std::mem::swap(&mut from, &mut to);
             }
             let row_id = u32::try_from(passes.len()).map_err(|e| geom_error(e.to_string()))?;
-            let endpoints = match self.endpoints(from, to, &open_edges, geom_tol)? {
-                some @ Some(_) => some,
-                None => self.endpoints(to, from, &open_edges, geom_tol)?,
-            };
+            let mut endpoints = self.endpoints(from, to, &open_edges, geom_tol)?;
+            if endpoints.is_none() && self.params.direction == LineDirection::Zigzag {
+                endpoints = self.endpoints(to, from, &open_edges, geom_tol)?;
+            }
             let Some((start, end)) = endpoints else {
                 return Err(self.error(
                     from,

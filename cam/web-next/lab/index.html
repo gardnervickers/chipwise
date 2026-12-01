@@ -57,9 +57,9 @@
           </div>
           <div class="lab-playback">
             <div class="seg" aria-label="Playback view">
-              <button type="button" aria-pressed="true">Part view</button>
-              <span title="Machine view requires a kinematics profile and joint-space replay, which are unavailable for L3 cases.">
-                <button type="button" disabled>Machine view</button>
+              <button id="lab-part-view" type="button" aria-pressed="true">Part view</button>
+              <span id="lab-machine-view-help" title="Machine replay is unavailable for this case.">
+                <button id="lab-machine-view" type="button" aria-pressed="false" disabled>Machine view</button>
               </span>
             </div>
             <button id="lab-play" class="btn small" type="button">Play</button>
@@ -69,6 +69,14 @@
               <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
               <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
             </select></label>
+          </div>
+          <div id="lab-machine-controls" hidden>
+            <div id="lab-joints" class="mono" aria-label="Machine joints"></div>
+            <div class="lab-machine-events">
+              <span id="lab-machine-profile" class="muted"></span>
+              <span id="lab-motion-event"></span>
+              <select id="lab-jump-event" aria-label="Jump to machine event"></select>
+            </div>
           </div>
           <div class="lab-scene-footer">
             <output id="lab-active-line" class="muted" for="lab-time"></output>
