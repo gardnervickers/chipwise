@@ -151,6 +151,8 @@ pub(crate) fn prepare(
                 let z = to_chart.apply_point(PointIn::new(p)).into_inner().z;
                 (bottom.min(z), top.max(z))
             });
+    setup["part_bounds"]["min"][2] = json!(bottom);
+    setup["part_bounds"]["max"][2] = json!(top);
     let direct = operation.geometry.is_some()
         && operation.targets.is_none()
         && operation

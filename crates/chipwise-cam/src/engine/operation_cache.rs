@@ -208,6 +208,16 @@ impl OperationCache {
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, operation, target, inputs, stock);
+            // A canceled plan can surface as any refusal. None of it is kept.
+            if inputs.cancellation.is_cancelled() {
+                let result = result.and_then(|_| {
+                    Err(NextPlanError::Input {
+                        operation: operation.id.clone(),
+                        message: crate::PLAN_CANCELED.into(),
+                    })
+                });
+                return (result, OperationPlanning::planned(start.elapsed()));
+            }
             if let Err(NextPlanError::Pipeline {
                 source,
                 linear_lead_proven,
@@ -233,6 +243,11 @@ impl OperationCache {
                                 .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
                         })
                     });
+            }
+            if inputs.cancellation.is_cancelled()
+                && let Err(error) = result
+            {
+                return (Err(error), OperationPlanning::planned(start.elapsed()));
             }
             let result =
                 result.and_then(|planned| CachedOperation::new(planned, &inputs, operation));

@@ -318,6 +318,8 @@ pub struct NoteTarget {
     pub field: String,
     #[serde(deserialize_with = "identifier")]
     pub problem: String,
+    #[serde(deserialize_with = "identifier")]
+    pub feature: String,
     pub text: String,
 }
 

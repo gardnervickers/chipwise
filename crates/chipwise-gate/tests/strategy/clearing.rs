@@ -156,6 +156,7 @@ fn second_clearing_level_reads_the_first_levels_committed_stock() -> Result<(), 
             tolerance: ToleranceBudget::roughing(),
             stock: &first,
             link_options: link_options(),
+            cancellation: Default::default(),
         },
     )?;
     let second = commit_level(&case, &first, &planned.path);
@@ -197,6 +198,7 @@ fn resolved_removal_keeps_the_requested_contact_backend() -> Result<(), Box<dyn 
                 tolerance: ToleranceBudget::roughing(),
                 stock: &stock,
                 link_options: link_options(),
+                cancellation: Default::default(),
             },
             &removal,
             backend,

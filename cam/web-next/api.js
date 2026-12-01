@@ -30,6 +30,8 @@ async function request(path, { method = 'GET', body, format = 'json', signal, re
   if (method !== 'GET' && jobId) {
     const expected = rev ?? revisions.get(decodeURIComponent(jobId));
     if (expected != null) headers['If-Match'] = String(expected);
+    // An edit is answered before its plan, so the next edit can replace that plan.
+    headers.Prefer = 'respond-async';
   }
   let response;
   try {

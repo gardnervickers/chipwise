@@ -347,6 +347,75 @@ fn obstructed_r_plane_uses_initial_clearance() {
 }
 
 #[test]
+fn posted_peck_r_plane_follows_the_stock_above_a_recessed_hole() {
+    let (case, specs) = build();
+    let pocket = specs.iter().find(|spec| spec.id == POCKET).unwrap();
+    let mut spec = Cut {
+        holes: pocket.holes.clone(),
+        word: Some("G83"),
+        ..*pocket
+    };
+    spec.holes.peck_mm = Some(0.65);
+    let blank = analytic(&case);
+    let floor = coupon::pocket_floor();
+    let dexels = DexelStock::from_analytic(
+        &blank,
+        DexelSettings {
+            spacing: Some(0.045),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    tools.insert(
+        floor.path.tool.clone(),
+        case.tools.last().unwrap().assembly().unwrap(),
+    );
+    let recessed = dexels
+        .commit(&floor.path, &tools, CommitOptions::default())
+        .unwrap();
+
+    // Both plans see the same part geometry. Only the incoming stock changes.
+    for (stock, prior_cut, surface_z) in [
+        (&blank as &dyn StockView, None, 0.0),
+        (&recessed, Some(floor), -0.5),
+    ] {
+        let (planned, _) = plan(&case, &spec, stock, Rigid::identity(), true).unwrap();
+        let mut replay_case = case.clone();
+        replay_case.operations.extend(prior_cut);
+        replay_case
+            .operations
+            .push(spec.operation(planned.path.unwrap()));
+        let posted = post_case(&replay_case, LINUXCNC).unwrap();
+        let g83 = posted
+            .program
+            .text
+            .lines()
+            .find(|line| line.split_whitespace().any(|word| word == "G83"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "stock surface Z{surface_z}: expected G83\n{}",
+                    posted.program.text
+                )
+            });
+        let r = g83
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix('R'))
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!(r > surface_z, "stock surface Z{surface_z}: {g83}");
+        assert!(
+            (r - (surface_z + spec.holes.retract_mm)).abs() <= TOL,
+            "stock surface Z{surface_z}: {g83}"
+        );
+        let replay = posted.replay(&replay_case, PITCH).unwrap();
+        let collisions = &replay.sweep.simulation.collisions;
+        assert!(collisions.is_empty(), "{g83}: {collisions:?}");
+    }
+}
+
+#[test]
 fn a_bore_can_mix_same_size_cycles_and_interpolation() {
     let (mut case, specs) = build();
     let mut spec = Cut {
@@ -386,6 +455,77 @@ fn a_bore_can_mix_same_size_cycles_and_interpolation() {
                 .pass
         );
     }
+}
+
+#[test]
+fn bore_wall_finish_uses_the_reserved_radius_and_tangent_leads_at_full_depth() {
+    let (case, specs) = build();
+    let mut spec = Cut {
+        holes: specs[7].holes.clone(),
+        ..specs[7]
+    };
+    spec.holes.radial_stock_mm = 0.05;
+    spec.holes.axial_stock_mm = 0.1;
+    spec.holes.bore_finish_allowance_mm = Some(0.12);
+    let hole = spec.holes.holes[0];
+    let stock = analytic(&case);
+    let path = plan(&case, &spec, &stock, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    let moves: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .map(|motion| motion.curve)
+        .collect();
+    let floor = hole.mouth - Vec3::Z * (hole.depth_mm - spec.holes.axial_stock_mm);
+    let finish_radius =
+        (hole.diameter_mm - spec.holes.tool_diameter_mm) / 2.0 - spec.holes.radial_stock_mm;
+    let rough_radius = finish_radius - spec.holes.bore_finish_allowance_mm.unwrap();
+    let finish = moves
+        .iter()
+        .position(|curve| {
+            matches!(curve, Curve3::Arc { from, to, center, .. }
+                if from == to && center.distance(floor) < 1e-9
+                    && (from.distance(*center) - finish_radius).abs() < 1e-9)
+        })
+        .expect("full-depth circle at the finish radius");
+    let &[lead_in, circle, lead_out] = &moves[finish - 1..=finish + 1] else {
+        unreachable!()
+    };
+    assert!(matches!(lead_in, Curve3::Arc { .. }));
+    assert!(matches!(lead_out, Curve3::Arc { .. }));
+    assert!(lead_in.start().distance(floor) < 1e-9);
+    assert!(lead_out.end().distance(floor) < 1e-9);
+    for (before, after) in [(lead_in, circle), (circle, lead_out)] {
+        assert!(before.end().distance(after.start()) < 1e-9);
+        assert!(
+            before
+                .tangent_at(before.length())
+                .get()
+                .dot(after.tangent_at(0.0).get())
+                > 1.0 - 1e-9
+        );
+    }
+    let roughing_helices: Vec<_> = moves[..finish - 1]
+        .iter()
+        .filter_map(|curve| match curve {
+            Curve3::Helix { from, center, .. } => Some(from.distance(*center)),
+            _ => None,
+        })
+        .collect();
+    assert!(!roughing_helices.is_empty());
+    assert!(
+        roughing_helices
+            .iter()
+            .all(|radius| *radius <= rough_radius + 1e-9)
+    );
 }
 
 #[test]

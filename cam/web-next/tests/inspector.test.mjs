@@ -24,6 +24,19 @@ test('the inspector surfaces the planner’s regional fit and reach refusal', ()
   assert.match(visible,/Pocket corners · R3 corners need Ø6 or smaller with ≥25 mm reach and holder clearance\./);
 });
 
+test('an operation without a strategy is marked unavailable before it can be enabled', () => {
+  for (const kind of ['flatFinish','flat_finish','wall_finish']) {
+    const op = {...makeOp(1,kind),kind,enabled:false,status:'disabled'};
+    const state = {...jobState(op),operationKinds:[
+      {id:'flatFinish',available:false,reason:'No strategy available yet.'},
+      {id:'wallFinish',available:false,reason:'No strategy available yet.'}]};
+    const panel = opPanel(state);
+    assert.match(panel,/op-status off">Unavailable/);
+    assert.match(panel,/No strategy available yet\. This operation cannot be enabled\./);
+    assert.doesNotMatch(panel,/Cutting parameters|Feeds &amp; speeds|data-bind/);
+  }
+});
+
 test('refusals show the supplied cause with the original planner message folded', () => {
   const cases = [
     ['entry_blocked','Stock in the way at entry','floorZ'],

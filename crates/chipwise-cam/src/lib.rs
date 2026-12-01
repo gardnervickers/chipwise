@@ -34,6 +34,7 @@ pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
+pub use chipwise_camcore::pipeline::CancellationToken;
 use chipwise_post::{PostOptions, tcp};
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span, Toolpath};
 use serde::{Deserialize, Serialize};
@@ -207,6 +208,7 @@ pub struct Planned {
     committed_stock: Option<chipwise_stockview::DexelStock>,
 }
 
+pub const PLAN_CANCELED: &str = "Planning was canceled.";
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
 impl Planned {
@@ -442,6 +444,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "bore_finish_allowance_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
             ],
         ),
         (
@@ -452,6 +457,9 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
+                "bore_finish_allowance_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
                 "dwell_s",
                 "floor_z_mm",
             ],
@@ -575,10 +583,35 @@ pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     Planner::default().plan_preview(part, job)
 }
 
+/// One operation is about to be planned.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanProgress<'a> {
+    pub operation: &'a str,
+    /// Operations finished in this pass.
+    pub done: usize,
+    pub total: usize,
+    /// Shared tool assemblies can require the operations to be planned again.
+    pub pass: usize,
+}
+
+type PlanProgressFn = Box<dyn Fn(PlanProgress) + Send>;
+
+#[derive(Clone, Copy)]
+enum PlanScope {
+    /// Setups, operations and tools without toolpaths.
+    Outline,
+    Paths {
+        final_stock: bool,
+        pass: usize,
+    },
+}
+
 /// Caches STEP target recognition and committed operation results during job edits.
 #[derive(Default)]
 pub struct Planner {
     contact_backend: chipwise_contact::ContactBackend,
+    progress: Option<PlanProgressFn>,
+    cancellation: CancellationToken,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
 }
@@ -598,6 +631,42 @@ impl Planner {
         }
     }
 
+    /// Reports each operation before it is planned. `None` stops the reports.
+    pub fn set_progress(&mut self, progress: Option<PlanProgressFn>) {
+        self.progress = progress;
+    }
+
+    /// Stops the plans that follow once the token is canceled. They return
+    /// [PLAN_CANCELED] and cache nothing from the operation they stopped in.
+    pub fn set_cancellation(&mut self, cancellation: CancellationToken) {
+        self.cancellation = cancellation;
+    }
+
+    /// Setups, operations and tools of the plan for this job, without its toolpaths.
+    pub fn outline(
+        &mut self,
+        part: &Part,
+        job: Job,
+        registry: &engine::NextRegistry,
+    ) -> Result<Planned, String> {
+        let mut planned = plan_with_assemblies(
+            part,
+            job,
+            self,
+            registry,
+            PlanScope::Outline,
+            &job_policy::SetupAssemblies::default(),
+        )?;
+        // Coverage and readiness describe a finished plan.
+        planned.warnings.clear();
+        planned.export = ExportEligibility {
+            eligible: false,
+            blocking_reasons: Vec::new(),
+        };
+        planned.readiness = json!({"state":"working", "message":null, "blockers":[], "notes":[]});
+        Ok(planned)
+    }
+
     pub fn plan_preview(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
         self.plan_preview_with_registry(part, job, engine::NextRegistry::production())
     }
@@ -615,6 +684,14 @@ impl Planner {
     /// reflected in the operation outcome and the returned last good stock.
     pub fn plan_with_final_stock(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
         plan_inner(part, job, self, engine::NextRegistry::production(), true)
+    }
+
+    fn check_canceled(&self) -> Result<(), String> {
+        if self.cancellation.is_cancelled() {
+            Err(PLAN_CANCELED.into())
+        } else {
+            Ok(())
+        }
     }
 
     fn geometry(&mut self, part: &Part, options: &plan::Options) -> Result<Arc<Value>, String> {
@@ -640,9 +717,11 @@ fn plan_inner(
 ) -> Result<Planned, String> {
     let mut assemblies = job_policy::SetupAssemblies::default();
     let mut prior_planning = HashMap::<String, f64>::new();
+    let mut pass = 0;
     loop {
+        let scope = PlanScope::Paths { final_stock, pass };
         let mut planned =
-            plan_with_assemblies(part, job.clone(), cache, registry, final_stock, &assemblies)?;
+            plan_with_assemblies(part, job.clone(), cache, registry, scope, &assemblies)?;
         // Indexed targets and the set of actual users depend on successful
         // preceding paths. Replan from the original job with the shared
         // assemblies so feeds, clearance, and incoming stock agree.
@@ -666,6 +745,7 @@ fn plan_inner(
                 *prior_planning.entry(id.to_owned()).or_default() += item.time_ms;
             }
         }
+        pass += 1;
     }
 }
 
@@ -682,7 +762,7 @@ fn plan_with_assemblies(
     mut job: Job,
     cache: &mut Planner,
     registry: &engine::NextRegistry,
-    final_stock: bool,
+    scope: PlanScope,
     assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
     for op in &mut job.operations {
@@ -811,6 +891,9 @@ fn plan_with_assemblies(
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
     let chain_geometry = engine::ChainGeometry::default();
+    let outline = matches!(scope, PlanScope::Outline);
+    let total = job.operations.iter().filter(|op| op.enabled).count();
+    let mut done = 0;
     let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
@@ -844,6 +927,7 @@ fn plan_with_assemblies(
             shortest_stickout,
             setup_stickouts: None,
             preferences: &job.prefs,
+            finish_tolerance_mm: job.finish_tolerance_mm,
             roughing_full_depth: false,
         };
         let mut toolpaths = Vec::new();
@@ -939,6 +1023,7 @@ fn plan_with_assemblies(
             setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
         }
         for (target_index, target) in targets.iter_mut().enumerate() {
+            cache.check_canceled()?;
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
@@ -1049,7 +1134,21 @@ fn plan_with_assemblies(
                     outcome["reason"] = target["refusal"].clone();
                     None
                 }
+                Ok(_) if outline => {
+                    outcome["status"] = json!("planning");
+                    None
+                }
                 Ok(planner) => {
+                    if let PlanScope::Paths { pass, .. } = scope
+                        && let Some(progress) = &cache.progress
+                    {
+                        progress(PlanProgress {
+                            operation: &id,
+                            done,
+                            total,
+                            pass,
+                        });
+                    }
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
@@ -1070,10 +1169,12 @@ fn plan_with_assemblies(
                             cache_scope,
                             production: production_registry,
                             contact_backend: cache.contact_backend,
+                            cancellation: &cache.cancellation,
                         },
                         &mut job_stock,
                     );
                     planning = Some(activity);
+                    cache.check_canceled()?;
                     match result {
                         Ok(result) => {
                             if !result.hole_notes.is_empty() {
@@ -1118,9 +1219,10 @@ fn plan_with_assemblies(
                 }
             };
             let operation = &mut job.operations[operation_index];
+            done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
             // strategy can plan it against the selected tool and incoming stock.
-            if suggested && outcome["status"] != "planned" {
+            if suggested && outcome["status"] != "planned" && outcome["status"] != "planning" {
                 operation.enabled = false;
                 target["enabled"] = json!(false);
                 outcome["status"] = json!("disabled");
@@ -1241,6 +1343,13 @@ fn plan_with_assemblies(
             });
         }
     }
+    let final_stock = matches!(
+        scope,
+        PlanScope::Paths {
+            final_stock: true,
+            ..
+        }
+    );
     if final_stock && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
         failed_sweeps.push(error);
     }

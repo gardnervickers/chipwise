@@ -333,6 +333,55 @@ async fn event_log_endpoint_bounds_and_validates_client_batches() {
 }
 
 #[tokio::test]
+async fn importing_an_edited_step_again_offers_the_edited_job() {
+    let workspace = tempfile::tempdir().unwrap();
+    for root in [Some(workspace.path().to_owned()), None] {
+        let app = router(root.clone()).unwrap();
+        let first = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+        assert!(first["earlier"].is_null());
+        let job = route(&first);
+        wait_for_plan(&app, &job).await;
+        let again = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+        assert!(again["earlier"].is_null(), "an unedited job is not offered");
+
+        let edit = json_request(
+            &app,
+            "PATCH",
+            &format!("{job}/settings"),
+            json!({"rev":1, "coolant":"flood", "prefs":{"finishAllowance":{"walls":0.15}}}),
+            StatusCode::OK,
+        )
+        .await;
+        // A restarted server finds the edits in the workspace.
+        let app = if root.is_some() {
+            router(root).unwrap()
+        } else {
+            app
+        };
+        let created = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+        assert_eq!(created["earlier"]["jobId"], first["jobId"]);
+        assert_eq!(created["earlier"]["rev"], edit["rev"]);
+        let kept = wait_for_plan(&app, &job).await;
+        assert_eq!(kept["settings"]["coolant"], "flood");
+        assert_eq!(kept["settings"]["prefs"]["finishAllowance"]["walls"], 0.15);
+
+        let saved = json_request(
+            &app,
+            "GET",
+            &format!("{job}/file"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let reopened = upload(&app, CUBE, Some(&saved), StatusCode::ACCEPTED).await;
+        assert!(
+            reopened["earlier"].is_null(),
+            "a saved job keeps its own edits"
+        );
+    }
+}
+
+#[tokio::test]
 async fn saved_contour_region_refuses_only_that_operation_on_restore_and_reopen() {
     let workspace = tempfile::tempdir().unwrap();
     let app = router(Some(workspace.path().to_owned())).unwrap();

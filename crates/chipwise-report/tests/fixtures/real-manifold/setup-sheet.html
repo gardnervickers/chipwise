@@ -6,7 +6,7 @@
 <title>Setup sheet · manifold</title>
 <style>
 @page {
-  @bottom-left { content:"manifold · — · rev 1"; font:7.5pt var(--mono); color:#6b737d; }
+  @bottom-left { content:"manifold · — · rev 1 · POSTED — PART INCOMPLETE"; font:7.5pt var(--mono); color:#6b737d; }
   @bottom-right { content:"Page " counter(page) " of " counter(pages); font:7.5pt var(--mono); color:#6b737d; }
 }
 /* ---------- tokens (print-first: black ink, one grey, state always as text) ---------- */
@@ -44,6 +44,7 @@ h2.sec { break-after:avoid; }
 .status { display:flex; align-items:center; gap:4mm; padding:2.5mm 3.5mm; border:.5mm solid var(--ink); }
 .status b { font:700 11pt var(--sans); letter-spacing:.06em; white-space:nowrap; }
 .status.ok b { color:var(--ok); }
+.status.partial b { color:var(--warn); }
 .status.bad { border-color:var(--bad); background:repeating-linear-gradient(135deg,#fff 0 3mm,#fbeaea 3mm 6mm); }
 .status.bad b { color:var(--bad); }
 .status span, .status ul { font-size:8.5pt; color:var(--ink-2); }
@@ -192,9 +193,9 @@ dl.kv dd .big { font:700 11pt var(--mono); }
     </dl>
   </header>
 
-  <div class="status ok" role="status" id="sheet-status">
-    <b>READY TO RUN</b>
-<span>Native post checked 2549 motion blocks. 2 notes and 0 accepted items below.</span>
+  <div class="status partial" role="status" id="sheet-status">
+    <b>POSTED — PART INCOMPLETE</b>
+<span>The program leaves part of the job undone: 64 places with material left. Native post checked 2549 motion blocks. 2 notes and 0 accepted items below.</span>
   </div>
 
   <dl class="facts" aria-label="Job facts">
@@ -276,7 +277,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
 
     </ul>
   </section>
-  <footer class="foot screen-only"><span>manifold · — · rev 1</span><span>Page 1 of 3</span></footer>
+  <footer class="foot screen-only"><span>manifold · — · rev 1 · POSTED — PART INCOMPLETE</span><span>Page 1 of 3</span></footer>
 </article>
 
 
@@ -378,7 +379,7 @@ Z0 top of stock</dd>
   </section>
 
 
-  <footer class="foot screen-only"><span>manifold · — · rev 1</span><span>Page 2 of 3</span></footer>
+  <footer class="foot screen-only"><span>manifold · — · rev 1 · POSTED — PART INCOMPLETE</span><span>Page 2 of 3</span></footer>
 </article>
 
 <article class="page" id="setup-2" aria-labelledby="t-s2">
@@ -476,7 +477,7 @@ Z0 top of remaining stock</dd>
     <div>Programmed by</div><div>Set up by</div><div>First part checked</div><div>Date</div>
   </section>
 
-  <footer class="foot screen-only"><span>manifold · — · rev 1</span><span>Page 3 of 3</span></footer>
+  <footer class="foot screen-only"><span>manifold · — · rev 1 · POSTED — PART INCOMPLETE</span><span>Page 3 of 3</span></footer>
 </article>
 
 </main>

@@ -31,6 +31,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
     let enforce_budget =
         std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1");
     let registry = engine::NextRegistry::production();
+    let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
     let mut checked_untouched_top = false;
     for (sample, step, expected_floors) in SAMPLES {
         let part = analyse_step(step).unwrap();
@@ -75,6 +76,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                             cache_scope: None,
                             production: false,
                             contact_backend: Default::default(),
+                            cancellation: &cancellation,
                         },
                         stock,
                     )

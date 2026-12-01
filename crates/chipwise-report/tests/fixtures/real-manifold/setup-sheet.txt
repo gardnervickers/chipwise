@@ -1,6 +1,9 @@
 SETUP SHEET  manifold (manifold.step, part 100.0 x 70.0 x 40.0 mm)
 Programs - | job rev 1 | model sha256 0007...5028 | generated 2026-11-27 14:02
-STATUS: READY TO RUN (Native post checked 2549 motion blocks. 2 notes and 0 accepted items below.)
+STATUS: POSTED - PART INCOMPLETE
+  - The program leaves part of the job undone: 64 places with material left. Native post checked 2549 motion
+    blocks.
+  - 2 notes and 0 accepted items below.
 
 Material    aluminum
 Machine     generic-vmc-linuxcnc
@@ -35,7 +38,7 @@ CHECKS AND NOTES
   NOTE      stock remains above the part mesh target surface by 31.25 mm at X 0.1 Y 73.9 Z -31.3, near 3D
             roughing.
 
-manifold | - | rev 1 | Page 1 of 3
+manifold | - | rev 1 | POSTED - PART INCOMPLETE | Page 1 of 3
 
 ==============================================================================================================
 SETUP 1/2 Top (vise)
@@ -88,7 +91,7 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
                    mm short of it and a point is left.
        Setup 1 total, 4 tool changes                                                                     15:26
 
-manifold | - | rev 1 | Page 2 of 3
+manifold | - | rev 1 | POSTED - PART INCOMPLETE | Page 2 of 3
 
 ==============================================================================================================
 SETUP 2/2 Bottom (vise)
@@ -136,4 +139,4 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________
 
-manifold | - | rev 1 | Page 3 of 3
+manifold | - | rev 1 | POSTED - PART INCOMPLETE | Page 3 of 3
