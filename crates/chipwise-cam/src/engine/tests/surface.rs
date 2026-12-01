@@ -35,6 +35,8 @@ use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
+mod scallop;
+
 const SPACING: f64 = 0.045;
 const FEED: f64 = 180.0;
 const BALL_RADIUS: f64 = 0.45;
