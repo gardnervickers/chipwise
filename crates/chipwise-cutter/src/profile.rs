@@ -153,6 +153,10 @@ impl ProfileSegment {
     }
 
     pub(crate) fn radius_at(self, z: f64) -> f64 {
+        self.radius_at_with_arc(z, || self.arc())
+    }
+
+    fn radius_at_with_arc(self, z: f64, arc: impl FnOnce() -> Option<Arc>) -> f64 {
         let start = self.start();
         let end = self.end();
         if start.z == end.z {
@@ -164,7 +168,7 @@ impl ProfileSegment {
         if z == end.z {
             return end.r;
         }
-        if let Some(arc) = self.arc() {
+        if let Some(arc) = arc() {
             let u = (z - arc.center.z).abs().min(arc.radius);
             let axial_gap = if z < arc.center.z {
                 z - (arc.center.z - arc.radius)
@@ -220,6 +224,7 @@ impl ProfileSegment {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Arc {
     center: ProfilePoint,
     radius: f64,
@@ -363,11 +368,28 @@ pub enum BandSurface {
 /// radius on the chain at that height. Radial shoulders belong to the
 /// boundary. An off-axis last endpoint has an implicit top face for solid
 /// queries. It remains open for assembly construction and surface bands.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Profile {
     segments: Vec<ProfileSegment>,
+    #[serde(skip)]
+    arcs: Vec<Option<Arc>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     reflected_cap: bool,
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("segments", &self.segments)
+            .field("reflected_cap", &self.reflected_cap)
+            .finish()
+    }
+}
+
+impl PartialEq for Profile {
+    fn eq(&self, other: &Self) -> bool {
+        self.segments == other.segments && self.reflected_cap == other.reflected_cap
+    }
 }
 
 impl<'de> Deserialize<'de> for Profile {
@@ -402,6 +424,7 @@ impl Profile {
     pub fn new(mut segments: Vec<ProfileSegment>) -> Result<Self, CutterError> {
         let first = segments.first().ok_or(CutterError::EmptyProfile)?.start();
         let mut previous = ProfilePoint::new(0.0, first.z);
+        let mut arcs = Vec::new();
         for (index, segment) in segments.iter_mut().enumerate() {
             validate_coordinates(*segment, index)?;
             if index == 0 && first.r > JOIN_TOLERANCE {
@@ -419,6 +442,8 @@ impl Profile {
                 return Err(CutterError::DecreasingZ { segment: index });
             }
             if let Some(arc) = segment.arc() {
+                arcs.resize(index, None);
+                arcs.push(Some(arc));
                 let start_radius = previous.distance(arc.center);
                 let end_radius = end.distance(arc.center);
                 let radius_tolerance = JOIN_TOLERANCE
@@ -449,6 +474,7 @@ impl Profile {
         }
         let profile = Self {
             segments,
+            arcs,
             reflected_cap: false,
         };
         if first.z == previous.z || profile.max_radius() == 0.0 {
@@ -496,8 +522,12 @@ impl Profile {
         self.segments
             .iter()
             .copied()
-            .filter(|segment| (segment.start().z..=segment.end().z).contains(&z))
-            .map(|segment| segment.radius_at(z))
+            .enumerate()
+            .filter(|(_, segment)| (segment.start().z..=segment.end().z).contains(&z))
+            .map(|(i, segment)| {
+                // These constants were built from the same joined endpoints.
+                segment.radius_at_with_arc(z, || self.arcs.get(i).copied().flatten())
+            })
             .reduce(f64::max)
     }
 
@@ -664,8 +694,14 @@ impl Profile {
                 .rev()
                 .map(|segment| segment.map_points(ProfilePoint::reflect, true)),
         );
+        let arcs = if self.arcs.is_empty() {
+            Vec::new()
+        } else {
+            segments.iter().map(|segment| segment.arc()).collect()
+        };
         Self {
             segments,
+            arcs,
             reflected_cap: last.r > 0.0,
         }
     }
@@ -891,4 +927,40 @@ fn arc_moments(half: f64, s: f64) -> (f64, f64) {
         cos_drop_squared += coefficient * power / (f64::from(n + 1) * (odd + 4.0));
     }
     (cos_drop_squared, sin_squared)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Cutter, CutterShape};
+
+    #[test]
+    fn cached_arc_radii_match_segment_queries_at_and_between_ends() {
+        for shape in [
+            CutterShape::Ball { diameter: 2.0 },
+            CutterShape::Bull {
+                diameter: 2.0,
+                corner_radius: 0.25,
+            },
+        ] {
+            let cutter = Cutter::new(shape, 2.0).unwrap();
+            for profile in [cutter.profile().clone(), cutter.profile().inverted()] {
+                let uncached = |z| {
+                    profile
+                        .segments()
+                        .iter()
+                        .filter(|segment| (segment.start().z..=segment.end().z).contains(&z))
+                        .map(|segment| segment.radius_at(z))
+                        .reduce(f64::max)
+                        .map(f64::to_bits)
+                };
+                for segment in profile.segments() {
+                    let lo = segment.start().z;
+                    let hi = segment.end().z;
+                    for z in [lo.next_down(), lo, lo.midpoint(hi), hi, hi.next_up()] {
+                        assert_eq!(profile.radius_at(z).map(f64::to_bits), uncached(z));
+                    }
+                }
+            }
+        }
+    }
 }
