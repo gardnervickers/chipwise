@@ -337,7 +337,7 @@ fn blade_posted_cycle_and_winding() {
     }
 }
 
-fn pocket_with_rewind(base: &Case) -> Case {
+pub(crate) fn pocket_with_rewind(base: &Case) -> Case {
     let mut case = base.clone();
     let machine = profiles::named("xyzac-tight").unwrap();
     let kin = machine.kinematics(&Setup::default()).unwrap();

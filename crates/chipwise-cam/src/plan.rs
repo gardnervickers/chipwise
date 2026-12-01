@@ -7,6 +7,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 
 mod operation_geometry;
+pub(crate) use operation_geometry::chamfer_edge_data;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
 

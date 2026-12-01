@@ -191,6 +191,10 @@ pub enum EntryStyle {
 pub struct LinkOptions {
     /// Stock policy for this operation. Default is rolling replay.
     pub stock_linking: StockLinking,
+    /// For incoming stock, use local swept-band exclusion when supported by
+    /// the stock model. Inconclusive bounds decline the candidate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_stock_clearance: bool,
     /// Check entries in an initial prefix without returning motion. Use with
     /// incoming stock and a fixed-axis pattern sorted by descending depth
     /// and increasing pass ID throughout the full operation.
@@ -209,6 +213,11 @@ pub struct LinkOptions {
     pub lead_out: Vec<LeadStyle>,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
+    /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
+    /// must be in air, and the entire lead still clears the part, fixtures,
+    /// and non-cutting tool surfaces. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cutting_leads: bool,
     /// Solid-stock entries. Default is a 0.6-diameter helix at 3°, then
     /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
     /// plunge if the tool is a drill.
@@ -240,6 +249,7 @@ impl Default for LinkOptions {
         let ramp_angle = 3.0_f64.to_radians();
         Self {
             stock_linking: StockLinking::Rolling,
+            local_stock_clearance: false,
             entry_probe: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
@@ -247,6 +257,7 @@ impl Default for LinkOptions {
             lead_in: vec![LeadStyle::None],
             lead_out: vec![LeadStyle::None],
             lead_side: LeadSide::Auto,
+            cutting_leads: false,
             entry: vec![
                 EntryStyle::Helix {
                     radius_fraction: 0.6,
@@ -276,15 +287,16 @@ impl LinkOptions {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
         let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
-        [
-            self.max_stay_down_distance,
-            self.direct_link_max_length,
-            self.safe_distance,
-            self.retract_distance,
-            self.stock_margin,
-        ]
-        .into_iter()
-        .all(nonnegative)
+        (!self.local_stock_clearance || self.stock_linking == StockLinking::Incoming)
+            && [
+                self.max_stay_down_distance,
+                self.direct_link_max_length,
+                self.safe_distance,
+                self.retract_distance,
+                self.stock_margin,
+            ]
+            .into_iter()
+            .all(nonnegative)
             && positive(self.min_lift_height)
             && nonnegative(self.reposition_axis_change)
             && self.reposition_axis_change < std::f64::consts::PI

@@ -474,6 +474,28 @@ impl Solid {
         (arc.center.x == 0.0).then_some(Point3::Z * arc.center.y)
     }
 
+    /// Conservative radius of the tool material in an axial slab.
+    pub(super) fn slab_radius(&self, lo: f64, hi: f64) -> f64 {
+        self.edges.iter().fold(0.0_f64, |radius, edge| {
+            if edge.arc().is_some() {
+                return self.r_max;
+            }
+            let [a, b] = if edge.start.y <= edge.end.y {
+                [edge.start, edge.end]
+            } else {
+                [edge.end, edge.start]
+            };
+            if b.y < lo || a.y > hi {
+                radius
+            } else if a.y == b.y {
+                radius.max(a.x).max(b.x)
+            } else {
+                let at = |z: f64| a.x + (b.x - a.x) * ((z - a.y) / (b.y - a.y)).clamp(0.0, 1.0);
+                radius.max(at(lo)).max(at(hi))
+            }
+        })
+    }
+
     pub fn support(&self, direction: Vec3) -> (f64, Point3) {
         let radial = norm2(direction.truncate());
         let meridian_direction = DVec2::new(radial, direction.z);
