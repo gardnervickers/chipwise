@@ -33,7 +33,7 @@ pub use chipwise_geom::plane2d::{TabPlacement, TabShape};
 use metric::MetricFrame;
 
 // Bound the allocation before expanding a very small stepdown into passes.
-const MAX_PASSES: usize = 100_000;
+pub(crate) const MAX_PASSES: usize = 100_000;
 
 /// Direction of offset from the supplied boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,15 @@ pub enum Direction {
     Climb,
     /// Keep retained material on the left. On-center paths reverse the authored direction.
     Conventional,
+}
+
+impl Direction {
+    pub(crate) fn clear_side(self) -> LeadSide {
+        match self {
+            Self::Climb => LeadSide::Left,
+            Self::Conventional => LeadSide::Right,
+        }
+    }
 }
 
 /// Requested pass ordering, subject to the linker's precedence constraints.
@@ -229,10 +238,8 @@ impl Contour {
                 .any(|boundary| boundary.side == Side::On)
             {
                 LeadSide::Auto
-            } else if self.direction == Direction::Climb {
-                LeadSide::Left
             } else {
-                LeadSide::Right
+                self.direction.clear_side()
             },
             entry: Vec::new(),
             ..LinkOptions::default()
@@ -242,7 +249,16 @@ impl Contour {
     /// Generate passes and report skipped or split offsets.
     pub fn prepare(&self, ctx: &PatternCtx<'_>) -> Result<PreparedContour, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let steps = self.validate(ctx)?;
+        self.prepare_levels(ctx, &self.validate(ctx)?, Projection::CheckOnly)
+    }
+
+    pub(crate) fn prepare_levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        steps: &[Level],
+        pass_projection: Projection,
+    ) -> Result<PreparedContour, PlanError> {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let radius = ctx.cutter.profile().max_radius();
         if !positive(radius) {
             return Err(self.error(
@@ -352,7 +368,7 @@ impl Contour {
                             info,
                         } = pass
                         {
-                            *projection = Some(Projection::CheckOnly);
+                            *projection = Some(pass_projection.clone());
                             if self.compensation == Compensation::Wear
                                 && (step.finishing || self.finishing.is_none())
                             {
@@ -553,10 +569,10 @@ impl Contour {
     }
 }
 
-struct Level {
-    depth: f64,
-    finish_stock: f64,
-    finishing: bool,
+pub(crate) struct Level {
+    pub(crate) depth: f64,
+    pub(crate) finish_stock: f64,
+    pub(crate) finishing: bool,
 }
 
 struct Offset {
@@ -577,7 +593,7 @@ impl Boundary {
         Ok(self)
     }
 
-    fn location(&self, ctx: &PatternCtx<'_>, depth: f64) -> Option<Point3> {
+    pub(crate) fn location(&self, ctx: &PatternCtx<'_>, depth: f64) -> Option<Point3> {
         let start = self.contour.segments().first()?.from();
         ctx.chart.lift(start, depth).ok().map(|at| at.point)
     }

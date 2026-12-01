@@ -143,7 +143,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
     assert!(checked_untouched_top);
 }
 
-fn precleared_stock(
+pub(in crate::engine) fn precleared_stock(
     bounds: Bounds,
     setup: &Value,
     depth: f64,

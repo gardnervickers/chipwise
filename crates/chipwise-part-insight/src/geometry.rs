@@ -58,6 +58,20 @@ pub(crate) struct Triangle {
 }
 
 impl Triangle {
+    fn new(face: usize, points: [Point; 3]) -> Option<Self> {
+        let cross = cross(sub(points[1], points[0]), sub(points[2], points[0]));
+        let area = 0.5 * norm(cross);
+        if !area.is_finite() || area <= 1e-12 {
+            return None;
+        }
+        Some(Self {
+            face,
+            points,
+            normal: unit(cross)?,
+            area,
+        })
+    }
+
     pub(crate) fn center(self) -> Point {
         scale(
             add(add(self.points[0], self.points[1]), self.points[2]),
@@ -188,6 +202,37 @@ pub(crate) struct Mesh {
     epsilon: f64,
 }
 
+/// Sample face visibility along the requested approach directions using an existing
+/// outward-wound tessellation. Face IDs are indices into `face_triangles`.
+///
+/// Like the part report's reachability map, this checks zero-radius rays against
+/// the part. Fixtures, stock and tool envelopes require separate checks.
+pub fn sampled_face_access<const N: usize>(
+    face_triangles: &[&[[[f64; 3]; 3]]],
+    directions: [Direction; N],
+    deflection_mm: f64,
+) -> [DirectionCoverage; N] {
+    let mut triangles: Vec<_> = face_triangles
+        .iter()
+        .enumerate()
+        .flat_map(|(face, triangles)| {
+            triangles
+                .iter()
+                .filter_map(move |&points| Triangle::new(face, points))
+        })
+        .collect();
+    let root = Node::build(&mut triangles, 0);
+    let mesh = Mesh {
+        triangles,
+        root,
+        missing: Vec::new(),
+        limited: Vec::new(),
+        epsilon: (deflection_mm * 0.05).clamp(0.0001, 0.005),
+    };
+    let (_, coverage, _) = mesh.direction_coverage(face_triangles.len(), directions);
+    coverage
+}
+
 impl Mesh {
     pub(crate) fn new(part: &LoadedPart) -> Self {
         let mut triangles = Vec::new();
@@ -201,20 +246,7 @@ impl Mesh {
                     limited.push(face);
                 }
                 for indices in mesh.triangles {
-                    let points = indices.map(|i| mesh.points[i]);
-                    let normal = cross(sub(points[1], points[0]), sub(points[2], points[0]));
-                    let area = 0.5 * norm(normal);
-                    if area.is_finite()
-                        && area > 1e-12
-                        && let Some(normal) = unit(normal)
-                    {
-                        triangles.push(Triangle {
-                            face,
-                            normal,
-                            area,
-                            points,
-                        });
-                    }
+                    triangles.extend(Triangle::new(face, indices.map(|i| mesh.points[i])));
                 }
             }
             if start == triangles.len() {
@@ -341,11 +373,36 @@ impl Mesh {
     }
 
     pub(crate) fn reachability(&self, centroids: &[Point], center: Point) -> Reachability {
-        let mut face_area = vec![0.0; centroids.len()];
-        let mut reachable = vec![[0.0; 6]; centroids.len()];
+        let (area, directions, undercuts) =
+            self.direction_coverage(centroids.len(), Direction::ALL);
+        let undercut_faces = undercuts
+            .into_iter()
+            .map(|f| Location::new(centroids[f], vec![f]))
+            .collect();
+        Reachability {
+            directions: directions.into(),
+            undercut_faces,
+            tessellated_area_mm2: rounded(area),
+            unevaluated_face_ids: self.missing.clone(),
+            evidence: Evidence::new(
+                center,
+                vec![],
+                Confidence::Medium,
+                "Four area-weighted ray samples per tessellated triangle in six directions. Tangent wall access assumes side cutting with zero-radius clearance.",
+            ),
+        }
+    }
+
+    fn direction_coverage<const N: usize>(
+        &self,
+        face_count: usize,
+        directions: [Direction; N],
+    ) -> (f64, [DirectionCoverage; N], Vec<usize>) {
+        let mut face_area = vec![0.0; face_count];
+        let mut reachable = vec![[0.0; N]; face_count];
         for triangle in &self.triangles {
             face_area[triangle.face] += triangle.area;
-            for (i, direction) in Direction::ALL.into_iter().enumerate() {
+            for (i, direction) in directions.iter().enumerate() {
                 let dir = direction.vector();
                 if dot(triangle.normal, dir) < -1e-5 {
                     continue;
@@ -363,50 +420,32 @@ impl Mesh {
             }
         }
         let total: f64 = face_area.iter().sum();
-        let directions = Direction::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(i, direction)| {
-                let area = reachable.iter().map(|a| a[i]).sum::<f64>();
-                let reachable_face_ids = (0..centroids.len())
-                    .filter(|&f| {
-                        reachable[f][i] > 0.0 && reachable[f][i] >= face_area[f] * (1.0 - 1e-8)
-                    })
-                    .collect();
-                let partially_reachable_face_ids = (0..centroids.len())
-                    .filter(|&f| {
-                        reachable[f][i] > 0.0 && reachable[f][i] < face_area[f] * (1.0 - 1e-8)
-                    })
-                    .collect();
-                DirectionCoverage {
-                    direction,
-                    reachable_area_mm2: rounded(area),
-                    reachable_percent: if total > 0.0 {
-                        rounded(100.0 * area / total)
-                    } else {
-                        0.0
-                    },
-                    reachable_face_ids,
-                    partially_reachable_face_ids,
-                }
-            })
-            .collect();
-        let undercut_faces = (0..centroids.len())
+        let coverage = std::array::from_fn(|i| {
+            let area = reachable.iter().map(|a| a[i]).sum::<f64>();
+            let reachable_face_ids = (0..face_count)
+                .filter(|&f| {
+                    reachable[f][i] > 0.0 && reachable[f][i] >= face_area[f] * (1.0 - 1e-8)
+                })
+                .collect();
+            let partially_reachable_face_ids = (0..face_count)
+                .filter(|&f| reachable[f][i] > 0.0 && reachable[f][i] < face_area[f] * (1.0 - 1e-8))
+                .collect();
+            DirectionCoverage {
+                direction: directions[i],
+                reachable_area_mm2: rounded(area),
+                reachable_percent: if total > 0.0 {
+                    rounded(100.0 * area / total)
+                } else {
+                    0.0
+                },
+                reachable_face_ids,
+                partially_reachable_face_ids,
+            }
+        });
+        let undercuts = (0..face_count)
             .filter(|&f| face_area[f] > 0.0 && reachable[f].iter().all(|&area| area == 0.0))
-            .map(|f| Location::new(centroids[f], vec![f]))
             .collect();
-        Reachability {
-            directions,
-            undercut_faces,
-            tessellated_area_mm2: rounded(total),
-            unevaluated_face_ids: self.missing.clone(),
-            evidence: Evidence::new(
-                center,
-                vec![],
-                Confidence::Medium,
-                "Four area-weighted ray samples per tessellated triangle in six directions. Tangent wall access assumes side cutting with zero-radius clearance.",
-            ),
-        }
+        (total, coverage, undercuts)
     }
 
     pub(crate) fn thickness(&self, floor_faces: &BTreeSet<usize>) -> [Option<Measurement>; 2] {

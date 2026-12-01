@@ -319,6 +319,9 @@ pub(crate) fn snapshot(
             if let Some(limit) = native.get("vise_lowest_side_z") {
                 view["viseLowestSideZ"] = limit.clone();
             }
+            if let Some(parallels) = native["parallels"].as_bool() {
+                view["parallels"] = json!(parallels);
+            }
             view
         })
         .collect::<Vec<_>>();
@@ -345,6 +348,16 @@ pub(crate) fn snapshot(
 
     if !working {
         if let Some(plan) = planned {
+            blockers.extend(
+                rows(&plan.readiness["blockers"])
+                    .filter(|blocker| {
+                        matches!(
+                            blocker["kind"].as_str(),
+                            Some("missing_predecessor_stock" | "flip_workholding_refused")
+                        )
+                    })
+                    .cloned(),
+            );
             for outcome in plan
                 .operation_outcomes
                 .iter()
@@ -471,8 +484,10 @@ pub(crate) fn snapshot(
             notes.extend(
                 rows(&plan.readiness["notes"])
                     .filter(|note| {
-                        note["kind"] == "coolant_fallback"
-                            || (verification.is_none() && note["target"]["fixture"].is_string())
+                        matches!(
+                            note["kind"].as_str(),
+                            Some("coolant_fallback" | "flip_needed" | "flip_workholding_refused")
+                        ) || (verification.is_none() && note["kind"] == "left")
                     })
                     .cloned(),
             );
@@ -489,6 +504,14 @@ pub(crate) fn snapshot(
                     continue;
                 }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
+                let missing_stock = kind == "missing_predecessor_stock";
+                if missing_stock
+                    && blockers.iter().any(|issue| {
+                        issue["kind"] == kind && issue["target"]["setup"] == problem["setup"]
+                    })
+                {
+                    continue;
+                }
                 let message = ["message", "text", "what"]
                     .into_iter()
                     .find_map(|field| problem[field].as_str().filter(|value| !value.is_empty()))
@@ -500,9 +523,20 @@ pub(crate) fn snapshot(
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
                 }
-                if let Some(fixture) = problem.get("fixture") {
-                    target.insert("fixture".into(), fixture.clone());
+                for field in ["fixture", "wallLeftover"] {
+                    if let Some(value) = problem.get(field) {
+                        target.insert(field.into(), value.clone());
+                        target.insert("setup".into(), problem["setup"].clone());
+                    }
+                }
+                if missing_stock
+                    || kind == "flip_leftover"
+                    || problem["code"] == "predecessor_residual"
+                {
                     target.insert("setup".into(), problem["setup"].clone());
+                }
+                if missing_stock {
+                    target.insert("predecessor".into(), problem["predecessor"].clone());
                 }
                 if let Some(fix) = problem
                     .get("fix")
@@ -530,7 +564,15 @@ pub(crate) fn snapshot(
         let kind = blocker["kind"].as_str().unwrap_or_default();
         let critical = matches!(
             kind,
-            "collision" | "fixture" | "holder" | "rapid_into_stock" | "gouge" | "limit"
+            "collision"
+                | "fixture"
+                | "holder"
+                | "rapid_into_stock"
+                | "gouge"
+                | "limit"
+                | "missing_predecessor_stock"
+                | "flip_workholding_refused"
+                | "flip_leftover"
         );
         let problem_id = &blocker["target"]["problem"];
         let operation_refused = blocker["target"]["op"]
@@ -616,14 +658,20 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             .then(|| note["target"]["problem"].as_u64())
             .flatten();
         let fixture = note["target"]["fixture"].as_str().map(str::to_owned);
+        let wall = note["target"]["wallLeftover"].as_str().map(|name| {
+            (
+                note["target"]["op"].as_str().unwrap_or_default().to_owned(),
+                name.to_owned(),
+            )
+        });
         groups
-            .entry((kind, region, fixture))
+            .entry((kind, region, fixture, wall))
             .or_default()
             .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _, fixture), entries)| {
+        .map(|((kind, _, fixture, _), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -654,9 +702,13 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     target
                 })
                 .collect::<Vec<_>>();
-            json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
+            let mut note = json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
                 "severity":first["severity"],
-                "detail":(same_reason && text != first_text).then_some(first_text)})
+                "detail":(same_reason && text != first_text).then_some(first_text)});
+            if let Some(diagnostic) = first.get("diagnostic") {
+                note["diagnostic"] = diagnostic.clone();
+            }
+            note
         })
         .collect()
 }
@@ -1970,6 +2022,29 @@ mod tests {
             assert_eq!(group["text"], format!("Stock near Pocket {problem}"));
             assert_eq!(group["count"], 1);
             assert_eq!(group["targets"], json!([{"problem":problem}]));
+        }
+    }
+
+    #[test]
+    fn readiness_keeps_each_named_wall_leftover() {
+        let notes = [
+            ("wall-a", "Wall band 1 corner 1", "X2.000"),
+            ("wall-a", "Wall band 1 corner 2", "X4.000"),
+            ("wall-b", "Wall band 1 corner 1", "X6.000"),
+        ]
+        .map(|(op, corner, location)| {
+            issue(
+                "left",
+                &format!("{corner} at {location} leaves a 1.000 mm radius."),
+                json!({"op":op,"wallLeftover":corner}),
+            )
+        });
+        let groups = group_notes(notes.to_vec());
+        assert_eq!(groups.len(), notes.len());
+        for (group, note) in groups.iter().zip(notes) {
+            assert_eq!(group["text"], note["text"]);
+            assert_eq!(group["target"], note["target"]);
+            assert_eq!(group["count"], 1);
         }
     }
 }

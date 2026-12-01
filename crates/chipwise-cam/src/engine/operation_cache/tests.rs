@@ -367,3 +367,24 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
             .any(|outcome| { outcome["id"] == third && outcome["status"] == "refused" })
     );
 }
+
+#[test]
+fn flip_preview_does_not_commit_stock_when_no_flip_cut_is_requested() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+    let mut registry = NextRegistry::default();
+    let facing = CountingPlanner::default();
+    registry.register("facing", facing.clone());
+    let mut cache = Planner::default();
+    let mut job = cache.outline(&part, Job::default(), &registry).unwrap().job;
+    assert_eq!(job.setups.len(), 2);
+    for op in &mut job.operations {
+        op.enabled = op.setup == "top" && op.kind == "facing";
+    }
+
+    let preview = cache
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    assert_eq!(preview.programs[0].toolpaths.len(), 1);
+    assert!(preview.programs[1].toolpaths.is_empty());
+    assert_eq!(cache.operations.commits.len(), 0);
+}

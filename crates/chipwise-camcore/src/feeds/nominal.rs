@@ -818,7 +818,11 @@ fn milling(
             .then(|| tool.material_overrides.get(&snapshot.material.name))
             .flatten()
             .and_then(|limits| limits.surface_speed_m_min),
-        radial_chip_thinning: Some(adaptive),
+        radial_chip_thinning: (!chipwise_feeds::plastic_finish_profile(
+            &snapshot.material.name,
+            profile,
+        ))
+        .then_some(adaptive),
         max_deflection_mm: long.then_some(tool.max_deflection_mm),
         restarts: 8,
         ..Default::default()

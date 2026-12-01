@@ -1349,6 +1349,8 @@ function applyPanel() {
 function focusOpField(path) {
   const key = path.split('.').at(-1);
   if (key === 'stock') return jumpSetting('stock','mode');
+  if (key === 'fixtures') return jumpSetting('fixtures');
+  if (key === 'underStockClearance') return jumpSetting('fixtures','vise-under-stock');
   const rows = selectionRows(s,activeOp(s));
   const panel = key === 'targets' ? rows[0].key : {
     containment:'boundary',boundary:'boundary',avoid:'limits',height:'limits',floorZ:rows.some(({key}) => key === 'depth') ? 'depth' : 'limits',

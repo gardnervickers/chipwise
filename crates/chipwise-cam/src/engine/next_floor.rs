@@ -268,4 +268,4 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

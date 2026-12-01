@@ -1,0 +1,408 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/wall-stepped-shoulder/flat2",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.05,
+    "leftover_volume_mm3": 0.0,
+    "faces": {
+      "lower-riser": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.54,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "upper-riser": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.0,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      }
+    },
+    "per_operation": {
+      "finish-wall": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.05,
+          "leftover_volume_mm3": 0.0,
+          "leftover_location": null
+        },
+        "faces": {
+          "lower-riser": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.54,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "upper-riser": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.0,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 7.445392
+      },
+      "roughing-reference": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.432836,
+          "leftover_p95_mm": 0.522379,
+          "leftover_volume_mm3": 11.60597,
+          "leftover_location": {
+            "op_id": "roughing-reference",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.292181,
+              3.215081,
+              -1.777164
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 17.07277
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 138.784119,
+    "cycle_time_s": 26.518163,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "finish-wall": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "roughing-reference": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 58,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "analytic/lower-riser": {
+        "value": -0.014925,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.985075,
+            0.0,
+            -2.1
+          ]
+        }
+      },
+      "analytic/upper-riser": {
+        "value": -0.059701,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -2.059701,
+            0.0,
+            -0.6
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-wall/upper-riser",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/finish-wall/lower-riser",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/upper-riser",
+      "metric": "absolute_error",
+      "value": 0.059701,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/lower-riser",
+      "metric": "absolute_error",
+      "value": 0.014925,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "ignore-cutter-radius",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.507463,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "finish-wall",
+            "span": 2,
+            "item": 2,
+            "point_mm": [
+              -2.507463,
+              -3.377778,
+              -1.17
+            ]
+          }
+        },
+        {
+          "name": "analytic/upper-riser",
+          "metric": "absolute_error",
+          "value": 0.597015,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -2.597015,
+              0.0,
+              -0.6
+            ]
+          }
+        },
+        {
+          "name": "analytic/lower-riser",
+          "metric": "absolute_error",
+          "value": 0.552239,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.447761,
+              0.0,
+              -2.1
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/upper-riser",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                -2.8,
+                -0.8,
+                -1.4
+              ],
+              "max_mm": [
+                -1.2,
+                0.8,
+                0.2
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        },
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "finish-wall",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "skip-lower-wall",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/finish-wall/lower-riser",
+          "metric": "leftover_max_mm",
+          "value": 0.432836,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "finish-wall",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.432836,
+              -3.911111,
+              -2.25
+            ]
+          }
+        },
+        {
+          "name": "analytic/lower-riser",
+          "metric": "absolute_error",
+          "value": 0.522388,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.522388,
+              0.0,
+              -2.1
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/lower-riser",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                0.2,
+                -0.8,
+                -2.9
+              ],
+              "max_mm": [
+                1.8,
+                0.8,
+                -1.3
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        },
+        {
+          "expected": {
+            "gate": "leftover/finish-wall/lower-riser",
+            "window": {
+              "op_id": "finish-wall",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

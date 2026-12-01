@@ -818,6 +818,7 @@ pub fn calculate_thread_milling(
             chipload_mm: chip,
             adaptive: true,
             radial_chip_thinning: Some(true),
+            enforce_min_chip_thickness: false,
             max_deflection_mm: Some(
                 profiles.tool.max_deflection_mm * strategy.resolved_deflection_scale(),
             ),

@@ -65,7 +65,8 @@ const strategies = {
     select('leadInType','Lead in',profileLeads),num('leadInSize','Lead-in length or radius','mm'),
     select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
     ['profileStart','Start point (auto or X, Y)',{}]],
-  wallFinish:[direction,stepdown,ra],
+  wallFinish:[direction,stepdown,ra,num('leaveWalls','Starting radial allowance','mm'),
+    num('leaveFloors','Floor clearance','mm'),floorZ,num('springPasses','Spring passes','passes',0)],
   flatFinish:[ra,stepover,num('stepdown','Finishing stepdown limit','mm'),floorPattern,passAngle,linking,direction,walls,floors],
   parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:[stepover,num('offsetPasses','Offsets per side','passes'),...restFields], finish3d,
   drill, peck:drill, spot:drill, tap:threads, threadMill, bore, counterbore:bore,
@@ -320,7 +321,7 @@ export function opPanel(s) {
     facing:['totalDepth','leaveFloors','stepoverPct','stepover','stepdown'],
     contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
     flatFinish:['ra','pattern','stepover'],
-    wallFinish:['ra','stepdown','cutDirection'],
+    wallFinish:['leaveWalls','stepdown','cutDirection'],
     drill:['cycle','depth','drillDepth'], peck:['cycle','peck','depth'], spot:['cycle','depth','dwell'],
     tap:['thread','tapMode','mode','depth'], threadMill:['thread','pitch','depth'],
     chamfer:['chamferWidth','angle','tipOffset'],
@@ -392,7 +393,8 @@ export function opPanel(s) {
       ${section('Cutting parameters',toolField + strategyFields(true) + (op.params?.ra?.overriddenBy
         ? hint(`Ra ${fmt(op.params.ra.value,' µm')} (overridden by ${op.params.ra.overriddenBy})`) : ''),{extra:link('Tool library…','tools')})}
       ${section('Feeds & speeds',feedFields.map(param).join('') + contourCutReadouts(contourPasses) +
-        feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || []),...restNotes].map(hint).join(''),
+        wallCutReadouts(readouts.wallFinish) + feedReadouts(readouts) +
+        [...powerNotes,...(readouts.operationNotes || []),...restNotes].map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
       ${s.planning || s.job.planRevision === null ? '' : cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
@@ -445,6 +447,15 @@ function feedReadouts(readouts) {
       <div><dt>Outer edge equivalent</dt><dd>${h(range(arcFeed.outerEdge))}</dd></div>
       ${arcFeed.innerEdge ? `<div><dt>Inner edge equivalent</dt><dd>${h(range(arcFeed.innerEdge))}</dd></div>` : ''}
     </dl>` : ''}`;
+}
+
+function wallCutReadouts(wall) {
+  if (!wall?.bands?.length) return '';
+  return `<dl class="cut-readouts">${wall.bands.map((band, index) =>
+    `<div><dt>${wall.bands.length === 1 ? 'Wall levels' : `Wall band ${index + 1}`}</dt>` +
+    `<dd>${h(band.depthsMm.map((z) => fmt(z,' mm')).join(', '))} · ${h(band.passes)} passes</dd></div>`
+  ).join('')}<div><dt>Floor clearance</dt><dd>${h(fmt(wall.floorClearanceMm,' mm'))}</dd></div>` +
+    `<div><dt>Finishing radial stock limit</dt><dd>${h(fmt(wall.radialStockLimitMm,' mm'))}</dd></div></dl>`;
 }
 
 export function bulkFeedsDialog(s, material) {

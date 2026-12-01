@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/wall-sharp-pocket/flat2",
+  "tier": "full",
+  "level": "l3",
+  "spacing_mm": 0.08,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.28,
+    "leftover_p95_mm": 0.0,
+    "leftover_volume_mm3": 3.564544,
+    "faces": {
+      "pocket-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.28,
+        "leftover_p95_mm": 0.4,
+        "leftover_volume_mm3": 2.248192,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -5.72,
+            -4.72,
+            -2.04
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "finish-wall": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.28,
+          "leftover_p95_mm": 0.0,
+          "leftover_volume_mm3": 3.564544,
+          "leftover_location": {
+            "op_id": "finish-wall",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -5.72,
+              -4.72,
+              -2.12
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 7.100246
+      },
+      "roughing-reference": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.68,
+          "leftover_p95_mm": 0.400005,
+          "leftover_volume_mm3": 42.79296,
+          "leftover_location": {
+            "op_id": "roughing-reference",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -3.246994,
+              -4.780226,
+              -1.48
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 16.185314
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 1,
+      "gouge_count": 0,
+      "max_mm": 0.28,
+      "volume_mm3": 3.564544
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 283.668575,
+    "cycle_time_s": 25.28556,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "finish-wall": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "roughing-reference": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 52,
+    "sim_spacing_mm": 0.08,
+    "validation": [],
+    "expectations": {
+      "analytic/flat-wall": {
+        "value": 0.0,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            -5.0,
+            -1.1
+          ]
+        }
+      },
+      "analytic/sharp-corner-fillet": {
+        "value": 0.452548,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            5.68,
+            -4.68,
+            -1.1
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.2,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/flat-wall",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.101,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/sharp-corner-fillet",
+      "metric": "absolute_error",
+      "value": 0.024193,
+      "limit": 0.101,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "ignore-cutter-radius",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.44,
+          "limit": 0.2,
+          "pass": false,
+          "location": {
+            "op_id": "finish-wall",
+            "span": 2,
+            "item": 5,
+            "point_mm": [
+              -5.4,
+              -5.44,
+              -2.28
+            ]
+          }
+        },
+        {
+          "name": "analytic/flat-wall",
+          "metric": "absolute_error",
+          "value": 0.48,
+          "limit": 0.101,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.0,
+              -5.48,
+              -1.1
+            ]
+          }
+        },
+        {
+          "name": "analytic/sharp-corner-fillet",
+          "metric": "absolute_error",
+          "value": 0.541493,
+          "limit": 0.101,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              6.08,
+              -5.08,
+              -1.1
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/flat-wall",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                -0.8,
+                -5.8,
+                -1.9
+              ],
+              "max_mm": [
+                0.8,
+                -4.2,
+                -0.3
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        },
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "finish-wall",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "excessive-wall-allowance",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "analytic/flat-wall",
+          "metric": "absolute_error",
+          "value": 0.4,
+          "limit": 0.101,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.0,
+              -4.6,
+              -1.1
+            ]
+          }
+        },
+        {
+          "name": "analytic/sharp-corner-fillet",
+          "metric": "absolute_error",
+          "value": 0.570116,
+          "limit": 0.101,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              5.293974,
+              -4.293974,
+              -1.1
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "analytic/flat-wall",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                -0.8,
+                -5.8,
+                -1.9
+              ],
+              "max_mm": [
+                0.8,
+                -4.2,
+                -0.3
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

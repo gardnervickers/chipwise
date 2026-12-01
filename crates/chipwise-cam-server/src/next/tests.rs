@@ -156,25 +156,31 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
     let mut draft = call(&recognized, "GET", &file, Value::Null, StatusCode::OK).await;
     draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
     draft["settings"]["workholding"] = json!("plate");
+    let primary = draft["engine"]["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["side"] == "top")
+        .unwrap()["id"]
+        .clone();
     let mut contour = None;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        match op["kind"].as_str() {
-            Some("outside_profile") => {
-                contour = op["id"].as_str().map(str::to_owned);
-                op["enabled"] = json!(true);
-                op["overrides"]["floor_z_mm"] = json!(-25.5);
-                op["overrides"]["compensation"] = json!("wear");
-            }
-            _ => op["enabled"] = json!(false),
+        let selected = op["setup"] == primary && op["kind"] == "outside_profile";
+        op["enabled"] = json!(selected);
+        if selected {
+            contour = op["id"].as_str().map(str::to_owned);
+            op["overrides"]["floor_z_mm"] = json!(-25.5);
+            op["overrides"]["compensation"] = json!("wear");
         }
     }
     let contour = contour.unwrap();
     let app = super::super::router(None).unwrap();
     let (job, plan) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
-    let row = plan["setups"][0]["ops"]
+    let row = plan["setups"]
         .as_array()
         .unwrap()
         .iter()
+        .flat_map(|setup| setup["ops"].as_array().into_iter().flatten())
         .find(|op| op["id"] == contour)
         .unwrap();
     assert_eq!(row["status"], "generated", "{row}");
@@ -279,6 +285,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "thread",
             "thread_mill",
             "trace",
+            "wall_finish",
             "waterline_finish"
         ])
     );
@@ -300,7 +307,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
         operation["enabled"] = json!(false);
     }
     operations.push(json!({
-        "id": id, "kind": "wall_finish", "setup": setup, "targets": {}, "enabled": false
+        "id": id, "kind": "slot", "setup": setup, "targets": {}, "enabled": false
     }));
     let (job, _) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
     let result = call(
@@ -330,6 +337,51 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             .unwrap();
         assert_eq!(result.status(), StatusCode::NOT_FOUND);
     }
+}
+
+#[tokio::test]
+async fn wall_finish_refuses_buried_wall_with_setup_location() {
+    let step = include_bytes!("../../../../cam/samples/manifold.step");
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    let (job, _) = create_job(&recognized, "manifold.step", step).await;
+    let mut draft = call(
+        &recognized,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let mut wall_id = None;
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
+        let enabled = op["kind"] == "wall_finish" && op["name"] == "Finish stepped shoulder Z-7";
+        op["enabled"] = json!(enabled);
+        if enabled {
+            wall_id = op["id"].as_str().map(str::to_owned);
+        }
+    }
+    let wall_id = wall_id.expect("default Manifold shoulder");
+    draft["ops"][&wall_id]["enabledEdited"] = json!(true);
+    let app = super::super::router(None).unwrap();
+    let (_, snapshot) = upload(&app, "manifold.step", step, Some(&draft)).await;
+    let wall = snapshot["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .find(|op| op["id"] == wall_id)
+        .unwrap();
+    assert_eq!(wall["status"], "refused", "{wall}");
+    let refusal = &wall["refusal"];
+    assert_eq!(refusal["code"], "finish_stock", "{refusal}");
+    assert_eq!(refusal["at"]["frame"], "setup", "{refusal}");
+    let detail = refusal["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("Incoming stock stands") && detail.contains("Rough this first"),
+        "{detail}"
+    );
+    assert_eq!(snapshot["readiness"]["state"], "blocked");
 }
 
 #[tokio::test]

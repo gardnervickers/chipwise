@@ -13,3 +13,4 @@ pub mod floor;
 pub mod holes;
 pub mod pocket;
 pub mod trace;
+pub mod wall;

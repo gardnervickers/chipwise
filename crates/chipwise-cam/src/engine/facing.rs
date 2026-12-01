@@ -102,6 +102,17 @@ impl NextPlanner for Planner {
             part,
             blank: None,
         };
+        let mut links = link_options(direction);
+        if input.resolved_setup["automatic_flip"].is_object()
+            && input
+                .chain
+                .stock
+                .is_some_and(|stock| stock.distance_source().is_err())
+        {
+            // Keep using the carried stock for clearance when its full
+            // boundary cannot be materialized.
+            links.local_stock_clearance = true;
+        }
         let mut planned = chain(
             &OpInput {
                 op: OpId(op.id.clone()),
@@ -127,7 +138,7 @@ impl NextPlanner for Planner {
                 clearance_margin: CLEARANCE_MARGIN,
                 parameters: Default::default(),
             },
-            link_options(direction),
+            links,
         )?;
         let coolant = match parameter(op, "coolant").and_then(Value::as_str) {
             Some("flood") => CoolantMode::Flood,

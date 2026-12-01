@@ -20,6 +20,8 @@ use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 static ACTIVE_JOBS: Semaphore = Semaphore::const_new(2);
 // A sample can occupy the shared planner for much longer than a cube.
 static ACTIVE_SAMPLES: Semaphore = Semaphore::const_new(1);
@@ -465,6 +467,49 @@ fn assert_simulation_available(report: &Value) {
     );
 }
 
+fn assert_verification_passed(report: &Value) {
+    assert_simulation_available(report);
+    let blockers: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["severity"] == "error" || problem["blocksPost"] == true)
+        .collect();
+    assert!(blockers.is_empty(), "{blockers:?}");
+}
+
+fn assert_default_holes_generated(snapshot: &Value) {
+    for op in ops(snapshot).filter(|op| {
+        matches!(
+            op["kind"].as_str(),
+            Some(
+                "spot"
+                    | "drill"
+                    | "peck"
+                    | "reaming"
+                    | "bore"
+                    | "counterbore"
+                    | "tap"
+                    | "threadMill"
+            )
+        )
+    }) {
+        if op["enabled"] == false {
+            // A refused suggestion also appears disabled. Require evidence
+            // that preceding operations already machined these holes.
+            let notes = op["readouts"]["holeNotes"].as_array();
+            assert!(
+                notes.is_some_and(|notes| !notes.is_empty()
+                    && notes.iter().all(|note| note["kind"] == "already_cleared")),
+                "{op}"
+            );
+            assert_eq!(op["status"], "disabled", "{op}");
+        } else {
+            assert_eq!(op["status"], "generated", "{op}");
+        }
+    }
+}
+
 fn op_by_id<'a>(job: &'a Value, id: &str) -> &'a Value {
     ops(job)
         .find(|op| op["id"] == id)
@@ -550,6 +595,7 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         let job = Job::sample(name).await;
         let snapshot = job.plan(1).await;
         assert_eq!(snapshot["programEmpty"], false, "{name}");
+        assert_default_holes_generated(&snapshot);
         let enabled: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == true).collect();
         assert!(!enabled.is_empty(), "{name}");
         for op in &enabled {
@@ -582,6 +628,12 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
         if name == "bracket" {
             assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+            for tool in ["drill6", "drill9"] {
+                assert!(
+                    enabled.iter().any(|op| op["toolId"] == tool),
+                    "{name}: {tool}"
+                );
+            }
             let drill = enabled
                 .iter()
                 .find(|op| op["toolId"] == "drill4.2")
@@ -610,7 +662,98 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         } else {
             assert!(threads.is_empty(), "{name}: {threads:?}");
         }
-        assert_simulation_available(&job.verify(1).await);
+        let verification = job.verify(1).await;
+        if expected_thread.is_some() {
+            assert_verification_passed(&verification);
+        } else {
+            assert_simulation_available(&verification);
+        }
+    }
+}
+
+#[tokio::test]
+async fn multipart_jobs_generate_holes_and_report_authored_breakthrough_obstructions() {
+    for (filename, bytes) in [("bracket.step", BRACKET), ("manifold.step", MANIFOLD)] {
+        let job = Job::upload_step(filename, bytes).await;
+        let snapshot = job.plan(1).await;
+        assert_default_holes_generated(&snapshot);
+        assert_verification_passed(&job.verify(1).await);
+        if filename != "bracket.step" {
+            continue;
+        }
+
+        let setup = &snapshot["setups"][0];
+        assert_eq!(setup["parallels"], true);
+        let stock_bottom = setup["stockBounds"]["min"][2].as_f64().unwrap();
+        let gap = setup["fixtures"]["vise"]["underStockClearance"]
+            .as_f64()
+            .unwrap();
+        let parallels = setup["fixtures"]["items"].as_array().unwrap();
+        assert_eq!(parallels.len(), 2, "{parallels:?}");
+        for parallel in parallels {
+            assert_eq!(parallel["zMax"], stock_bottom, "{parallel}");
+            assert_eq!(parallel["zMin"], stock_bottom - gap, "{parallel}");
+        }
+        let drills: Vec<_> = ["drill6", "drill9"]
+            .into_iter()
+            .map(|tool| {
+                let op = ops(&snapshot).find(|op| op["toolId"] == tool).expect(tool);
+                assert_eq!(op["status"], "generated", "{op}");
+                let tip = op["zMin"].as_f64().unwrap();
+                assert!(stock_bottom - gap < tip && tip < stock_bottom, "{op}");
+                op["id"].as_str().unwrap()
+            })
+            .collect();
+
+        let edit = job
+            .edit(
+                "PUT",
+                "/fixtures",
+                json!({
+                    "vise":{"underStockClearance":0.0}, "items":[]
+                }),
+                rev(&snapshot),
+            )
+            .await;
+        let blocked = job.plan(rev(&edit)).await;
+        let fixtures = &blocked["setups"][0]["fixtures"];
+        assert_eq!(fixtures["vise"]["underStockClearance"], 0.0);
+        assert_eq!(fixtures["items"], json!([]));
+        for id in &drills {
+            let op = op_by_id(&blocked, id);
+            assert_eq!(op["status"], "refused", "{op}");
+            assert_eq!(op["refusal"]["code"], "breakthrough_fixture", "{op}");
+            let actions = op["refusal"]["actions"].as_array().unwrap();
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| action["field"] == "underStockClearance"
+                        && action["label"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("Raise on parallels by ")),
+                "{actions:?}"
+            );
+        }
+        let limit = op_by_id(&blocked, drills[0])["refusal"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|action| action.get("patch"))
+            .expect("depth limit action");
+        let edit = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{}", drills[0]),
+                limit.clone(),
+                rev(&blocked),
+            )
+            .await;
+        let limited = job.plan(rev(&edit)).await;
+        let drill = op_by_id(&limited, drills[0]);
+        assert_eq!(drill["status"], "generated", "{drill}");
+        assert!(drill["zMin"].as_f64().unwrap() > stock_bottom, "{drill}");
+        assert_eq!(op_by_id(&limited, drills[1])["status"], "refused");
     }
 }
 
@@ -732,15 +875,264 @@ async fn manifold_verifies_with_top_roughing_enabled() {
 }
 
 #[tokio::test]
+async fn default_bracket_flip_posts_and_replays_both_setups() {
+    assert_default_flip(Job::sample("bracket").await, "Bracket").await;
+}
+
+#[tokio::test]
+async fn default_mold_flip_warns_about_an_unstable_seat_and_posts_g54() {
+    let job = Job::sample("mold").await;
+    let plan = job.plan(1).await;
+    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["setups"][0]["wcs"], "G54");
+    let refusal = plan["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["kind"] == "flip_workholding_refused")
+        .expect("Mold should identify the automatic flip workholding failure");
+    let diagnostic = &refusal["diagnostic"];
+    assert_eq!(diagnostic["code"], "flip_no_stable_seat");
+    assert_eq!(diagnostic["setup"], "bottom");
+    assert_eq!(diagnostic["grip_available_mm"], 6.0);
+    assert_eq!(diagnostic["fixture"], "Flip parallels");
+    assert_eq!(diagnostic["face_ids"], json!([9, 11, 12, 24, 25]));
+    assert!(
+        diagnostic["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("soft-jaw nest")
+    );
+    assert_eq!(refusal["severity"], "warning");
+    assert_eq!(refusal["target"]["setup"], plan["setups"][0]["id"]);
+    assert_eq!(refusal["target"]["oppositeSide"], "bottom");
+    assert!(refusal["text"].as_str().unwrap().contains("soft-jaw nest"));
+    let report = job.verify(1).await;
+    assert_simulation_available(&report);
+    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
+    assert_eq!(post["files"].as_array().unwrap().len(), 1);
+    assert_eq!(post["files"][0]["setup"], plan["setups"][0]["id"]);
+}
+
+#[tokio::test]
+async fn default_challenge_flip_posts_and_replays_both_setups() {
+    let name = "challenge-16653068502039449290.step";
+    let step = include_bytes!("../../../cam/fixtures/challenge-16653068502039449290.step");
+    assert_default_flip(Job::upload_step(name, step).await, "Challenge").await;
+}
+
+async fn assert_default_flip(job: Job, name: &str) {
+    let plan = job.plan(1).await;
+    let setups = plan["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
+    let [primary, flip] = setups.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(primary["side"], "top");
+    assert_eq!(primary["wcs"], "G54");
+    assert_eq!(flip["side"], "bottom");
+    assert_eq!(flip["wcs"], "G55");
+    assert_eq!(flip["fixture"], "vise");
+    let flip_ops = flip["ops"].as_array().unwrap();
+    for kind in ["facing", "contour"] {
+        assert!(
+            flip_ops
+                .iter()
+                .any(|op| op["kind"] == kind && op["status"] == "generated"),
+            "{flip_ops:#?}",
+        );
+    }
+    let report = job.verify(1).await;
+    assert_verification_passed(&report);
+    let coverage = &report["finalStock"];
+    assert_eq!(coverage["setup"], flip["id"]);
+    assert_eq!(coverage["toleranceMm"], 0.1);
+    assert_eq!(coverage["flipLeftoverMaxMm"], 0.0, "{report}");
+    let mut residual_volume = 0.0_f64;
+    let mut residual_names = Vec::new();
+    for problem in report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["code"] == "predecessor_residual")
+    {
+        assert_eq!(problem["severity"], "warning");
+        assert!(problem["xyz"].is_array(), "{problem}");
+        assert!(problem["depth"].as_f64().unwrap() > 0.1, "{problem}");
+        residual_volume += problem["volumeMm3"].as_f64().unwrap();
+        residual_names.push(
+            problem["nearestFeature"]["name"]
+                .as_str()
+                .expect("named primary residual"),
+        );
+    }
+    let reported_residual = coverage["predecessorResidualMm3"].as_f64().unwrap();
+    assert!(
+        (reported_residual - residual_volume).abs() < 1e-6,
+        "{report}"
+    );
+    let mut summaries = Vec::new();
+    for (index, setup) in setups.iter().enumerate() {
+        let id = setup["id"].as_str().unwrap();
+        let manifest = get(&job.path(&format!("/sim?rev=1&setup={id}&resolution=32"))).await;
+        assert_eq!(manifest["setup"], id);
+        assert_eq!(manifest["summary"]["stockTransferred"], index > 0);
+        assert_eq!(manifest["summary"]["collisions"], 0);
+        assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
+        summaries.push(manifest["summary"].clone());
+    }
+    eprintln!(
+        "{name} server replay summaries {summaries:#?}\nFinal stock {coverage:#?}\nPrimary residuals {residual_names:?}"
+    );
+    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(post["export"]["eligible"], true, "{post}");
+    let files = post["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{post}");
+    for (index, file) in files.iter().enumerate() {
+        assert_eq!(file["setup"], setups[index]["id"]);
+        assert_eq!(post["checks"][index]["status"], "pass", "{post}");
+        let response = request(
+            "GET",
+            file["url"].as_str().unwrap(),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await;
+        let nc = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        let wcs = setups[index]["wcs"].as_str().unwrap();
+        assert!(
+            nc.lines().any(|line| {
+                let code = line.split(['(', ';']).next().unwrap_or_default();
+                code.split_whitespace().any(|word| word == wcs)
+            }),
+            "Setup {} output is missing {wcs}",
+            index + 1
+        );
+    }
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    let holding = sheet["setups"][1]["holding"].as_str().unwrap();
+    assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
+    let sheet = sheet.to_string().to_lowercase();
+    for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
+        assert!(sheet.contains(text), "Setup sheet is missing {text}");
+    }
+}
+
+#[tokio::test]
+async fn bracket_flip_preference_can_be_disabled_and_reenabled() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let plan = job.settings(json!({"prefs":{"autoFlip":false}}), 1).await;
+    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["setups"][0]["id"], initial["setups"][0]["id"]);
+    let notes = plan["readiness"]["notes"].as_array().unwrap();
+    let note = notes
+        .iter()
+        .find(|note| note["kind"] == "flip_needed")
+        .expect("opposite-side work appears in readiness");
+    assert_eq!(note["target"]["setup"], plan["setups"][0]["id"]);
+    assert_eq!(note["target"]["oppositeSide"], "bottom");
+    assert!(
+        note["text"]
+            .as_str()
+            .unwrap()
+            .contains("lower outside profile")
+    );
+    let plan = job
+        .settings(json!({"prefs":{"autoFlip":true}}), rev(&plan))
+        .await;
+    assert_eq!(plan["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(plan["setups"][1]["id"], initial["setups"][1]["id"]);
+    assert_eq!(plan["setups"][1]["wcs"], "G55");
+}
+
+#[tokio::test]
+async fn manual_setup_replaces_generated_flip_across_history_and_file_restore() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let bottom = &initial["setups"][1];
+    assert_eq!(bottom["side"], "bottom");
+    let automatic = get(&job.path("/file")).await;
+    assert_eq!(automatic["engine"]["setups"][1]["generated"], "flip");
+
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"side":"bottom","fixture":"plate"}),
+            1,
+        )
+        .await;
+    assert_eq!(added["setup"]["id"], bottom["id"]);
+    let manual = job.plan(rev(&added)).await;
+    assert_eq!(manual["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(manual["setups"][1]["fixture"], "plate");
+    assert_eq!(manual["setups"][1]["wcs"], bottom["wcs"]);
+    let manual_file = get(&job.path("/file")).await;
+    assert!(manual_file["engine"]["setups"][1]["generated"].is_null());
+
+    let undone = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId":job.id,"rev":rev(&manual)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rev(&undone), rev(&manual) + 1);
+    job.plan(rev(&undone)).await;
+    assert_eq!(
+        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
+        "flip"
+    );
+
+    let redone = json_request(
+        "POST",
+        "/api/redo",
+        json!({"jobId":job.id}),
+        Some(rev(&undone)),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rev(&redone), rev(&undone) + 1);
+    assert_eq!(
+        job.plan(rev(&redone)).await["setups"][1]["fixture"],
+        "plate"
+    );
+
+    let restored = job.edit("PUT", "/file", automatic, rev(&redone)).await;
+    assert_eq!(
+        job.plan(rev(&restored)).await["setups"][1]["fixture"],
+        "vise"
+    );
+    assert_eq!(
+        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
+        "flip"
+    );
+    let restored = job.edit("PUT", "/file", manual_file, rev(&restored)).await;
+    assert_eq!(
+        job.plan(rev(&restored)).await["setups"][1]["fixture"],
+        "plate"
+    );
+    assert!(get(&job.path("/file")).await["engine"]["setups"][1]["generated"].is_null());
+}
+
+#[tokio::test]
 async fn manifold_bottom_pocket_targets() {
     let job = Job::sample("manifold").await;
     let initial = job.plan(1).await;
+    assert_eq!(initial["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["setups"][0]["wcs"], "G54");
     let bottom = initial["setups"]
         .as_array()
         .unwrap()
         .iter()
         .find(|setup| setup["side"] == "bottom")
         .expect("bottom setup");
+    assert_eq!(bottom["wcs"], "G55");
+    assert!(bottom["flipViseJaws"].is_null());
     let setup = bottom["id"].as_str().unwrap();
     let seed = bottom["ops"]
         .as_array()
@@ -924,6 +1316,109 @@ async fn contour_containment_is_rejected_before_changing_the_job() {
         );
     }
     assert_eq!(rev(&get(&job.route).await), 1);
+}
+
+#[tokio::test]
+async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip() {
+    for (name, depth, step) in [
+        (
+            "manifold.step",
+            34.7,
+            include_bytes!("../../../cam/samples/manifold.step").as_slice(),
+        ),
+        (
+            "mold.step",
+            30.0,
+            include_bytes!("../../../cam/samples/mold.step").as_slice(),
+        ),
+    ] {
+        // Keep the material change out of the other sample tests' shared
+        // operation cache by importing the same geometry with its own digest.
+        let _sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
+        let mut step = step.to_vec();
+        step.push(b'\n');
+        let job = Job::upload_step(name, &step).await;
+        job.plan(1).await;
+        let plan = job.settings(json!({"material":"acetal"}), 1).await;
+        assert_eq!(plan["settings"]["prefs"]["plasticFinish"], true, "{name}");
+        let profile = ops(&plan)
+            .find(|op| op["name"] == "Mill outside profile")
+            .unwrap();
+        assert_eq!(profile["status"], "generated", "{name}: {profile}");
+        assert_eq!(profile["params"]["springPasses"]["value"], 0, "{name}");
+        let finish = &profile["readouts"]["contourPasses"]["finishing"];
+        let stepdown = finish["stepdownMm"].as_f64().unwrap();
+        assert!((stepdown - depth).abs() < 1e-6, "{name}: {finish}");
+        let finish_feed = finish["feedMmMin"].as_f64().unwrap();
+        let radial_stock = profile["params"]["stepover"]["value"].as_f64().unwrap();
+        assert_eq!(radial_stock, 0.3, "{name}");
+        assert!(
+            !profile["calculationNotes"].to_string().contains("may rub"),
+            "{name}"
+        );
+
+        let posted =
+            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        let section = posted["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["op"] == profile["id"])
+            .unwrap();
+        let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
+        assert_eq!(speeds.len(), 1, "{name}: {section}");
+        let rpm = speeds[0].as_f64().unwrap();
+        let tool = plan["toolLibrary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == profile["toolId"])
+            .unwrap();
+        let diameter = tool["diameter"].as_f64().unwrap();
+        let flutes = tool["flutes"].as_f64().unwrap();
+        let file = posted["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["name"] == section["file"])
+            .unwrap();
+        let bytes = response_bytes(
+            request(
+                "GET",
+                file["url"].as_str().unwrap(),
+                "",
+                Body::empty(),
+                None,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let start = section["startLine"].as_u64().unwrap() as usize;
+        let end = section["endLine"].as_u64().unwrap() as usize;
+        let mut finish_moves = 0;
+        for line in std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .skip(start - 1)
+            .take(end - start + 1)
+        {
+            let word = |prefix| {
+                line.split_whitespace()
+                    .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
+            };
+            if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
+                assert!((word('Z').unwrap() + depth).abs() < 1e-6, "{name}: {line}");
+                let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+                let max_chip = feed / (rpm * flutes) * factor;
+                // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
+                assert!(max_chip >= 0.0044 * diameter, "{name}: {max_chip:.8} mm");
+                finish_moves += 1;
+            }
+        }
+        // Each rectangular sample has four straight sides and four corner arcs.
+        assert_eq!(finish_moves, 8, "{name}: expected one finish loop");
+    }
 }
 
 #[tokio::test]
@@ -1566,6 +2061,7 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     assert_eq!(initial["file"]["name"], "test-cube.step");
+    assert_eq!(initial["setups"].as_array().unwrap().len(), 1);
     let setup = initial["setups"][0]["id"].as_str().unwrap();
     let original = facing(&initial)["id"].as_str().unwrap();
     let added = job
@@ -2233,16 +2729,25 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .find(|kind| kind["id"] == "flatFinish")
         .unwrap();
     assert_ne!(flat["available"], false, "flatFinish has a strategy");
-    for id in ["wallFinish", "slot"] {
-        let entry = kinds
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|kind| kind["id"] == id)
-            .unwrap();
-        assert_eq!(entry["available"], false, "{id} has no strategy");
-        assert_eq!(entry["reason"], "No strategy available yet.");
+    let wall = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "wallFinish")
+        .unwrap();
+    assert_ne!(wall["available"], false, "wallFinish has a strategy");
+    let fields = wall["editableParams"].as_array().unwrap();
+    for key in ["cutDirection", "leaveWalls", "leaveFloors", "springPasses"] {
+        assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
     }
+    let slot = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "slot")
+        .unwrap();
+    assert_eq!(slot["available"], false);
+    assert_eq!(slot["reason"], "No strategy available yet.");
     let profile = kinds
         .as_array()
         .unwrap()
@@ -2422,7 +2927,7 @@ fn cli_post_refuses_operations_without_a_strategy() {
     job.operations.push(chipwise_cam::Operation {
         id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
         setup: job.setups[0].id.clone(),
-        kind: "wall_finish".into(),
+        kind: "slot".into(),
         targets: Some(Default::default()),
         ..Default::default()
     });
@@ -2468,7 +2973,7 @@ async fn readiness_names_operations_without_a_strategy_until_disabled() {
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"wallFinish","setup":initial["setups"][0]["id"],"enabled":false}),
+            json!({"kind":"slot","setup":initial["setups"][0]["id"],"enabled":false}),
             rev(&initial),
         )
         .await;

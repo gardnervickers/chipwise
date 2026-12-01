@@ -17,7 +17,7 @@ use chipwise_camcore::{
     axis::Fixed,
     chart::{ChartGeometry, PlaneChart},
     link::{ClearanceChoice, LinkOptions, OrderingMode},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind},
     select::{AvoidGeometry, Selection, Target, select_hole_mouths},
 };
 use chipwise_geom::{
@@ -30,7 +30,7 @@ use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection,
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
-use crate::{Operation, timing};
+use crate::{Operation, fixtures::DrillBreakthrough, timing};
 
 pub(super) struct Planner;
 
@@ -108,9 +108,7 @@ impl NextPlanner for Planner {
         let mut candidates = Vec::new();
         let mut tap_pilot = None;
         let breakthrough = number("breakthrough_mm")?.unwrap_or(1.0);
-        let axial_stock = number("bottom_allowance_mm")?
-            .or(number("stock_to_leave_mm")?)
-            .unwrap_or(0.0);
+        let axial_stock = axial_stock(operation).map_err(invalid)?;
         let radial_stock = number("radial_allowance_mm")?
             .or(number("stock_to_leave_mm")?)
             .unwrap_or(0.0);
@@ -129,11 +127,14 @@ impl NextPlanner for Planner {
                 breakthrough,
             )
             .map_err(invalid)?;
-            if !(dimensions.compatible(kind, tool_diameter, input.job.finish_tolerance_mm)
-                || kind == HoleKind::Drilling
-                    && dimensions.diameter > tool_diameter
-                    && number("pilot_diameter_mm")?
-                        .is_some_and(|pilot| (pilot - tool_diameter).abs() <= 1e-6))
+            if !dimensions
+                .tool_fits(
+                    operation,
+                    kind,
+                    tool_diameter,
+                    input.job.finish_tolerance_mm,
+                )
+                .map_err(invalid)?
             {
                 continue;
             }
@@ -425,7 +426,15 @@ impl NextPlanner for Planner {
                 },
             )
             .map(|(planned, _)| planned)
-            .map_err(scene_error)
+            .map_err(|failure| {
+                if let Some(error) = failure.plan_error.as_deref()
+                    && let Some(refusal) =
+                        breakthrough_refusal(error, &strategy, &input, support.as_ref())
+                {
+                    return refusal;
+                }
+                scene_error(failure)
+            })
         })?;
         if let Some(path) = &mut planned.path {
             let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {
@@ -454,6 +463,68 @@ impl NextPlanner for Planner {
     }
 }
 
+fn breakthrough_refusal(
+    error: &PlanError,
+    strategy: &Holes,
+    input: &NextPlanInput<'_>,
+    support: Option<&environment::ResolvedFixture>,
+) -> Option<NextPlanError> {
+    let PlanErrorKind::HoleFixtureCollision {
+        fixture,
+        contact_at,
+        lift_mm,
+    } = &error.kind
+    else {
+        return None;
+    };
+    if strategy.kind != HoleKind::Drilling {
+        return None;
+    }
+    let tip = error.location?;
+    let axis = strategy.axis.get();
+    let to_setup = crate::plan::setup_transform(input.resolved_setup).ok()?;
+    let stock_bottom = input.resolved_setup["stock"]["min"][2].as_f64()?;
+    if to_setup(contact_at.to_array())[2] > stock_bottom + 1e-6
+        || to_setup(tip.to_array())[2] >= stock_bottom
+        || !strategy.holes.iter().any(|hole| {
+            let travel = hole.mouth - tip;
+            hole.through
+                && travel.cross(axis).length() <= 1e-6
+                && travel.dot(axis) >= hole.depth_mm - 1e-6
+        })
+    {
+        return None;
+    }
+    let to_operation = crate::plan::setup_transform(input.operation_setup).ok()?;
+    let depth_limit_z_mm = lift_mm.and_then(|lift| {
+        let limit = ((to_operation(tip.to_array())[2] + lift) * 100.0).ceil() / 100.0;
+        // A depth override applies to every hole in the operation. Only offer
+        // it when all holes still have positive travel and none is deepened.
+        strategy
+            .holes
+            .iter()
+            .all(|hole| {
+                let mouth = to_operation(hole.mouth.to_array())[2];
+                hole.tip_depth_mm
+                    .is_some_and(|depth| limit >= mouth - depth)
+                    && limit + strategy.axial_stock_mm < mouth
+            })
+            .then_some(limit)
+    });
+    let raise_mm = lift_mm.filter(|_| {
+        support.is_some_and(|base| base.name == *fixture)
+            && environment::operation_frame(input.resolved_setup)
+                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9)
+    });
+    Some(NextPlanError::BreakthroughFixture {
+        operation: error.op.0.clone(),
+        location: tip.to_array(),
+        fixture: fixture.clone(),
+        raise_mm,
+        depth_limit_z_mm,
+    })
+}
+
 pub(crate) fn hole_notes(notes: &[HoleNote]) -> Value {
     Value::Array(notes.iter().map(|note| match note {
         HoleNote::AxisMismatch { mouth } => json!({"kind":"axis_mismatch", "location":mouth.to_array(), "message":"Hole axis requires a different setup."}),
@@ -466,6 +537,60 @@ fn regions(geometry: &Value) -> impl Iterator<Item = &Value> {
         .as_array()
         .map_or(std::slice::from_ref(geometry), Vec::as_slice)
         .iter()
+}
+
+/// Fixed-axis drill envelopes below the blank in the owning setup frame.
+pub(crate) fn breakthroughs(
+    operation: &Operation,
+    geometry: &Value,
+    tool: &Value,
+    setup: &Value,
+    tolerance: f64,
+) -> Option<Vec<DrillBreakthrough>> {
+    let stock_bottom = setup["stock"]["min"][2].as_f64()?;
+    let part_bottom = setup["part_bounds"]["min"][2].as_f64();
+    let diameter = tool["diameter"].as_f64()?;
+    let point_angle = tool["point_angle"].as_f64().map(f64::to_radians);
+    let breakthrough = optional_number(operation, "breakthrough_mm")
+        .ok()?
+        .unwrap_or(1.0);
+    let axial_stock = axial_stock(operation).ok()?;
+    let drills = regions(geometry)
+        .filter(|group| !group["refusal"].is_string())
+        .filter_map(|group| {
+            let dimensions = Dimensions::read(
+                group,
+                operation,
+                HoleKind::Drilling,
+                stock_bottom,
+                part_bottom,
+                diameter,
+                point_angle,
+                breakthrough,
+            )
+            .ok()?;
+            let tip_z = dimensions.top - dimensions.tip_depth? + axial_stock;
+            if !dimensions.through
+                || tip_z > stock_bottom
+                || !dimensions
+                    .tool_fits(operation, HoleKind::Drilling, diameter, tolerance)
+                    .ok()?
+            {
+                return None;
+            }
+            Some((group["centers"].as_array()?, tip_z))
+        })
+        .flat_map(|(centers, tip_z)| {
+            centers.iter().filter_map(move |center| {
+                Some(DrillBreakthrough {
+                    center: [center[0].as_f64()?, center[1].as_f64()?],
+                    radius: diameter / 2.0,
+                    tip_z,
+                })
+            })
+        })
+        .collect();
+    Some(drills)
 }
 
 fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
@@ -744,6 +869,20 @@ impl Dimensions {
             HoleKind::Counterbore | HoleKind::Bore => gap >= -1e-8,
         }
     }
+
+    fn tool_fits(
+        &self,
+        operation: &Operation,
+        kind: HoleKind,
+        diameter: f64,
+        tolerance: f64,
+    ) -> Result<bool, String> {
+        Ok(self.compatible(kind, diameter, tolerance)
+            || kind == HoleKind::Drilling
+                && self.diameter > diameter
+                && optional_number(operation, "pilot_diameter_mm")?
+                    .is_some_and(|pilot| (pilot - diameter).abs() <= 1e-6))
+    }
 }
 
 fn explicit_number(operation: &Operation, key: &str) -> Result<Option<f64>, String> {
@@ -752,6 +891,12 @@ fn explicit_number(operation: &Operation, key: &str) -> Result<Option<f64>, Stri
     } else {
         Ok(None)
     }
+}
+
+fn axial_stock(operation: &Operation) -> Result<f64, String> {
+    Ok(optional_number(operation, "bottom_allowance_mm")?
+        .or(optional_number(operation, "stock_to_leave_mm")?)
+        .unwrap_or(0.0))
 }
 
 fn selection(operation: &Operation) -> Result<Selection, String> {

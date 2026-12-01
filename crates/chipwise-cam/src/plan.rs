@@ -6,10 +6,25 @@ use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+mod flip;
+mod flip_holding;
 mod operation_geometry;
+pub(crate) use flip::FlipCandidate;
+pub(crate) use flip_holding::FlipHolding;
 pub(crate) use operation_geometry::chamfer_edge_data;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
+
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) enum AutomaticFlip {
+    Vise { clearance_mm: f64 },
+    UnsupportedFixture,
+}
+
+struct ResolvedFlip {
+    holding: FlipHolding,
+    profile: Option<Value>,
+}
 
 type V3 = [f64; 3];
 type Rows = [[f64; 3]; 3];
@@ -72,9 +87,20 @@ pub struct Options {
     pub finish_outer: bool,
     /// Depth of the primary gripping band, for an opposite-side profile.
     pub flip_grip: Option<f64>,
+    /// Include opposite-side work that the primary setup leaves in stock.
+    pub flip_detection: Option<FlipDetection>,
     pub setups: Vec<Setup>,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
+}
+
+/// Inputs for finding remaining work from the opposite approach.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct FlipDetection {
+    /// Effective vise side-cut limit measured up from the stock bottom.
+    pub vise_side_height_mm: Option<f64>,
+    /// Ignore stock thickness at or below the job's finish tolerance.
+    pub tolerance_mm: f64,
 }
 
 impl Default for Options {
@@ -90,6 +116,7 @@ impl Default for Options {
             origin: None,
             finish_outer: false,
             flip_grip: None,
+            flip_detection: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -1458,18 +1485,15 @@ fn contains(chain: &[Cut], p: (f64, f64)) -> bool {
         == 1
 }
 
-/// A closed loop with its true lines and arcs: [x, y, bulge to the next vertex].
-/// None if a wall is not a flat or a cylinder along the tool.
-fn boundary(
-    chain: &[Cut],
-    faces: &HashMap<u64, &Value>,
-    frame: &Frame,
-    rows: &Rows,
-) -> Result<Option<Vec<[f64; 3]>>, String> {
+fn cuts_by_face(chain: &[Cut], closed: bool) -> Vec<Vec<Cut>> {
     let n = chain.len();
-    let start = (0..n)
-        .find(|i| chain[*i].2 != chain[(i + n - 1) % n].2)
-        .unwrap_or(0);
+    let start = if closed {
+        (0..n)
+            .find(|i| chain[*i].2 != chain[(i + n - 1) % n].2)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let mut runs: Vec<Vec<Cut>> = vec![];
     for i in 0..n {
         let c = chain[(start + i) % n];
@@ -1478,8 +1502,47 @@ fn boundary(
             _ => runs.push(vec![c]),
         }
     }
+    runs
+}
+
+fn arc_vertices(run: &[Cut], centre: V3, radius: f64) -> (Vec<[f64; 3]>, f64) {
+    let angle = |p: (f64, f64)| (p.1 - centre[1]).atan2(p.0 - centre[0]);
+    let mut sweep = 0.;
+    for c in run {
+        let mut step = angle(c.1) - angle(c.0);
+        if step > std::f64::consts::PI {
+            step -= std::f64::consts::TAU;
+        } else if step < -std::f64::consts::PI {
+            step += std::f64::consts::TAU;
+        }
+        sweep += step;
+    }
+    // A bulge is at most a half turn; more is written as equal arcs.
+    let arcs = (sweep.abs() / std::f64::consts::PI).ceil().max(1.);
+    let from = angle(run[0].0);
+    let vertices = (0..arcs as usize)
+        .map(|k| {
+            let at = from + sweep * k as f64 / arcs;
+            [
+                r(centre[0] + radius * at.cos()),
+                r(centre[1] + radius * at.sin()),
+                (sweep / arcs / 4.).tan().clamp(-1., 1.),
+            ]
+        })
+        .collect();
+    (vertices, sweep)
+}
+
+/// A closed loop with its true lines and arcs: [x, y, bulge to the next vertex].
+/// None if a wall is not a flat or a cylinder along the tool.
+fn boundary(
+    chain: &[Cut],
+    faces: &HashMap<u64, &Value>,
+    frame: &Frame,
+    rows: &Rows,
+) -> Result<Option<Vec<[f64; 3]>>, String> {
     let mut vertices = vec![];
-    for run in &runs {
+    for run in cuts_by_face(chain, true) {
         let Some(face) = faces.get(&(run[0].2 as u64)) else {
             return Ok(None);
         };
@@ -1493,28 +1556,7 @@ fn boundary(
                 }
                 let centre = frame.point(v3(&face["origin"])?);
                 let radius = f(face, "radius")?;
-                let angle = |p: (f64, f64)| (p.1 - centre[1]).atan2(p.0 - centre[0]);
-                let mut sweep = 0.;
-                for c in run {
-                    let mut step = angle(c.1) - angle(c.0);
-                    if step > std::f64::consts::PI {
-                        step -= std::f64::consts::TAU;
-                    } else if step < -std::f64::consts::PI {
-                        step += std::f64::consts::TAU;
-                    }
-                    sweep += step;
-                }
-                // A bulge is at most a half turn; more is written as equal arcs.
-                let arcs = (sweep.abs() / std::f64::consts::PI).ceil().max(1.);
-                let from = angle(run[0].0);
-                for k in 0..arcs as usize {
-                    let at = from + sweep * k as f64 / arcs;
-                    vertices.push([
-                        r(centre[0] + radius * at.cos()),
-                        r(centre[1] + radius * at.sin()),
-                        (sweep / arcs / 4.).tan().clamp(-1., 1.),
-                    ]);
-                }
+                vertices.extend(arc_vertices(&run, centre, radius).0);
             }
             _ => return Ok(None),
         }
@@ -1673,9 +1715,19 @@ fn edge_operations(
     if outside {
         let targets: std::collections::BTreeSet<_> =
             outer.iter().map(|segment| segment.2).collect();
-        ops.push(json!({
+        let mut geometry = json!({
             "kind": "wall_finish", "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
-        }));
+        });
+        operation_geometry::attach_exterior_wall_band(
+            &mut geometry,
+            triangles,
+            ranges,
+            faces,
+            frame,
+            &outer,
+            part_top - radius - 0.05,
+        );
+        ops.push(geometry);
     }
     ops.push(json!({
         "kind": "edge_chamfer", "radius": r(radius), "width": r(radius * (2. - 2f64.sqrt())), "top_z": r(part_top),
@@ -1891,6 +1943,33 @@ fn upright(feature: &Value, faces: &HashMap<u64, &Value>, rows: &Rows) -> Result
 
 /// The cam plan for an analysis (and optionally its mesh).
 pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result<Value, String> {
+    plan_impl(analysis, mesh, options, None, None)
+}
+
+pub(crate) fn plan_with_flip(
+    analysis: &Value,
+    mesh: &Value,
+    options: &Options,
+    automatic_flip: Option<AutomaticFlip>,
+) -> Result<Value, String> {
+    plan_impl(analysis, Some(mesh), options, automatic_flip, None)
+}
+
+pub(crate) fn flip_origin() -> Origin {
+    Origin {
+        reference: Reference::Part,
+        z: OriginZ::Bottom,
+        ..Origin::default()
+    }
+}
+
+fn plan_impl(
+    analysis: &Value,
+    mesh: Option<&Value>,
+    options: &Options,
+    automatic_flip: Option<AutomaticFlip>,
+    automatic_setup: Option<&ResolvedFlip>,
+) -> Result<Value, String> {
     if analysis.get("features").is_none() || analysis.get("dimensioning").is_none() {
         return Err("not a specify-core analysis".into());
     }
@@ -1941,10 +2020,14 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         min: part_lo,
         max: part_hi,
     };
+    let opposite = opposite_of(rough_from);
     let mut frames: HashMap<&'static str, Frame> = SETUPS
         .iter()
         .map(|(name, _, _)| {
             let primary = *name == rough_from;
+            if automatic_setup.is_some() && *name == opposite {
+                return (*name, Frame::new(name, stock, stock, part, flip_origin()));
+            }
             let origin = options
                 .setups
                 .iter()
@@ -1970,7 +2053,6 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
     };
     // Second-side roughing: floors that face the opposite setup's tool, below the part's face
     // there, which roughing from the rough-from side cannot reach. Hole floors are drilled.
-    let opposite = opposite_of(rough_from);
     let mut second_floor: Option<f64> = None;
     if let (true, Some(m), Some(all)) = (options.second_side, mesh, triangles.as_deref()) {
         let holes: Vec<_> = analysis["features"]
@@ -2035,7 +2117,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             .setups
             .iter()
             .any(|setup| setup.side == opposite && setup.secondary_roughing);
-        if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
+        if automatic_setup.is_some() {
+            second_floor = lowest;
+        } else if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
             let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
             let frame = frames.get_mut(opposite).expect("every setup has a frame");
@@ -2048,7 +2132,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             );
         }
     }
-    let preferred: Vec<&'static str> = if options.setups.is_empty() {
+    let mut preferred: Vec<&'static str> = if options.setups.is_empty() {
         std::iter::once(rough_from)
             .chain(SETUPS.iter().map(|s| s.0).filter(|n| *n != rough_from))
             .collect()
@@ -2064,6 +2148,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             })
             .collect()
     };
+    if automatic_setup.is_some() && !preferred.contains(&opposite) {
+        preferred.push(opposite);
+    }
     let faces: HashMap<u64, &Value> = analysis
         .get("faces")
         .and_then(Value::as_array)
@@ -2180,8 +2267,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
         let second = (*name == opposite).then_some(second_floor).flatten();
+        let flip = (*name == opposite).then_some(automatic_setup).flatten();
         let mut opposite_profile = false;
-        if *name == rough_from || second.is_some() {
+        if *name == rough_from || second.is_some() || flip.is_some() {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
             if frame.stock.1[2] - part_top > 1e-6 {
@@ -2196,11 +2284,17 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                     })
                     .collect();
                 targets.sort_unstable();
-                ops.push(json!({
+                let mut facing = json!({
                     "kind": "facing", "floor_z": r(part_top), "target_faces": targets
-                }));
+                });
+                if flip.is_some() {
+                    facing["required_flip_cut"] = json!(true);
+                }
+                ops.push(facing);
             }
-            if let Some(m) = mesh {
+            if let Some(m) = mesh
+                && (*name == rough_from || second.is_some())
+            {
                 let floor = second.unwrap_or((part_bottom + options.skin).min(part_top));
                 if missing {
                     let list: Vec<String> = m["missing"]
@@ -2298,7 +2392,10 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                     {
                         outside_profile = solid_ops.pop();
                     }
-                    if second.is_some()
+                    if flip.is_some() {
+                        roughing["required_flip_cut"] = json!(true);
+                        solid_ops.retain(|op| op["top_face"] != true);
+                    } else if second.is_some()
                         && options.flip_grip.is_some()
                         && let Some(profile) = operation_geometry::outer_wall_target(
                             m,
@@ -2369,6 +2466,14 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                     ops.extend(cross_finish);
                     ops.extend(ball_rest);
                 }
+            }
+            if let Some(mut profile) = flip.and_then(|flip| flip.profile.clone()) {
+                profile["kind"] = json!("outside_profile");
+                profile["target_key"] = json!("flip-outside");
+                profile["top_z"] = json!(r(part_top));
+                profile["required_flip_cut"] = json!(true);
+                opposite_profile = true;
+                outside_profile = Some(profile);
             }
         }
         if ops.is_empty()
@@ -2476,6 +2581,9 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         let config = options.setups.iter().find(|setup| setup.side == *name);
         setup.insert("id".into(), json!(config.map_or(*name, |setup| &setup.id)));
         setup.insert("side".into(), json!(name));
+        if let Some(flip) = flip {
+            setup.insert("automatic_flip".into(), json!(flip.holding));
+        }
         if opposite_profile {
             setup.insert("opposite_profile".into(), json!(true));
         }
@@ -2536,17 +2644,125 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         }
     }
 
-    Ok(json!({
+    let candidate = options
+        .flip_detection
+        .filter(|_| automatic_setup.is_none())
+        .and_then(|options| {
+            // Existing secondary roughing follows its own coverage path. A setup
+            // added only for holes or slots can still need a flip cleanup plan.
+            if second_floor.is_some() && setups.iter().any(|setup| setup["side"] == opposite) {
+                return None;
+            }
+            flip::detect(
+                setups.iter().find(|setup| setup["side"] == rough_from)?,
+                &frames[rough_from],
+                part,
+                mesh?,
+                triangles.as_deref()?,
+                all_features,
+                options,
+            )
+        });
+    if let (Some(mode), Some(candidate), Some(mesh), Some(triangles)) = (
+        automatic_flip,
+        candidate.as_ref(),
+        mesh,
+        triangles.as_deref(),
+    ) {
+        let opposite_frame = Frame::new(opposite, stock, stock, part, flip_origin());
+        let tolerance = options
+            .flip_detection
+            .expect("automatic flip has detection inputs")
+            .tolerance_mm;
+        let primary = setups
+            .iter()
+            .find(|setup| setup["id"] == candidate.primary_setup)
+            .expect("flip candidate has a primary setup");
+        let resolved = match mode {
+            AutomaticFlip::Vise { clearance_mm } => flip_holding::resolve(
+                candidate,
+                primary,
+                &frames[rough_from],
+                &opposite_frame,
+                part,
+                mesh,
+                triangles,
+                &faces,
+                tolerance,
+                clearance_mm,
+            ),
+            AutomaticFlip::UnsupportedFixture => Err(
+                flip_holding::FlipHoldingRefusal::unsupported_fixture(candidate),
+            ),
+        };
+        let resolved = resolved.and_then(|holding| {
+            let profile = holding.profile_floor_z.map(|floor| {
+                let refuse = |detail| flip_holding::FlipHoldingRefusal::unsupported_cut(candidate, detail);
+                let error = surface_error(mesh, &faces, mesh["deflection_mm"].as_f64().unwrap_or(0.04)).map_err(refuse)?;
+                operation_geometry::outer_wall_target(mesh, triangles, &opposite_frame, &faces, floor, error)
+                    .map_err(refuse)?
+                    .ok_or_else(|| refuse("The lower outside profile has no continuous cutter-accessible outline.".into()))
+            }).transpose()?;
+            Ok(ResolvedFlip { holding, profile })
+        });
+        match resolved {
+            Ok(resolved) => {
+                let mut plan = plan_impl(analysis, Some(mesh), options, None, Some(&resolved))?;
+                plan["flip_candidate"] = json!(candidate);
+                if let Some(primary) = plan["setups"].as_array_mut().and_then(|setups| {
+                    setups
+                        .iter_mut()
+                        .find(|setup| setup["id"] == candidate.primary_setup)
+                }) {
+                    for operation in primary["operations"].as_array_mut().into_iter().flatten() {
+                        if operation["kind"] == "facing" {
+                            operation["flip_preparation_z"] = operation["floor_z"].clone();
+                        }
+                        if let Some(profile) = &candidate.lower_profile
+                            && (operation["kind"] == "outside_profile"
+                                || operation["kind"] == "wall_finish"
+                                    && operation["needs_roughing"] == true)
+                        {
+                            operation["flip_preparation_z"] = json!(profile.primary_z_mm[1]);
+                        }
+                    }
+                }
+                return Ok(plan);
+            }
+            Err(refusal) => {
+                let mut plan = plan_document(analysis, part, setups, covered, skipped, warnings);
+                plan["flip_candidate"] = json!(candidate);
+                plan["flip_refusal"] = json!(refusal);
+                return Ok(plan);
+            }
+        }
+    }
+    let mut plan = plan_document(analysis, part, setups, covered, skipped, warnings);
+    if let Some(candidate) = candidate {
+        plan["flip_candidate"] = json!(candidate);
+    }
+    Ok(plan)
+}
+
+fn plan_document(
+    analysis: &Value,
+    part: Bounds,
+    setups: Vec<Value>,
+    covered: Vec<Value>,
+    skipped: Vec<Value>,
+    warnings: Vec<String>,
+) -> Value {
+    json!({
         "format": PLAN_FORMAT,
         "version": 1,
         "units": "mm",
         "source": analysis.get("binding"),
-        "part": {"min": rp(part_lo), "max": rp(part_hi)},
+        "part": {"min": rp(part.min), "max": rp(part.max)},
         "setups": setups,
         "covered_by_roughing": covered,
         "skipped": skipped,
         "warnings": warnings,
-    }))
+    })
 }
 
 #[cfg(test)]

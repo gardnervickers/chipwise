@@ -56,7 +56,30 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 "No clear approach to the cut"
             }
         }
+        "breakthrough_fixture" => {
+            if let Some(raise) = diagnostic["raiseMm"].as_f64() {
+                let raise = (raise * 100.0).ceil() / 100.0;
+                actions.push(field(
+                    &format!("Raise on parallels by {raise:.2} mm…"),
+                    "underStockClearance",
+                ));
+            } else {
+                actions.push(field("Move the fixture clear of the drill…", "fixtures"));
+            }
+            if let Some(limit) = diagnostic["depthLimitZ"].as_f64() {
+                actions.push(json!({
+                    "label":format!("Limit drill tip to Z {limit:.2} mm"),
+                    "patch":{"params":{"depthZ":limit}},
+                }));
+                detail.push_str(" Limiting depth can leave the hole incomplete.");
+            }
+            "Fixture blocks drill breakthrough"
+        }
         "finish_stock" => "Too much stock for finishing",
+        "wall_corner_fit" => {
+            actions.push(field("Review cutter…", "toolId"));
+            "Cutter cannot reach the selected wall"
+        }
         "wear_lead" => {
             let exit = detail.contains("linear lead-out");
             detail = if exit {
@@ -109,7 +132,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "No strategy available yet"
         }
         _ => {
-            if matches!(kind, "parallel" | "waterline" | "contour" | "facing") {
+            if matches!(
+                kind,
+                "parallel" | "waterline" | "contour" | "facing" | "wallFinish"
+            ) {
                 actions.push(field("Review selection…", "targets"));
             }
             "No toolpath generated"
