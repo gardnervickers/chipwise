@@ -142,6 +142,9 @@ pub struct OpRow {
     pub z: Cell,
     pub lines: String,
     pub time: String,
+    /// Physical rotary positions in degrees, keyed by joint letter.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rotary_index: BTreeMap<String, f64>,
     pub notes: Vec<Tagged>,
 }
 
@@ -742,6 +745,20 @@ fn op_row(
 ) -> OpRow {
     let p = &op.params;
     let mut notes = Vec::new();
+    let rotary_index = &op.readouts.rotary_index;
+    if !rotary_index.is_empty() {
+        let positions = rotary_index
+            .iter()
+            .map(|(joint, degrees)| {
+                let decimal = format!("{degrees:.4}");
+                let angle = decimal.trim_end_matches('0').trim_end_matches('.');
+                let angle = if angle == "-0" { "0" } else { angle };
+                format!("{joint}{angle}°")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        notes.push(Tagged::new("Index", positions));
+    }
     for (key, param) in p.entries() {
         let (label, format) = field(key);
         if !param.valid() {
@@ -871,6 +888,7 @@ fn op_row(
         z: cell(op.z_bottom_param(), z_fallback, length),
         lines: opt(lines, |(start, end)| format!("{start}–{end}")),
         time: opt(op_time(op), time),
+        rotary_index: rotary_index.clone(),
         notes,
     }
 }
