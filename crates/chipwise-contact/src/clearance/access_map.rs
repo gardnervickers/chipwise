@@ -609,6 +609,7 @@ impl PointQuery<'_, '_> {
                                 precision,
                                 None,
                                 super::threshold::enabled(),
+                                scene.backend() == crate::ContactBackend::Simd,
                             )?
                         };
                     let sample_margin = distance.lower - threshold;
