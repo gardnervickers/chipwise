@@ -133,7 +133,7 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
     }
 }
 
-fn pocket_with_rewind(base: &Case) -> Case {
+pub(crate) fn pocket_with_rewind(base: &Case) -> Case {
     let mut case = base.clone();
     let machine = profiles::named("xyzac-tight").unwrap();
     let kin = machine.kinematics(&Setup::default()).unwrap();

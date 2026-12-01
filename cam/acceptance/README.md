@@ -2,6 +2,8 @@
 
 Use the [CAM acceptance metrics workflow](metrics/README.md) for the camcheck coupons, baseline review, fast checks and try-out server refresh.
 
+Use the [persona trial harness](trials/README.md) to prepare a round and score the downloaded programs.
+
 Run the checker on one or more posted LinuxCNC programs for the same part and challenge. The checker uses Python 3.11+ and the standard library. It finds [challenges.json](challenges.json) beside the script, so you can run it from any working directory.
 
 ```sh
@@ -9,10 +11,12 @@ python3 /path/to/chipwise/cam/acceptance/check_ngc.py trial.ngc \
   --part bracket --challenge no-coolant
 python3 /path/to/chipwise/cam/acceptance/check_ngc.py first.ngc second.ngc \
   --part manifold --challenge clamps --stock -55,-40,-43,55,40,0 --json
+python3 /path/to/chipwise/cam/acceptance/check_ngc.py trial.ngc \
+  --part challenge --part-spec generated-part.json --challenge exclude-region
 ```
 
-- Select `bracket`, `manifold` or `mold` with `--part` and a challenge ID from the table below with `--challenge`.
-- Use `--stock x0,y0,z0,x1,y1,z1` to supply stock bounds in millimeters in the programmed work frame, including for inch programs. Default bounds come from the [sample dimensions](../samples/README.md). The default origin is stock top center. `wcs-g55` uses stock min X, min Y, top Z. `oversize-stock` adds the requested 5 mm per XY side and 3 mm on top.
+- Select `bracket`, `manifold`, `mold` or `challenge` with `--part` and a challenge ID from the table below with `--challenge`. Generated parts use `--part challenge --part-spec generated-part.json`. The spec provides the finished size as `overall_mm` and the suggested stock bounds as `stock_box_mm`.
+- Use `--stock x0,y0,z0,x1,y1,z1` to supply stock bounds in millimeters in the programmed work frame, including for inch programs. Defaults use the sample dimensions or the generated part spec. The default origin is stock top center. `wcs-g55` uses stock min X, min Y, top Z. `oversize-stock` adds 5 mm per XY side and 3 mm on top of the finished part dimensions. [Sample dimensions](../samples/README.md)
 - Use `--tool-table path/to/tool.tbl` to supply LinuxCNC tool records for `tool-limit` and `chamfers`. The checker otherwise uses `tool.tbl` beside each input file when present. It reads the tool number `T`, diameter `D` in mm, and optional description after `;`. Program comments can name their tool independently, such as `(T1 D=6 - 2-flute flat end mill)`, or share a line with a T word. Explicit dimensions in comments use their specified units. Bare diameters use the program units.
 - Each file has per-check results, physical file line numbers, and a verdict. `--json` includes all evidence lines, notes, the stock box, and numeric statistics. In a batch, any **FAIL** gives exit **1**. With no failures and at least one **MANUAL**, the exit is **2**. All **PASS** gives exit **0**. Rapid clearance warnings leave the verdict unchanged.
 
@@ -35,7 +39,7 @@ Vertical G33.1 uses Z and K pitch. The checker includes the nominal synchronized
 | `finish-ra` | Manual review of a dedicated climb pass, 0.2 mm allowance, small stepover and measured Ra 0.8 µm. |
 | `finish-pattern` | Manual review of one-way, X-parallel finishing on the large top face. |
 | `chamfers` | Looks for a cutter identified as a 90° chamfer mill during feed cuts. Accepts Fusion's taper half-angle convention, such as `TAPER=45deg`. Review 0.5 mm × 45° geometry on the outer top profile and every hole. |
-| `exclude-region` | Checks feed and rapid paths against the 20 × 20 mm box at the part's min-X/min-Y corner, through the part depth. With custom stock, the checker centers the finished part in XY and aligns its top with stock top. |
+| `exclude-region` | Checks feed and rapid paths against the 20 × 20 mm box at the part's min-X/min-Y corner, through the part depth. For samples, the checker centers the part in XY and aligns its top with stock top. For generated parts, it uses the datum box from the spec. |
 | `clamps` | Checks two boxes centered at program X=0 on the min-Y and max-Y stock edges. Each box is 25 mm along X, 15 mm along Y and 20 mm above stock top. |
 | `vise-low-grip` | Checks against 150 mm-wide jaw proxies centered along X, extending out from the two stock Y faces for the bottom 6 mm. Also rejects feed on or outside the stock sides below stock bottom + 6 mm. The jaw proxies extend outward without a specified jaw thickness. |
 | `tool-limit` | Matches loaded tools against the listed types, diameters, flute counts and spot angle. Incomplete or conflicting tool metadata requires manual review. Selecting a T number without M6 does not count as loading it. |
@@ -48,6 +52,8 @@ Vertical G33.1 uses Z and K pitch. The checker includes the nominal synchronized
 | `inch-output` | Optional checker challenge outside the trial catalog. Requires G20 on every motion. |
 
 Geometry rules intersect programmed tool-tip line segments with closed boxes. They represent arcs with sampled chords (nominal 0.01 mm chord error) and inspect available endpoints during initial positioning from an unknown location. A stock box applies to the first work frame. Unresolved lateral rapids at fixture height, machine legs or independent work frames yield **MANUAL** on geometry rules when no modeled violation is found. Check tool and holder sweep, initial position, real offsets, controller blending, and machine travel in the full setup simulation. The automated verdict covers the program evidence in the table.
+
+Generated part specs use millimeters in the suggested stock-top-center frame. Both `stock_box_mm` and each box in `feature_boxes_mm` use `minimum` and `maximum` XYZ arrays. `exclude-region` requires the `feature_boxes_mm` entry named `exclude-region`. With `--stock`, that box keeps its position relative to the supplied stock's top center, including any allowance above the top of the finished part.
 
 Run the checker tests from the repository root.
 

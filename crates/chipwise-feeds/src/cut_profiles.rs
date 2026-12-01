@@ -1,20 +1,19 @@
 //! Explicit cutting policy. Operation context suggests a profile; it never
 //! reconstructs stock or changes a user's selected profile.
 use crate::calculator::{
-    CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
     machine_limited_surface_speed, resolve_adjusted_surface_speed, resolve_defaults,
-    resolve_surface_speed,
+    resolve_surface_speed, CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
 };
-use crate::coolant::{CoolantMode, coolant_for_cut};
-use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
+use crate::coolant::{coolant_for_cut, CoolantMode};
+use crate::cutting_speed::{resolve_adjusted_automatic_surface_speed, AutomaticSpeedOptions};
 use crate::engine::{engaged_geometry, recommend_profile_cut, stress_limit};
 use crate::explain::explain_outcome;
-use crate::facing_limits::{FacingLimitInput, resolve_facing_limits};
+use crate::facing_limits::{resolve_facing_limits, FacingLimitInput};
 use crate::holemaking::deep_hole_derating;
 use crate::intent::{CutIntent, IntentOutcome};
 use crate::models::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 pub const PROFILE_POLICY_VERSION: &str = "cut-profile-policy-v1";

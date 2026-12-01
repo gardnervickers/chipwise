@@ -56,10 +56,18 @@ impl NextPlanner for Planner {
             ));
         }
         let floor = number("floor_z_mm")?;
-        let direction = match parameter(op, "pattern").and_then(Value::as_str) {
+        let pattern_direction = match parameter(op, "pattern").and_then(Value::as_str) {
             Some("zigzag") => LineDirection::Zigzag,
             Some("parallel" | "one-way") => LineDirection::OneWay,
             _ => return Err(invalid("Facing pattern must be zigzag or one-way.".into())),
+        };
+        let direction = match parameter(op, "linking") {
+            None => pattern_direction,
+            Some(value) => match value.as_str() {
+                Some("zigzag") => LineDirection::Zigzag,
+                Some("one-way" | "oneWay") => LineDirection::OneWay,
+                _ => return Err(invalid("Facing linking must be zigzag or one-way.".into())),
+            },
         };
         let cut_direction = match parameter(op, "cut_direction").and_then(Value::as_str) {
             Some("climb") => CutDirection::Climb,
@@ -125,16 +133,18 @@ impl NextPlanner for Planner {
             Some("air") => CoolantMode::Air,
             _ => CoolantMode::Off,
         };
-        planned.path.spans.splice(
-            ..0,
-            [
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-                Span::Event(MachineEvent::Coolant(coolant)),
-            ],
-        );
+        if let Some(path) = &mut planned.path {
+            path.spans.splice(
+                ..0,
+                [
+                    Span::Event(MachineEvent::Spindle {
+                        rpm,
+                        direction: SpindleDirection::Cw,
+                    }),
+                    Span::Event(MachineEvent::Coolant(coolant)),
+                ],
+            );
+        }
         Ok(planned)
     }
 }

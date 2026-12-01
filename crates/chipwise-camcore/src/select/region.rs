@@ -2,12 +2,14 @@
 
 use std::f64::consts::PI;
 
+use chipwise_contact::DistanceSource;
 use chipwise_geom::{
     Aabb2, FaceId, Point2, Point3, Polyline3, TriMesh, Vec2,
     plane2d::{BooleanOp, Contour2, OffsetOptions, Plane2dError, Region2, Seg2},
     region::restrict_faces,
     tolerance::ToleranceStage,
 };
+use chipwise_stockview::StockView;
 
 use super::{AvoidGeometry, BoundaryGeometry, Target, ToolContainment, projection};
 use crate::{
@@ -181,8 +183,8 @@ pub(crate) fn derive_region(
         depth,
         deviation_mm: 0.0,
     };
-    // The supplied region establishes the branch. An inside containment can
-    // define a new finite domain when the operation supplies none.
+    // The supplied region establishes the branch. A filled containment can
+    // bound an otherwise unbounded pattern, subject to its material domain.
     if let Some(explicit) = job.region
         && (!select.containment.is_empty()
             || select
@@ -215,6 +217,12 @@ pub(crate) fn derive_region(
         result.target.clone_from(&result.region);
     }
 
+    // Check overlap at the pattern's starting level. Other levels reuse
+    // the operation's material and apply their own containment offsets.
+    let check_material = depth == job.depth
+        && chart.standard().is_some()
+        && job.pattern.requires_containment_overlap();
+    let mut material = None;
     let mut exclusions = Vec::new();
     for (index, boundary) in select.containment.iter().enumerate() {
         env.cancellation.check(&job.op, Stage::Pattern)?;
@@ -240,22 +248,9 @@ pub(crate) fn derive_region(
                 let stock = env.stock.ok_or_else(|| {
                     invalid("Supply incoming stock to use its silhouette for containment.".into())
                 })?;
-                let source = stock.distance_source().map_err(|detail| {
+                let triangles = stock_triangles(stock).map_err(|detail| {
                     invalid(format!("Could not read the stock silhouette. {detail}"))
                 })?;
-                let mut triangles = Vec::new();
-                if let Some(bounds) = chipwise_contact::DistanceSource::bounds(&source) {
-                    chipwise_contact::DistanceSource::boundary_candidates(
-                        &source,
-                        &bounds,
-                        &mut |tri| {
-                            triangles.push(tri.vertices);
-                        },
-                    )
-                    .map_err(|detail| {
-                        invalid(format!("Could not read the stock silhouette. {detail}"))
-                    })?;
-                }
                 construction.shadow(triangles, delta)
             }
         }
@@ -307,11 +302,44 @@ pub(crate) fn derive_region(
                     region: shadow.sample.unwrap_or_else(|| shape.clone()),
                     excluded: false,
                 });
-                construction
+                let region = construction
                     .intersect(&mut result.region, shape)
                     .map_err(|detail| geometry(&name, detail))?;
-                if result.region.as_ref().is_some_and(is_empty) {
+                if is_empty(region) {
                     return Err(empty(&name));
+                }
+                if check_material {
+                    let material_name = if env.stock.is_some() {
+                        "the incoming stock"
+                    } else {
+                        "the part"
+                    };
+                    let support = material.get_or_insert_with(|| {
+                        let shadow = if let Some(stock) = env.stock {
+                            let triangles = stock_triangles(stock).map_err(|detail| {
+                                invalid(format!("Could not read the stock silhouette. {detail}"))
+                            })?;
+                            construction.shadow(triangles, 0.0)
+                        } else {
+                            construction.shadow(mesh_triangles(env.part), 0.0)
+                        };
+                        shadow.map(|shadow| shadow.pattern).map_err(|detail| {
+                            geometry(&format!("the silhouette of {material_name}"), detail)
+                        })
+                    });
+                    let support = support.as_ref().map_err(Clone::clone)?;
+                    let overlap = construction
+                        .combine(region, support, BooleanOp::Intersection)
+                        .map_err(|detail| geometry(&name, detail))?;
+                    if is_empty(&overlap) {
+                        return Err(error(
+                            PlanErrorKind::RegionEmpty,
+                            format!(
+                                "Containment boundary {} leaves no selected area over {material_name}. Move or resize the boundary to overlap {material_name}.",
+                                index + 1
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -413,6 +441,17 @@ fn check_faces(mesh: &TriMesh, faces: &[FaceId]) -> Result<(), String> {
     }
 }
 
+fn stock_triangles(stock: &dyn StockView) -> Result<Vec<[Point3; 3]>, String> {
+    let source = stock.distance_source().map_err(|error| error.to_string())?;
+    let mut triangles = Vec::new();
+    if let Some(bounds) = source.bounds() {
+        source
+            .boundary_candidates(&bounds, &mut |triangle| triangles.push(triangle.vertices))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(triangles)
+}
+
 struct Construction<'a> {
     chart: &'a dyn ChartGeometry,
     options: OffsetOptions,
@@ -429,16 +468,16 @@ struct ShadowRegion {
 }
 
 impl Construction<'_> {
-    fn intersect(
+    fn intersect<'a>(
         &mut self,
-        region: &mut Option<Region2>,
+        region: &'a mut Option<Region2>,
         shape: Region2,
-    ) -> Result<(), Plane2dError> {
-        *region = Some(match region.take() {
+    ) -> Result<&'a Region2, Plane2dError> {
+        let combined = match region.take() {
             Some(previous) => self.combine(&previous, &shape, BooleanOp::Intersection)?,
             None => shape,
-        });
-        Ok(())
+        };
+        Ok(region.insert(combined))
     }
 
     fn combine(
@@ -795,7 +834,7 @@ mod tests {
     use crate::{
         axis::{Admissible, Fixed},
         chart::{Chart, CylinderChart, PlaneChart},
-        pattern::{LineDirection, ParallelLines},
+        pattern::{Pass, Pattern, PatternCtx},
         pipeline::{CancellationToken, CollisionResponse, MoveFeeds, Projection},
         select::{Avoid, Boundary, Selection},
     };
@@ -808,11 +847,24 @@ mod tests {
     use chipwise_stockview::{AnalyticStock, StockBlank};
     use chipwise_toolpath::{OpId, ToolId};
 
+    struct SurfacePattern;
+
+    impl Pattern for SurfacePattern {
+        fn requires_containment_overlap(&self) -> bool {
+            true
+        }
+
+        fn generate(&self, _ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            unreachable!("the test only derives the selection region")
+        }
+    }
+
     fn derive(
         chart: &dyn Chart,
         selection: &Selection,
         explicit: Option<&Region2>,
         depth: f64,
+        with_stock: bool,
     ) -> Result<SelectionRegion, PlanError> {
         let vertices = [
             Point2::new(-5.0, -4.0),
@@ -864,7 +916,7 @@ mod tests {
             assembly: &assembly,
             admissible: &Admissible::Single(Unit3::Z),
             tolerance: ToleranceBudget::finishing(),
-            stock: Some(&stock),
+            stock: with_stock.then_some(&stock),
             cancellation: CancellationToken::default(),
             progress: None,
         };
@@ -873,12 +925,7 @@ mod tests {
             tool: ToolId("2 mm end mill".into()),
             chart,
             region: explicit,
-            pattern: &ParallelLines {
-                angle: 0.0,
-                stepover: 1.0,
-                direction: LineDirection::OneWay,
-                extend: 0.0,
-            },
+            pattern: &SurfacePattern,
             policy: &Fixed(Unit3::Z),
             projection: Projection::CheckOnly,
             fit_located_arcs: false,
@@ -930,7 +977,7 @@ mod tests {
                     }],
                     ..Selection::default()
                 };
-                let derived = derive(chart, &select, Some(&explicit), 0.0).unwrap();
+                let derived = derive(chart, &select, Some(&explicit), 0.0, true).unwrap();
                 let region = derived.region.as_ref().unwrap();
                 let boundary = match tool {
                     ToolContainment::Outside => &region.components()[0].holes[0],
@@ -979,7 +1026,7 @@ mod tests {
             }],
             ..Selection::default()
         };
-        let derived = derive(&cylinder, &select, None, 10.0).unwrap();
+        let derived = derive(&cylinder, &select, None, 10.0, true).unwrap();
         let bounds = derived.region.as_ref().unwrap().bounds();
         assert!((bounds.min.x + 3.0).abs() < 1e-8, "{bounds:?}");
         assert!((bounds.max.x - 3.0).abs() < 1e-8, "{bounds:?}");
@@ -1000,12 +1047,12 @@ mod tests {
             }],
             ..Selection::default()
         };
-        let center = derive(&cylinder, &selection, None, 0.0).unwrap();
+        let center = derive(&cylinder, &selection, None, 0.0, true).unwrap();
         let window = center.region.unwrap().bounds();
         let period = cylinder.period().unwrap().y;
         assert!((window.extent().y - period).abs() < 1.0e-5, "{window:?}");
         selection.containment[0].tool = ToolContainment::Outside;
-        let outside = derive(&cylinder, &selection, None, 0.0).unwrap();
+        let outside = derive(&cylinder, &selection, None, 0.0, true).unwrap();
         for y in [window.min.y, window.max.y] {
             assert!(!outside.contains(&cylinder, Point2::new(0.0, y), 0.003, false));
             assert!(outside.contains(&cylinder, Point2::new(7.0, y), 0.003, false));
@@ -1019,7 +1066,7 @@ mod tests {
             target: Target::Faces(vec![FaceId(17)]),
             ..Selection::default()
         };
-        let result = derive(&chart, &selection, None, 0.0).unwrap();
+        let result = derive(&chart, &selection, None, 0.0, true).unwrap();
         let region = result.region.unwrap();
         assert!((region.area() - 80.0).abs() < 1e-8);
         assert!((region.bounds().min - Point2::new(-5.0, -4.0)).length() < 1e-8);
@@ -1046,7 +1093,7 @@ mod tests {
             }],
             ..Selection::default()
         };
-        let result = derive(&chart, &selection, None, 0.0).unwrap();
+        let result = derive(&chart, &selection, None, 0.0, true).unwrap();
         assert!(!result.contains(&chart, Point2::new(3.0, 0.0), 0.0, false));
         assert!(result.contains(&chart, Point2::new(3.5, 0.0), 0.0, false));
         let region = result.region.unwrap();
@@ -1069,9 +1116,43 @@ mod tests {
             }],
             ..Selection::default()
         };
-        let result = derive(&chart, &selection, None, 0.0);
+        let result = derive(&chart, &selection, None, 0.0, true);
         assert!(
             matches!(result, Err(error) if error.kind == PlanErrorKind::RegionEmpty && error.message.contains("containment boundary 1"))
         );
+    }
+
+    #[test]
+    fn filled_containment_must_overlap_stock_or_part() {
+        let chart = plane(0.0);
+        let selection = |x, tool| {
+            let region =
+                Region2::rectangle(Point2::new(x, -3.0), Point2::new(x + 4.0, 3.0)).unwrap();
+            Selection {
+                containment: vec![Boundary {
+                    geometry: BoundaryGeometry::Chart(region.components()[0].outer.clone()),
+                    tool,
+                    offset: 0.0,
+                }],
+                ..Selection::default()
+            }
+        };
+        for (with_stock, material) in [(false, "the part"), (true, "the incoming stock")] {
+            for tool in [ToolContainment::Center, ToolContainment::Inside] {
+                let result = derive(&chart, &selection(8.0, tool), None, 0.0, with_stock);
+                assert!(matches!(
+                    result,
+                    Err(error) if error.kind == PlanErrorKind::RegionEmpty
+                        && error.message.contains("Containment boundary 1")
+                        && error.message.contains(material)
+                ));
+            }
+        }
+        let stock_only = selection(5.25, ToolContainment::Center);
+        assert!(derive(&chart, &stock_only, None, 0.0, true).is_ok());
+        assert!(matches!(
+            derive(&chart, &stock_only, None, 0.0, false),
+            Err(error) if error.kind == PlanErrorKind::RegionEmpty
+        ));
     }
 }

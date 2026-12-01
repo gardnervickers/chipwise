@@ -187,7 +187,17 @@ fn resolve_inner(
             "Supply a positive mesh-normal crease angle at most pi radians.",
         ));
     }
-    let stock_bounds = env.stock_bounds(&job.op, Stage::Clearance)?;
+    let local_bounds = options
+        .local_stock_bounds
+        .then(|| {
+            env.stock
+                .and_then(chipwise_stockview::StockView::local_clearance_bounds)
+        })
+        .flatten();
+    let stock_bounds = match local_bounds {
+        Some(bounds) => Some(bounds),
+        None => env.stock_bounds(&job.op, Stage::Clearance)?,
+    };
     if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,
@@ -1128,6 +1138,10 @@ impl PassResolver<'_, '_, '_> {
         };
         let check_only = guide.is_some_and(|guide| guide.projection == Projection::CheckOnly);
         let locator = locator.filter(|_| !check_only);
+        let requires_contact = FILTER
+            && guide.is_some()
+            && locator.is_some()
+            && !job.selection().containment.is_empty();
         let (mut explicit_projection_rad, explicit_mm) =
             check_located_axes(job, env, &located.samples, located.explicit || check_only)?;
         if located.explicit || check_only {
@@ -1162,7 +1176,10 @@ impl PassResolver<'_, '_, '_> {
         let mut prefetched = guide
             .filter(|_| {
                 check_only
-                    && matches!(job.collision_response, CollisionResponse::Fail)
+                    && matches!(
+                        job.collision_response,
+                        CollisionResponse::Fail | CollisionResponse::Trim
+                    )
                     && located.samples.len() >= 8
                     && rayon::current_num_threads() > 1
             })
@@ -1191,6 +1208,12 @@ impl PassResolver<'_, '_, '_> {
                 sample.feed = intent
                     .feed
                     .unwrap_or_else(|| job.feeds.for_kind(sample.kind));
+            }
+            // A locate miss leaves the tip at the search floor. Split before
+            // clearance recovery so no cutting chord reaches that floor.
+            if requires_contact && sample.tag.source.is_empty() {
+                pieces.split(SplitReason::OffTarget);
+                continue;
             }
             let tip_only = FILTER && (check_only || (located.explicit && sample.contact.is_none()));
             if FILTER
@@ -1500,9 +1523,9 @@ impl PassResolver<'_, '_, '_> {
         })
     }
 
-    // Fail-only check passes keep the input poses. Selection and avoid predicates
-    // still run at their original sites. Only merge work for the queries the
-    // ordered loop consumes, and check any changed adjacency there.
+    // Fail and Trim preserve each accepted pose. Selection and avoid
+    // predicates still run in order. Consume cached chords only when both
+    // poses are adjacent in the current piece after trimming.
     fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
         let ResolveCtx { job, env, .. } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();

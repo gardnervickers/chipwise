@@ -51,6 +51,10 @@ pub struct LowerOptions {
     pub indexed_rotaries: BTreeMap<String, Joints>,
     /// Initial withdrawal in mm for generated reposition clearance.
     pub rewind_distance_mm: f64,
+    /// Minimum work-coordinate Z for XYZ entry after program start and M6.
+    /// The caller bounds the entire setup below this plane. The controller
+    /// must allow a vertical move from its M6 arrival position to the plane.
+    pub xyz_entry_clearance_z: Option<f64>,
     /// Radius in mm covering every clearance-checked material point about the
     /// tip, including the holder. Zero describes a point tool.
     pub clearance_radius_mm: f64,
@@ -67,6 +71,7 @@ impl Default for LowerOptions {
             rewind_by_op: BTreeMap::new(),
             indexed_rotaries: BTreeMap::new(),
             rewind_distance_mm: 10.0,
+            xyz_entry_clearance_z: None,
             clearance_radius_mm: 0.0,
         }
     }
@@ -448,6 +453,16 @@ pub fn lower_with_control(
 ) -> Result<Lowered, LoweringError> {
     control.check()?;
     let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
+    if options.xyz_entry_clearance_z.is_some_and(|z| {
+        !z.is_finite()
+            || !machine.rotaries().is_empty()
+            || setup.start_joints.is_some()
+            || clearance.is_none()
+    }) {
+        return Err(LoweringError::InvalidOptions(
+            "XYZ entry clearance requires a fixed-axis setup with clearance checking and an unspecified initial position",
+        ));
+    }
     if !nonnegative(options.axis_lever)
         || !options.tool_axis_levers.values().copied().all(nonnegative)
         || !nonnegative(options.pole_cone_rad)
@@ -490,6 +505,7 @@ pub fn lower_with_control(
         State::initial(joints, kin.as_ref())
     });
     let mut spindle = None;
+    let mut positioned_tool = None;
     for (op, path) in toolpaths.iter().enumerate() {
         control.report(op, LowerStage::Validate, 0.0)?;
         let validation = ValidateOptions {
@@ -568,14 +584,20 @@ pub fn lower_with_control(
             }
             if let Action::Event(event) = action {
                 context.event(event)?;
+                if matches!(event, MachineEvent::ToolChange { .. }) {
+                    positioned_tool = None;
+                }
                 continue;
             }
+            let entry_clearance = options
+                .xyz_entry_clearance_z
+                .filter(|_| positioned_tool != Some(tool));
             if prior.is_none() {
                 if let Some(entry) = first {
                     context.record_axis(&entry.state);
                     if let Some(previous) = current
                         .as_ref()
-                        .filter(|state| !state.matches(&entry.state))
+                        .filter(|state| entry_clearance.is_none() && !state.matches(&entry.state))
                     {
                         let via = context.generated_clearance(previous.pose, entry.state.pose);
                         context.reposition(
@@ -594,6 +616,10 @@ pub fn lower_with_control(
                 continue;
             };
             let at = &nodes[end.node].at;
+            if let Some(z) = entry_clearance {
+                context.xyz_entry(start, z, at)?;
+            }
+            positioned_tool = Some(tool);
             context.record_axis(&end.state);
             match action {
                 Action::Fixed(movement) => context.fixed(start, &end.state, movement, at)?,

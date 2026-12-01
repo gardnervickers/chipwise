@@ -4,6 +4,7 @@ pub mod blade;
 mod cone;
 mod groove;
 mod pocket;
+pub mod scallop;
 mod sphere;
 mod stepped;
 pub mod swarf;
@@ -26,6 +27,9 @@ pub fn cases() -> Vec<Case> {
         sphere::build().expect("built-in sphere cap geometry is valid"),
         stepped::build().expect("built-in stepped block geometry is valid"),
         blade::build().expect("built-in turbine blade geometry is valid"),
+        scallop::acceptance_case(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
+        scallop::acceptance_case(scallop::Surface::Sphere)
+            .expect("built-in scallop sphere is valid"),
         swarf::tilted_plane().expect("built-in tilted plane wall is valid"),
         swarf::drafted_wall().expect("built-in drafted boss is valid"),
         swarf::cylinder().expect("built-in swarf cylinder is valid"),

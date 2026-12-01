@@ -167,10 +167,10 @@ pub fn post(
             &override_comments,
         ) {
             Ok(posted) => {
+                sections.extend(post_sections(setup, &posted, &tools, &name));
                 limitations.extend(posted.warnings);
                 numbers.extend(posted.gauge_lengths.keys().copied());
                 wear_registers.extend(posted.wear_registers.iter().copied());
-                sections.extend(post_sections(setup, &posted.move_lines, &tools, &name));
                 file_infos.push(json!({
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
                     "setup":setup.setup, "program":format!("O{number}"),
@@ -230,7 +230,7 @@ fn tool_record(tools: &Value, number: u32) -> Option<&Value> {
 
 fn post_sections(
     setup: &SetupProgram,
-    moves: &[tcp::MoveLines],
+    posted: &tcp::Posted,
     tools: &Value,
     name: &str,
 ) -> Vec<Value> {
@@ -239,7 +239,8 @@ fn post_sections(
         .iter()
         .enumerate()
         .filter_map(|(index, path)| {
-            let mut lines = moves
+            let mut lines = posted
+                .move_lines
                 .iter()
                 .filter(|movement| movement.operation == index)
                 .filter_map(|movement| movement.lines);
@@ -253,6 +254,7 @@ fn post_sections(
             Some(json!({
                 "op":path.op.0, "setup":setup.setup, "file":name,
                 "startLine":first.first, "endLine":last.last, "toolNumbers":[tool_number],
+                "spindleSpeedsRpm":posted.spindle_speeds_rpm[index],
             }))
         })
         .collect()
