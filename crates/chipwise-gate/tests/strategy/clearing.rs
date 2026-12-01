@@ -7,9 +7,12 @@ use chipwise_camcore::{
     pattern::{LineDirection, ParallelLines, Pass, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_contact::DistanceSource;
-use chipwise_gate::chain::{PlanInput, plan_and_link};
-use chipwise_geom::{Aabb3, Point2, Point3, Region2, Unit3, tolerance::ToleranceBudget};
+use chipwise_contact::{ContactBackend, DistanceSource};
+use chipwise_gate::chain::{PlanInput, plan_and_link, with_permitted_removal_with_backend};
+use chipwise_geom::{
+    Aabb3, Point2, Point3, Region2, RemovalCylinder, Unit3, removal::RemovalVolumes,
+    tolerance::ToleranceBudget,
+};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{
@@ -158,5 +161,56 @@ fn second_clearing_level_reads_the_first_levels_committed_stock() -> Result<(), 
     let second = commit_level(&case, &first, &planned.path);
     assert!(first.occupied(LEVEL_TWO_MATERIAL)?.inside);
     assert!(!second.occupied(LEVEL_TWO_MATERIAL)?.inside);
+    Ok(())
+}
+
+#[test]
+fn resolved_removal_keeps_the_requested_contact_backend() -> Result<(), Box<dyn Error>> {
+    let case = plate("gate/thread-removal", 0.0, ToolKind::FlatEndmill, 1.2);
+    let chart = plane();
+    let pattern = clearing_rows();
+    let axis = Fixed(Unit3::Z);
+    let op = operation("thread-removal", &chart, &pattern, &axis, 0.0);
+    let stock = DexelStock::new(
+        StockBlank::Box(case.part.bounds()),
+        DexelSettings {
+            spacing: Some(SPACING),
+            finish_tolerance: case.tolerance_mm,
+        },
+    )?;
+    let assembly = case.tools[0].assembly()?;
+    let machine = profiles::named("xyz")?;
+    let setup = Setup::default();
+    let removal = RemovalVolumes::from_cylinders(vec![
+        RemovalCylinder::new(Point3::ZERO, Unit3::Z, 0.5, 0.65).unwrap(),
+    ]);
+
+    for backend in [ContactBackend::Scalar, ContactBackend::Simd] {
+        let ((), scene) = with_permitted_removal_with_backend(
+            &op,
+            PlanInput {
+                part: &case.part,
+                fixtures: &[],
+                assembly: &assembly,
+                machine: &machine,
+                setup: &setup,
+                tolerance: ToleranceBudget::roughing(),
+                stock: &stock,
+                link_options: link_options(),
+            },
+            &removal,
+            backend,
+            |_, env, _| {
+                assert_eq!(env.scene.backend(), backend);
+                assert_eq!(
+                    env.part_bvh.simd_candidates_enabled(),
+                    backend == ContactBackend::Simd
+                );
+                assert_eq!(env.scene.authorized_removal(), &removal);
+                Ok(())
+            },
+        )?;
+        assert_eq!(scene.backend(), backend);
+    }
     Ok(())
 }

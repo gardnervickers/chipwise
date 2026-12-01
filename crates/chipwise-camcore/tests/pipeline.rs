@@ -443,6 +443,97 @@ fn explicit(tip: Point3) -> PoseSample {
 }
 
 #[test]
+fn planar_certificate_refuses_a_holder_crossing_between_clear_stations() {
+    use chipwise_tools::{Holder, HolderSegment};
+    let holder = Holder {
+        segments: vec![HolderSegment {
+            height: 2.0,
+            lower_diameter: 4.0,
+            upper_diameter: 4.0,
+        }],
+        ..Holder::default()
+    };
+    let cutter = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 1.0 }, 4.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 7.0,
+            shank_diameter: 1.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        Some(&holder),
+    )
+    .unwrap();
+    let part = flat_part();
+    let bvh = Bvh::new(&part);
+    let chart = chart();
+    let samples: Vec<_> = [-5.0, -4.0, 4.0, 5.0]
+        .into_iter()
+        .map(|x| explicit(Point3::new(x, 0.0, 1.0)))
+        .collect();
+    let pattern = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(0, 1.0),
+        samples,
+    }]);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let fixture = box_mesh(Point3::new(-0.2, 1.5, 8.2), Point3::new(0.2, 2.5, 9.8));
+    let mut scene = scene(&part);
+    assert!(resolve(&job, &env(&bvh, &scene, &cutter, &Admissible::All)).is_ok());
+    // The cutter and shank miss this fixture even at the centre of the
+    // chord. The holder, spanning Z 8–10, crosses its near face.
+    scene
+        .add_mesh(
+            "fixture at holder height",
+            ObstacleKind::Fixture,
+            &fixture,
+            0.0,
+        )
+        .unwrap();
+    let error = resolve(&job, &env(&bvh, &scene, &cutter, &Admissible::All)).unwrap_err();
+    assert_eq!(error.stage, Stage::Clearance);
+    assert!(matches!(error.kind, PlanErrorKind::CollisionUnresolved));
+}
+
+#[test]
+fn planar_boundary_separation_does_not_clear_an_open_mesh_burial() {
+    let (part, cutter, chart) = (flat_part(), ball(), chart());
+    let closed = box_mesh(Point3::new(-8.0, -8.0, 0.0), Point3::new(8.0, 8.0, 12.0));
+    let fixture = mesh(
+        closed.vertices().to_vec(),
+        closed
+            .triangles()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &face)| (!matches!(i, 2 | 3)).then_some(face))
+            .collect(),
+    );
+    assert!(!fixture.is_closed());
+    let bvh = Bvh::new(&part);
+    let mut scene = scene(&part);
+    scene
+        .add_mesh(
+            "open surrounding fixture",
+            ObstacleKind::Fixture,
+            &fixture,
+            0.0,
+        )
+        .unwrap();
+    let samples = [-2.0, 0.0, 2.0]
+        .into_iter()
+        .map(|x| explicit(Point3::new(x, 0.0, 1.0)))
+        .collect();
+    let pattern = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(0, 1.0),
+        samples,
+    }]);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let error = resolve(&job, &env(&bvh, &scene, &cutter, &Admissible::All)).unwrap_err();
+    assert_eq!(error.stage, Stage::Clearance);
+    assert!(matches!(error.kind, PlanErrorKind::CollisionUnresolved));
+}
+
+#[test]
 fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
     let (part, assembly, chart) = (flat_part(), ball(), chart());
     let jaw = box_mesh(Point3::new(-0.25, 0.25, 0.25), Point3::new(0.25, 1.0, 1.5));
@@ -483,6 +574,52 @@ fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
     assert_eq!(err.kind, PlanErrorKind::CollisionUnresolved);
     assert_eq!(err.stage, Stage::Clearance);
     assert!(err.location.unwrap().abs().x < 0.75);
+}
+
+#[test]
+fn explicit_retraces_preserve_motion_and_new_link_chords_check_the_scene() {
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let jaw = box_mesh(
+        Point3::new(-0.15, -0.15, 0.45),
+        Point3::new(0.15, 0.15, 1.5),
+    );
+    let (bvh, mut scene) = (Bvh::new(&part), scene(&part));
+    scene
+        .add_mesh("jaw", ObstacleKind::Fixture, &jaw, 0.0)
+        .unwrap();
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let a = Point3::new(-2.0, -1.0, 0.25);
+    let b = Point3::new(-2.0, 1.0, 0.25);
+    let c = Point3::new(2.0, 1.0, 0.25);
+    let retrace = |targets: &[Point3]| {
+        let samples = [a, b, c]
+            .into_iter()
+            .map(explicit)
+            .chain(targets.iter().copied().map(|tip| {
+                let mut sample = explicit(tip);
+                sample.kind = MoveKind::Link;
+                sample
+            }))
+            .collect();
+        Passes(vec![Pass::Poses {
+            info: PassInfo::cut(29, 0.25),
+            samples,
+        }])
+    };
+    let pattern = retrace(&[b, a]);
+    let mut job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let fast = resolve(&job, &env).unwrap();
+    let fail = [CollisionResponse::Fail];
+    job.collision_response = CollisionResponse::Sequence(&fail);
+    assert_eq!(fast, resolve(&job, &env).unwrap());
+    assert_eq!(fast.passes[0].samples.len(), 5);
+
+    let pattern = retrace(&[a]);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let failure = resolve(&job, &env).unwrap_err();
+    assert_eq!(failure.stage, Stage::Clearance);
+    assert_eq!(failure.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(failure.location.unwrap().abs().x < 0.75);
 }
 
 #[derive(Default)]
@@ -740,6 +877,40 @@ fn explicit_cut_chord_checks_gouge_between_clear_poses() {
     assert_eq!(error.stage, Stage::Clearance);
     assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
     assert!(error.location.unwrap().x.abs() < 0.5, "{error}");
+}
+
+#[test]
+fn fixed_explicit_path_uses_planar_certificate_and_falls_back_at_a_blocked_chord() {
+    use chipwise_camcore::pipeline::{PlanOptions, resolve_with_stats};
+
+    let part = box_mesh(Point3::new(-0.1, -1.0, -1.0), Point3::new(0.1, 1.0, 0.4));
+    let (assembly, chart) = (ball(), chart());
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let run = |points: Vec<Point3>| {
+        let samples = points.into_iter().map(explicit).collect();
+        let pattern = Passes(vec![Pass::Poses {
+            info: PassInfo::cut(0, 0.0),
+            samples,
+        }]);
+        let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+        resolve_with_stats(&job, &env, &PlanOptions::default())
+    };
+    let clear: Vec<_> = (0..=24)
+        .map(|i| Point3::new(-2.0 + 0.05 * f64::from(i), 0.0, 2.0))
+        .collect();
+    let (resolved, stats) = run(clear.clone()).unwrap();
+    assert_eq!(resolved.passes[0].samples.len(), clear.len());
+    assert_eq!(stats.work.planar_path_chords, clear.len() - 1);
+    assert_eq!(stats.work.pose_clearance_checks, 0);
+    assert_eq!(stats.work.swept_checks, 0);
+
+    let mut blocked = clear;
+    blocked.extend((-8..=8).map(|i| Point3::new(0.1 * f64::from(i), 0.0, 0.15)));
+    let error = run(blocked).unwrap_err();
+    assert_eq!(error.stage, Stage::Clearance);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(error.location.unwrap().x.abs() < 0.65, "{error}");
 }
 
 #[path = "pipeline/axis_refinement.rs"]

@@ -587,6 +587,48 @@ fn direct_link_retraces_stock_cleared_by_this_operation() {
 }
 
 #[test]
+fn nearby_ramp_entry_uses_a_certified_local_transfer() {
+    let part = box_mesh(Point3::new(-2.3, -1.0, -1.8), Point3::new(2.3, 1.0, -0.8));
+    let scene = part_scene(&part);
+    let bvh = Bvh::new(&part);
+    let assembly = flat(0.50, 3.0);
+    let env = env(&bvh, &scene, &assembly);
+    let incoming = box_stock(Point3::new(-2.3, -1.0, -1.8), Point3::new(2.3, 1.0, 0.9));
+    let chart = plane(DQuat::IDENTITY);
+    let start = Point3::new(-1.2, -0.2, 0.2);
+    let end = Point3::new(1.2, -0.2, 0.2);
+    let offset = Vec3::Y * 0.55;
+    let pattern = Rows(vec![
+        explicit(0, 0.2, &[(start, Unit3::Z), (end, Unit3::Z)]),
+        explicit(
+            1,
+            0.2,
+            &[(end + offset, Unit3::Z), (start + offset, Unit3::Z)],
+        ),
+    ]);
+    let job = job("short transfer to a separate ramp", &chart, &pattern);
+    assert!(incoming.occupied(end + offset).unwrap().inside);
+
+    let (path, report, _) = make_path(
+        &job,
+        &env,
+        &incoming,
+        LinkOptions {
+            prefer_local_link: true,
+            local_stock_clearance: true,
+            max_stay_down_distance: 3.0,
+            entry: vec![EntryStyle::RampAlongPass {
+                ramp_angle: 25.0_f64.to_radians(),
+            }],
+            ..options()
+        },
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
+    assert!(report.pieces[1].entry.is_some());
+    assert!(audit(&path, &scene, &assembly, &incoming).unwrap() > 0.0);
+}
+
+#[test]
 fn cylinder_clearance_transfers_around_actual_cylinder_stock() {
     let center = Point3::ZERO;
     let stock = stock(StockBlank::Cylinder {

@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/pencil-channel/ball1.4",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.304348,
+    "leftover_p95_mm": 0.217391,
+    "leftover_volume_mm3": 7.453416,
+    "faces": {
+      "floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.304348,
+        "leftover_p95_mm": 0.391304,
+        "leftover_volume_mm3": 5.590062,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -4.910714,
+            1.339286,
+            0.304348
+          ]
+        }
+      },
+      "left-fillet": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.117285,
+        "leftover_p95_mm": 0.217152,
+        "leftover_volume_mm3": 0.621118,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -4.910714,
+            -2.767857,
+            0.130435
+          ]
+        }
+      },
+      "right-fillet": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.117285,
+        "leftover_p95_mm": 0.216514,
+        "leftover_volume_mm3": 0.621118,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -4.910714,
+            2.767857,
+            0.130435
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "pencil": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.304348,
+          "leftover_p95_mm": 0.217391,
+          "leftover_volume_mm3": 7.453416,
+          "leftover_location": {
+            "op_id": "pencil",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -4.910714,
+              1.339286,
+              0.304348
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 8.335696
+      },
+      "prior": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.826087,
+          "leftover_p95_mm": 1.249727,
+          "leftover_volume_mm3": 41.614907,
+          "leftover_location": {
+            "op_id": "prior",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -4.9384,
+              1.638199,
+              0.419034
+            ]
+          }
+        },
+        "faces": {},
+        "collision_count": 0,
+        "motion_window_s": 7.117333
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 4,
+      "gouge_count": 0,
+      "max_mm": 0.304348,
+      "volume_mm3": 7.453416
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 171.87823,
+    "cycle_time_s": 15.453029,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "pencil": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      },
+      "prior": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 20,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "pencil/bisector": {
+        "value": 0.0,
+        "location": {
+          "op_id": "pencil",
+          "span": 0,
+          "item": 3,
+          "point_mm": [
+            -5.0,
+            -2.3,
+            0.0
+          ]
+        }
+      },
+      "pencil/right-fillet-thickness": {
+        "value": 0.183174,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            2.782609,
+            0.217391
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.41,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "pencil/bisector",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.015,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "pencil/right-fillet-thickness",
+      "metric": "absolute_error",
+      "value": 0.017488,
+      "limit": 0.197,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "shift-by-ball-radius",
+      "kind": "cutter_radius_ignored",
+      "failed_gates": [
+        {
+          "name": "pencil/bisector",
+          "metric": "absolute_error",
+          "value": 0.7,
+          "limit": 0.015,
+          "pass": false,
+          "location": {
+            "op_id": "pencil",
+            "span": 0,
+            "item": 3,
+            "point_mm": [
+              -5.0,
+              -1.6,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "pencil/bisector",
+            "window": {
+              "op_id": "pencil",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "missing-first-cut-feed",
+      "kind": "feed_missing",
+      "failed_gates": [
+        {
+          "name": "validation",
+          "metric": "validation_error_count",
+          "value": 1.0,
+          "limit": 0.0,
+          "pass": false,
+          "location": {
+            "op_id": "pencil",
+            "span": 0,
+            "item": 3,
+            "point_mm": [
+              -5.0,
+              -2.3,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "validation",
+            "window": {
+              "op_id": "pencil",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}

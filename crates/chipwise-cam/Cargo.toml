@@ -18,6 +18,7 @@ chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }
 chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
 chipwise-ops-rotary = { path = "../chipwise-ops-rotary" }
 chipwise-ops-surface = { path = "../chipwise-ops-surface" }
+chipwise-part-insight = { path = "../chipwise-part-insight" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

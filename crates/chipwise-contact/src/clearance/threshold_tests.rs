@@ -318,6 +318,28 @@ fn combined_open_probe_matches_separate_mold_queries_across_threads() {
 }
 
 #[test]
+fn reused_open_probe_ball_must_cover_translation_and_travel() {
+    let mesh = mold();
+    let mut scene = ClearanceScene::new();
+    scene.add_part("mold", &mesh, 0.026, 0.012).unwrap();
+    let tool = with_holder();
+    let checker = ClearanceChecker::new(&scene, &tool, OPTIONS).unwrap();
+    let axis = Unit3::Z;
+    let above = Point3::new(38.0, 27.0, 80.0);
+    let near = above + Vec3::X * 0.1;
+    let mut check = checker.open_probe_checker(axis);
+
+    assert!(check(above, 0.1));
+    assert!(check(near, 0.1));
+    // These requests exceed the established ball in different ways.
+    assert!(!check(near, 100.0));
+    let buried = Point3::new(38.0, 27.0, -5.0);
+    assert!(!checker.open_probes_clear(buried, axis, 0.1));
+    assert!(!check(buried, 0.1));
+    assert!(check(above, 0.1));
+}
+
+#[test]
 fn straight_translation_skips_narrow_phase_above_open_mesh() {
     let mesh = mold();
     let top = mesh.bounds().max.z;

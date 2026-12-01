@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::{Diff, FitStatus, HoleEnd, Location, MouthKind, Report, Verdict};
+use crate::{Confidence, Diff, FitStatus, HoleEnd, Location, MouthKind, Report, Verdict};
 
 fn location(location: &Location) -> String {
     let [x, y, z] = location.xyz_mm;
@@ -137,7 +137,12 @@ pub fn report_text(report: &Report) -> String {
             out.push('\n');
         }
         if let Some(guess) = &h.thread_guess {
-            writeln!(out, "    {}? {}", guess.designation, guess.note).unwrap();
+            let uncertain = if guess.confidence == Confidence::High {
+                ""
+            } else {
+                "?"
+            };
+            writeln!(out, "    {}{uncertain} {}", guess.designation, guess.note).unwrap();
         }
         if let Some(hint) = &h.fit_hint {
             writeln!(out, "    {hint}").unwrap();

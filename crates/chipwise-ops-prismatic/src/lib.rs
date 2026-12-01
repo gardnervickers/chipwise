@@ -5,8 +5,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod adaptive;
 pub mod chamfer;
 pub mod contour;
 pub mod facing;
 pub mod holes;
+pub mod pocket;
 pub mod trace;

@@ -83,16 +83,31 @@ A dash marks a phase with no independent pass. The cold preview obtains whole-st
 | Cold L3 operation preview | 271.6 | 138.1 | 360.5 | 165.6 |
 | Scoped historical metrics and gates | 1,423.5 | 363.3 | 893.8 | 337.9 |
 
-## Byte regression
+## Merge timings against main bf28e017
 
-Both samples matched the frozen checksums for the serialized operation preview, verification metrics and problems, both texture exports, the deviation mesh, and scoped historical metrics and gates. The repeated operation preview also matched its first response byte for byte. The verification comparison omits the random job links. [Regression source](../crates/chipwise-cam-server/src/next/tests/workbench_preview.rs)
+Each build ran the Bracket and Mold regression once in the `ci` profile with eight Rayon threads and CPU affinity 4–11. The table records elapsed milliseconds. Host contention differed substantially. Bracket planning logged a one-minute load of about 57–60 on main and 116–117 during the merge run on the 32-thread host.
+
+| Phase | Bracket main | Bracket merge | Mold main | Mold merge |
+| --- | ---: | ---: | ---: | ---: |
+| Plan publication | 18,898.803 | 63,222.056 | 117,086.193 | 347,033.615 |
+| Background verification and playback manifest | 2,273.254 | 7,594.163 | 1,550.619 | 7,056.101 |
+| Texture export, longest side 192 | 283.369 | 827.494 | 70.515 | 412.352 |
+| Texture export, longest side 384 | 862.416 | 2,141.170 | 404.355 | 1,428.275 |
+| Deviation mesh export | 1,091.120 | 2,202.411 | 764.250 | 2,092.601 |
+| Cold HTTP preview | 11,139.604 | 32,560.140 | 15,822.950 | 19,823.186 |
+| Repeat HTTP preview | 13,627.571 | 0.103 | 13,707.819 | 0.111 |
+| Scoped historical metrics and gates | 36,677.601 | 63,911.020 | 32,432.234 | 84,104.253 |
+
+## Byte regression against main bf28e017
+
+The frozen checksums come from `bf28e017` with the regression harness added to a source archive. The harness checks the serialized operation preview, verification metrics and problems, both texture exports, the deviation mesh, and scoped historical metrics and gates. It also compares the repeat preview byte for byte with its first response. The verification projection omits the random job links. [Regression source](../crates/chipwise-cam-server/src/next/tests/workbench_preview.rs)
 
 | Part | Operation preview SHA-256 | Scoped metrics and gates SHA-256 |
 | --- | --- | --- |
-| Bracket | `f2aaf49d8d383f7e5042ed204814e7b32f6873c3f37f4027d5ec1e5cab0c1c90` | `33856a283fb0504c7f179bf2c61d17c13e4d819cfb1003b598d417a56f4ecb49` |
-| Mold | `78e92d5023c919904111da8710b91163964c06994fc76378299781d9d11ef1f0` | `a6e4bd6028f9ff0f408a07b3809174a0b49f15cbe966b22a52a54068c22f9ce4` |
+| Bracket | `f2aaf49d8d383f7e5042ed204814e7b32f6873c3f37f4027d5ec1e5cab0c1c90` | `871419dd1436af28737918b2965828bb9d37709d47f8e48851a6292ade29b753` |
+| Mold | `78e92d5023c919904111da8710b91163964c06994fc76378299781d9d11ef1f0` | `d71fb41f518ce4be1f1d3dcc8e0254fe9aa50cddedb70bda9446a263960ffb19` |
 
-Run the report-only regression from the worktree. Set `CARGO_PROFILE_CI_DEBUG=1` before building to include line-level symbols for `perf`.
+Run the regression from the worktree. Set `CARGO_PROFILE_CI_DEBUG=1` before building to include line-level symbols for `perf`.
 
 ```sh
 nix develop ~/src/github.com/gardnervickers/chipwise -c env \

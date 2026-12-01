@@ -1,6 +1,6 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use chipwise_contact::{
@@ -13,7 +13,7 @@ use chipwise_geom::{
     Aabb3, Curve3, Point2, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
-use chipwise_toolpath::{Contact, MoveTag, PoseSample};
+use chipwise_toolpath::{CompensationSide, Contact, Feed, MoveKind, MoveTag, PoseSample};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +42,9 @@ use super::{
 
 mod accessible;
 mod curves;
+mod explicit;
 mod fixtures;
+mod planar_clearance;
 mod selection;
 
 const POSE_GOUGE_RESOLUTION_MM: f64 = 1.0e-5;
@@ -92,7 +94,7 @@ pub struct ResolvedPass {
     pub info: PassInfo,
     /// Ordered canonical poses, with contact information where available.
     pub samples: Vec<PoseSample>,
-    /// Cutting curves in travel order, one between each pair of samples.
+    /// Motion curves in travel order, one between each pair of samples.
     /// An empty vector represents implicit lines. Each arriving sample's
     /// kind and feed apply to its incoming chord.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -436,6 +438,7 @@ pub(super) fn resolve_inner(
     let context = PassResolver {
         context,
         checker,
+        planar_clearance: planar_clearance::Levels::default(),
         stock_bounds,
         avoids: avoids.as_ref(),
         trim_fixtures: &trim_fixtures,
@@ -571,34 +574,39 @@ pub(super) fn resolve_inner(
     } else {
         checked
     };
+    let checked = collect_stage(
+        checked,
+        &mut stats,
+        |times| &mut times.smoothing_ms,
+        |(work, mut checked)| {
+            env.cancellation.check(&job.op, Stage::Smoothing)?;
+            if let WorkGeometry::Guide(guide) = &work.geometry
+                && guide.projection == Projection::CheckOnly
+            {
+                for piece in &mut checked.passes {
+                    context.join_chart_arcs(&mut piece.pass, guide)?;
+                }
+            }
+            Ok::<_, PlanError>((work, checked))
+        },
+    );
     let mut passes = Vec::new();
+    let min_length = context.selection_min_length();
     let mut fixture_leftovers = BTreeSet::new();
     let mut trimmed = SelectionTrim::default();
-    for (work, mut checked) in checked {
+    for item in checked {
+        let (work, mut checked) = item?;
         trimmed.boundary += checked.trimmed.boundary;
         trimmed.avoid += checked.trimmed.avoid;
         trimmed.faces += checked.trimmed.faces;
         trimmed.height += checked.trimmed.height;
         trimmed.slope += checked.trimmed.slope;
-        env.cancellation.check(&job.op, Stage::Smoothing)?;
         access_refusals.append(&mut checked.access_refusals);
         tolerance.merge(&checked.tolerance);
         fixture_leftovers.append(&mut checked.fixture_leftovers);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        if let WorkGeometry::Guide(guide) = &work.geometry
-            && guide.projection == Projection::CheckOnly
-        {
-            for piece in &mut checked.passes {
-                measure_stage(
-                    &mut stats,
-                    |times| &mut times.smoothing_ms,
-                    || context.join_chart_arcs(&mut piece.pass, guide),
-                )?;
-            }
-        }
-        let min_length = context.selection_min_length();
         passes.extend(
             checked
                 .passes
@@ -822,7 +830,7 @@ fn prepare(
             },
         }),
         Pass::Poses { mut samples, .. } => {
-            for sample in &mut samples {
+            for (index, sample) in samples.iter_mut().enumerate() {
                 if !sample.tip.is_finite() {
                     return Err(error(
                         None,
@@ -831,13 +839,24 @@ fn prepare(
                     ));
                 }
                 if !sample.kind.is_cutting() {
-                    return Err(PlanError::new(
-                        &job.op,
-                        Stage::Pattern,
-                        Some(sample.tip),
-                        PlanErrorKind::InvalidInput,
-                        "Explicit poses must describe cutting moves. Supply traverses through the linker.",
-                    ));
+                    match (index, sample.kind, sample.feed) {
+                        (
+                            1..,
+                            MoveKind::Link,
+                            Feed::PerMinute(rate) | Feed::PerRevolution(rate),
+                        ) if rate.is_finite()
+                            && rate > 0.0
+                            && sample.tag.compensation == CompensationSide::Off => {}
+                        _ => {
+                            return Err(PlanError::new(
+                                &job.op,
+                                Stage::Pattern,
+                                Some(sample.tip),
+                                PlanErrorKind::InvalidInput,
+                                "Explicit poses require cutting moves or fed links without cutter compensation after the first pose.",
+                            ));
+                        }
+                    }
                 }
                 sample.tag.pass = Some(info.id);
             }
@@ -1010,6 +1029,7 @@ pub(super) struct ResolveCtx<'a, 'job, 'env> {
 pub(super) struct PassResolver<'a, 'job, 'env> {
     pub context: ResolveCtx<'a, 'job, 'env>,
     checker: ClearanceChecker<'a>,
+    planar_clearance: planar_clearance::Levels,
     stock_bounds: Option<Aabb3>,
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
     trim_fixtures: &'a fixtures::TrimFixtures<'a>,
@@ -1452,11 +1472,33 @@ impl PassResolver<'_, '_, '_> {
         };
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
+        let fixed_path = matches!(job.collision_response, super::CollisionResponse::Fail)
+            && work.split_before.is_none()
+            && work.split_after.is_none()
+            && located.splits.iter().all(Option::is_none)
+            && located.samples.first().is_some_and(|first| {
+                located
+                    .samples
+                    .iter()
+                    .all(|sample| sample.axis == first.axis)
+            });
+        let fixed_poses = fixed_path && located.explicit;
+        let path_axis = located
+            .samples
+            .first()
+            .map_or(Unit3::Z, |sample| sample.axis);
+        let planar_guide = if fixed_path && check_only && !FILTER && !AVOID {
+            self.planar_clearance.for_path(env, &located.samples)
+        } else {
+            None
+        };
+        let mut open_probes_clear = self.checker.open_probe_checker(path_axis);
         let mut unresolved_policy = None;
         let mut clearance_anchor: Option<PoseMargins> = None;
         let mut prefetched = guide
             .filter(|_| {
-                check_only
+                planar_guide.is_none()
+                    && check_only
                     && matches!(
                         job.collision_response,
                         CollisionResponse::Fail | CollisionResponse::Trim
@@ -1468,6 +1510,18 @@ impl PassResolver<'_, '_, '_> {
             .unwrap_or_default()
             .into_iter();
         let mut previous_index = None;
+        let bounded = if fixed_poses && !FILTER && !AVOID {
+            self.bound_explicit_path(&located.samples)?
+        } else {
+            Vec::new()
+        };
+        let mut cut_chords = (fixed_poses
+            && located
+                .samples
+                .iter()
+                .skip(1)
+                .any(|sample| sample.kind == MoveKind::Link))
+        .then(HashSet::new);
         let mut access = located.access.take();
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             let prefetched = prefetched.next();
@@ -1480,6 +1534,46 @@ impl PassResolver<'_, '_, '_> {
                 continue;
             }
             let graph_changed = access.as_ref().is_some_and(|changes| changes.changed[i]);
+            if !graph_changed
+                && sample.kind == MoveKind::Link
+                && sample.feed != Feed::Rapid
+                && pieces.before.is_none()
+                && !pieces.last_recovered
+                && let Some(cuts) = &cut_chords
+                && let Some(previous) = pieces.samples.last()
+                && let Some(key) = fixed_cut_chord(previous, &sample)
+                && cuts.contains(&key)
+            {
+                // The earlier unchanged cut checked both endpoints and this
+                // entire fixed-axis line against the same scene. The linker
+                // separately checks the remaining stock and execution order.
+                pieces.retain_curve(None, sample.tip);
+                pieces.samples.push(sample);
+                pieces.off_contact.push(None);
+                pieces.last_clearance_margin = f64::NEG_INFINITY;
+                continue;
+            }
+            let certified = !graph_changed && bounded.get(i.max(1) - 1) == Some(&true);
+            if certified {
+                // A continuous certificate includes the endpoints. Retain
+                // the input chords for the separate remaining-stock checks.
+                if let Some(previous) = pieces.samples.last() {
+                    if previous.tip == sample.tip {
+                        continue;
+                    }
+                    if sample.kind.is_cutting()
+                        && let Some(cuts) = &mut cut_chords
+                        && let Some(key) = fixed_cut_chord(previous, &sample)
+                    {
+                        cuts.insert(key);
+                    }
+                    pieces.retain_curve(None, sample.tip);
+                }
+                pieces.samples.push(sample);
+                pieces.off_contact.push(None);
+                pieces.last_clearance_margin = f64::NEG_INFINITY;
+                continue;
+            }
             let guide_s = located.guide_parameters.as_ref().map(|s| s[i]);
             let incoming_s = i
                 .checked_sub(1)
@@ -1587,6 +1681,42 @@ impl PassResolver<'_, '_, '_> {
                 axis_request = Some(request);
                 decision = Some(actual);
             }
+            let from_parameter = pieces
+                .guide_parameters
+                .as_ref()
+                .and_then(|s| s.last().copied());
+            let incoming_curve = |previous: &PoseSample, sample: &PoseSample| {
+                if check_only {
+                    guide
+                        .zip(guide_s)
+                        .zip(from_parameter)
+                        .and_then(|((guide, to), from)| {
+                            chart_curve(guide, from, to, previous, sample)
+                        })
+                } else {
+                    None
+                }
+            };
+            // A planar proof for the complete fixed-axis chord also covers
+            // its arriving pose. Keep the original fallback for any
+            // changed axis, recovered state or undecidable chord.
+            let guide_certified = !graph_changed
+                && planar_guide.as_ref().is_some_and(|level| {
+                    let previous = pieces.samples.last().unwrap_or(&sample);
+                    if pieces.last_recovered
+                        || previous.axis != path_axis
+                        || sample.axis != path_axis
+                    {
+                        return false;
+                    }
+                    let curve = incoming_curve(previous, &sample).unwrap_or(Curve3::Line {
+                        from: previous.tip,
+                        to: sample.tip,
+                    });
+                    level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
+                        !level.has_open_boundary || open_probes_clear(midpoint, travel)
+                    })
+                });
             let (prefetched_pose, prefetched_sweep) =
                 prefetched.map_or((None, None), |checks| (Some(checks.pose), checks.sweep));
             let avoid = if AVOID {
@@ -1597,30 +1727,36 @@ impl PassResolver<'_, '_, '_> {
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
-            let (mut clearance_margin, report) = match clearance_anchor
-                .filter(|_| avoid.is_none())
-                .and_then(|anchor| anchor.clear_at(pose(&sample), env))
-            {
-                Some(margin) => (margin, None),
-                None => {
-                    let report = if let Some((result, work)) = prefetched_pose {
-                        stats::record(|total| total.merge(work));
-                        result?
-                    } else {
-                        self.pose_report(&sample, Stage::Clearance)?
-                    };
-                    if self.reuse_clearance_margins && self.pose_clear(&report) {
-                        clearance_anchor = Some(PoseMargins {
-                            pose: pose(&sample),
-                            clearance: report.clearance.lower_bound,
-                            gouge: report.gouge.lower_bound,
-                        });
+            let (mut clearance_margin, report) = if guide_certified {
+                // The planar proof supplies no endpoint margin for another chord.
+                (f64::NEG_INFINITY, None)
+            } else {
+                match clearance_anchor
+                    .filter(|_| avoid.is_none())
+                    .and_then(|anchor| anchor.clear_at(pose(&sample), env))
+                {
+                    Some(margin) => (margin, None),
+                    None => {
+                        let report = if let Some((result, work)) = prefetched_pose {
+                            stats::record(|total| total.merge(work));
+                            result?
+                        } else {
+                            self.pose_report(&sample, Stage::Clearance)?
+                        };
+                        if self.reuse_clearance_margins && self.pose_clear(&report) {
+                            clearance_anchor = Some(PoseMargins {
+                                pose: pose(&sample),
+                                clearance: report.clearance.lower_bound,
+                                gouge: report.gouge.lower_bound,
+                            });
+                        }
+                        (report.clearance.lower_bound, Some(report))
                     }
-                    (report.clearance.lower_bound, Some(report))
                 }
             };
-            if let Some(report) =
-                report.filter(|report| avoid.is_some() || !self.pose_clear(report))
+            if let Some(report) = report
+                .as_ref()
+                .filter(|report| avoid.is_some() || !self.pose_clear(report))
             {
                 // A pose between two contact gaps cannot contribute a
                 // cutting chord. Ignore setup fixture blockage there.
@@ -1664,7 +1800,7 @@ impl PassResolver<'_, '_, '_> {
                         sample,
                         contact_guide: pieces.last_contact_guide,
                     }),
-                    report: &report,
+                    report,
                 })? {
                     sample = outcome.sample;
                     normal = outcome.policy_normal;
@@ -1711,21 +1847,7 @@ impl PassResolver<'_, '_, '_> {
             }
             if let Some(previous) = pieces.samples.last() {
                 let modified = recovered || graph_changed || pieces.last_recovered;
-                let curve = if check_only {
-                    guide
-                        .zip(guide_s)
-                        .zip(
-                            pieces
-                                .guide_parameters
-                                .as_ref()
-                                .and_then(|s| s.last().copied()),
-                        )
-                        .and_then(|((guide, to), from)| {
-                            chart_curve(guide, from, to, previous, &sample)
-                        })
-                } else {
-                    None
-                };
+                let curve = incoming_curve(previous, &sample);
                 if curve.is_none() && previous.tip == sample.tip && previous.axis == sample.axis {
                     continue;
                 }
@@ -1738,20 +1860,24 @@ impl PassResolver<'_, '_, '_> {
                     chord = linear_move(job, env, Stage::Clearance, pose(previous), pose(&sample))?;
                     &chord
                 };
-                let clearance_certified = if self.reuse_clearance_margins && !modified {
-                    stats::record(|work| work.bounded_path_checks += 1);
-                    endpoint_clearance(
-                        pieces.last_clearance_margin,
-                        clearance_margin,
-                        motion.displacement_bound(0.0, 1.0),
-                        self.context.sweep.required_margin,
-                    )
-                } else {
-                    false
-                };
+                let clearance_certified =
+                    if !guide_certified && self.reuse_clearance_margins && !modified {
+                        stats::record(|work| work.bounded_path_checks += 1);
+                        endpoint_clearance(
+                            pieces.last_clearance_margin,
+                            clearance_margin,
+                            motion.displacement_bound(0.0, 1.0),
+                            self.context.sweep.required_margin,
+                        )
+                    } else {
+                        false
+                    };
                 // A prefetched result includes the clearance check for the
                 // original chord. Reuse it only when that check is needed.
-                let blocked = if !clearance_certified
+                let blocked = if guide_certified && !modified {
+                    stats::record(|work| work.planar_path_chords += 1);
+                    None
+                } else if !clearance_certified
                     && previous_index == i.checked_sub(1)
                     && !modified
                     && let Some((result, work)) = prefetched_sweep
@@ -1837,6 +1963,14 @@ impl PassResolver<'_, '_, '_> {
                             pieces.split(SplitReason::SweepCollision);
                         }
                     }
+                } else if sample.kind.is_cutting()
+                    && !modified
+                    && curve.is_none()
+                    && pieces.before.is_none()
+                    && let Some(cuts) = &mut cut_chords
+                    && let Some(key) = fixed_cut_chord(previous, &sample)
+                {
+                    cuts.insert(key);
                 }
                 pieces.retain_curve(curve, sample.tip);
             }
@@ -2619,6 +2753,15 @@ impl PassResolver<'_, '_, '_> {
         }
         Ok(())
     }
+}
+
+fn fixed_cut_chord(from: &PoseSample, to: &PoseSample) -> Option<[[u64; 3]; 2]> {
+    if from.axis != to.axis || from.tip == to.tip || to.tag.compensation != CompensationSide::Off {
+        return None;
+    }
+    let mut ends = [from.tip, to.tip].map(|p| p.to_array().map(f64::to_bits));
+    ends.sort_unstable();
+    Some(ends)
 }
 
 fn policy_point(

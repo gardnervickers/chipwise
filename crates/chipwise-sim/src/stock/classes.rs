@@ -201,7 +201,19 @@ impl RunGrid {
         let mut regions = Vec::new();
         self.visit_components(
             grid,
-            |index| part.distance(grid.point(grid.xyz(index))) as f32,
+            |kind, index| {
+                let indices = grid.xyz(index);
+                let point = grid.point(indices);
+                let mut distance = part.distance(point);
+                if kind == RegionKind::Gouge
+                    && sim.removal.is_some()
+                    && let Material::Removed { source, .. } = sim.material(point, indices)
+                {
+                    distance =
+                        distance.min(sim.authorized_distance(&sim.sweeps[source as usize], point));
+                }
+                distance as f32
+            },
             canceled,
             |kind, component, members| {
                 members.sort_unstable();
@@ -221,7 +233,7 @@ impl RunGrid {
     fn visit_components(
         &self,
         grid: Grid,
-        distance_at: impl Fn(usize) -> f32,
+        distance_at: impl Fn(RegionKind, usize) -> f32,
         canceled: &AtomicBool,
         mut visit: impl FnMut(RegionKind, RegionCells, &mut [usize]) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -338,7 +350,7 @@ impl RunGrid {
     fn first_deepest(
         &self,
         grid: Grid,
-        distance_at: impl Fn(usize) -> f32,
+        distance_at: impl Fn(RegionKind, usize) -> f32,
         kind: RegionKind,
         root: usize,
         max: f32,
@@ -358,7 +370,8 @@ impl RunGrid {
             let indices = grid.xyz(index);
             let run = self.runs[self.at(index)];
             if run.distance == max
-                && (indices[0] == run.deepest as usize || run.tied && distance_at(index) == max)
+                && (indices[0] == run.deepest as usize
+                    || run.tied && distance_at(kind, index) == max)
             {
                 return Ok(index);
             }
@@ -423,7 +436,7 @@ impl Simulation {
         let mut witness = None;
         runs.visit_components(
             grid,
-            |index| distance_at(index).unwrap_or_default(),
+            |_, index| distance_at(index).unwrap_or_default(),
             canceled,
             |_, component, _| {
                 if witness.is_none_or(|(distance, _): (f32, usize)| {

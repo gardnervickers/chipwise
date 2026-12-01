@@ -216,16 +216,20 @@ fn hole_tool_fit(
                 && tool.reaches(depth, Some(diameter))
         }
         ToolType::Tap => {
+            let pitch = tool.pitch_mm.or_else(|| {
+                tool.thread
+                    .as_deref()
+                    .and_then(crate::thread_size)
+                    .map(|(_, pitch)| pitch)
+            });
             thread.is_some_and(|t| {
                 t.basis != ThreadBasis::NominalMajorDiameter
-                    && match &tool.thread {
-                        Some(name) => {
-                            name.replace(['x', 'X'], "×").replace(' ', "") == t.designation
-                        }
-                        None => tool.pitch_mm.is_some_and(|pitch| {
-                            format!("M{}×{}", tool.diameter, pitch) == t.designation
-                        }),
-                    }
+                    && pitch.zip(t.major_diameter_mm.zip(t.pitch_mm)).is_some_and(
+                        |(pitch, (major, thread_pitch))| {
+                            (tool.diameter - major).abs() <= 1e-6
+                                && (pitch - thread_pitch).abs() <= 1e-6
+                        },
+                    )
             }) && tool.reaches(depth, Some(diameter))
         }
         _ => false,

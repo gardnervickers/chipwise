@@ -312,6 +312,9 @@ pub fn measure(
     );
     if !reuse_final {
         for (index, op) in case.operations.iter().enumerate() {
+            if !sweep.motion.moves.iter().any(|m| m.op == Some(index)) {
+                continue;
+            }
             for name in &op.target_faces {
                 let (ids, _) = face_inputs
                     .get(name.as_str())

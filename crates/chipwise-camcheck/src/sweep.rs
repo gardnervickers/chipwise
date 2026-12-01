@@ -222,10 +222,10 @@ pub fn sweep_with_removal(
     case: &Case,
     level: Level,
     spacing_mm: f64,
-    removal: RemovalAuthorization,
+    removal: impl Into<RemovalAuthorization>,
 ) -> Result<Sweep, Error> {
     let motion = motion(case, level)?;
-    sweep_motion(case, motion, spacing_mm, Some(removal))
+    sweep_motion(case, motion, spacing_mm, Some(removal.into()))
 }
 
 pub(crate) fn sweep_motion(
@@ -282,6 +282,28 @@ pub(crate) fn simulate(
         case.part.face_of().iter().map(|id| id.0 as usize).collect(),
     )
     .map_err(Error::Oracle)?;
+    let removal = if case.authorized_removal.is_empty() {
+        removal
+    } else {
+        let volumes: Vec<_> = case
+            .operations
+            .iter()
+            .map(|operation| case.authorized_removal.get(&operation.path.op.0).cloned())
+            .collect();
+        Some(RemovalAuthorization::distance(move |op, point| {
+            let distance = volumes
+                .get(op)
+                .and_then(Option::as_ref)
+                .map_or(f64::INFINITY, |volume| {
+                    volume.deviation_distance(Point3::from_array(point))
+                });
+            distance.min(
+                removal
+                    .as_ref()
+                    .map_or(f64::INFINITY, |other| other.at(op, point)),
+            )
+        }))
+    };
     simulate_poses_with_transfer_and_removal(
         &motion.moves,
         case.stock,

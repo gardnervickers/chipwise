@@ -6,7 +6,7 @@ use chipwise_kinematics::Point;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{LEFTOVER, Material, NEVER_CANCELED, Simulation, profile_phase};
+use super::{LEFTOVER, Material, NEVER_CANCELED, RecordedSweep, Simulation, profile_phase};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -203,8 +203,23 @@ impl Simulation {
         let scan = |mut samples: Vec<Samples>, row, mut cache: Option<&mut Vec<ScopedSample>>| {
             let y = row % ny;
             let z = row / ny;
-            let mut visit = |x: usize, point: Point, inside: bool, motion: Option<usize>| {
+            let mut visit = |x: usize,
+                             point: Point,
+                             inside: bool,
+                             sweep: Option<&RecordedSweep>| {
+                let permitted_distance = if inside {
+                    sweep.map_or(f64::INFINITY, |sweep| {
+                        self.authorized_distance(sweep, point)
+                    })
+                } else {
+                    f64::INFINITY
+                };
+                if permitted_distance <= self.finish_tolerance {
+                    return;
+                }
                 let (distance, face) = part.distance_and_face(point);
+                let distance = distance.min(permitted_distance);
+                let motion = sweep.map(|sweep| sweep.motion);
                 if distance <= self.finish_tolerance {
                     return;
                 }
@@ -263,7 +278,7 @@ impl Simulation {
                     // operation that removed it. An exterior voxel
                     // contributes through checkpoints before removal.
                     if inside {
-                        if sweep.is_none_or(|sweep| self.removal_is_authorized(sweep, point)) {
+                        if sweep.is_none() {
                             continue;
                         }
                     } else if sweep
@@ -271,26 +286,22 @@ impl Simulation {
                     {
                         continue;
                     }
-                    visit(x, point, inside, sweep.map(|sweep| sweep.motion));
+                    visit(x, point, inside, sweep);
                 }
             } else {
                 self.classes.deviation_candidates(row, nx, |x, class| {
                     let indices = [x, y, z];
                     let point = grid.point(indices);
                     let inside = class != LEFTOVER;
-                    let motion = if inside && attributed_gouges {
+                    let sweep = if inside && attributed_gouges {
                         let Material::Removed { source, .. } = self.material(point, indices) else {
                             return;
                         };
-                        let sweep = &self.sweeps[source as usize];
-                        if self.removal_is_authorized(sweep, point) {
-                            return;
-                        }
-                        Some(sweep.motion)
+                        Some(&self.sweeps[source as usize])
                     } else {
                         None
                     };
-                    visit(x, point, inside, motion);
+                    visit(x, point, inside, sweep);
                 });
             }
             samples

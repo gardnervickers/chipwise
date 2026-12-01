@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
-// SHA-256 of the deterministic response bytes from d7bfb8e8. The verification
+// SHA-256 of the deterministic response bytes from bf28e017. The verification
 // projection leaves out revision links, which contain the random job ID.
 struct Digests {
     verification: &'static str,
@@ -22,12 +22,12 @@ async fn workbench_preview_bracket() {
     workbench_preview(
         "bracket",
         Digests {
-            verification: "17a57b1614404a8305b704c0d0e932a534baa2134ead8b1a737d028525f1c0d2",
-            volume_192: "388d99e34dfdbc1983eb7f7bdb72867c5e2323e0798756dd3049720a8e95d19a",
-            volume_384: "ff3923735deb0d959a4ebeb77ddb1c30ba4b8419a990dd5583c7aa3ff563ffc0",
-            deviation_mesh: "ade390bf1d3defc3572959614186eb913f07ec8b1d853348e0cb4f36f891be91",
+            verification: "ba0564bb34637c639ae320dbf55fe5528fdf922b9186050dc1a3562c582e876f",
+            volume_192: "b29ea15b4fa4745c91091013aee09508804175227f0be9a56e0ef202dd75c130",
+            volume_384: "2fb2253bfa469a5bdef279a70733012184ccaaa26cee423a70612d11d0d362b6",
+            deviation_mesh: "66fcaf52a32d4999e622ee21d6e04bec0df143ebaf2f4ee46f5afd3b18231bc8",
             operation_preview: "f2aaf49d8d383f7e5042ed204814e7b32f6873c3f37f4027d5ec1e5cab0c1c90",
-            scoped_history: "33856a283fb0504c7f179bf2c61d17c13e4d819cfb1003b598d417a56f4ecb49",
+            scoped_history: "871419dd1436af28737918b2965828bb9d37709d47f8e48851a6292ade29b753",
         },
     )
     .await;
@@ -39,12 +39,12 @@ async fn workbench_preview_mold() {
     workbench_preview(
         "mold",
         Digests {
-            verification: "88017b1707cb0f99af380720c88055634206bdeacd655f5828f1864de19213b1",
-            volume_192: "90ffa3a891202f2533c900322ca074b758960daa02631419cea648ea5bca7792",
-            volume_384: "313d8aa7a877879b9581f3ab5915fbcedc0bfec4da5a94d5a08bf1ffa4b99f37",
+            verification: "e177d26cddb4f68194b594db29a232102c2415ebe1083046c87058ac01d8d2ff",
+            volume_192: "b8787ae6017b73088a2a4a8b680d6575f6903227262c028d229595fa4521b416",
+            volume_384: "7da1b04cb5b1a047c8e1c80a233fea198f7d6f43f749a62c78c76ed4fcd13839",
             deviation_mesh: "23296a399ddfbe8a9e145f691fa16adc0b38eb3634dc3c5f17b537da4df5c6c2",
             operation_preview: "78e92d5023c919904111da8710b91163964c06994fc76378299781d9d11ef1f0",
-            scoped_history: "a6e4bd6028f9ff0f408a07b3809174a0b49f15cbe966b22a52a54068c22f9ce4",
+            scoped_history: "d71fb41f518ce4be1f1d3dcc8e0254fe9aa50cddedb70bda9446a263960ffb19",
         },
     )
     .await;
