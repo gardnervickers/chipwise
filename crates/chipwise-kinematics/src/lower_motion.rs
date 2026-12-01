@@ -5,7 +5,7 @@ use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, Pose};
 use chipwise_tools::RotarySide;
 
-use crate::{JointName, Joints};
+use crate::{JointName, Joints, MachineCollision};
 
 use super::{Context, Location, LoweringError, MoveFlags, Source, State, TcpMotion, TcpMove};
 
@@ -311,7 +311,48 @@ impl Context<'_> {
             .sum()
     }
 
+    pub(super) fn machine_hit(&self, movement: &Motion<'_>) -> Option<MachineCollision> {
+        let checker = self.machine_checker?;
+        checker.check_motion(
+            self.assembly,
+            self.obstacles,
+            self.gauge,
+            movement.from,
+            movement.to,
+            |f| tip(movement.at(f)),
+            movement.length(),
+            movement.curve.and_then(|curve| curve.sweep()).is_none(),
+        )
+    }
+
+    pub(super) fn machine_failure(
+        at: &Location,
+        collision: MachineCollision,
+        reposition: bool,
+    ) -> LoweringError {
+        LoweringError::MachineCollision {
+            at: Location {
+                tip: collision.tip,
+                ..at.clone()
+            },
+            collision,
+            reposition,
+        }
+    }
+
     pub(super) fn timed(
+        &mut self,
+        movement: Motion<'_>,
+        at: &Location,
+    ) -> Result<TcpMove, LoweringError> {
+        self.control.check()?;
+        if let Some(collision) = self.machine_hit(&movement) {
+            return Err(Self::machine_failure(at, collision, false));
+        }
+        self.timed_certified(movement, at)
+    }
+
+    pub(super) fn timed_certified(
         &mut self,
         movement: Motion<'_>,
         at: &Location,

@@ -7,9 +7,17 @@
   "spindle_power_kw": 5,
   "max_rapid_mm_min": 18000,
   "spindle_nose": {"diameter": 32, "length": 30},
-  "lab_bodies": [
-    {"mount": "fixed", "shape": "box", "center": [0, 0, -7], "size": [85, 65, 14]}
+  "bodies": [
+    {"name": "Mill bed", "mount": "fixed", "shape": "box", "center": [0, 0, -91], "size": [158, 115, 16]},
+    {"name": "X saddle", "mount": "X", "shape": "box", "center": [0, 0, -80], "size": [91, 68, 12]},
+    {"name": "Y worktable", "mount": "Y", "shape": "box", "center": [0, 0, -65], "size": [126, 82, 18]},
+    {"name": "Spindle housing", "mount": "Z", "shape": "box", "center": [0, 0, 56], "size": [46, 48, 48]}
   ],
+  "body_collision_exclusions": [
+    ["Mill bed", "X saddle"],
+    ["X saddle", "Y worktable"]
+  ],
+  "table_linear": ["X", "Y"],
   "axes": [
     "X",
     "Y",

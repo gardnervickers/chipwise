@@ -453,11 +453,14 @@ dependencies = [
 name = "chipwise-kinematics"
 version = "0.1.0"
 dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-geom",
  "chipwise-toolpath",
  "chipwise-tools",
  "serde",
  "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]

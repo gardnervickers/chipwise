@@ -88,7 +88,7 @@ impl Context<'_> {
         let failed = || failed_at(from.pose.tip);
         let from_axis = self.orientation(from.joints).ok_or_else(failed)?;
         let to_axis = self.orientation(to.joints).ok_or_else(failed)?;
-        let attempts = if self.clearance.is_some() {
+        let attempts = if self.clearance.is_some() || self.machine_checker.is_some() {
             MAX_CLEARANCE_ATTEMPTS
         } else {
             1
@@ -103,6 +103,7 @@ impl Context<'_> {
                 _ => false,
             };
         let mut blocked_at = from.pose.tip;
+        let mut machine_blocker = None;
         for attempt in 0..attempts {
             self.control.check()?;
             let lift = self.options.rewind_distance_mm * f64::from(2_u32.pow(attempt) - 1);
@@ -171,6 +172,41 @@ impl Context<'_> {
                 true
             });
 
+            let flags = MoveFlags {
+                rewind: reason == RepositionReason::Rewind,
+                singular_hold: from.singular || to.singular,
+                ..MoveFlags::default()
+            };
+            let movement = |(from, to, semantic)| Motion {
+                from,
+                to,
+                semantic,
+                feed: if semantic == MoveKind::Lead {
+                    approach_feed
+                } else {
+                    Feed::Rapid
+                },
+                curve: None,
+                tag: None,
+                flags,
+            };
+            if self.machine_checker.is_some() {
+                machine_blocker = None;
+                for leg in chain.iter().copied().chain(chain.is_empty().then_some((
+                    from.joints,
+                    from.joints,
+                    MoveKind::Rapid,
+                ))) {
+                    self.control.check()?;
+                    if let Some(hit) = self.machine_hit(&movement(leg)) {
+                        machine_blocker = Some(hit);
+                        break;
+                    }
+                }
+                if machine_blocker.is_some() {
+                    continue;
+                }
+            }
             if let Some(provider) = self.clearance {
                 let clear = self.reposition_clear(&chain, provider, from.joints)?;
                 self.control.check()?;
@@ -182,32 +218,9 @@ impl Context<'_> {
                 }
             }
 
-            let flags = MoveFlags {
-                rewind: reason == RepositionReason::Rewind,
-                singular_hold: from.singular || to.singular,
-                ..MoveFlags::default()
-            };
             let expanded = chain
                 .into_iter()
-                .map(|(a, b, semantic)| {
-                    let feed = if semantic == MoveKind::Lead {
-                        approach_feed
-                    } else {
-                        Feed::Rapid
-                    };
-                    self.timed(
-                        Motion {
-                            from: a,
-                            to: b,
-                            semantic,
-                            feed,
-                            curve: None,
-                            tag: None,
-                            flags,
-                        },
-                        at,
-                    )
-                })
+                .map(|leg| self.timed_certified(movement(leg), at))
                 .collect::<Result<Vec<_>, _>>()?;
             self.result
                 .items
@@ -218,7 +231,10 @@ impl Context<'_> {
                 }));
             return Ok(());
         }
-        Err(failed_at(blocked_at))
+        Err(machine_blocker.map_or_else(
+            || failed_at(blocked_at),
+            |hit| Self::machine_failure(at, hit, true),
+        ))
     }
 
     fn reposition_clear(

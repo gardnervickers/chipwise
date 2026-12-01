@@ -43,22 +43,7 @@ impl PlacedTool {
     }
 
     pub fn bounds(&self, solid: &Solid) -> Aabb3 {
-        let axis = self.axis();
-        let radial = radial_scale(axis);
-        let mut min = Vec3::splat(f64::INFINITY);
-        let mut max = Vec3::splat(f64::NEG_INFINITY);
-        for band in &solid.cylinders {
-            let a = self.pose.tip + axis * band.z_low;
-            let b = self.pose.tip + axis * band.z_high;
-            let radial = radial * band.r_max;
-            min = min.min(a.min(b) - radial);
-            max = max.max(a.max(b) + radial);
-        }
-        let pad = Vec3::splat(solid.roundoff(min.abs().max(max.abs()).max_element()));
-        Aabb3 {
-            min: min - pad,
-            max: max + pad,
-        }
+        solid.bounds_at(self.pose.tip, self.axis())
     }
 
     pub(super) fn tip(&self) -> Point3 {
@@ -257,6 +242,24 @@ fn delta(start_angle: f64, to: DVec2, direction: f64) -> f64 {
 }
 
 impl Solid {
+    pub(super) fn bounds_at(&self, tip: Point3, axis: Vec3) -> Aabb3 {
+        let radial = radial_scale(axis);
+        let mut min = Vec3::splat(f64::INFINITY);
+        let mut max = Vec3::splat(f64::NEG_INFINITY);
+        for band in &self.cylinders {
+            let a = tip + axis * band.z_low;
+            let b = tip + axis * band.z_high;
+            let radial = radial * band.r_max;
+            min = min.min(a.min(b) - radial);
+            max = max.max(a.max(b) + radial);
+        }
+        let pad = Vec3::splat(self.roundoff(min.abs().max(max.abs()).max_element()));
+        Aabb3 {
+            min: min - pad,
+            max: max + pad,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn new(
         segments: &[ProfileSegment],

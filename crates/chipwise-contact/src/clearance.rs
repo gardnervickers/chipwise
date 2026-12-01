@@ -118,6 +118,7 @@
 
 mod access;
 mod axial;
+mod body;
 mod candidates;
 mod checker;
 mod extended;
@@ -146,6 +147,7 @@ fn without_motion_pruning<T>(run: impl FnOnce() -> T) -> T {
 }
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
+pub use body::{BodyAssembly, BodyMesh};
 pub use checker::ClearanceChecker;
 pub use pose_query::{
     ClearanceOptions, ClearanceReport, Contact, GougeReport, GougeTool, ObstacleClearance,

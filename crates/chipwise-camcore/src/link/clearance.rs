@@ -9,7 +9,7 @@ use chipwise_contact::{
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Point2, Point3, Unit2, Unit3, Vec2, Vec3};
 use chipwise_kinematics::{
-    LowerOptions, Lowered, LoweringError, MachineModel, PoseClearance, Setup,
+    LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance, Setup,
 };
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
@@ -43,6 +43,7 @@ pub fn lowering_clearance<'a>(
 /// holder together. Stock should match reposition time. An earlier snapshot
 /// is conservative and may block a motion through already removed material.
 pub struct ContactPoseClearance<'a> {
+    scene: &'a ClearanceScene<'a>,
     fixed: ClearanceChecker<'a>,
     stock: Option<ClearanceScene<'a>>,
     assembly: &'a Assembly,
@@ -105,6 +106,7 @@ impl<'a> ContactPoseClearance<'a> {
         }
         let fixed = ClearanceChecker::new(scene, assembly, options)?;
         Ok(Self {
+            scene,
             fixed,
             stock,
             assembly,
@@ -140,6 +142,18 @@ impl<'a> ContactPoseClearance<'a> {
 }
 
 impl PoseClearance for ContactPoseClearance<'_> {
+    fn machine_geometry(&self, _tool: &str) -> Option<MachineGeometry<'_>> {
+        Some(MachineGeometry {
+            assembly: self.assembly,
+            scene: self.scene,
+            stock: self
+                .stock
+                .as_ref()
+                .and_then(|scene| scene.obstacles().next())
+                .map(|obstacle| obstacle.source),
+        })
+    }
+
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
         let fixed = self.fixed.pose_margin(tip, axis);
         let stock = self.stock.as_ref().map_or(f64::INFINITY, |scene| {

@@ -1,12 +1,21 @@
 //! TCP machine data and per-job mounting, tool and carriage references.
 #![warn(missing_docs)]
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::BTreeMap,
+    fmt, fs,
+    path::{Path, PathBuf},
+};
 
 use chipwise_geom::{Unit3, Vec3};
 use chipwise_tools::{Machine, RotarySide, TcpCodes};
 
 use crate::{Error, IDENTITY, Joint, JointName, Joints, Kinematics, Transform, for_machine};
+
+#[path = "body_profile.rs"]
+mod body_profile;
+use body_profile::BodyProfile;
+pub use body_profile::{BodyMount, BodyProfileError, MachineBody};
 
 /// Physical rotary travel, in unwrapped degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +71,7 @@ pub struct MachineModel {
     one_turn: Machine,
     linear: Vec<Joint>,
     rotaries: Vec<RotaryProfile>,
+    body_profile: BodyProfile,
     tcp: TcpCodes,
 }
 
@@ -78,8 +88,17 @@ pub enum ProfileError {
     ContinuousRotaries,
     /// An unknown bundled machine name was requested.
     UnknownMachine(String),
-    /// A JSON machine record failed to decode.
+    /// A JSON or YAML machine record failed to decode.
     Json(String),
+    /// Reading a profile file failed.
+    File {
+        /// Requested profile file.
+        path: PathBuf,
+        /// File I/O error.
+        error: std::io::Error,
+    },
+    /// The machine body profile failed validation.
+    Body(BodyProfileError),
 }
 
 impl fmt::Display for ProfileError {
@@ -95,11 +114,24 @@ impl fmt::Display for ProfileError {
             }
             Self::UnknownMachine(name) => write!(f, "Unknown bundled machine profile {name:?}."),
             Self::Json(error) => f.write_str(error),
+            Self::File { path, error } => {
+                write!(f, "Cannot read machine profile {}: {error}", path.display())
+            }
+            Self::Body(error) => error.fmt(f),
         }
     }
 }
 
-impl std::error::Error for ProfileError {}
+impl std::error::Error for ProfileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Kinematics(error) => Some(error),
+            Self::File { error, .. } => Some(error),
+            Self::Body(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl MachineModel {
     /// Read a machine JSON record and validate it for TCP lowering.
@@ -109,9 +141,34 @@ impl MachineModel {
         Self::from_machine(&machine)
     }
 
+    /// Load a YAML or JSON machine profile. STL paths are relative to this file.
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, ProfileError> {
+        let path = path.as_ref();
+        let input = fs::read_to_string(path).map_err(|error| ProfileError::File {
+            path: path.to_owned(),
+            error,
+        })?;
+        let machine =
+            Machine::from_yaml(&input).map_err(|error| ProfileError::Json(error.to_string()))?;
+        Self::build(&machine, path.parent())
+    }
+
     /// Build from the shared machine model. The optional `continuous_rotaries`
     /// extension lists unbounded addresses; omitted addresses use min/max.
+    /// Use [`Self::from_machine_in`] when the record references STL files.
     pub fn from_machine(machine: &Machine) -> Result<Self, ProfileError> {
+        Self::build(machine, None)
+    }
+
+    /// Build from a parsed record and resolve its STL paths against `directory`.
+    pub fn from_machine_in(
+        machine: &Machine,
+        directory: impl AsRef<Path>,
+    ) -> Result<Self, ProfileError> {
+        Self::build(machine, Some(directory.as_ref()))
+    }
+
+    fn build(machine: &Machine, directory: Option<&Path>) -> Result<Self, ProfileError> {
         let tcp = machine.tcp.clone().ok_or(ProfileError::MissingTcp)?;
         if machine.rotary_axes().len() > 2 {
             return Err(ProfileError::TooManyRotaries);
@@ -156,6 +213,8 @@ impl MachineModel {
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(ProfileError::Kinematics)?;
+        let body_profile =
+            BodyProfile::load(machine, kin.joints(), directory).map_err(ProfileError::Body)?;
         let mut one_turn = machine.clone();
         let mut physical = machine.clone();
         for axis in one_turn
@@ -189,6 +248,7 @@ impl MachineModel {
                 .filter(|joint| !joint.name.is_rotary())
                 .collect(),
             rotaries,
+            body_profile,
             tcp,
         })
     }
@@ -206,6 +266,21 @@ impl MachineModel {
     /// Stage order is table then head, innermost stage first on each side.
     pub fn rotaries(&self) -> &[RotaryProfile] {
         &self.rotaries
+    }
+
+    /// Validated machine collision geometry, in profile order.
+    pub fn bodies(&self) -> &[MachineBody] {
+        &self.body_profile.bodies
+    }
+
+    /// Whether each of X, Y and Z moves the table side of the machine.
+    pub fn table_linear(&self) -> [bool; 3] {
+        self.body_profile.table_linear
+    }
+
+    /// Whether the profile declares an intentional contact between two bodies.
+    pub fn body_pair_excluded(&self, a: &str, b: &str) -> bool {
+        self.body_profile.excludes(a, b)
     }
 
     /// Controller TCP activation and cancellation codes.

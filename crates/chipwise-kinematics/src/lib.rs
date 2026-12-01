@@ -7,6 +7,7 @@ use std::fmt;
 pub mod admissible;
 pub mod inverse;
 pub mod lower;
+mod machine_clearance;
 pub mod profile;
 pub mod profiles;
 
@@ -17,7 +18,11 @@ pub use lower::{
     LoweredReposition, LoweredTool, LoweringError, LoweringFinding, MoveFlags, PoseClearance,
     Source, TcpMotion, TcpMove, lower, lower_with_control,
 };
-pub use profile::{MachineModel, ProfileError, RotaryProfile, RotaryTravel, Setup};
+pub use machine_clearance::{MachineBodyChecker, MachineCollision, MachineGeometry};
+pub use profile::{
+    BodyMount, BodyProfileError, MachineBody, MachineModel, ProfileError, RotaryProfile,
+    RotaryTravel, Setup,
+};
 
 use chipwise_tools::{Machine, RotaryAxis, RotarySide};
 

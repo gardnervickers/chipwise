@@ -7,8 +7,13 @@
   "spindle_power_kw": 5,
   "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
-  "lab_bodies": [
-    {"mount": "fixed", "shape": "box", "center": [0, 0, -7], "size": [85, 65, 14]}
+  "bodies": [
+    {"name": "Fixed worktable", "mount": "fixed", "shape": "box", "center": [0, 0, -38], "size": [104, 82, 18]},
+    {"name": "B head housing", "mount": "B", "shape": "box", "center": [0, 31, 54], "size": [35, 32, 42]},
+    {"name": "C swivel housing", "mount": "C", "shape": "box", "center": [0, 31, 85], "size": [49, 40, 26]}
+  ],
+  "body_collision_exclusions": [
+    ["B head housing", "C swivel housing"]
   ],
   "axes": [
     "X",

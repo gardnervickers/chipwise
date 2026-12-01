@@ -7,13 +7,19 @@
   "spindle_power_kw": 5,
   "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
-  "lab_bodies": [
-    {"mount": "fixed", "shape": "box", "center": [0, 0, -34], "size": [92, 80, 10]},
-    {"mount": "fixed", "shape": "box", "center": [-37, 0, -5], "size": [12, 23, 48]},
-    {"mount": "fixed", "shape": "box", "center": [37, 0, -5], "size": [12, 23, 48]},
-    {"mount": "A", "shape": "box", "center": [0, 0, 15], "size": [66, 23, 8]},
-    {"mount": "C", "shape": "cylinder", "center": [0, 0, 22], "diameter": 48, "length": 6, "axis": [0, 0, 1]},
-    {"mount": "C", "shape": "box", "center": [20, 0, 25], "size": [4, 3, 1]}
+  "bodies": [
+    {"name": "Trunnion base", "mount": "fixed", "shape": "box", "center": [0, 0, -67], "size": [160, 118, 18]},
+    {"name": "Left bearing stand", "mount": "fixed", "shape": "box", "center": [-63, 0, -18], "size": [22, 26, 80]},
+    {"name": "Right bearing stand", "mount": "fixed", "shape": "box", "center": [63, 0, -18], "size": [22, 26, 80]},
+    {"name": "A cradle bridge", "mount": "A", "shape": "box", "center": [0, 0, -42], "size": [102, 25, 8]},
+    {"name": "Left cradle cheek", "mount": "A", "shape": "box", "center": [-51, 0, -12], "size": [10, 19, 60]},
+    {"name": "Right cradle cheek", "mount": "A", "shape": "box", "center": [51, 0, -12], "size": [10, 19, 60]},
+    {"name": "C platter", "mount": "C", "shape": "cylinder", "center": [0, 0, -33], "diameter": 52, "length": 10, "axis": [0, 0, 1]}
+  ],
+  "body_collision_exclusions": [
+    ["A cradle bridge", "C platter"],
+    ["Left bearing stand", "Left cradle cheek"],
+    ["Right bearing stand", "Right cradle cheek"]
   ],
   "axes": [
     "X",
