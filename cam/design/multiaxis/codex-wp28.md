@@ -632,6 +632,8 @@ cases, zero failing baseline changes, and 2,072 Python tests. The frozen
 feeds fixtures matched. The known shallow mold roughing timing gap remains
 open from pass 4.
 
+Follow-up merge `36aa7a4c` integrates `4c50ebb3` with rest and pencil in the shared selection panels and trim and access diagnostics preserved. Focused Rust and Node tests, posted mold replay, and `scripts/check.sh --fast` passed.
+
 ## Upstream gaps
 
 - WP-22 can use the per-level centre region. The current radial spacing
