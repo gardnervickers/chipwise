@@ -71,3 +71,29 @@ test('only the last plan in the edit queue can restore a current display', async
   assert.equal(playbackRange(s).status,'Plan failed');
   assert.deepEqual(s.paths,[]);
 });
+
+test('one stuck episode ends when a refused plan becomes visible', (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const model = new Workbench();
+  const states = [];
+  t.mock.method(model,'clientEvent',(event,fields,rev = model.revFloor) => states.push({event,...fields,rev}));
+  model.jobId = 'job';
+  const op = {id:'op',n:1,status:'planning'};
+  const job = {rev:1,eventLogEnabled:true,planning:true,planRevision:null,setups:[{id:'top',ops:[op]}]};
+  model.s.step = 'paths';
+  model.apply(job);
+  t.mock.timers.runAll();
+  model.observePlan();
+  t.mock.timers.runAll();
+  model.apply({...job,planning:false,planRevision:1,programEmpty:true,
+    setups:[{id:'top',ops:[{...op,status:'refused'}]}]});
+  model.observeRefusals();
+  model.observeRefusals();
+  assert.deepEqual(states.map(({event,state}) => [event,state]),[
+    ['plan_state','planning'],['stuck_pending','planning'],['plan_state','refused'],['refusal_shown',undefined],
+  ]);
+  assert.equal(states[1].rev,1);
+  assert.equal(states[1].server_planning,true);
+  assert.equal(states[3].op_index,1);
+  assert.equal(playbackRange(model.s).status,'No path');
+});

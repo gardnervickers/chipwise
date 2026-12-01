@@ -19,6 +19,7 @@ use tempfile::NamedTempFile;
 
 mod api;
 mod draft;
+mod event_log;
 mod geometry;
 mod lab; // WP-07 Lab
 mod output;
@@ -30,7 +31,7 @@ mod sessions;
 mod setup_context;
 mod simulation;
 
-pub use api::router;
+pub use api::{router, router_with_event_log};
 
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 

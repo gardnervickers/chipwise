@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { scrubberEnd, scrubberTime } from '../simulation.js';
 import {
   AXIS_COLOR, MOVE_STYLES, axisTicks, caseFromHash, caseHash, dataSource, gateDiff, moveClass,
   mutationProof, playbackAt,
@@ -60,6 +61,15 @@ test('the part-frame playhead holds the previous pose across event gaps', () => 
   assert.deepEqual(playbackAt(timeline, 4), { index: 0, time: 4, fraction: 1 });
   assert.deepEqual(playbackAt(timeline, 6.5), { index: 1, time: 6.5, fraction: 0.5 });
   assert.deepEqual(playbackAt(timeline, 12), { index: 1, time: 10, fraction: 1 });
+});
+
+test('the Lab slider reaches the exact endpoint and final move after range serialization', () => {
+  const total = 12.345678912345623;
+  const timeline = {total_s:total,times:[0,total,total,total],tool:[1,2]};
+  const max = scrubberEnd(total);
+  assert.ok(max < total);
+  assert.deepEqual(playbackAt(timeline,scrubberTime(max,max,0,total)),{index:1,time:total,fraction:1});
+  assert.equal(playbackAt(timeline,11).index,0);
 });
 
 test('gate deltas match both name and metric and preserve missing states', () => {

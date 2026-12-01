@@ -33,6 +33,8 @@ The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `
 
 The pinned `specify-core` runs in process with its CLI disabled. Its upstream geometry kernel scales lengths to millimetres. The carried unit qualification patches require explicit supported, uniform STEP units before geometry import so omitted or conflicting units cannot silently be interpreted as millimetres.
 
+The workbench records plan outcomes, polling stalls, playback seeks and export activity in versioned JSON Lines. With `--workspace ./jobs`, each job writes to `./jobs/<job-id>/events.jsonl`. Set `--event-log-dir DIR` or `CHIPWISE_CAM_EVENT_LOG_DIR` to choose another root. Use `off` to disable logging. [Event schema and limits](cam/API.md#diagnostic-event-log)
+
 ## Development
 
 Use the project Nix shell. Standalone Cargo commands in a fresh checkout require the native CAM source bootstrap.

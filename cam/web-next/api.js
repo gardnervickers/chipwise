@@ -3,6 +3,9 @@ const base = new URL(document.querySelector('meta[name="chipwise-api"]')?.conten
 const url = (path) => new URL(path, base).href;
 const jobPath = (id, tail = '') => `/api/jobs/${encodeURIComponent(id)}${tail}`;
 const opPath = (id, op) => jobPath(id, `/ops/${encodeURIComponent(op)}`);
+const recordEvents = (path, events) => fetch(url(path),{
+  method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(events),keepalive:true,
+});
 function withSetup(path, setup, rev) {
   const query = new URLSearchParams();
   if (setup != null) query.set('setup',setup);
@@ -89,6 +92,9 @@ export const api = {
     return request('/api/jobs', { method:'POST', body:form, signal });
   },
   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
+  recordEvents: (id, events) => recordEvents(jobPath(id,'/events'),events),
+  labEventLog: () => request('/api/event-log'),
+  recordLabEvents: (session, events) => recordEvents('/api/lab/events/' + encodeURIComponent(session),events),
   job: (id) => request(jobPath(id)),
   mesh: (id, what, setup, signal, rev) => request(withSetup(jobPath(id, `/mesh?what=${what}`),setup,rev), {format:'arrayBuffer',signal}),
   simulationUrl(id, rev, setup, resolution) {
