@@ -574,13 +574,21 @@ impl<'a> Checks<'a, '_, '_> {
             if !self.line_clear(motion)? {
                 return Ok(None);
             }
-            // The terminal pose can already clear the actual stock even
-            // when its enclosure overlaps the cutter. A positive swept gap
-            // is enough for an exit that starts next to a cut surface.
+            // The terminal pose can clear the actual stock even when its
+            // enclosure overlaps the cutter. Reserve the downstream motion
+            // error before treating this near-stock withdrawal as non-cutting.
+            // Lowering measures orientation at the tool reach. Expand both
+            // budgets to cover the furthest point of the assembly.
+            let lever = self.env.assembly.reach();
+            let scale = (self.radius / if lever > 0.0 { lever } else { 1.0 }).max(1.0);
+            let tolerance = self.env.tolerance;
+            let execution_margin = scale
+                * (tolerance.share(ToleranceStage::Orientation)
+                    + tolerance.share(ToleranceStage::Post));
             if self
                 .stock
                 .is_some_and(|stock| !stock.source.contains(from.tip))
-                && self.stock_clear(motion, false, CURVE_EPS)?
+                && self.stock_clear(motion, false, execution_margin)?
             {
                 return Ok(Some(vec![motion]));
             }
