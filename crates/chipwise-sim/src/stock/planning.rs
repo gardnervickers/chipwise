@@ -311,6 +311,7 @@ pub fn sweep(
             .collect(),
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
+        final_deviation: Samples::default(),
         part: None,
         finish_tolerance: settings.finish_tolerance,
         removal: None,

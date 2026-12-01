@@ -19,6 +19,8 @@ use crate::{
     sweep::{Motion, Sweep},
 };
 
+pub(crate) mod machine;
+
 /// Lowered input and checked program for a coupon or registered case.
 #[derive(Debug)]
 pub struct PostedCase {
@@ -50,6 +52,7 @@ pub struct DecodedProgram {
     pub(crate) physical_lines: Vec<usize>,
     pub(crate) fidelity_gates: Vec<Gate>,
     pub(crate) spacing_mm: f64,
+    pub(crate) machine_trace: Option<machine::Trace>,
 }
 
 impl DecodedProgram {
@@ -63,8 +66,15 @@ impl DecodedProgram {
         case: &Case,
         removal: Option<RemovalAuthorization>,
     ) -> Result<PostedReplay, Error> {
+        let machine_collision = self
+            .machine_trace
+            .map(|trace| trace.first_collision(case))
+            .transpose()?
+            .flatten();
+        let mut sweep = crate::sweep::sweep_motion(case, self.motion, self.spacing_mm, removal)?;
+        sweep.machine_collision = machine_collision;
         Ok(PostedReplay {
-            sweep: crate::sweep::sweep_motion(case, self.motion, self.spacing_mm, removal)?,
+            sweep,
             physical_lines: self.physical_lines,
             fidelity_gates: self.fidelity_gates,
         })
@@ -150,7 +160,7 @@ impl PostedCase {
 /// Borrowed selections for a posted replay or export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct L4Options<'a> {
-    /// Bundled machine profile name.
+    /// Bundled machine profile name or path to a JSON or YAML profile.
     pub machine: &'a str,
     /// TCP post dialect identifier.
     pub dialect: &'a str,
@@ -193,11 +203,9 @@ pub(crate) fn post_with_setup(
     options: L4Options<'_>,
     rigid: Rigid<Part, Part>,
 ) -> Result<PostedCase, Error> {
-    let profile = options.machine;
-    let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
     post_with_machine(
         case,
-        machine,
+        resolve_profile(options.machine)?,
         options.dialect,
         &tcp::Options {
             native_splines: options.native_splines,
@@ -271,8 +279,16 @@ pub(crate) fn lower_case(
     profile: &str,
     rigid: Rigid<Part, Part>,
 ) -> Result<CaseLowering, Error> {
-    let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
-    lower_case_with_machine(case, machine, rigid)
+    lower_case_with_machine(case, resolve_profile(profile)?, rigid)
+}
+
+fn resolve_profile(profile: &str) -> Result<MachineModel, Error> {
+    let machine = if profiles::NAMES.contains(&profile) {
+        profiles::named(profile)
+    } else {
+        MachineModel::from_path(profile)
+    };
+    machine.map_err(|error| Error::Invalid(error.to_string()))
 }
 
 fn lower_case_with_machine(
@@ -354,8 +370,14 @@ fn lower_case_with_machine(
         ..LowerOptions::default()
     };
     let paths: Vec<_> = case.operations.iter().map(|op| op.path.clone()).collect();
-    let lowered = lower(&paths, &machine, &setup, &lower_options, None)
-        .map_err(|e| Error::Lowering(e.to_string()))?;
+    let lowered = if machine.bodies().is_empty() {
+        lower(&paths, &machine, &setup, &lower_options, None)
+    } else {
+        let blank = machine::initial_stock(case)?;
+        let geometry = machine::Geometry::new(case, &machine, &blank)?;
+        lower(&paths, &machine, &setup, &lower_options, Some(&geometry))
+    }
+    .map_err(|e| Error::Lowering(e.to_string()))?;
     Ok(CaseLowering {
         machine,
         setup,
