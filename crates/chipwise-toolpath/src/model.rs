@@ -1,3 +1,4 @@
+use crate::CubicSpline;
 use crate::geometry::{Aabb3, Curve3, Point3, Unit3, Vec3};
 use chipwise_geom::tolerance::ToleranceUse;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,21 @@ pub enum Span {
         axis: Unit3,
         /// Ordered curves, which may lie in any part-frame plane.
         moves: Vec<Move>,
+    },
+    /// One regular clamped cubic tip curve in part-frame millimetres.
+    /// A single pose axis applies to the entire span. Orientation changes
+    /// require another span with an explicit transition.
+    Spline {
+        /// Part-frame unit direction from tip to spindle.
+        axis: Unit3,
+        /// Cubic over the tool-tip positions, independent of feed.
+        curve: CubicSpline,
+        /// Machining intent throughout the spline.
+        kind: MoveKind,
+        /// Tool-tip speed relative to the part.
+        feed: Feed,
+        /// Pass, face and compensation metadata. Wear transitions require linear leads.
+        tag: MoveTag,
     },
     /// Poses sampling a path with interpolated tool orientation.
     Simultaneous {
@@ -433,6 +449,10 @@ impl Span {
                 tip: motion.curve.start(),
                 axis: *axis,
             }),
+            Self::Spline { axis, curve, .. } => Some(Pose {
+                tip: curve.start(),
+                axis: *axis,
+            }),
             Self::Simultaneous { samples, .. } => samples.first().map(PoseSample::pose),
             Self::Cycle { axis, holes, .. } => holes.first().map(|hole| hole.return_pose(*axis)),
             Self::Reposition { from, .. } => Some(*from),
@@ -446,6 +466,10 @@ impl Span {
         match self {
             Self::ConstantAxis { axis, moves } => moves.last().map(|motion| Pose {
                 tip: motion.curve.end(),
+                axis: *axis,
+            }),
+            Self::Spline { axis, curve, .. } => Some(Pose {
+                tip: curve.end(),
                 axis: *axis,
             }),
             Self::Simultaneous { samples, .. } => samples.last().map(PoseSample::pose),
@@ -501,6 +525,13 @@ impl Toolpath {
                     .filter(|motion| motion.kind.is_cutting())
                     .map(|motion| motion.curve.length())
                     .sum(),
+                Span::Spline { curve, kind, .. } => {
+                    if kind.is_cutting() {
+                        curve.length()
+                    } else {
+                        0.0
+                    }
+                }
                 Span::Simultaneous { samples, .. } => samples
                     .windows(2)
                     .filter(|pair| pair[1].kind.is_cutting())
@@ -518,7 +549,7 @@ impl Toolpath {
     /// Bounds of the specified tool-tip path in part-frame millimetres.
     /// Includes cycle depths, return levels and fine-bore shifts. For a
     /// reposition only the endpoints are specified. Bounds of circular
-    /// curves may be conservative. A path with no tip poses gives an empty box.
+    /// curves and splines may be conservative. A path with no tip poses gives an empty box.
     pub fn bounds(&self) -> Aabb3 {
         let mut bounds = Aabb3::empty();
         for span in &self.spans {
@@ -528,6 +559,7 @@ impl Toolpath {
                         bounds = bounds.union(&motion.curve.bounds());
                     }
                 }
+                Span::Spline { curve, .. } => bounds = bounds.union(&curve.bounds()),
                 Span::Simultaneous { samples, .. } => {
                     for sample in samples {
                         bounds.include_point(sample.tip);

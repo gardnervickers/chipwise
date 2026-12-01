@@ -177,8 +177,8 @@ fn header_errors_are_typed_even_with_an_incompatible_payload() {
         }),
     );
     assert_eq!(
-        ToolpathDocument::from_json_str(r#"{"format":"chipwise-toolpath","version":2,"paths":[]}"#),
-        Err(DocumentError::UnsupportedVersion { found: 2 }),
+        ToolpathDocument::from_json_str(r#"{"format":"chipwise-toolpath","version":3,"paths":[]}"#),
+        Err(DocumentError::UnsupportedVersion { found: 3 }),
     );
     let document = ToolpathDocument::new(Vec::new());
     assert_eq!(

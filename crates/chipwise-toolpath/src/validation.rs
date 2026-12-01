@@ -411,6 +411,29 @@ impl Validator {
                     );
                 }
             }
+            Span::Spline {
+                curve,
+                kind,
+                feed,
+                tag,
+                ..
+            } => {
+                self.item(0, curve.start());
+                if curve.start().distance(curve.end()) <= self.opts.continuity {
+                    self.error(
+                        ValidationCode::ZeroLengthMove,
+                        "Spline endpoints are within the continuity distance.",
+                    );
+                }
+                self.feed(*feed, Some(*kind));
+                self.tag(tag);
+                if tag.wear.is_some() {
+                    self.error(
+                        ValidationCode::InvalidWearCompensation,
+                        "Start and cancel wear compensation on linear leads.",
+                    );
+                }
+            }
             Span::Simultaneous { samples, .. } => {
                 if samples.len() < 2 {
                     self.error(
@@ -1224,6 +1247,13 @@ mod tests {
                             slots.feed(&mut motion.feed);
                             slots.tag(&mut motion.tag);
                         }
+                    }
+                    Span::Spline {
+                        axis, feed, tag, ..
+                    } => {
+                        slots.directions.push(axis);
+                        slots.feed(feed);
+                        slots.tag(tag);
                     }
                     Span::Simultaneous { samples, .. } => {
                         for sample in samples {
