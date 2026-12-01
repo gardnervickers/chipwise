@@ -10,9 +10,9 @@
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{EntryStyle, OrderingMode},
+    link::{EntryStyle, OrderingMode, StockLinking},
     pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection, Stage},
 };
 use chipwise_geom::{
     Point2, Vec3,
@@ -265,38 +265,49 @@ impl NextPlanner for Planner {
         let strategy = from_stock
             .as_ref()
             .map_or(&pattern as &dyn Pattern, |pattern| pattern);
-        if from_stock.is_some() {
+        let op = OpInput {
+            op: OpId(operation.id.clone()),
+            tool: ToolId(tool.into()),
+            chart: &chart,
+            region: None,
+            pattern: strategy,
+            policy: &policy,
+            projection: Projection::CheckOnly,
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            allowance: 0.,
+            depth: floor,
+            feeds: MoveFeeds {
+                cut: feed,
+                lead: feed,
+                plunge,
+                ramp: plunge,
+                link: feed,
+                retract: feed,
+                rapid: None,
+            },
+            clearance_margin: links.safe_distance,
+            parameters: Default::default(),
+        };
+        let mut planned = if from_stock.is_some() {
             // Generated rough paths enter from proven air or start with a ramp
             // on their own ring. An independent tangent entry can open a new slot.
             links.ordering = OrderingMode::AsPrepared;
-        }
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id.clone()),
-                tool: ToolId(tool.into()),
-                chart: &chart,
-                region: None,
-                pattern: strategy,
-                policy: &policy,
-                projection: Projection::CheckOnly,
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.,
-                depth: floor,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: links.safe_distance,
-                parameters: Default::default(),
-            },
-            links,
-        )?;
+            // Check prepared exterior links against the larger incoming
+            // snapshot first. If a link needs material removed by an earlier
+            // pass, retry with rolling stock as the clearance source.
+            let mut incoming = links.clone();
+            incoming.stock_linking = StockLinking::Incoming;
+            incoming.local_stock_clearance = true;
+            match chain(&op, incoming) {
+                Err(NextPlanError::Pipeline { source, .. }) if source.stage == Stage::Linking => {
+                    chain(&op, links)
+                }
+                result => result,
+            }
+        } else {
+            chain(&op, links)
+        }?;
         let mut spindle = rpm;
         if let Some(stock_pattern) = from_stock {
             let report = stock_pattern.report();

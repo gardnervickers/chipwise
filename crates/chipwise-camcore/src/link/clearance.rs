@@ -14,7 +14,7 @@ use chipwise_kinematics::{
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
 
-use super::{ClearanceChoice, LinkOptions, stock::BorrowedDistance};
+use super::{ClearanceChoice, LinkOptions, stock::StockSource};
 use crate::{
     chart::Chart,
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
@@ -85,7 +85,7 @@ impl<'a> ContactPoseClearance<'a> {
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
         let stock = stock
-            .map(|source| stock_scene(BorrowedDistance(source), scene.backend()))
+            .map(|source| stock_scene(StockSource::Borrowed(source), scene.backend()))
             .transpose()?;
         Self::prepare(scene, assembly, stock, options)
     }
@@ -147,6 +147,14 @@ impl PoseClearance for ContactPoseClearance<'_> {
                 .map_or(f64::NEG_INFINITY, |checker| checker.pose_margin(tip, axis))
         });
         fixed.min(stock) - self.options.required_margin
+    }
+
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.fixed.translation_is_clear(from, to, axis)
+            && self.stock.as_ref().is_none_or(|scene| {
+                ClearanceChecker::new(scene, self.assembly, self.options)
+                    .is_ok_and(|checker| checker.translation_is_clear(from, to, axis))
+            })
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {

@@ -7,7 +7,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, plan},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, plan},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
@@ -21,8 +21,87 @@ use chipwise_kinematics::{
 };
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{
-    Clearance, Feed, MoveKind, OpId, Pose, PoseSample, RepositionReason, Span, ToolId, Toolpath,
+    Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, OpId, Pose, PoseSample,
+    RepositionReason, Span, ToolId, Toolpath,
 };
+
+#[test]
+fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
+    let part = box_mesh(Point3::new(-8.0, -4.0, -5.0), Point3::new(8.0, 4.0, -3.0));
+    let fixture = box_mesh(Point3::new(0.0, -0.5, -1.0), Point3::new(1.0, 0.5, 2.0));
+    let mut scene = ClearanceScene::new();
+    scene.add_part("part", &part, 0.0, 0.0).unwrap();
+    scene
+        .add_mesh("clamp", ObstacleKind::Fixture, &fixture, 0.0)
+        .unwrap();
+    let stock = stock_under_work();
+    let env = PlanEnv {
+        part: &part,
+        part_bvh: &Bvh::new(&part),
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: &tool(),
+        admissible: &Admissible::All,
+        tolerance: ToleranceBudget::finishing(),
+        stock: Some(&stock),
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let pattern = Poses(Vec::new());
+    let job = operation(&chart, &pattern);
+    let cycle = HoleCycle {
+        kind: CycleKind::Drill,
+        feed: Feed::PerMinute(100.0),
+        dwell_s: None,
+        peck: None,
+        reentry: None,
+        lift: None,
+        shift: None,
+        shift_angle: None,
+        pitch: None,
+    };
+    let mut holes = [-6.0, -3.0, 5.0].map(|x| {
+        (
+            cycle,
+            HoleTarget {
+                top: Point3::new(x, 0.0, 0.5),
+                depth: 2.5,
+                retract: 3.5,
+            },
+        )
+    });
+    let linker = StandardLinker::new(LinkOptions::default(), Some(&stock));
+    let spans = linker
+        .link_cycles(Unit3::Z, &holes, None, &job, &env)
+        .unwrap();
+    let [
+        approach,
+        Span::Cycle { holes: near, .. },
+        Span::ConstantAxis { moves, .. },
+        Span::Cycle { holes: far, .. },
+    ] = spans.as_slice()
+    else {
+        panic!("expected two R-plane holes followed by an initial-plane cycle: {spans:?}");
+    };
+    assert_eq!(approach.start_pose().unwrap().tip.z, 4.0);
+    assert_eq!(near.len(), 2);
+    assert!(near.iter().all(|hole| hole.retract == 0.0));
+    assert_eq!(far[0].retract, 3.5);
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[1].curve.start(), Point3::new(-3.0, 0.0, 4.0));
+    assert_eq!(moves[1].curve.end(), Point3::new(5.0, 0.0, 4.0));
+
+    holes[0].1.top.z = -1.1;
+    holes[0].1.depth = 0.9;
+    holes[0].1.retract = 5.1;
+    let blocked = linker
+        .link_cycles(Unit3::Z, &holes, None, &job, &env)
+        .unwrap_err();
+    assert_eq!(blocked.kind, PlanErrorKind::CollisionUnresolved);
+    assert_eq!(blocked.location, Some(holes[0].1.top));
+}
 
 #[test]
 fn linked_table_table_covers_start_orientation_change_and_end() {
@@ -343,10 +422,20 @@ fn linked(
         cancellation: Default::default(),
         progress: None,
     };
-    let job = OpInput {
+    let job = operation(&chart, pattern);
+    plan(
+        &job,
+        &mut env,
+        &StandardLinker::new(LinkOptions::default(), stock),
+    )
+    .unwrap()
+}
+
+fn operation<'a>(chart: &'a PlaneChart, pattern: &'a Poses) -> OpInput<'a> {
+    OpInput {
         op: OpId("linked clearance".into()),
         tool: ToolId("cutter".into()),
-        chart: &chart,
+        chart,
         region: None,
         policy: &ChartNormal,
         projection: Default::default(),
@@ -366,13 +455,7 @@ fn linked(
         },
         clearance_margin: 1.0,
         parameters: Default::default(),
-    };
-    plan(
-        &job,
-        &mut env,
-        &StandardLinker::new(LinkOptions::default(), stock),
-    )
-    .unwrap()
+    }
 }
 
 fn stock_under_work() -> AnalyticStock {

@@ -324,6 +324,7 @@ impl Tool {
             | LibraryKind::SingleFluteEndmill
             | LibraryKind::FaceMill
             | LibraryKind::Reamer
+            | LibraryKind::BoringBar
             | LibraryKind::Counterbore
             | LibraryKind::ThreadMill => (ToolKind::Flat, nominal_diameter),
             _ => return None,
