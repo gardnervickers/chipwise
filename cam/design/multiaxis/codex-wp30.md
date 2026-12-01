@@ -114,3 +114,105 @@ scripts/check.sh --fast` with `CARGO_BUILD_JOBS=8` and
 `CARGO_TARGET_DIR=$PWD/target`. Do not run the full suite; do not push.
 Finish with a `## Status` section: what passes, plan times, measured
 numbers, mutations, and upstream gaps.
+
+## Status
+
+The fixed-axis adapters plan in the resolved operation chart. The chart uses
+the setup origin, projects its X direction into the indexed plane, and keeps
+the physical setup mount for lowering and fixtures. Rotary requests and
+part-frame vectors resolve through the machine's admissible set. The resolver
+selects the legal joint solution with the least sum of absolute rotary
+travel from the preceding planned operation. Lowering uses that selection for
+the entire operation. The job passes the committed part-frame stock into
+the next plan and uses that incoming stock for its reposition checks.
+The Workbench and job API author the index. Setup sheets list the selected
+unwrapped rotary words.
+
+The single-table default retracts to a cylinder about the mounted rotary
+pivot, 2 mm beyond the blank. Dual-table, head/table, and head/head profiles
+use a sphere 2 mm beyond the blank's bounding radius. The tool retracts on
+the outgoing axis, turns at a fixed carriage position sampled with at most
+2.5° total angular travel per TCP chord, and approaches on the new axis.
+Lowering certifies the actual TCP chords against part, incoming stock,
+and workholding meshes. The vise and jaws are in the part frame, so they
+move with the table during the sweep relative to the active tool, holder,
+and modeled spindle nose. It raises the clearance on failed attempts,
+then reports the blocked part-frame location. The test profiles supply a
+synthetic spindle-nose envelope.
+
+Both TCP posts use their existing controller planes in the programmed
+frame. Principal-plane arcs can remain G2/G3. Oblique arcs are chorded
+within the tessellation share. Indexed wear requires a rotated work plane.
+The existing TCP post also refuses wear on a rotary machine at a neutral
+index.
+
+### Evidence
+
+All five fixed-axis strategies passed posted replay on `xyza-table`,
+`xyzac-table-table`, `xyzac-tight`, `xyzbc-head-table`, and
+`xyzbc-head-head`. The four-flat sample used A0, A90, A180, A270,
+and a return to A360. It removed 14.710 mm³ with zero measured gouge,
+collisions, and scoped leftover, and retained all 148 arcs. The compound
+housing removed 2.033 mm³
+with 0.0166 mm maximum gouge and zero collisions. Its maximum scoped
+leftover after parallel finishing was 0.01771 mm. One- and four-thread
+planning posted identical bytes. The A37 replay agreed with the pre-rotated
+XYZ coupon. The Fixed-Z comparison exercised the cutting blocks shared
+by the TCP and XYZ posts.
+
+| Coupon | Operation plan range | Total plan including stock commits |
+| --- | ---: | ---: |
+| Four-flat | 0.57–338.00 ms | 1,975.26 ms |
+| Compound housing, four Rayon threads | 3.28–226.67 ms | 364.81 ms |
+| Isolated strategy and profile matrix | 2.18–214.74 ms | One operation per case |
+
+The coupon figures are single-run measurements. Several four-flat
+operations exceeded 250 ms in that run. The warm sample gate is asserted on
+the Workbench bracket with target recognition warm and operation generation
+forced.
+
+The reversed A sign left 0.30822 mm on a target against a 0.225 mm limit.
+The dropped reposition failed the posted continuity readback. Resetting the
+stock after the first index increased cutting travel from 51.355 mm to
+57.855 mm. The projecting vise jaw forced a higher retract under the
+default policy. With restricted lift, the sweep was blocked at
+`[-2.55, 17.996419, 35.422551]` mm.
+
+The Workbench bracket restored, planned, simulated and posted A0 and A90
+in one setup. The 4,560-byte NC passed replay at 0.5 mm pitch with zero
+measured gouge, collisions, rapids through stock, and scoped leftover on
+the top and back faces. The setup sheet reported both indexes. Two runs
+measured warm operation medians of 6.78 and 144.73 ms, then 15.30 and
+232.68 ms on the final app code while the fast suite was running. The
+limit was 250 ms per operation in both runs. The final run had cold
+operation times of 9.74 and 142.71 ms and a median warm restore-to-plan
+wall time of 815 ms, including stock commit and app overhead. The
+[indexed metrics](../../acceptance/metrics/indexed/) record the sample
+and coupon results.
+
+Generate the reviewer job and its NC, setup sheet, and metrics from the
+worktree.
+
+```sh
+RAYON_NUM_THREADS=8 CHIPWISE_WP30_JOBS=/tmp/chipwise-wp30-jobs CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR="$PWD/target" \
+  nix develop /home/gvickers/src/github.com/gardnervickers/chipwise -c \
+  cargo test --profile ci -p chipwise-cam-server --lib indexed_bracket_workbench_job \
+  -- --ignored --nocapture
+```
+
+### Upstream gaps
+
+- Rotated work-plane posting remains T2. Workbench tool changes use the
+  controller's tool-change behavior, and the sweep geometry covers the active
+  tool assembly and mounted workholding during programmed motion.
+- Absolute linear travel depends on a measured work offset and gauge length
+  in kinematics. Workbench jobs currently provide the controller offset ID.
+  With unknown starting joints, the first posted index is a setup
+  precondition.
+- The spindle envelope covers the modeled nose. Additional physical machine
+  bodies and measured installed fixtures require calibrated profile geometry.
+  The evidence here is from software replay.
+- Indexed STEP target recognition supports an enclosing outside section.
+  Other contours can use explicitly authored loops in the indexed chart.
+  Shared selected-face support for the surface finish adapters remains
+  a camcore follow-up.

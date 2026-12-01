@@ -1,0 +1,433 @@
+use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
+
+use chipwise_cam::{
+    OperationPlanningSource,
+    engine::environment::{assembly_for_machine, part_mesh, setup_mount},
+};
+use chipwise_camcheck::{
+    Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
+};
+use chipwise_geom::{TriMesh, Vec3};
+use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
+use chipwise_toolpath::{MoveKind, Span};
+
+use super::*;
+use crate::{draft::Draft, output, presentation::DiagnosticLabels, program::LoweredSetup};
+
+const OPERATIONS: [(&str, &str, f64, f64, Vec3); 2] = [
+    (
+        "d45dfca9-82d8-4eb2-bae9-b243db89560a",
+        "Face top",
+        0.,
+        0.,
+        Vec3::Z,
+    ),
+    (
+        "b7f5b086-518c-4b59-b878-f82a52f6c098",
+        "Face back",
+        90.,
+        40.,
+        Vec3::Y,
+    ),
+];
+const SPACING_MM: f64 = 0.5;
+const WARM_BUDGET_MS: f64 = 250.;
+
+#[tokio::test]
+#[ignore = "STEP sample and whole-stock posted replay"]
+async fn indexed_bracket_workbench_job() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let part = session.lock().unwrap().part.clone().unwrap();
+    let file = format!("{job}/file");
+    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    draft["settings"]["machine"]["profileId"] = json!("xyza-table");
+    draft["settings"]["origin"] = json!({"x":"center","y":"center","z":"partTop"});
+    draft["settings"]["stock"] =
+        json!({"mode":"offset","sides":0.,"top":0.8,"bottom":0.,"perSide":{"maxY":0.8}});
+    draft["settings"]["workholding"] = json!("none");
+    draft["settings"]["prefs"]["keepOperationOrder"] = json!(true);
+    draft["engine"]["setups"] = json!([{"id":"top","side":"top","fixture":"none"}]);
+    let typed: Draft = serde_json::from_value(draft.clone()).unwrap();
+    let recognized = chipwise_cam::Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            typed.prepare(&part).unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap();
+    draft["engine"]["operations"] = json!(recognized.job.operations);
+    let ops = draft["engine"]["operations"].as_array_mut().unwrap();
+    for op in ops.iter_mut() {
+        op["enabled"] = json!(false);
+    }
+    let first_index = ops.len();
+    for (order, (id, name, a, floor, _)) in OPERATIONS.into_iter().enumerate() {
+        ops.push(json!({
+            "id":id,"name":name,"setup":"top","kind":"facing","order":first_index + order,
+            "orientation":{"kind":"rotary","a":a},
+            "geometry":{"floor_z":floor},
+            "overrides":{"tool":"fm25","stepover_mm":12.5}
+        }));
+    }
+
+    // Change only spindle speed to exercise actual generation with warm
+    // target recognition. Keep the resulting path and stock in the same job.
+    let mut plan_trials = [[0.; 2]; 4];
+    let mut job_trials = [0.; 4];
+    for (trial, rpm) in [5100., 5110., 5120., 5130.].into_iter().enumerate() {
+        for op in &mut draft["engine"]["operations"].as_array_mut().unwrap()[first_index..] {
+            op["overrides"]["spindle_rpm"] = json!(rpm);
+        }
+        let start = Instant::now();
+        let edit = call(&app, "PUT", &file, draft.clone(), StatusCode::OK).await;
+        job_trials[trial] = elapsed_ms(start);
+        let planned = session.lock().unwrap().require_plan().unwrap();
+        assert_eq!(edit["job"]["planRevision"], edit["rev"], "{edit}");
+        assert_eq!(planned.programs.len(), 1);
+        let paths = &planned.programs[0].toolpaths;
+        assert_eq!(paths.len(), 2, "{:?}", planned.operation_outcomes);
+        for (i, (id, _, a, _, axis)) in OPERATIONS.into_iter().enumerate() {
+            assert_eq!(paths[i].op.0, id);
+            let op = edit["job"]["setups"][0]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["id"] == id)
+                .unwrap();
+            assert_eq!(op["status"], "generated", "{op}");
+            assert!(
+                op["readouts"]["rotaryIndex"]["A"]
+                    .as_f64()
+                    .is_some_and(|actual| (actual - a).abs() < 1e-8),
+                "{op}"
+            );
+            assert!(paths[i].cutting_length() > 0.);
+            assert!(
+                paths[i]
+                    .spans
+                    .iter()
+                    .filter_map(|span| match span {
+                        Span::ConstantAxis { axis, moves }
+                            if moves.iter().any(|movement| movement.kind == MoveKind::Cut) =>
+                        {
+                            Some(axis.get())
+                        }
+                        _ => None,
+                    })
+                    .all(|actual| actual.distance(axis) < 1e-9)
+            );
+            let activity = planned
+                .operation_outcomes
+                .iter()
+                .find(|outcome| outcome["id"] == id)
+                .unwrap()
+                .planning
+                .unwrap();
+            assert_eq!(activity.source, OperationPlanningSource::Planned);
+            plan_trials[trial][i] = activity.time_ms;
+        }
+        assert!(paths[1].spans.iter().any(|span| matches!(
+            span,
+            Span::Reposition { from, to, .. } if from.axis.angle_to(&to.axis) > 1.
+        )));
+    }
+    let warm_medians = std::array::from_fn::<_, 2, _>(|i| {
+        let mut times = [plan_trials[1][i], plan_trials[2][i], plan_trials[3][i]];
+        times.sort_by(f64::total_cmp);
+        times[1]
+    });
+    eprintln!(
+        "Indexed bracket strategy trials {plan_trials:?} ms, restore-to-plan {job_trials:?} ms"
+    );
+
+    let simulation = call(
+        &app,
+        "GET",
+        &format!("{job}/sim?setup=top&resolution=32"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(simulation["source"], "lowered", "{simulation}");
+    assert_eq!(simulation["joints"], json!(["x", "y", "z", "a"]));
+    assert_eq!(simulation["ops"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        simulation["summary"]["collisions"].as_u64(),
+        Some(0),
+        "{simulation}"
+    );
+    call(
+        &app,
+        "POST",
+        &format!("{job}/verify"),
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let verification = timeout(Duration::from_secs(30), async {
+        loop {
+            let value = call(
+                &app,
+                "GET",
+                &format!("{job}/verify"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            if value["current"] == true {
+                break value;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        verification["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["severity"] != "error"),
+        "{verification}"
+    );
+
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({"programNumber":3030,"split":"single"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    assert_eq!(posted["files"].as_array().unwrap().len(), 1);
+    assert_eq!(posted["sections"].as_array().unwrap().len(), 2);
+    let text = request(
+        &app,
+        "GET",
+        posted["files"][0]["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let sheet = call(
+        &app,
+        "GET",
+        &format!("{job}/setup-sheet.json"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    for (id, name, a, _, _) in OPERATIONS {
+        let row = sheet["setups"][0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["name"] == name)
+            .unwrap_or_else(|| panic!("Missing {id} from the setup sheet: {sheet}"));
+        assert!(
+            row["rotary_index"]["A"]
+                .as_f64()
+                .is_some_and(|actual| (actual - a).abs() < 1e-8),
+            "{row}"
+        );
+    }
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let replay = verify_posted(&part, &planned, &text);
+    let report = json!({
+        "case":"indexed/bracket","machine":"xyza-table","index_degrees":[0,90],
+        "cold_plan_ms":plan_trials[0],"warm_plan_ms":warm_medians,
+        "warm_plan_trials_ms":&plan_trials[1..],"warm_per_operation_budget_ms":WARM_BUDGET_MS,
+        "restore_to_plan_ms":job_trials,"posted_bytes":text.len(),"posted_replay":replay,
+    });
+    eprintln!("{report}");
+    if let Some(output) = std::env::var_os("CHIPWISE_WP30_JOBS") {
+        let output = PathBuf::from(output);
+        let saved = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+        let envelope = json!({
+            "format":"chipwise-workbench","version":1,
+            "file":{"name":"bracket.step","sha256":part.sha256},
+            "sample":"bracket","job":saved
+        });
+        fs::create_dir_all(&output).unwrap();
+        fs::write(
+            output.join("bracket-indexed.chipwise.json"),
+            serde_json::to_vec_pretty(&envelope).unwrap(),
+        )
+        .unwrap();
+        fs::write(output.join("bracket-indexed.ngc"), &text).unwrap();
+        fs::write(
+            output.join("bracket-indexed-setup-sheet.json"),
+            serde_json::to_vec_pretty(&sheet).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            output.join("bracket-indexed-metrics.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(
+        warm_medians.into_iter().all(|ms| ms <= WARM_BUDGET_MS),
+        "{report}"
+    );
+}
+
+fn elapsed_ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.
+}
+
+fn verify_posted(part: &chipwise_cam::Part, planned: &Planned, text: &[u8]) -> Value {
+    let program = &planned.programs[0];
+    let lowered = LoweredSetup::build(part, planned, program, None).unwrap();
+    let dialect = output::lookup("linuxcnc").unwrap();
+    let checked = output::post_setup(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        &Default::default(),
+        3030,
+        &DiagnosticLabels::new(None, Some(planned)),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(checked.text.as_bytes(), text);
+    let machine = lowered
+        .lowering
+        .machine
+        .kinematics(&chipwise_kinematics::Setup::default())
+        .unwrap();
+    let decoded = interpret_with_kinematics(
+        &checked.text,
+        &checked.machine_config,
+        machine.as_ref(),
+        &checked.gauge_lengths,
+    );
+    assert!(
+        decoded.program_ended
+            && decoded
+                .diagnostics
+                .iter()
+                .all(|finding| finding.severity != Severity::Error),
+        "{:?}",
+        decoded.diagnostics
+    );
+    for (_, _, angle, _, _) in OPERATIONS {
+        assert!(
+            decoded
+                .segments
+                .iter()
+                .any(|s| { !s.is_rapid() && s.start_a == angle && s.end_a == angle }),
+            "Missing A{angle} cut"
+        );
+    }
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let mut case = Case::from_mesh(
+        "indexed/bracket",
+        "Indexed bracket",
+        part_mesh(part).unwrap(),
+        StockShape::Box {
+            min: stock.min,
+            max: stock.max,
+        },
+    );
+    case.tolerance_mm = planned.job.finish_tolerance_mm;
+    let faces = ["top", "back"];
+    let support = Vec3::from_array(part.bbox.max);
+    for (name, (_, _, _, _, axis)) in faces.into_iter().zip(OPERATIONS) {
+        let ids = faces_at(&case.part, axis, support.dot(axis));
+        assert!(!ids.is_empty(), "Missing bracket {name} faces");
+        case.face_sets.insert(name.into(), ids);
+    }
+    for (path, face) in program.toolpaths.iter().zip(faces) {
+        case.operations.push(OracleOperation {
+            path: path.clone(),
+            allowance_mm: 0.,
+            target_faces: vec![face.into()],
+        });
+    }
+    let mut levers = BTreeMap::new();
+    for (id, definition) in &lowered.definitions {
+        levers.insert(
+            id.clone(),
+            assembly_for_machine(&lowered.library, definition, &lowered.lowering.machine)
+                .unwrap()
+                .reach(),
+        );
+        case.tools.push(ToolDefinition {
+            definition: definition.clone(),
+            holder: lowered.library.holder_for(definition).cloned(),
+            tool_number: lowered.assignments[id].number,
+        });
+    }
+    let setup = setup_mount(&planned.plan["setups"][0]).unwrap();
+    let evidence = PostedCase::from_program(
+        lowered.lowering.machine,
+        setup,
+        lowered.lowering.lowered,
+        checked,
+        levers,
+    )
+    .unwrap();
+    let replay = evidence.replay(&case, SPACING_MM).unwrap();
+    let metrics = replay.measure(&case, SPACING_MM).unwrap();
+    let gates = standard_gates(&case, &metrics);
+    assert!(
+        replay
+            .fidelity_gates
+            .iter()
+            .chain(&gates)
+            .all(|gate| gate.pass),
+        "{:?} {gates:?}",
+        replay.fidelity_gates
+    );
+    assert!(metrics.gouge_max_mm <= case.tolerance_mm);
+    let removed = metrics.removed_volume_mm3;
+    assert!(removed > 0.);
+    let center = Vec3::from_array(part.bbox.min).midpoint(support);
+    let stock_probes = [
+        [center.x, center.y, support.z + 0.5],
+        [center.x, support.y + 0.5, center.z],
+    ];
+    for point in stock_probes {
+        let sim = &replay.sweep.simulation;
+        assert!(
+            sim.contains(point, 0.),
+            "Missing initial material at {point:?}"
+        );
+        assert!(
+            !sim.contains(point, replay.sweep.motion.cycle_time_s),
+            "Indexed face left material at {point:?}"
+        );
+    }
+    json!({"spacing_mm":SPACING_MM,"removed_mm3":removed,"gates":gates})
+}
+
+fn faces_at(
+    mesh: &TriMesh,
+    axis: Vec3,
+    depth: f64,
+) -> std::collections::BTreeSet<chipwise_geom::FaceId> {
+    mesh.faces()
+        .iter()
+        .map(|face| face.id)
+        .filter(|face| {
+            mesh.face_triangle_ranges(*face)
+                .iter()
+                .cloned()
+                .flatten()
+                .all(|index| {
+                    mesh.triangle(index)
+                        .unwrap()
+                        .into_iter()
+                        .all(|point| (point.dot(axis) - depth).abs() < 1e-6)
+                })
+        })
+        .collect()
+}
