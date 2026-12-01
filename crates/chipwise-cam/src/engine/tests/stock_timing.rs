@@ -141,8 +141,10 @@ fn time_samples(registry: &NextRegistry) {
     }
 }
 
+// Known failing: 6.229 s against 3 s at load 57.76 / 65.97 / 76.96
+// (WP-28 pass 4). Roughing speed is a follow-up; keep the budget.
 #[test]
-#[ignore = "cold mold rest planning budget"]
+#[ignore = "cold mold rest planning budget (known failing, see comment)"]
 fn mold_rest_rough_plan_timings() {
     mold_shallow_rest_plan_timing("rest_rough", "em3", 3.0);
 }
