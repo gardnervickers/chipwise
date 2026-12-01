@@ -118,6 +118,13 @@ impl ToolDefinition {
     /// cylinders here. Bullnose corners are analytic here and inscribed
     /// frusta in the stock model, per the simulator's profile-error bound.
     pub fn assembly(&self) -> Result<Assembly, Error> {
+        self.assembly_with_spindle_nose(None)
+    }
+
+    pub(crate) fn assembly_with_spindle_nose(
+        &self,
+        spindle_nose: Option<AxialCylinder>,
+    ) -> Result<Assembly, Error> {
         let tool = self.simulator()?;
         let diameter = tool.diameter;
         let angle = tool.tip_angle.to_radians();
@@ -163,7 +170,7 @@ impl ToolDefinition {
                     .zip(tool.neck_length)
                     .map(|(diameter, length)| AxialCylinder { diameter, length }),
                 gauge_length: Some(tool.effective_gauge_length()),
-                spindle_nose: None,
+                spindle_nose,
             },
             holder.as_ref(),
         )

@@ -80,6 +80,8 @@ pub enum CollisionKind {
     Fixture,
     /// Non-cutting assembly touched the finished part or clearance could not be certified.
     Part,
+    /// A machine body and another component failed the posted clearance check.
+    MachineBody,
 }
 
 /// Collision evidence from the stock or fixture oracle.
@@ -91,8 +93,11 @@ pub struct Collision {
     pub component: String,
     /// The witness occurred on a clearance-intent move.
     pub rapid: bool,
-    /// Fixed obstacle name for fixture findings.
+    /// Name of the opposing fixture or component, when the oracle identifies both.
     pub fixture: Option<String>,
+    /// True if a machine-body sweep could not certify separation at its refinement limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unresolved: bool,
     /// Nominal program time of the witness, in seconds.
     pub time_s: f64,
     /// One-based index in the replay origin table.
@@ -178,7 +183,7 @@ pub struct Metrics {
     pub per_operation: BTreeMap<String, OperationMetrics>,
     /// Inter-pass crest measurements by named face set.
     pub cusp_height_mm: BTreeMap<String, CuspMetrics>,
-    /// Stock and fixture collisions in program order.
+    /// Stock, fixture and machine-body collisions in program order.
     pub collisions: Vec<Collision>,
     /// Connected voxel regions and the source of each worst witness.
     pub regions: Vec<Region>,
@@ -598,6 +603,7 @@ fn collect_collisions(sweep: &Sweep) -> Vec<Collision> {
                 component: component.into(),
                 rapid: rapid(collision.line),
                 fixture: None,
+                unresolved: false,
                 time_s: collision.t,
                 line: collision.line,
                 location: location(
@@ -614,6 +620,7 @@ fn collect_collisions(sweep: &Sweep) -> Vec<Collision> {
         component: collision.component.clone(),
         rapid: rapid(collision.line),
         fixture: Some(collision.fixture.clone()),
+        unresolved: false,
         time_s: collision.time_s,
         line: collision.line,
         location: location(&sweep.motion, collision.line, collision.point_mm),
@@ -624,6 +631,18 @@ fn collect_collisions(sweep: &Sweep) -> Vec<Collision> {
         component: collision.component.clone(),
         rapid: rapid(collision.line),
         fixture: None,
+        unresolved: false,
+        time_s: collision.time_s,
+        line: collision.line,
+        location: location(&sweep.motion, collision.line, collision.point_mm),
+        volume_mm3: None,
+    }));
+    result.extend(sweep.machine_collision.iter().map(|collision| Collision {
+        kind: CollisionKind::MachineBody,
+        component: collision.first.clone(),
+        rapid: rapid(collision.line),
+        fixture: Some(collision.second.clone()),
+        unresolved: collision.unresolved,
         time_s: collision.time_s,
         line: collision.line,
         location: location(&sweep.motion, collision.line, collision.point_mm),

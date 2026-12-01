@@ -1,7 +1,7 @@
 //! Coupon and determinism coverage for the posted replay adapter.
 
 use chipwise_geom::{Point3, Unit3, Vec3};
-use chipwise_kinematics::{LoweredItem, Setup, profiles};
+use chipwise_kinematics::{LoweredItem, MachineModel, Setup, lower, profiles};
 use chipwise_toolpath::{
     Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
 };
@@ -14,6 +14,74 @@ fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'
         setup,
         ..L4Options::new(machine)
     }
+}
+
+#[test]
+fn clear_samples_keep_identical_tcp_paths_without_machine_bodies() {
+    for case in cases()
+        .into_iter()
+        .filter(|case| case.id.contains("pocket") || case.id.contains("sphere"))
+    {
+        let planned = super::lower_case(&case, "xyz", chipwise_geom::Rigid::identity()).unwrap();
+        let mut profile = serde_json::to_value(planned.machine.machine()).unwrap();
+        profile.as_object_mut().unwrap().remove("bodies");
+        profile
+            .as_object_mut()
+            .unwrap()
+            .remove("body_collision_exclusions");
+        let no_bodies = MachineModel::from_json(&profile.to_string()).unwrap();
+        assert!(no_bodies.bodies().is_empty());
+        let paths = case
+            .operations
+            .iter()
+            .map(|op| op.path.clone())
+            .collect::<Vec<_>>();
+        let previous = lower(&paths, &no_bodies, &planned.setup, &planned.options, None).unwrap();
+        assert_eq!(planned.lowered, previous, "{}", case.id);
+    }
+}
+
+#[test]
+fn posted_replay_reports_housing_collision_with_the_nc_line_and_body_names() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    let mut posted = post_case(&case, L4Options::new("xyz")).unwrap();
+    let first = posted.lowered.moves().next().unwrap();
+    let gauge = posted.lowered.tools[first.tool].gauge_length.unwrap();
+    let center = [first.from[0], first.from[1], first.from[2] + gauge];
+    let nc = posted.program.text.clone();
+    let first_nc_line = posted.program.decoded_moves[0].line;
+
+    // Install different collision geometry after generating the checked NC.
+    // The decoder must find the collision without a finding from lowering.
+    let mut profile = serde_json::to_value(posted.machine.machine()).unwrap();
+    profile["table_linear"] = serde_json::json!([]);
+    profile["body_collision_exclusions"] = serde_json::json!([]);
+    profile["bodies"] = serde_json::json!([
+        {"name":"head housing", "mount":"Z", "shape":"box", "center":[0,0,0], "size":[4,4,4]},
+        {"name":"trunnion", "mount":"fixed", "shape":"box", "center":center, "size":[4,4,4]}
+    ]);
+    posted.machine = MachineModel::from_json(&profile.to_string()).unwrap();
+    let replay = posted.replay(&case, 0.5).unwrap();
+    let metrics = replay.measure(&case, 0.5).unwrap();
+    let hit = metrics
+        .collisions
+        .iter()
+        .find(|hit| {
+            hit.kind == crate::metrics::CollisionKind::MachineBody && hit.line == first_nc_line
+        })
+        .expect("posted body collision attributed to the first motion block");
+    assert_eq!(hit.component, "head housing");
+    assert_eq!(hit.fixture.as_deref(), Some("trunnion"));
+    assert!(!hit.unresolved);
+    assert!(
+        crate::gate::standard_gates(&case, &metrics)
+            .iter()
+            .any(|gate| gate.name == "collisions" && !gate.pass)
+    );
+    assert_eq!(posted.program.text, nc);
 }
 
 #[test]

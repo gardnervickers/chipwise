@@ -796,6 +796,12 @@ impl JointMove {
         !matches!(self.kind, MoveKind::Arc { .. }) && !self.has_rotary_motion()
     }
 
+    /// Upper bound on part-frame tip travel per unit path fraction, in mm.
+    pub fn tip_speed_bound(&self, machine: &dyn Kinematics) -> f64 {
+        self.motion_bounds(machine, self.arc(), self.table_rotation(machine), 0.0, 1.0)
+            .0
+    }
+
     pub fn samples(
         &self,
         machine: &dyn Kinematics,

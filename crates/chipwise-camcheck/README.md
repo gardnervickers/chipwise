@@ -93,8 +93,9 @@ nix develop -c cargo run --release -p chipwise-camcheck -- stl \
 
 ## Posted replay and cross-checks
 
-L3 remains the default. Select L4 with a bundled machine profile and
-optionally a TCP post and a named case mounting. The default dialect is
+L3 remains the default. Select L4 with a bundled machine profile name or a
+path to a JSON or YAML profile. A TCP post and named case mounting are
+optional. The default dialect is
 `iso-tcp`. A full L4 run also tries the case's named mountings on the same
 profile. An unreachable additional mounting has a failed transform report
 with a `rigid/lowering` gate that includes the lowering diagnostic. Other
@@ -117,6 +118,14 @@ stock, fixtures, tool geometry, and gate definitions are shared with L3.
 Collisions and gouge regions carry one-based NC lines and canonical
 operation, span and item identifiers. A validation failure before
 posting retains its canonical location.
+
+When the profile defines collision bodies, L4 checks the independently
+decoded TCP trace with the same machine chain used by lowering. The first
+blocking finding identifies the pair of bodies or components and the physical
+NC line.
+The machine-body check uses the initial blank as a conservative bound on
+in-process stock. The volumetric stock replay still checks cutter, shank and
+holder contact against the material present at each move.
 
 Coupons with an authored clearance or lead entry can start from neutral
 rotary angles and exercise lowering's `Start` reposition. A coupon that
@@ -157,7 +166,7 @@ validation, gates and mutation witnesses. `posted::post_case` returns
 the checked text, tool-change and item line ranges, and decoded-to-lowered
 associations for downloading the NC file. `PostedCase::replay` exposes
 swept paths and their physical NC lines for the overlay. `L4Options`
-borrows the profile, dialect and setup names. `RunOptions` remains `Copy`.
+borrows the profile selection, dialect and setup. `RunOptions` remains `Copy`.
 
 ## Canonical replay
 

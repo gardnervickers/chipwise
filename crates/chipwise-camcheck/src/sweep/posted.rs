@@ -17,7 +17,7 @@ use crate::{
     benchmark::{CutBlock, MotionProbe},
     gate::{DEFAULT_SPACING_FACTOR, Gate, Location, Threshold},
     metrics::{self, Metrics},
-    posted::{DecodedProgram, PostedCase, PostedReplay},
+    posted::{DecodedProgram, PostedCase, PostedReplay, machine::Trace},
     sweep::{Level, Motion, MoveOrigin, sweep},
 };
 
@@ -83,6 +83,8 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         ..Motion::default()
     };
     let mut physical_lines = Vec::new();
+    let mut machine_trace = (!posted.machine.bodies().is_empty())
+        .then(|| Trace::new(&posted.machine, &posted.setup, posted.rigid));
     let mut motion_probe = MotionProbe::default();
     motion_probe.result.rewind_count = posted
         .lowered
@@ -219,6 +221,9 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 ));
             }
         }
+        if let Some(trace) = &mut machine_trace {
+            trace.push(*actual, motion.origins.len() + 1, tool);
+        }
         for pair in samples.windows(2) {
             let [(_, t0, from), (_, t1, to)] = [pair[0], pair[1]];
             motion.moves.push(PoseMove {
@@ -269,6 +274,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         physical_lines,
         fidelity_gates,
         spacing_mm: spacing,
+        machine_trace,
     })
 }
 

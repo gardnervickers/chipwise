@@ -319,6 +319,7 @@ dependencies = [
  "chipwise-kinematics",
  "chipwise-post",
  "chipwise-sim",
+ "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
  "rayon",
