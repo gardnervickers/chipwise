@@ -1,5 +1,7 @@
 //! Part-frame inputs shared by job planning and program lowering.
 
+use std::sync::OnceLock;
+
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
     Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, Rigid,
@@ -39,21 +41,31 @@ impl ProgramGeometry {
         Ok(Self {
             part: mesh_from_step(part, swarf)?,
             stock,
-            machine: machine_model(crate::catalogs::machine_profile(&job.machine)?)?,
+            machine: crate::catalogs::machine_model(&job.machine)?,
             tolerance,
         })
     }
 }
 
 pub(crate) fn machine_model(definition: &chipwise_tools::Machine) -> Result<MachineModel, String> {
-    if definition.rotary_axes().is_empty() || definition.tcp.is_none() {
-        // Some profiles describe an offline rotary fixture without TCP.
-        // Their existing Workbench jobs continue to use XYZ lowering.
-        chipwise_kinematics::profiles::named("xyz")
-    } else {
-        MachineModel::from_machine(definition)
+    if definition.tcp.is_some() {
+        return MachineModel::from_machine(definition).map_err(|error| error.to_string());
     }
-    .map_err(|error| error.to_string())
+    // Feeds-only and offline rotary profiles retain the existing XYZ
+    // lowering defaults. These profiles supply no machine collision model.
+    static FALLBACK: OnceLock<Result<MachineModel, String>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            let mut source = chipwise_kinematics::profiles::named("xyz")
+                .map_err(|error| error.to_string())?
+                .machine()
+                .clone();
+            source.additional_fields.remove("table_linear");
+            source.additional_fields.remove("bodies");
+            source.additional_fields.remove("body_collision_exclusions");
+            MachineModel::from_machine(&source).map_err(|error| error.to_string())
+        })
+        .clone()
 }
 
 pub fn setup_mount(setup: &Value) -> Result<Setup, String> {

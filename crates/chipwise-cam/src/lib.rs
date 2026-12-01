@@ -544,7 +544,7 @@ fn plan_inner(
         return Err("tools.maxStickout must be finite and positive".into());
     }
     let machine = catalogs::machine_profile(&job.machine)?;
-    let kinematics = engine::environment::machine_model(machine)?;
+    let kinematics = catalogs::machine_model(&job.machine)?;
     let rotary = !kinematics.rotaries().is_empty();
     let coolant = settings::coolant_setting(&job, machine);
     let effective_coolant = coolant.value;

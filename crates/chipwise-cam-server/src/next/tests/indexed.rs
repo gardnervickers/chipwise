@@ -43,7 +43,8 @@ async fn indexed_bracket_workbench_job() {
     let part = session.lock().unwrap().part.clone().unwrap();
     let file = format!("{job}/file");
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
-    draft["settings"]["machine"]["profileId"] = json!("xyza-table");
+    let machine = std::env::var("CHIPWISE_SAMPLE_MACHINE").unwrap_or_else(|_| "xyza-table".into());
+    draft["settings"]["machine"]["profileId"] = json!(machine);
     draft["settings"]["origin"] = json!({"x":"center","y":"center","z":"partTop"});
     draft["settings"]["stock"] =
         json!({"mode":"offset","sides":0.,"top":0.8,"bottom":0.,"perSide":{"maxY":0.8}});
@@ -240,7 +241,7 @@ async fn indexed_bracket_workbench_job() {
     let planned = session.lock().unwrap().require_plan().unwrap();
     let replay = verify_posted(&part, &planned, &text);
     let report = json!({
-        "case":"indexed/bracket","machine":"xyza-table","index_degrees":[0,90],
+        "case":"indexed/bracket","machine":machine,"index_degrees":[0,90],
         "cold_plan_ms":plan_trials[0],"warm_plan_ms":warm_medians,
         "warm_plan_trials_ms":&plan_trials[1..],"warm_per_operation_budget_ms":WARM_BUDGET_MS,
         "restore_to_plan_ms":job_trials,"posted_bytes":text.len(),"posted_replay":replay,

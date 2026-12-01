@@ -89,7 +89,10 @@ fn time_samples(registry: &NextRegistry) {
         ),
     ] {
         let part = analyse_step(step).unwrap();
-        let job = Job::default();
+        let mut job = Job::default();
+        if let Ok(machine) = std::env::var("CHIPWISE_SAMPLE_MACHINE") {
+            job.machine = machine;
+        }
         let timed = |planner: &mut Planner, job| {
             let start = Instant::now();
             let plan = planner

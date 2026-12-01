@@ -184,6 +184,7 @@ impl App {
         workspace: Option<PathBuf>,
         registry: Option<NextRegistry>,
     ) -> io::Result<Arc<Self>> {
+        chipwise_cam::cutting::external_machine_fingerprint().map_err(io::Error::other)?;
         let workspace = workspace
             .map(|path| {
                 fs::create_dir_all(&path)?;

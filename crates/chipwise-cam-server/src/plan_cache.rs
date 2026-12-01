@@ -43,7 +43,13 @@ impl PlanCache {
     }
 
     pub fn key(step_sha: &str, job: &Value) -> String {
-        key_for_build(BUILD, step_sha, job)
+        let external = chipwise_cam::cutting::external_machine_fingerprint()
+            .ok()
+            .flatten();
+        match external {
+            Some(fingerprint) => key_for_build(&format!("{BUILD}/{fingerprint}"), step_sha, job),
+            None => key_for_build(BUILD, step_sha, job),
+        }
     }
 
     pub fn load(&self, key: &str) -> Option<Planned> {

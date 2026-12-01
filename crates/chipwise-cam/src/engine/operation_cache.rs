@@ -56,6 +56,7 @@ pub(crate) fn scope(
         settings,
         inputs,
         machine,
+        crate::catalogs::external_machine_fingerprint().ok()?,
         registry_revision,
         super::uses_swarf(job),
     ))
