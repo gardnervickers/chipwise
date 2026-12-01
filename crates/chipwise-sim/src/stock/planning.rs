@@ -408,9 +408,7 @@ impl PlanningStock {
                 return Ok(self.cartesian_height(origin, axis, direction[axis]));
             }
         }
-        self.stock
-            .ray_intervals(origin, direction)
-            .map(|ranges| ranges.last().map(|range| range[1]))
+        self.stock.ray_top(origin, direction)
     }
 
     fn cartesian_height(&self, origin: Point, axis: usize, sign: f64) -> Option<f64> {
