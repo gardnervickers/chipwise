@@ -634,6 +634,59 @@ open from pass 4.
 
 Follow-up merge `36aa7a4c` integrates `4c50ebb3` with rest and pencil in the shared selection panels and trim and access diagnostics preserved. Focused Rust and Node tests, posted mold replay, and `scripts/check.sh --fast` passed.
 
+### Speed follow-up
+
+The initial profile sampled open-mesh winding, Clipper offsets and dexel
+history scans. The four-thread enforced run took 11.097 s of plan wall
+time and 14.449 s of process CPU at exit load 76.66 / 80.82 / 74.42.
+
+Rest roughing keeps a planar chart edge whole when the fixed-scene
+assembly sweep, gouge sweep and continuous containment check certify it.
+The resolver retains the dense trim stations when a whole-edge check is
+inconclusive. Successful certificates apply to the original adjacent
+poses and still require ordered pose selection. Fixed-axis sweep results
+also cover their endpoint poses on open meshes. The mold went from
+69,924 to 43,096 checked guide stations.
+
+The pattern skips incremental offsets that have already exhausted the
+existing approximation bound. The distance index and winding evaluation
+use cheaper arithmetic for their common cases. Linking reuses the stock
+support plane across Cartesian passes whose noncutting bands clear it,
+with a scale-dependent roundoff reserve. Native stock queries use exact
+live ray bounds where available. Each rolling commit still runs all
+three dexel sweeps and reports the same removal and collision histories
+in axis order.
+
+Times are seconds. Load is the 1, 5 and 15 minute average at the end of
+the operation. The mold wall time is the operation outcome used by the
+gate. Contact includes the whole-edge certificates built before the
+normal clearance pass.
+
+| Case | Rayon | Pattern | Axis | Contact | Clearance | Arc joins | Linking | Validation | Plan wall | Thread CPU | Process CPU | Load |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Mold, paired baseline | 4 | 1.145 | 0.115 | 0.025 | 2.040 | 0.363 | 2.780 | 0.012 | 6.525 | 1.201 | 12.334 | 27.22 / 43.60 / 62.51 |
+| Mold, passing | 4 | 0.702 | 0.067 | 0.260 | 0.337 | 0.265 | 0.961 | 0.006 | 2.615 | 0.588 | 7.259 | 29.37 / 40.71 / 60.03 |
+| Mold, passing | 8 | 0.727 | 0.053 | 0.173 | 0.248 | 0.196 | 0.976 | 0.006 | 2.398 | 0.695 | 9.808 | 28.10 / 40.06 / 59.61 |
+| Mold, slower repeat | 4 | 0.825 | 0.089 | 0.324 | 0.428 | 0.307 | 1.033 | 0.008 | 3.030 | 0.623 | 8.658 | 40.58 / 35.72 / 50.93 |
+| In-process pocket | 4 | 0.134 | 0.004 | <0.001 | 0.070 | 0.002 | 0.250 | <0.001 | 0.461 | 0.221 | 0.970 | 29.37 / 40.71 / 60.03 |
+| Reference pocket | 4 | 0.130 | 0.004 | <0.001 | 0.051 | 0.001 | 0.274 | <0.001 | 0.461 | 0.234 | 0.971 | 29.37 / 40.71 / 60.03 |
+
+The passing four-thread mold plan used 41% less process CPU than the
+paired baseline. It retained 246 short stay-down transfers and 111
+minimum-lift transfers. Its six rolling stock commits took 0.627 s.
+The 3 s mold and 1 s coupon budgets are unchanged. Some repeats under
+shared-host contention exceeded them.
+
+The mold path has fewer subdivisions along certified edges. Its motion
+SHA-256 matched at one, four and eight Rayon threads. Both roughing
+coupons retained their canonical bytes and passed independent posted
+replay. The draft-well chain also passed independent replay with zero
+gouge, collisions and rapids through stock. All three blend witnesses
+and the 9.814 mm³ unreachable residue measurement reproduced.
+The extra shallow posted check stopped at the spindle readback gate.
+The baseline shallow finishing replay reproduced the mismatch at the
+same operation transition.
+
 ## Upstream gaps
 
 - WP-22 can use the per-level centre region. The current radial spacing
@@ -642,11 +695,9 @@ Follow-up merge `36aa7a4c` integrates `4c50ebb3` with rest and pencil in the sha
   cutter profiles still needs the adaptive kernel. Levels whose
   contact-derived footprints cannot be constructed still need repaired
   input for coverage.
-- The shallow mold roughing time gate remains open after the main merge
-  and batching pass. Rolling native-grid replay and verification of dense
-  cutting geometry still dominate the frozen loaded run. The four-worker
-  CPU estimate leaves work to remove even without host contention.
-  The pocket timing gate is sensitive to host load.
+- The shallow mold and pocket timing gates remain sensitive to concurrent
+  work on the shared host. Rolling native-grid replay and planar offset
+  construction are still substantial costs on the mold.
 - Rounded reference envelopes use finite contact probes. Volume notes
   measure incoming-stock components before applying the rounded reference
   mask. Exact component volumes for the reference-only source and
