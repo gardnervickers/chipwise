@@ -298,7 +298,7 @@ fn modeled(
         let normal = face["direction"]
             .as_array()
             .and_then(|_| v3(&face["direction"]).ok())
-            .map(|model| rotate(section.frame.rows, model));
+            .map(|model| rotate(&section.frame.rows, model));
         let (center, planar_outward) = match (face["kind"].as_str(), normal) {
             (Some("plane"), Some(n)) if n[2] > 0.01 && n[2] < 0.9999 => (None, Some([n[0], n[1]])),
             (Some("cone"), Some(n)) if n[2].abs() > 0.999 => {
@@ -663,7 +663,7 @@ fn legacy_sharp_path(
                 let Ok(direction) = v3(&face["direction"]) else {
                     return false;
                 };
-                let n = rotate(section.frame.rows, direction)[2].abs();
+                let n = rotate(&section.frame.rows, direction)[2].abs();
                 face["kind"] == "plane" && n < 0.001 || face["kind"] == "cylinder" && n > 0.999
             })
             .then_some(parent.is_none())

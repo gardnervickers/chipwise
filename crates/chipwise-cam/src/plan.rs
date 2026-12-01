@@ -192,7 +192,7 @@ pub fn setup_coordinates(
         .ok_or_else(|| format!("unknown setup side {}", setup.side))?;
     let frame = Frame::new(side, stock, stock, part, setup.origin);
     Ok(SetupCoordinates {
-        rotation: *frame.rows,
+        rotation: frame.rows,
         origin_model: frame.origin_model,
         stock: Bounds {
             min: frame.stock.0,
@@ -232,7 +232,7 @@ fn bounds(points: &[V3]) -> (V3, V3) {
 
 /// One setup's coordinates: model point -> rotate -> translate to the setup's zero.
 struct Frame {
-    rows: &'static Rows,
+    rows: Rows,
     zeroed_on: &'static str,
     shift: V3,
     stock: (V3, V3),
@@ -298,7 +298,7 @@ impl Frame {
             origin_model[j] = sum;
         }
         Self {
-            rows,
+            rows: *rows,
             zeroed_on,
             shift,
             stock,
@@ -307,7 +307,7 @@ impl Frame {
         }
     }
     fn point(&self, p: V3) -> V3 {
-        add(rotate(self.rows, p), self.shift)
+        add(rotate(&self.rows, p), self.shift)
     }
     fn triangles(&self, mesh: &[Tri]) -> &[Tri] {
         self.triangles
@@ -327,6 +327,50 @@ impl Frame {
             json!({"min": rp(self.stock.0), "max": rp(self.stock.1)}),
         );
     }
+}
+
+pub(crate) fn indexed_profile(
+    part: &crate::Part,
+    setup: &Value,
+    floor: f64,
+) -> Result<Option<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let origin_model = v3(&setup["origin_model"])?;
+    let stock: Bounds =
+        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    let frame = Frame {
+        rows,
+        zeroed_on: "custom",
+        shift: scale(rotate(&rows, origin_model), -1.0),
+        stock: (stock.min, stock.max),
+        origin_model,
+        triangles: OnceCell::new(),
+    };
+    let faces = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let mesh = &part.mesh;
+    let diagonal = (0..3)
+        .map(|i| (part.bbox.max[i] - part.bbox.min[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let error = surface_error(
+        mesh,
+        &faces,
+        mesh["deflection_mm"].as_f64().unwrap_or(diagonal * 0.001),
+    )?;
+    operation_geometry::outer_wall_target(
+        mesh,
+        &mesh_triangles(mesh)?,
+        &frame,
+        &faces,
+        floor,
+        error,
+    )
 }
 
 fn nums(v: &Value) -> Result<Vec<f64>, String> {
@@ -1631,7 +1675,7 @@ fn finish_surface(
     let vertical_component = |&[a, b, c]: &Tri| {
         let u = add(b, scale(a, -1.));
         let v = add(c, scale(a, -1.));
-        let normal = rotate(frame.rows, cross(u, v));
+        let normal = rotate(&frame.rows, cross(u, v));
         let length = dot(normal, normal).sqrt();
         (length > 1e-12).then(|| normal[2].abs() / length)
     };
@@ -1670,7 +1714,7 @@ fn finish_surface(
             }
         } else if kind == "plane"
             && let Ok(direction) = v3(&face["direction"])
-            && rotate(frame.rows, direction)[2].abs() <= 1e-6
+            && rotate(&frame.rows, direction)[2].abs() <= 1e-6
             && let Ok(centroid) = v3(&face["centroid"])
         {
             // At an internal shoulder the flat pass meets the form at a
@@ -2045,7 +2089,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                     .iter()
                     .filter_map(|(id, face)| {
                         (face["kind"] == "plane"
-                            && rotate(frame.rows, v3(&face["direction"]).ok()?)[2] > 0.999
+                            && rotate(&frame.rows, v3(&face["direction"]).ok()?)[2] > 0.999
                             && (frame.point(v3(&face["centroid"]).ok()?)[2] - part_top).abs()
                                 <= LEVEL_EPS)
                             .then_some(*id)
@@ -2198,7 +2242,7 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
                                         && feature["record"]["radius"]
                                             .as_f64()
                                             .is_some_and(|r| r >= 1. && r <= 3.)
-                                        && upright(feature, &faces, frame.rows)
+                                        && upright(feature, &faces, &frame.rows)
                                             .is_ok_and(|upright| !upright)
                                 });
                                 if tight_blend {

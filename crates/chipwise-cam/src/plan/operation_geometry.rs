@@ -32,7 +32,7 @@ impl Section<'_> {
             oriented = reversed(chain);
             &oriented
         };
-        boundary(chain, self.faces, self.frame, self.frame.rows).ok()?
+        boundary(chain, self.faces, self.frame, &self.frame.rows).ok()?
     }
 
     fn face(&self, id: u64) -> Option<&[Tri]> {
@@ -51,7 +51,7 @@ impl Section<'_> {
             let Ok(normal) = v3(&face["direction"]) else {
                 continue;
             };
-            if rotate(self.frame.rows, normal)[2] < 0.999_999 {
+            if rotate(&self.frame.rows, normal)[2] < 0.999_999 {
                 continue;
             }
             let Some(triangles) = self.face(id).filter(|faces| !faces.is_empty()) else {
@@ -703,7 +703,7 @@ pub(super) fn outer_wall_target(
     }
     let target_faces: std::collections::BTreeSet<_> =
         outer.iter().map(|segment| segment.2).collect();
-    Ok(boundary(&outer, faces, frame, frame.rows)?.map(|outline| {
+    Ok(boundary(&outer, faces, frame, &frame.rows)?.map(|outline| {
         json!({
             "kind":"wall_finish",
             "outer":outline,

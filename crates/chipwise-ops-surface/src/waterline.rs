@@ -1,6 +1,7 @@
 //! Chart-oriented waterline finishing using the contact engine's level sets.
 
 mod flats;
+mod guide;
 mod levels;
 
 use chipwise_camcore::{
@@ -527,17 +528,20 @@ fn append_passes(
                 // direction along the projection ray.
                 let inset = ctx.cutter.profile().max_radius()
                     + 2.0 * ctx.tolerance.share(ToleranceStage::Contact);
-                let directions: Vec<_> = (start..i)
-                    .map(|j| contact(j).map_or(reference_axis, |witness| witness.normal))
+                let vertices = points[start..i]
+                    .iter()
+                    .zip(start..i)
+                    .map(|(&tip, j)| {
+                        let axis = contact(j).map_or(reference_axis, |witness| witness.normal);
+                        (tip - inset * axis.get(), axis)
+                    })
                     .collect();
-                let path = Polyline3::new(
-                    points[start..i]
-                        .iter()
-                        .zip(&directions)
-                        .map(|(&tip, axis)| tip - inset * axis.get())
-                        .collect(),
-                )
-                .map_err(|error| invalid(ctx, error.to_string()))?;
+                let (points, directions): (Vec<_>, Vec<_>) =
+                    guide::smooth(vertices, ctx.tolerance.share(ToleranceStage::Fitting))
+                        .into_iter()
+                        .unzip();
+                let path =
+                    Polyline3::new(points).map_err(|error| invalid(ctx, error.to_string()))?;
                 if path.points().len() != directions.len() {
                     return Err(invalid(ctx, "A projected waterline guide lost a vertex."));
                 }

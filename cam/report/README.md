@@ -135,8 +135,10 @@ These conventions cover details its sketch leaves open.
   motion Z and the highest absolute G0 Z for clearance. The scan uses literal
   coordinates, respects G90/G91, and skips G43, G28 and machine-coordinate
   moves. For setup clearance and retract the sheet shows the highest enabled
-  values. Readouts can also carry `powerPct`, `feedReductionPct` and
-  `notes`. An operation's `calculationNotes` and `reason` appear in its
+  values. Readouts can also carry `powerPct`, `feedReductionPct`, `notes`,
+  and `rotaryIndex` as a map of physical joint letters to angles in degrees.
+  Indexed positions appear on the operation row and in its `rotary_index`
+  JSON field. An operation's `calculationNotes` and `reason` appear in its
   Operations table. Notes may be strings or records with `text` and optional
   `status`. Readiness notes can supply `count`, `detail` and
   `targets[].text` for operation-specific notes. Verify problems can supply

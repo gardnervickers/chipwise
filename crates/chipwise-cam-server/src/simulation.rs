@@ -1,8 +1,8 @@
 //! Lowered canonical replay and revision-local playback artifacts.
 //!
-//! Replay uses the generic XYZ profile and setup work frame. Physical NC line
-//! attribution and fixture sweeps are deferred. The TCP post separately checks
-//! its output with the independent controller decoder.
+//! Replay uses the configured kinematics in the zero-angle setup work frame.
+//! Lowering certifies index sweeps against fixture geometry. The TCP post
+//! separately checks its output with the independent controller decoder.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},

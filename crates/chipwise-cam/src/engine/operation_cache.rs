@@ -288,6 +288,11 @@ fn operation_key(
         &operation.kind,
         authored_setup,
         setup,
+        (
+            inputs.operation_setup,
+            inputs.index.map(|index| index.joints),
+            &operation.orientation,
+        ),
         target,
         &operation.overrides,
         &operation.calculated,
