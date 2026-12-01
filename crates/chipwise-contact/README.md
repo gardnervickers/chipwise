@@ -87,8 +87,28 @@ on its guide worker. Stock snapshot engagement also uses point probes
 and distributes independent poses across workers. Chronological replay
 retains ring packets.
 
-On Apple Silicon, the mold fixture gave these release medians in
-milliseconds (scalar / NEON).
+Detailed clearance scans project triangle vertices and subdivision
+midpoints in f64 packets. A line witness supplies an upper bound. The
+distance to an arc's full circle, padded for roundoff and endpoint
+mismatch, can reject a strictly farther arc. Surviving arc projections
+keep the scalar angle test. The scan consumes samples in the same order
+and uses the original edge order for ties. Support, threshold
+certification and subdivision decisions remain scalar.
+Both backends cache profile arc constants, reuse the root radial
+projection, and shortcut norms with a zero leg.
+
+Cold mold planning on Apple Silicon, in seconds. Each cell gives the
+median and range of four rotated release trials with a fresh planner.
+STEP and job preparation were outside the timer. All serialized plan
+hashes matched the pre-change tree at `eeca9c1`.
+
+| Rayon workers | Before Scalar | Final Scalar | Before NEON | Final NEON |
+|---:|---:|---:|---:|---:|
+| 1 | 34.46 (32.39–37.72) | 32.90 (30.87–35.83) | 34.51 (32.13–36.26) | 27.65 (26.46–28.05) |
+| 8 | 11.88 (11.63–12.17) | 10.76 (10.71–11.60) | 11.88 (11.56–12.92) | 8.99 (8.74–9.19) |
+
+Before the clearance distance packets, the mold fixture gave these
+release medians in milliseconds (scalar / NEON).
 
 | Workload | 1 Rayon worker | 8 Rayon workers |
 |---|---:|---:|

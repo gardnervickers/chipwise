@@ -4,6 +4,8 @@ use chipwise_cutter::{
 use chipwise_geom::{Aabb3, Part, Point3, Rigid, Tool, Vec3, VecIn, glam::DVec2};
 use std::f64::consts::TAU;
 
+mod packet;
+
 use super::support::{ContactError, ToolPose, invalid};
 
 // Keep the products used by triangle projections well inside the f64 range.
@@ -212,24 +214,34 @@ impl Edge {
 
     fn closest(self, point: DVec2) -> DVec2 {
         match self.shape {
-            EdgeShape::Arc(arc) => arc.extreme(point - arc.center).unwrap_or_else(|| {
-                if norm2(self.start - point) <= norm2(self.end - point) {
-                    self.start
-                } else {
-                    self.end
-                }
-            }),
+            EdgeShape::Arc(arc) => {
+                let direction = point - arc.center;
+                self.closest_arc(point, arc, direction, norm2(direction))
+            }
             EdgeShape::Line { length: 0.0, .. } => self.start,
             EdgeShape::Line { unit, length } => {
                 self.start + unit * (point - self.start).dot(unit).clamp(0.0, length)
             }
         }
     }
+
+    fn closest_arc(self, point: DVec2, arc: Arc, direction: DVec2, length: f64) -> DVec2 {
+        arc.extreme_at_length(direction, length).unwrap_or_else(|| {
+            if norm2(self.start - point) <= norm2(self.end - point) {
+                self.start
+            } else {
+                self.end
+            }
+        })
+    }
 }
 
 impl Arc {
     fn extreme(self, direction: DVec2) -> Option<DVec2> {
-        let length = norm2(direction);
+        self.extreme_at_length(direction, norm2(direction))
+    }
+
+    fn extreme_at_length(self, direction: DVec2, length: f64) -> Option<DVec2> {
         if length == 0.0 {
             return None;
         }
@@ -249,6 +261,19 @@ fn norm2(point: DVec2) -> f64 {
         squared.sqrt()
     } else {
         point.x.hypot(point.y)
+    }
+}
+
+// For a zero leg, hypot is exactly the magnitude of the other leg,
+// including positive zero when both are zero.
+#[inline]
+pub(super) fn axis_hypot(x: f64, y: f64) -> f64 {
+    if x == 0.0 && !y.is_nan() {
+        y.abs()
+    } else if y == 0.0 && !x.is_nan() {
+        x.abs()
+    } else {
+        x.hypot(y)
     }
 }
 
@@ -528,7 +553,7 @@ impl Solid {
                 Some(Fast::Disc { inner }) => {
                     let radial = r.clamp(inner, self.r_max);
                     return (
-                        (r - radial).hypot(z - self.z_low),
+                        axis_hypot(r - radial, z - self.z_low),
                         lift(point, r, radial, self.z_low),
                     );
                 }
@@ -550,10 +575,36 @@ impl Solid {
                 witness = candidate;
             }
         }
+        self.finish_distance(point, r, nearest, witness)
+    }
+
+    pub(super) fn distance_samples<const N: usize>(
+        &self,
+        points: [Point3; N],
+        fast: bool,
+        arch: pulp::Arch,
+    ) -> [(f64, Point3); N] {
+        if matches!(arch, pulp::Arch::Scalar) || (fast && self.fast.is_some()) {
+            points.map(|point| self.distance(point, fast))
+        } else {
+            arch.dispatch(packet::Project {
+                solid: self,
+                points,
+            })
+        }
+    }
+
+    fn finish_distance(
+        &self,
+        point: Point3,
+        r: f64,
+        mut nearest: f64,
+        witness: DVec2,
+    ) -> (f64, Point3) {
         if self
             .profile
             .as_ref()
-            .is_some_and(|profile| profile.contains(r, z))
+            .is_some_and(|profile| profile.contains(r, point.z))
         {
             nearest = -nearest;
         }
