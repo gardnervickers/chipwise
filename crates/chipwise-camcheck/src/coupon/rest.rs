@@ -36,6 +36,38 @@ pub fn channel(radius_mm: f64) -> Result<TriMesh, Error> {
         section.push((3.0, 0.0, 6));
     }
     section.extend([(3.0, 3.0, 7), (5.0, 3.0, 8)]);
+    extrude_channel(&section)
+}
+
+/// A 10 mm long channel with the mold's 8° draft and 2 mm floor blends.
+pub fn drafted_channel() -> Result<TriMesh, Error> {
+    let draft = 8_f64.to_radians();
+    let half_width = 5.0;
+    let depth = 3.0;
+    let radius = 2.0;
+    let wall_top = half_width + depth * draft.tan();
+    let centre = half_width - radius * (1.0 - draft.sin()) / draft.cos();
+    let sweep = FRAC_PI_2 - draft;
+    let mut section = vec![(-wall_top - 2.0, depth, 1), (-wall_top, depth, 2)];
+    section.extend((0..=32).rev().map(|i| {
+        let a = sweep * f64::from(i) / 32.0;
+        (-centre - radius * a.sin(), radius * (1.0 - a.cos()), 3)
+    }));
+    if let Some(floor) = section.last_mut() {
+        floor.2 = 4;
+    }
+    section.extend((0..=32).map(|i| {
+        let a = sweep * f64::from(i) / 32.0;
+        (centre + radius * a.sin(), radius * (1.0 - a.cos()), 5)
+    }));
+    if let Some(wall) = section.last_mut() {
+        wall.2 = 6;
+    }
+    section.extend([(wall_top, depth, 7), (wall_top + 2.0, depth, 8)]);
+    extrude_channel(&section)
+}
+
+fn extrude_channel(section: &[(f64, f64, u32)]) -> Result<TriMesh, Error> {
     let at = |x, (y, z, _)| Point3::new(x, y, z);
     let bottom = |x, y| Point3::new(x, y, -1.0);
     let mut mesh = MeshBuilder::default();

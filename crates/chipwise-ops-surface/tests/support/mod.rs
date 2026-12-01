@@ -38,10 +38,17 @@ pub fn reference() -> RestSettings {
 }
 
 pub fn prior_ball() -> DexelStock {
-    let bounds = Aabb3 {
-        min: Point3::new(-5.0, -5.0, -1.0),
-        max: Point3::new(5.0, 5.0, 3.0),
-    };
+    prior_ball_sweeps(
+        Aabb3 {
+            min: Point3::new(-5.0, -5.0, -1.0),
+            max: Point3::new(5.0, 5.0, 3.0),
+        },
+        5.9,
+        &[0.0],
+    )
+}
+
+pub fn prior_ball_sweeps(bounds: Aabb3, diameter: f64, rows: &[f64]) -> DexelStock {
     let blank = DexelStock::new(
         StockBlank::Box(bounds),
         DexelSettings {
@@ -55,10 +62,10 @@ pub fn prior_ball() -> DexelStock {
     tools.insert(
         tool.clone(),
         Assembly::new(
-            Cutter::new(CutterShape::Ball { diameter: 5.9 }, 5.9).unwrap(),
+            Cutter::new(CutterShape::Ball { diameter }, diameter).unwrap(),
             AssemblyGeometry {
                 stickout: 9.0,
-                shank_diameter: 5.9,
+                shank_diameter: diameter,
                 neck: None,
                 gauge_length: None,
                 spindle_nose: None,
@@ -67,19 +74,33 @@ pub fn prior_ball() -> DexelStock {
         )
         .unwrap(),
     );
+    let mut points = Vec::with_capacity(rows.len() * 2);
+    let x_min = bounds.min.x - 4.0;
+    let x_max = bounds.max.x + 4.0;
+    for (index, &y) in rows.iter().enumerate() {
+        let [start, end] = if index % 2 == 0 {
+            [x_min, x_max]
+        } else {
+            [x_max, x_min]
+        };
+        points.extend([Point3::new(start, y, 0.0), Point3::new(end, y, 0.0)]);
+    }
+    let moves = points
+        .windows(2)
+        .map(|pair| Move {
+            curve: Curve3::line(pair[0], pair[1]).unwrap(),
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(300.0),
+            tag: Default::default(),
+        })
+        .collect();
     let path = Toolpath {
         op: OpId("prior-ball".into()),
         tool,
         tolerance: Default::default(),
         spans: vec![Span::ConstantAxis {
             axis: Unit3::Z,
-            moves: vec![Move {
-                curve: Curve3::line(Point3::new(-9.0, 0.0, 0.0), Point3::new(9.0, 0.0, 0.0))
-                    .unwrap(),
-                kind: MoveKind::Cut,
-                feed: Feed::PerMinute(300.0),
-                tag: Default::default(),
-            }],
+            moves,
         }],
     };
     blank

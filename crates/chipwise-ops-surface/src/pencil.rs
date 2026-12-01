@@ -1,4 +1,4 @@
-//! Trace fixed-axis ball bitangencies in the residual material.
+//! Trace fixed-axis ball bitangencies and reachable fillets in residual material.
 
 use std::{collections::BTreeSet, sync::Mutex};
 
@@ -8,8 +8,10 @@ use chipwise_camcore::{
     select::Selection,
 };
 use chipwise_contact::{LocateContact, LocateGrid, Locator};
-use chipwise_cutter::CutterShape;
-use chipwise_geom::{Aabb3, Bvh, Point2, Point3, Polyline3, SurfaceHint, Unit3, UnitIn};
+use chipwise_cutter::{Cutter, CutterShape};
+use chipwise_geom::{
+    Aabb3, Bvh, ClosestHit, Point2, Point3, Polyline3, SurfaceHint, Unit3, UnitIn,
+};
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, PoseSample};
 
 use crate::rest::{
@@ -38,6 +40,12 @@ struct Node {
     tip: Point3,
     witness: Contact,
     face: u32,
+}
+
+#[derive(Clone, Copy)]
+struct TraceBall<'a, 'mesh> {
+    locator: &'a Locator<'mesh>,
+    radius: f64,
 }
 
 impl Pattern for Pencil<'_> {
@@ -90,11 +98,38 @@ impl Pattern for Pencil<'_> {
             ctx.tolerance,
         )
         .map_err(|error| contact_error(ctx, None, error))?;
+        let cutter = TraceBall {
+            locator: &locator,
+            radius,
+        };
+        let probe_radius = match self.settings.source {
+            RestSource::InProcess => 2.0 * radius,
+            RestSource::Reference(reference) => reference.corner_radius_mm,
+        };
+        let probe_diameter = 2.0 * probe_radius;
+        let probe_tool = Cutter::new(
+            CutterShape::Ball {
+                diameter: probe_diameter,
+            },
+            probe_diameter,
+        )
+        .map_err(|error| invalid(ctx, error.to_string()))?;
+        // The probe locates the fillet; the actual cutter and allowance
+        // determine the emitted contact and clearance.
+        let probe_locator = Locator::new(self.part, &probe_tool, 0.0, ctx.tolerance)
+            .map_err(|error| contact_error(ctx, None, error))?;
+        let probe = TraceBall {
+            locator: &probe_locator,
+            radius: probe_radius,
+        };
         let mut result = Vec::new();
         for component in &residue.components {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let start = result.len();
-            let traces = self.trace(&residue, &locator, selection, component.bounds, radius)?;
+            let mut traces = self.trace(&residue, selection, component.bounds, cutter, None)?;
+            if traces.is_empty() {
+                traces = self.trace(&residue, selection, component.bounds, probe, Some(cutter))?;
+            }
             for trace in traces {
                 let depth = trace
                     .iter()
@@ -191,11 +226,12 @@ impl Pencil<'_> {
     fn trace(
         &self,
         residue: &Residue<'_>,
-        locator: &Locator<'_>,
         selection: &Selection,
         bounds: Aabb3,
-        radius: f64,
+        ball: TraceBall<'_, '_>,
+        project: Option<TraceBall<'_, '_>>,
     ) -> Result<Vec<Vec<Node>>, PlanError> {
+        let TraceBall { locator, radius } = ball;
         let ctx = residue.ctx;
         let pitch = (radius * 0.25)
             .min(self.stepover_mm)
@@ -245,10 +281,10 @@ impl Pencil<'_> {
                     if permitted
                         && let Some(node) = self.crossing(
                             residue,
-                            locator,
                             selection,
                             bounds,
-                            radius,
+                            ball,
+                            project,
                             [(q, grid[i]), (q + delta * pitch, grid[j])],
                         )?
                     {
@@ -316,12 +352,13 @@ impl Pencil<'_> {
     fn crossing(
         &self,
         residue: &Residue<'_>,
-        locator: &Locator<'_>,
         selection: &Selection,
         bounds: Aabb3,
-        radius: f64,
+        ball: TraceBall<'_, '_>,
+        project: Option<TraceBall<'_, '_>>,
         [mut a, mut b]: [(Point2, LocateContact); 2],
     ) -> Result<Option<Node>, PlanError> {
+        let TraceBall { locator, radius } = ball;
         let tolerance = residue
             .ctx
             .tolerance
@@ -360,7 +397,11 @@ impl Pencil<'_> {
         // The losing triangle can change between the two sides. In particular,
         // a vertical wall may beat the floor at its upper edge in the axial
         // solve. Query all triangles near the lower ball's centre in that case.
-        let effective = radius + self.settings.allowance_mm;
+        let effective = if project.is_some() {
+            radius
+        } else {
+            radius + self.settings.allowance_mm
+        };
         let band = tolerance.min(radius * 0.025);
         let mut candidates = Vec::new();
         if let Some(triangle) = other.1.triangle {
@@ -401,6 +442,19 @@ impl Pencil<'_> {
                     .dot(second.normal.get())
                     .is_sign_positive()
             {
+                continue;
+            }
+            if let Some(cutter) = project {
+                if let Some(node) = self.project_fillet(
+                    residue,
+                    selection,
+                    bounds,
+                    cutter,
+                    centre,
+                    [first, second],
+                )? {
+                    return Ok(Some(node));
+                }
                 continue;
             }
             let chosen = [first, second]
@@ -469,6 +523,73 @@ impl Pencil<'_> {
             }));
         }
         Ok(None)
+    }
+
+    fn project_fillet(
+        &self,
+        residue: &Residue<'_>,
+        selection: &Selection,
+        bounds: Aabb3,
+        cutter: TraceBall<'_, '_>,
+        centre: Point3,
+        support: [ClosestHit; 2],
+    ) -> Result<Option<Node>, PlanError> {
+        let [first, second] = support;
+        let Some(inward) = Unit3::new(first.point.midpoint(second.point) - centre) else {
+            return Ok(None);
+        };
+        // The ray between the oversized ball's witnesses intersects the
+        // blend near its bisector. Require an intermediate surface normal so
+        // the probe also crossing an already traced sharp edge adds no pass.
+        let max_distance = 2.0 * first.distance.max(second.distance);
+        let Some(fillet) = self.part.ray_cast(centre, inward, max_distance) else {
+            return Ok(None);
+        };
+        if fillet.normal.get().dot(inward.get()) > -0.9
+            || support
+                .iter()
+                .any(|side| fillet.normal.angle_to(&side.normal) < 0.06)
+            || !chosen_face(selection, fillet.face)
+        {
+            return Ok(None);
+        }
+        let frame = residue.frame;
+        let expected_tip = fillet.point
+            - inward.get() * (cutter.radius + self.settings.allowance_mm)
+            - frame.axis.get() * cutter.radius;
+        let q = frame.local(expected_tip).truncate();
+        if residue
+            .ctx
+            .region
+            .is_some_and(|region| region.signed_clearance(q) < 0.0)
+        {
+            return Ok(None);
+        }
+        let located = residue.contact(cutter.locator, q)?;
+        let (Some(triangle), Some(normal)) = (located.triangle, located.cc_normal) else {
+            return Ok(None);
+        };
+        let tolerance = residue.ctx.tolerance.total();
+        if self.part.mesh().face_of()[triangle as usize] != fillet.face
+            || located.tip.distance(expected_tip) > tolerance
+            || located.cc_point.distance(fillet.point) > (cutter.radius * 0.1).max(tolerance)
+            || frame.local(located.tip).z < residue.ctx.depth
+            || !bounds
+                .expanded(cutter.radius)
+                .contains_point(frame.local(located.cc_point))
+            || !residue.excess_at(located.cc_point, normal)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Node {
+            q,
+            tip: located.tip,
+            face: fillet.face.0,
+            witness: Contact {
+                point: located.cc_point,
+                normal,
+            },
+        }))
     }
 }
 
