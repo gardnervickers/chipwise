@@ -90,6 +90,62 @@ pub struct PlanarLevels<'a> {
     pub part: &'a TriMesh,
 }
 
+/// A cylindrical bore section to leave for the dedicated hole operation.
+#[derive(Debug, Clone, Copy)]
+pub struct PlanarBore {
+    /// Centre in chart millimetres.
+    pub centre: Point2,
+    /// Finished radius in millimetres.
+    pub radius: f64,
+    /// Nominal upper end in the chart.
+    pub top: f64,
+    /// Nominal lower end in the chart.
+    pub bottom: f64,
+}
+
+struct WithBoreReservations<'a> {
+    planar: &'a PlanarLevels<'a>,
+    bores: &'a [PlanarBore],
+}
+
+impl PlanarLevels<'_> {
+    /// Keep stock within dedicated cylindrical bore regions.
+    pub fn reserving_bores<'a>(&'a self, bores: &'a [PlanarBore]) -> impl LevelFamily + 'a {
+        WithBoreReservations {
+            planar: self,
+            bores,
+        }
+    }
+}
+
+impl LevelFamily for WithBoreReservations<'_> {
+    fn refines_sloping_pockets(&self) -> bool {
+        self.planar.refines_sloping_pockets()
+    }
+
+    fn uses_chart_lift(&self) -> bool {
+        self.planar.uses_chart_lift()
+    }
+
+    fn levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+    ) -> Result<Vec<RoughingLevel>, PlanError> {
+        self.planar.levels(ctx, params)
+    }
+
+    fn section(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        params: &RoughingParams,
+    ) -> Result<AdaptiveSection, PlanError> {
+        self.planar
+            .section_with_bores(ctx, level, params, self.bores)
+    }
+}
+
 const MAX_LEVELS: f64 = 10_000.0;
 
 impl LevelFamily for PlanarLevels<'_> {
@@ -206,6 +262,18 @@ impl LevelFamily for PlanarLevels<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
+        self.section_with_bores(ctx, level, params, &[])
+    }
+}
+
+impl PlanarLevels<'_> {
+    fn section_with_bores(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        params: &RoughingParams,
+        bores: &[PlanarBore],
+    ) -> Result<AdaptiveSection, PlanError> {
         let started = std::time::Instant::now();
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let stock = ctx.stock.ok_or_else(|| missing_stock(ctx))?;
@@ -262,22 +330,35 @@ impl LevelFamily for PlanarLevels<'_> {
                 .map(|result| result.region)
                 .map_err(|err| geometry(format!("Combining roughing sections: {err}")))
         };
-        let part_reserved = expand(&shadow, params.radial_allowance + reserve)?;
+        let reserve_bores = |region, radius| {
+            reserve_bores(
+                region,
+                bores,
+                level.depth,
+                ctx.cutter.flute_length(),
+                radius,
+                options,
+            )
+            .map_err(|err| geometry(format!("Reserving stock for the bore operations: {err}")))
+        };
+        let part_reserved =
+            reserve_bores(expand(&shadow, params.radial_allowance + reserve)?, 0.0)?;
+        let part_wall = reserve_bores(
+            expand(&shadow, radius + params.radial_allowance + reserve)?,
+            radius,
+        )?;
         let (protected, wall_offset) = if let Some(extent) = ctx.region {
             let outside = combine(&stock, extent, BooleanOp::Difference)?;
             (
                 combine(&part_reserved, &outside, BooleanOp::Union)?,
                 combine(
-                    &expand(&shadow, radius + params.radial_allowance + reserve)?,
+                    &part_wall,
                     &expand(&outside, radius + tol)?,
                     BooleanOp::Union,
                 )?,
             )
         } else {
-            (
-                part_reserved,
-                expand(&shadow, radius + params.radial_allowance + reserve)?,
-            )
+            (part_reserved, part_wall)
         };
         let removable = combine(&stock, &protected, BooleanOp::Difference)?;
         let edges = classify_open_edges(
@@ -308,6 +389,69 @@ impl LevelFamily for PlanarLevels<'_> {
             wall_offset,
         })
     }
+}
+
+fn reserve_bores(
+    mut protected: Region2,
+    bores: &[PlanarBore],
+    depth: f64,
+    flute_length: f64,
+    tool_radius: f64,
+    options: OffsetOptions,
+) -> Result<Region2, Plane2dError> {
+    // A roughing level can leave only a partial bore when the modeled
+    // shoulder falls between its depths. Reserve the complete cylindrical
+    // footprint even where a neighboring pocket interrupts the rim.
+    let tol = options.tolerance_mm;
+    let mut discs: Vec<_> = bores
+        .iter()
+        .filter(|bore| depth < bore.top && depth + flute_length > bore.bottom)
+        // Dilating a union is equivalent to unioning the dilations. Build
+        // the discs after the part offset so any tiny openings between an
+        // inscribed mesh and the analytic cylinder are already closed.
+        .map(|bore| (bore.centre, bore.radius + tool_radius + tol))
+        .collect();
+    discs.sort_by(|(a, ar), (b, br)| {
+        a.x.total_cmp(&b.x)
+            .then(a.y.total_cmp(&b.y))
+            .then(br.total_cmp(ar))
+    });
+    discs.dedup_by_key(|(centre, _)| *centre);
+    discs.retain(|&(centre, radius)| {
+        protected.signed_clearance_within(centre, radius + tol) < radius + tol
+    });
+    if discs.is_empty() {
+        return Ok(protected);
+    }
+    // Batch disjoint circles. Cutters wider than the gap between nearby
+    // bores can overlap the enlarged masks, which still need a union.
+    let mut disjoint: Vec<(Point2, f64)> = Vec::new();
+    let mut overlapping = Vec::new();
+    for (centre, radius) in discs {
+        if disjoint
+            .iter()
+            .any(|&(other, r)| centre.distance(other) <= radius + r + tol)
+        {
+            overlapping.push((centre, radius));
+        } else {
+            disjoint.push((centre, radius));
+        }
+    }
+    let contours = disjoint
+        .into_iter()
+        .map(|(centre, radius)| {
+            Ok(Region2::circle(centre, radius)?.components()[0]
+                .outer
+                .clone())
+        })
+        .collect::<Result<_, Plane2dError>>()?;
+    let mask = Region2::from_contours(contours, 0.0)?;
+    protected = protected.boolean(&mask, BooleanOp::Union, options)?.region;
+    for (centre, radius) in overlapping {
+        let disc = Region2::circle(centre, radius)?;
+        protected = protected.boolean(&disc, BooleanOp::Union, options)?.region;
+    }
+    Ok(protected)
 }
 
 fn plane_frame(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, PlanError> {

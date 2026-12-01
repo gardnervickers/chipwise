@@ -15,6 +15,9 @@ use chipwise_geom::{Aabb2, Point2, Vec2, plane2d::Region2};
 const MAX_NODES: usize = 8_000_000;
 const ANGLES: usize = 32;
 const VERIFY_ANGLES: usize = 96;
+// Allow angular sampling error near the tangent on each side of the heading.
+const DIRECTION_TOLERANCE: f64 = PI / 180.0;
+const LOAD_SAMPLING_MARGIN: f64 = 3.0 * PI / 180.0;
 const SWEEPS_PER_BLOCK: usize = 16;
 const CENTRE_TILE_CELLS: i32 = 2;
 
@@ -305,7 +308,8 @@ impl<'a> Raster<'a> {
             turn_radius: radius / 2.0,
             // Leave margin for interpolation and for overload between chord samples.
             preferred: engagement_angle.min(step_angle) * 0.93,
-            limit: (engagement_angle * 1.1).min(PI - 0.5_f64.to_radians()),
+            limit: (engagement_angle * 1.1).min(PI - 0.5_f64.to_radians())
+                - (engagement_angle * 0.075).min(LOAD_SAMPLING_MARGIN),
             min_length: (tolerance * 0.0625).max(radius * 1e-6),
             climb,
             origin,
@@ -432,9 +436,13 @@ impl<'a> Raster<'a> {
     }
 
     fn exact_material(&self, at: Point2) -> f64 {
+        self.refine_material(at, -2.0 * self.pitch, f64::INFINITY)
+    }
+
+    fn refine_material(&self, at: Point2, lower: f64, upper: f64) -> f64 {
         let point = self.wrap(at);
         let Some(tile) = self.tile(point) else {
-            return self.section.stock_clearance(point);
+            return self.section.stock_clearance(point).min(upper);
         };
         let stock_lower_bound = tile.stock_clearance - self.tile_uncertainty;
         // Away from the incoming boundary the sweep may be closer than any
@@ -444,11 +452,11 @@ impl<'a> Raster<'a> {
             tile.stock_clearance + self.tile_uncertainty
         } else {
             self.section.stock_clearance(point)
-        };
+        }
+        .min(upper);
         if stock <= 0.0 {
             return stock;
         }
-        let lower = -2.0 * self.pitch;
         let physical = point * self.scale;
         for block in tile.sweeps.iter().rev() {
             let offset = (block.bounds.min - physical).max(physical - block.bounds.max);
@@ -479,6 +487,7 @@ impl<'a> Raster<'a> {
         stock
     }
 
+    #[cfg(test)]
     fn material(&self, at: Point2, precise: bool) -> f64 {
         let value = self.sample(at);
         // A bilinear interpolation of 1-Lipschitz samples differs from the
@@ -718,24 +727,45 @@ impl<'a> Raster<'a> {
         true
     }
 
-    fn arc_load<const N: usize>(
+    fn arc_load<const N: usize, const PRECISE: bool>(
         &self,
         at: Point2,
         offsets: impl IntoIterator<Item = Vec2>,
-        precise: bool,
     ) -> (f64, f64) {
-        let mut samples = offsets
-            .into_iter()
-            .map(|offset| self.material(at + offset, precise));
+        // Equal signs contribute either a full or an empty angular interval.
+        // For a sign query, ignore capsules beyond a narrow positive band
+        // and stop at the first capsule that contains the point. Refine both
+        // endpoints to their actual distances only across a sign change.
+        let mut samples = offsets.into_iter().map(|offset| {
+            let point = at + offset;
+            let approximate = self.sample(point);
+            if PRECISE && approximate.abs() <= self.cell_radius {
+                (
+                    self.refine_material(point, 0.0, self.min_length),
+                    Some(point),
+                )
+            } else {
+                (approximate, None)
+            }
+        });
+        let exact = |(clearance, witness): (f64, Option<Point2>)| {
+            witness.map_or(clearance, |point| self.exact_material(point))
+        };
         let mut prior = samples.next().unwrap();
         let mut load = 0.0;
         let mut right = 0.0;
         for (i, next) in samples.enumerate() {
-            let fraction = match (prior > 0.0, next > 0.0) {
+            let fraction = match (prior.0 > 0.0, next.0 > 0.0) {
                 (true, true) => 1.0,
                 (false, false) => 0.0,
-                (true, false) => prior / (prior - next),
-                (false, true) => next / (next - prior),
+                (true, false) => {
+                    let material = exact(prior);
+                    material / (material - exact(next))
+                }
+                (false, true) => {
+                    let material = exact(next);
+                    material / (material - exact(prior))
+                }
             };
             load += fraction;
             if i < (N - 1) / 2 {
@@ -762,14 +792,19 @@ impl<'a> Raster<'a> {
     /// radians, before entering its sweep into the stock state.
     #[cfg(test)]
     pub(super) fn engagement(&self, from: Point2, to: Point2) -> Option<f64> {
-        self.engagement_with_early_exit(from, to, f64::INFINITY)
+        self.chord_load(from, to, f64::INFINITY, false)
     }
 
-    pub(super) fn engagement_with_early_exit(
+    pub(super) fn cutting_load(&self, from: Point2, to: Point2, limit: f64) -> Option<f64> {
+        self.chord_load(from, to, limit, true)
+    }
+
+    fn chord_load(
         &self,
         from: Point2,
         to: Point2,
         limit: f64,
+        verify_direction: bool,
     ) -> Option<f64> {
         let delta = (to - from) * self.scale;
         let length = delta.length();
@@ -778,8 +813,8 @@ impl<'a> Raster<'a> {
         }
         let intervals = (length / (self.pitch * 0.7)).ceil().max(3.0) as usize;
         let heading = delta / length;
-        let interior = (1..intervals).map(|i| i as f64 / intervals as f64);
-        let positions = [1.0, 0.02].into_iter().chain(interior);
+        let interior = (0..intervals).map(|i| (i as f64 + 0.5) / intervals as f64);
+        let positions = [1.0, 0.002].into_iter().chain(interior);
         let mut peak = 0.0_f64;
         let mut offsets = [Vec2::ZERO; VERIFY_ANGLES + 1];
         for (offset, point) in offsets
@@ -789,15 +824,24 @@ impl<'a> Raster<'a> {
             *offset = point;
         }
         for t in positions {
-            let load = self
-                .arc_load::<{ VERIFY_ANGLES + 1 }>(from.lerp(to, t), offsets.iter().copied(), true)
-                .0;
+            let (load, right) = self
+                .arc_load::<{ VERIFY_ANGLES + 1 }, true>(from.lerp(to, t), offsets.iter().copied());
+            if verify_direction && self.direction_balance(load, right) < -DIRECTION_TOLERANCE {
+                return None;
+            }
             peak = peak.max(load);
             if peak > limit {
                 break;
             }
         }
         Some(peak)
+    }
+
+    // Viewed from the tool axis, clockwise spindle rotation climbs on the
+    // right of travel. The chart frame keeps this rule under rigid indexing.
+    fn direction_balance(&self, load: f64, right: f64) -> f64 {
+        let balance = 2.0 * right - load;
+        if self.climb { balance } else { -balance }
     }
 
     fn candidate(
@@ -831,7 +875,12 @@ impl<'a> Raster<'a> {
             return None;
         }
         let (load, right) =
-            self.arc_load::<{ ANGLES + 1 }>(end, self.arc_offsets(tangent, &self.angles), false);
+            self.arc_load::<{ ANGLES + 1 }, false>(end, self.arc_offsets(tangent, &self.angles));
+        // Discard clearly reversed trials before refining their load. Leave
+        // room for the coarse raster and verify the full chord at finer pitch.
+        if self.direction_balance(load, right) < -2.0 * PI / ANGLES as f64 {
+            return None;
+        }
         let wrong_side = if self.climb { load - right } else { right };
         // In a narrow centre domain an otherwise good load can point into
         // a dead end too close to turn. Soft-score a short lookahead so a
@@ -850,6 +899,44 @@ impl<'a> Raster<'a> {
             load,
             score,
         })
+    }
+
+    /// A branch can only see new material in the annulus swept by the
+    /// leading arc. Skip the heading search when the raster certifies
+    /// that whole annulus was cleared by previous cuts.
+    fn may_start_cut(&self, from: Point2, length: f64) -> bool {
+        let from = self.wrap(from);
+        let coordinate = ((from.abs() + self.origin.abs()) * self.scale).max_element();
+        let roundoff = 32.0 * f64::EPSILON * (coordinate + self.radius);
+        let guard = self.cell_radius + roundoff;
+        let inner = (self.radius - guard).max(0.0);
+        let outer = self.radius + length + guard;
+        let padding = Vec2::splat(outer) / self.scale;
+        let first = ((from - padding - self.origin) / self.spacing)
+            .ceil()
+            .as_ivec2();
+        let last = ((from + padding - self.origin) / self.spacing)
+            .floor()
+            .as_ivec2();
+        let columns = i64::from(last.x) - i64::from(first.x) + 1;
+        let rows = i64::from(last.y) - i64::from(first.y) + 1;
+        if first.x < 0
+            || last.x >= self.size[0]
+            || (self.period.is_none() && (first.y < 0 || last.y >= self.size[1]))
+            || columns * rows > 10_000
+        {
+            return true;
+        }
+        let band = inner * inner..=outer * outer;
+        for y in first.y..=last.y {
+            for x in first.x..=last.x {
+                let delta = (self.node(x, y) - from) * self.scale;
+                if band.contains(&delta.length_squared()) && self.value(x, y) > -guard {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Advance at a bounded load and R/2 or greater three-point radius.
@@ -872,15 +959,24 @@ impl<'a> Raster<'a> {
         // A restart has no established tangent. Begin with light immersion
         // to leave load headroom while acquiring a legal cutting curve.
         let target = if prior.is_some() { aim } else { aim * 0.60 };
-        let minimum = if recovery { 0.35 } else { 2.0_f64 }
+        let minimum = if recovery { 1.0 } else { 2.0_f64 }
             .to_radians()
             .min(target / 3.0);
-        let maximum = self.limit().min(aim + 6.0_f64.to_radians());
+        // Recovery often has to enter from a cut station beside a corner.
+        // Keep the lighter target, but allow the full load cap at that join.
+        let maximum = if recovery {
+            self.limit()
+        } else {
+            self.limit().min(aim + 6.0_f64.to_radians())
+        };
         let length = (self.radius / 12.0).min((self.pitch * 1.6).max(self.radius / 50.0));
+        if prior.is_none() && !self.may_start_cut(from, length) {
+            return None;
+        }
         let admissible = |candidate: Candidate| {
             self.legal(from, candidate.end)
                 && self
-                    .engagement_with_early_exit(from, candidate.end, maximum)
+                    .cutting_load(from, candidate.end, maximum)
                     .is_some_and(|peak| peak >= minimum && peak <= maximum)
         };
         // Advance an established, nearly straight cut farther before another

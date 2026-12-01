@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod mutation;
 pub mod posted;
 pub mod report;
+pub mod roughing;
 pub mod run;
 pub mod sweep;
 

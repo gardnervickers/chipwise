@@ -2,10 +2,32 @@
   "profile": "ci",
   "verification": "posted",
   "passed": true,
-  "air_cut_fraction": 0.388706,
+  "air_cut_fraction": 0.098998,
   "case": "coupon/roughing-annulus/flat3",
-  "engagement_mae_deg": 45.583783,
-  "engagement_max_deg": 72.0,
+  "cutting_quality": {
+    "air_cut_distance_mm": 65.12067,
+    "air_cut_time_s": 10.373151,
+    "balanced_engagement_mm": 11.670464,
+    "cut_distance_mm": 587.032304,
+    "cut_time_s": 104.781774,
+    "engaged_cut_moves": 4410,
+    "engaged_link_location": null,
+    "engaged_link_mm": 0.0,
+    "engaged_link_moves": 0,
+    "substantially_balanced_engagement_mm": 0.0,
+    "wrong_direction_location": null,
+    "wrong_direction_mm": 0.0,
+    "wrong_direction_moves": 0
+  },
+  "cycle_split": {
+    "cutting_s": 107.612774,
+    "entry_s": 106.766434,
+    "fed_links_s": 61.359806,
+    "other_s": 0.0,
+    "rapid_s": 5.268967
+  },
+  "engagement_mae_deg": 33.069508,
+  "engagement_max_deg": 73.0,
   "engagement_p95_deg": 65.0,
   "gates": [
     {
@@ -62,7 +84,7 @@
       "metric": "leftover_max_mm",
       "name": "leftover/roughing/walls",
       "pass": true,
-      "value": 0.029932
+      "value": 0.030061
     },
     {
       "limit": 0.005,
@@ -126,7 +148,7 @@
       "metric": "engagement_max_deg",
       "name": "peak-engagement",
       "pass": true,
-      "value": 72.0
+      "value": 73.0
     },
     {
       "limit": 5.0,
@@ -135,6 +157,38 @@
       "name": "p95-engagement-error",
       "pass": true,
       "value": 5.0
+    },
+    {
+      "limit": 0.2,
+      "location": null,
+      "metric": "air_cut_fraction",
+      "name": "air-cutting",
+      "pass": true,
+      "value": 0.098998
+    },
+    {
+      "limit": 0.2,
+      "location": null,
+      "metric": "air_cut_distance_fraction",
+      "name": "air-cutting-distance",
+      "pass": true,
+      "value": 0.110932
+    },
+    {
+      "limit": 0.05,
+      "location": null,
+      "metric": "wrong_direction_mm",
+      "name": "cut-direction",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.05,
+      "location": null,
+      "metric": "engaged_link_mm",
+      "name": "link-through-stock",
+      "pass": true,
+      "value": 0.0
     },
     {
       "limit": 8.0,
@@ -158,10 +212,10 @@
       "metric": "plan_time_s",
       "name": "plan-time",
       "pass": true,
-      "value": 0.447766
+      "value": 0.358416
     }
   ],
-  "leftover_volume_mm3": 58.951,
+  "leftover_volume_mm3": 59.087,
   "levels_mm": [
     -0.65,
     -1.3,
@@ -172,18 +226,18 @@
   "mounting": "fractional",
   "plan_stages_s": {
     "Admissibility": 0.0,
-    "AxisPolicy": 1.2e-05,
-    "Chart": 0.000222,
-    "Clearance": 0.012676,
-    "Contact": 3.1e-05,
-    "Linking": 0.015642,
-    "Pattern": 0.416284,
-    "Smoothing": 3.1e-05,
-    "Validation": 0.000886
+    "AxisPolicy": 1e-05,
+    "Chart": 9.5e-05,
+    "Clearance": 0.006117,
+    "Contact": 1.3e-05,
+    "Linking": 0.010554,
+    "Pattern": 0.339791,
+    "Smoothing": 1.8e-05,
+    "Validation": 0.000396
   },
-  "plan_time_one_worker_s": 0.962848,
-  "plan_time_s": 0.447766,
-  "posted_bytes": 390079,
+  "plan_time_one_worker_s": 0.593299,
+  "plan_time_s": 0.358416,
+  "posted_bytes": 273275,
   "quality": [
     {
       "limit": 22.0,
@@ -191,18 +245,10 @@
       "metric": "engagement_mae_deg",
       "name": "mean-engagement-error",
       "pass": false,
-      "value": 45.583783
-    },
-    {
-      "limit": 0.2,
-      "location": null,
-      "metric": "air_cut_fraction",
-      "name": "air-cutting",
-      "pass": false,
-      "value": 0.388706
+      "value": 33.069508
     }
   ],
-  "removed_volume_mm3": 271.561171,
+  "removed_volume_mm3": 271.390343,
   "sim_spacing_mm": 0.1,
   "strategy": "adaptive"
 }

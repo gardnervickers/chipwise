@@ -42,6 +42,8 @@ pub struct PostedReplay {
     pub sweep: Sweep,
     /// Physical NC lines in the order of the sweep's indexed move origins.
     pub physical_lines: Vec<usize>,
+    /// Independently decoded rapid commands, one flag per indexed sweep move.
+    pub commanded_rapid: Vec<bool>,
     /// L5 comparisons of the decoded tip and axis with pre-post replay.
     pub fidelity_gates: Vec<Gate>,
 }
@@ -50,6 +52,7 @@ pub struct PostedReplay {
 pub struct DecodedProgram {
     pub(crate) motion: Motion,
     pub(crate) physical_lines: Vec<usize>,
+    pub(crate) commanded_rapid: Vec<bool>,
     pub(crate) fidelity_gates: Vec<Gate>,
     pub(crate) spacing_mm: f64,
     pub(crate) machine_trace: Option<machine::Trace>,
@@ -87,6 +90,7 @@ impl DecodedProgram {
         Ok(PostedReplay {
             sweep,
             physical_lines: self.physical_lines,
+            commanded_rapid: self.commanded_rapid,
             fidelity_gates: self.fidelity_gates,
         })
     }

@@ -174,16 +174,17 @@ pub(super) fn clear_level(
                         .map(|i| point - heading * (radius * f64::from(i) / 8.0))
                         .find(|&start| {
                             section.stock.signed_clearance(start) <= -radius - station_gap
-                                && stock.swept_clear(start, start)
-                                && admissible(&stock, start, next)
                         })?;
-                    Some((start, point, next))
+                    let trimmed = air_station(&section.stock, start, point, radius + station_gap);
+                    [trimmed, start]
+                        .into_iter()
+                        .find(|&at| stock.swept_clear(at, at) && admissible(&stock, at, next))
+                        .map(|at| (at, next))
                 });
-                let Some((start, lead, next)) = launch else {
+                let Some((start, next)) = launch else {
                     continue;
                 };
                 branch.start(start, MoveKind::Cut);
-                branch.cut(&mut stock, lead);
                 branch.cut(&mut stock, next);
             }
         } else {
@@ -194,9 +195,16 @@ pub(super) fn clear_level(
                 continue;
             }
             let descent = entry_height - level.depth;
-            let Some(helix) =
-                Helix::fit(&component, radius, descent, wall_tolerance.max(1e-7), climb)
-            else {
+            // The uncut wall is outside the entry orbit, on its right for
+            // counterclockwise travel in the tool's plane.
+            let clockwise = !climb;
+            let Some(helix) = Helix::fit(
+                &component,
+                radius,
+                descent,
+                wall_tolerance.max(1e-7),
+                clockwise,
+            ) else {
                 if local {
                     continue;
                 }
@@ -215,7 +223,7 @@ pub(super) fn clear_level(
                 radius,
                 descent,
                 wall_tolerance,
-                climb,
+                clockwise,
                 |from, to| stock.legal(from, to),
             ) {
                 if timings {
@@ -284,7 +292,9 @@ pub(super) fn clear_level(
                 radius,
                 remaining,
             )?;
-            if stock.has_reachable_residue(&section.removable, &component, tolerance) {
+            if needs_clearing
+                && stock.has_reachable_residue(&section.removable, &component, tolerance)
+            {
                 branch.steer(ctx, &mut stock, true, remaining)?;
                 branch.finish_walls(
                     ctx,
@@ -310,6 +320,15 @@ pub(super) fn clear_level(
         if branch.cut_count == 0 && stock.residue_area() == component_before {
             continue;
         }
+        // A retrace only serves the next cut. End the piece at its last
+        // cutting station so the linker can withdraw along that column.
+        while branch
+            .points
+            .last()
+            .is_some_and(|point| point.kind == MoveKind::Link)
+        {
+            branch.points.pop();
+        }
         if analytic_entry && !branch.used_shortcuts {
             branch.points = compact_straights(
                 branch.points,
@@ -324,6 +343,7 @@ pub(super) fn clear_level(
             passes.push(Pass::Chart {
                 info: PassInfo {
                     kind: MoveKind::Ramp,
+                    prepared_entry: true,
                     ..PassInfo::cut(id, level.depth)
                 },
                 path,
@@ -351,7 +371,10 @@ pub(super) fn clear_level(
             })
             .collect::<Result<_, PlanError>>()?;
         passes.push(Pass::Poses {
-            info: PassInfo::cut(id, level.depth),
+            info: PassInfo {
+                prepared_entry: true,
+                ..PassInfo::cut(id, level.depth)
+            },
             samples,
         });
     }
@@ -456,9 +479,24 @@ impl ComponentPass {
     }
 
     fn cut(&mut self, stock: &mut Raster<'_>, to: Point2) -> usize {
-        let removed = self.commit_chord(stock, to);
-        self.append(to, self.depth, MoveKind::Cut);
-        self.cut_count += 1;
+        let from = self.trail.point();
+        let cleared = self.shortcut.as_ref().is_some_and(|(frame, swept)| {
+            let project = |at: Point2| {
+                frame
+                    .apply_point(PointIn::new(at.extend(self.depth)))
+                    .into_inner()
+                    .truncate()
+            };
+            swept.contains(project(from), project(to))
+        });
+        let (kind, removed) = if cleared {
+            self.used_shortcuts = true;
+            (MoveKind::Link, 0)
+        } else {
+            self.cut_count += 1;
+            (MoveKind::Cut, self.commit_chord(stock, to))
+        };
+        self.append(to, self.depth, kind);
         self.trail.add(to);
         removed
     }
@@ -627,20 +665,25 @@ impl ComponentPass {
             if count < 3 {
                 continue;
             }
-            let allowed: Vec<_> = (0..count)
+            let loads: Vec<_> = (0..count)
                 .map(|i| {
                     let [a, b] = [vertices[i], vertices[(i + 1) % count]];
-                    component.signed_clearance(a) > 0.0 && admissible(stock, a, b)
+                    (component.signed_clearance(a) > 0.0)
+                        .then(|| admissible_load(stock, a, b))
+                        .flatten()
                 })
                 .collect();
             let mut seams: Vec<_> = (0..count)
                 .step_by((count / 32).max(1))
-                .filter(|&seam| allowed[seam])
+                .filter(|&seam| loads[seam].is_some_and(|load| load > 0.0))
                 .map(|seam| {
                     let run = (0..count)
-                        .take_while(|&n| allowed[(seam + n) % count])
+                        .take_while(|&n| loads[(seam + n) % count].is_some())
                         .count();
-                    (run, seam)
+                    let last_cut = (0..run)
+                        .rfind(|&n| loads[(seam + n) % count].is_some_and(|load| load > 0.0))
+                        .unwrap();
+                    (last_cut + 1, seam)
                 })
                 .collect();
             seams.sort_by_key(|&(run, seam)| (std::cmp::Reverse(run), seam));
@@ -653,13 +696,15 @@ impl ComponentPass {
                     if incoming.signed_clearance(from) > -radius - air_gap {
                         continue;
                     }
-                    if component.signed_clearance(from) > 0.0
-                        && stock.swept_clear(from, from)
-                        && admissible(stock, from, to)
-                    {
-                        self.start(from, MoveKind::Cut);
-                        self.trace_wall(stock, vertices, 0, seam, run, 2.0 * radius);
-                        return Some(run == count);
+                    let trimmed = air_station(incoming, from, to, radius + air_gap);
+                    if let Some(at) = [trimmed, from].into_iter().find(|&at| {
+                        component.signed_clearance(at) > 0.0
+                            && stock.swept_clear(at, at)
+                            && admissible(stock, at, to)
+                    }) {
+                        self.start(at, MoveKind::Cut);
+                        let traced = self.trace_wall(stock, vertices, 0, seam, run, 2.0 * radius);
+                        return Some(traced == count + 1);
                     }
                     break;
                 }
@@ -690,7 +735,8 @@ impl ComponentPass {
             let allowed: Vec<_> = (0..count)
                 .map(|i| {
                     let [a, b] = [vertices[i], vertices[(i + 1) % count]];
-                    component.signed_clearance(a) > 0.0 && admissible(stock, a, b)
+                    component.signed_clearance(a) > 0.0
+                        && admissible_load(stock, a, b).is_some_and(|load| load > 0.0)
                 })
                 .collect();
             if allowed.iter().all(|&edge| edge) {
@@ -708,10 +754,14 @@ impl ComponentPass {
                     let run = (0..count)
                         .take_while(|&offset| allowed[(i + offset) % count])
                         .count();
-                    let seams = (0..run).step_by((run / 8).max(1)).map(|n| (i + n) % count);
-                    if let Some((source, seam)) =
-                        self.wall_approach(stock, vertices, seams, tolerance, radius)
-                    {
+                    let approach = self
+                        .wall_approach(stock, vertices, std::iter::once(i), tolerance, radius)
+                        .or_else(|| {
+                            let stride = (run / 8).max(1);
+                            let seams = (stride..run).step_by(stride).map(|n| (i + n) % count);
+                            self.wall_approach(stock, vertices, seams, tolerance, radius)
+                        });
+                    if let Some((source, seam)) = approach {
                         let span = run - (seam + count - i) % count;
                         self.trace_wall(stock, vertices, source, seam, span, radius);
                     }
@@ -775,10 +825,10 @@ impl ComponentPass {
         seam: usize,
         span: usize,
         radius: f64,
-    ) {
+    ) -> usize {
         self.trace_wall_with(stock, vertices, source, seam, span, |a, b, c| {
             turn_fits(a, b, c, radius)
-        });
+        })
     }
 
     fn trace_wall_with(
@@ -789,12 +839,15 @@ impl ComponentPass {
         seam: usize,
         span: usize,
         join_allowed: impl Fn(Point2, Point2, Point2) -> bool,
-    ) {
+    ) -> usize {
         if source != self.trail.current {
             self.follow_track(stock, source);
         }
         for i in 0..=span {
             let to = vertices[(seam + i) % vertices.len()];
+            if !admissible(stock, self.trail.point(), to) {
+                return i;
+            }
             if i > 0 {
                 let current = self.trail.current;
                 let previous = self.trail.nodes[current].parent;
@@ -807,6 +860,7 @@ impl ComponentPass {
             }
             self.cut(stock, to);
         }
+        span + 1
     }
 }
 
@@ -895,7 +949,7 @@ fn wall_paths(
             let flat = wall.flatten(tolerance)?;
             let mut vertices = Vec::new();
             for chord in flat.points().windows(2) {
-                let count = (chord[0].distance(chord[1]) / (radius / 3.0))
+                let count = (chord[0].distance(chord[1]) / (radius / 4.0))
                     .ceil()
                     .max(1.0) as usize;
                 for i in 0..count {
@@ -908,10 +962,30 @@ fn wall_paths(
 }
 
 fn admissible(stock: &Raster<'_>, from: Point2, to: Point2) -> bool {
-    stock.legal(from, to)
-        && stock
-            .engagement_with_early_exit(from, to, stock.limit())
-            .is_some_and(|angle| angle <= stock.limit())
+    admissible_load(stock, from, to).is_some()
+}
+
+fn admissible_load(stock: &Raster<'_>, from: Point2, to: Point2) -> Option<f64> {
+    stock
+        .legal(from, to)
+        .then(|| stock.cutting_load(from, to, stock.limit()))
+        .flatten()
+        .filter(|&angle| angle <= stock.limit())
+}
+
+/// Move the station toward the cut while retaining the clearance reserve.
+/// This only proposes a station. The linker still certifies access and
+/// the first cutter sweep is checked from the new start.
+fn air_station(incoming: &Region2, mut from: Point2, mut to: Point2, clearance: f64) -> Point2 {
+    for _ in 0..12 {
+        let point = from.midpoint(to);
+        if incoming.signed_clearance(point) <= -clearance {
+            from = point;
+        } else {
+            to = point;
+        }
+    }
+    from
 }
 
 fn turn_fits(a: Point2, b: Point2, c: Point2, diameter_of_turn: f64) -> bool {

@@ -1,12 +1,13 @@
 #[path = "fixtures/roughing.rs"]
 mod fixture;
 
-use std::{collections::BTreeMap, f64::consts::PI, fs, path::PathBuf, sync::Mutex, time::Instant};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex, time::Instant};
 
 use chipwise_camcheck::{
     Case, L4Options, NamedTransform, Operation,
     gate::{Gate, Location, standard_gates},
     posted::post_case,
+    roughing::{CuttingQuality, CycleSplit, MaterialSide, MoveEngagement, leading_contact},
     sweep::{Level, Motion, MoveOrigin, motion},
 };
 use chipwise_camcore::{
@@ -39,7 +40,7 @@ use chipwise_sim::{
     tool::Component,
 };
 use chipwise_stockview::{AnalyticStock, StockView};
-use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, SpindleDirection, ToolId, Toolpath};
 
 const TOL: f64 = 0.05;
 const PITCH: f64 = 0.10;
@@ -390,11 +391,11 @@ struct Engagement {
     peak: f64,
     p95: f64,
     mae: f64,
-    air_fraction: f64,
+    quality: CuttingQuality,
     witness: Option<Location>,
 }
 
-fn engagement(case: &Case, motion: &Motion) -> Engagement {
+fn engagement(case: &Case, motion: &Motion, direction: CutDirection) -> Engagement {
     let initial = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
     let slab = ProfileSlab {
         z: [0.0, 3.5],
@@ -404,8 +405,14 @@ fn engagement(case: &Case, motion: &Motion) -> Engagement {
         },
         component: Component::Cutter,
     };
+    let cutting_moves: Vec<_> = motion
+        .moves
+        .iter()
+        .copied()
+        .filter(|timed| !timed.rapid)
+        .collect();
     let replay_stock = sweep(
-        &motion.moves,
+        &cutting_moves,
         case.stock,
         &BTreeMap::from([(case.tools[0].number(), vec![slab])]),
         Settings {
@@ -417,51 +424,57 @@ fn engagement(case: &Case, motion: &Motion) -> Engagement {
     .unwrap()
     .stock;
     let history = replay_stock.engagement_replay();
-    let arc: Vec<_> = (0..180)
-        .map(|degree| ((f64::from(degree) + 0.5) * PI / 180.0 - PI / 2.0).sin_cos())
-        .collect();
+    let expected =
+        MaterialSide::for_milling(direction == CutDirection::Climb, SpindleDirection::Cw);
+    let mut quality = CuttingQuality::default();
     let mut samples = Vec::new();
     let mut peak = 0.0_f64;
     let mut witness = None;
     let mut total = 0.0;
-    let mut air = 0.0;
     let mut error = 0.0;
     for (motion, origin) in motion.moves.iter().zip(&motion.origins) {
-        if origin.kind != MoveKind::Cut {
+        let is_cut = matches!(origin.kind, MoveKind::Cut | MoveKind::Lead);
+        if !is_cut && origin.kind != MoveKind::Link {
             continue;
         }
         let travel = origin.to.tip - origin.from.tip;
-        let Some(direction) = Unit3::new(travel) else {
+        let axis = origin.from.axis.get();
+        let lateral = travel - travel.dot(axis) * axis;
+        let Some(heading) = Unit3::new(lateral) else {
             continue;
         };
-        let axis = origin.from.axis.get();
-        let side = axis.cross(direction.get());
-        let divisions = (travel.length() / (RADIUS / 32.0)).ceil() as usize;
+        let divisions = (lateral.length() / (RADIUS / 32.0)).ceil() as usize;
         let weight = (motion.t1 - motion.t0) / divisions as f64;
+        let mut move_engagement = MoveEngagement::default();
         for i in 0..divisions {
             let u = (i as f64 + 0.5) / divisions as f64;
             let tip = origin.from.tip.lerp(origin.to.tip, u);
             let time = motion.t0 + (motion.t1 - motion.t0) * u;
-            let mut load = 0;
-            for &(sin, cos) in &arc {
-                let probe = tip + 0.025 * axis + RADIUS * (cos * direction.get() + sin * side);
-                load += u32::from(
-                    initial.occupied(probe).unwrap().inside
-                        && !history.removed_before(probe.to_array(), time),
-                );
+            let contact = leading_contact(heading.get(), axis, |outward| {
+                let probe = tip + 0.025 * axis + RADIUS * outward;
+                initial.occupied(probe).unwrap().inside
+                    && !history.removed_before(probe.to_array(), time)
+            });
+            move_engagement.observe(
+                contact,
+                expected,
+                tip,
+                travel.length() / divisions as f64,
+                weight,
+            );
+            if !is_cut {
+                continue;
             }
-            let load = f64::from(load);
+            let load = f64::from(contact.total());
             if load > peak {
                 peak = load;
                 witness = Some(Location::from_origin(origin, tip));
             }
             samples.push((load, weight));
             error += (load - TARGET_DEG).abs() * weight;
-            if load == 0.0 {
-                air += weight;
-            }
             total += weight;
         }
+        quality.record(origin, move_engagement);
     }
     assert!(total > 0.0, "engagement needs measured cutting motion");
     samples.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -478,7 +491,7 @@ fn engagement(case: &Case, motion: &Motion) -> Engagement {
         peak,
         p95,
         mae: error / total,
-        air_fraction: air / total,
+        quality,
         witness,
     }
 }
@@ -497,6 +510,7 @@ fn plan_coupon(
     center: Point2,
     rotation: DQuat,
     pocket: bool,
+    cut_direction: CutDirection,
 ) -> (Case, Rigid<Part, Part>, f64, f64, BTreeMap<String, f64>) {
     let frame = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
     let mount = frame.inverse();
@@ -508,7 +522,10 @@ fn plan_coupon(
     let chart = PlaneChart::new(Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap());
     let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
     let levels = PlanarLevels { part: &case.part };
-    let params = parameters();
+    let params = RoughingParams {
+        cut_direction,
+        ..parameters()
+    };
     let adapt = Adaptive {
         params,
         levels: &levels,
@@ -557,12 +574,13 @@ fn plan_coupon(
 }
 
 fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64) {
-    let (case, frame, elapsed, single_elapsed, profile) = plan_coupon(center, rotation, pocket);
+    let params = parameters();
+    let (case, frame, elapsed, single_elapsed, profile) =
+        plan_coupon(center, rotation, pocket, params.cut_direction);
     let part_center = frame
         .apply_point(chipwise_geom::PointIn::new(center.extend(0.0)))
         .into_inner();
     let axis = Unit3::new(rotation * Vec3::Z).unwrap();
-    let params = parameters();
     let posted = post_case(
         &case,
         L4Options {
@@ -572,8 +590,9 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
     )
     .unwrap();
     let replay = posted.replay(&case, PITCH).unwrap();
+    let cycle_split = CycleSplit::measure(&replay);
     let metrics = replay.measure(&case, PITCH).unwrap();
-    let load = engagement(&case, &replay.sweep.motion);
+    let load = engagement(&case, &replay.sweep.motion, params.cut_direction);
     let mut lift_count = 0;
     let mut lift_time = 0.0;
     let mut in_lift = false;
@@ -606,22 +625,17 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
         5.0,
         None,
     ));
-    let quality = [
-        Gate::at_most(
-            "mean-engagement-error",
-            "engagement_mae_deg",
-            Some(load.mae),
-            22.0,
-            None,
-        ),
-        Gate::at_most(
-            "air-cutting",
-            "air_cut_fraction",
-            Some(load.air_fraction),
-            0.20,
-            None,
-        ),
-    ];
+    let quality = [Gate::at_most(
+        "mean-engagement-error",
+        "engagement_mae_deg",
+        Some(load.mae),
+        22.0,
+        None,
+    )];
+    gates.push(load.quality.air_gate(0.20));
+    gates.push(load.quality.air_distance_gate(0.20));
+    gates.push(load.quality.direction_gate());
+    gates.push(load.quality.link_gate());
     gates.push(Gate::at_most(
         "lift-count",
         "lift_count",
@@ -670,12 +684,14 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
             "engagement_max_deg": load.peak,
             "engagement_p95_deg": load.p95,
             "engagement_mae_deg": load.mae,
-            "air_cut_fraction": load.air_fraction,
+            "air_cut_fraction": load.quality.air_cut_fraction(),
+            "cutting_quality": load.quality,
             "lift_count": lift_count,
             "lift_time_s": lift_time,
             "removed_volume_mm3": metrics.removed_volume_mm3,
             "leftover_volume_mm3": metrics.leftover_volume_mm3,
             "posted_bytes": posted.program.text.len(),
+            "cycle_split": cycle_split,
             "gates": gates,
             "quality": quality,
         });
@@ -712,13 +728,38 @@ fn adaptive_coupon_tilted_posted() {
 #[test]
 #[ignore = "WP-22 fractional-cell posted engagement replay"]
 fn adaptive_coupon_fractional_phase() {
-    let (_, reference) = acceptance(Point2::ZERO, DQuat::IDENTITY, false);
+    let (reference_gates, reference) = acceptance(Point2::ZERO, DQuat::IDENTITY, false);
     let shift = Point2::new(0.37, -0.23) * (RADIUS / 22.0);
-    let (_, fraction) = acceptance(shift, DQuat::IDENTITY, false);
+    let (fraction_gates, fraction) = acceptance(shift, DQuat::IDENTITY, false);
+    assert_pass(&reference_gates);
+    assert_pass(&fraction_gates);
     assert!(
         (reference - fraction).abs() <= 5.0,
         "{reference}° versus {fraction}°"
     );
+}
+
+#[test]
+#[ignore = "WP-22 conventional milling posted stock replay"]
+fn adaptive_coupon_conventional() {
+    let requested = CutDirection::Conventional;
+    let (case, _, _, _, _) = plan_coupon(Point2::ZERO, DQuat::IDENTITY, false, requested);
+    let posted = post_case(
+        &case,
+        L4Options {
+            setup: Some("mount"),
+            ..POSTS
+        },
+    )
+    .unwrap();
+    let replay = posted.replay(&case, PITCH).unwrap();
+    let quality = engagement(&case, &replay.sweep.motion, requested).quality;
+    assert_pass(&[
+        quality.direction_gate(),
+        quality.air_gate(0.20),
+        quality.air_distance_gate(0.20),
+        quality.link_gate(),
+    ]);
 }
 
 #[test]
@@ -879,15 +920,16 @@ fn dropping_radial_allowance_fails_the_exact_centre_domain_gate() {
 }
 
 #[test]
-fn slot_mutation_fails_independent_engagement_gate() {
+fn slot_and_direction_mutations_fail_independent_engagement_gates() {
     let mut case = fixture::annulus(Point2::ZERO);
     case.stock = StockShape::Box {
         min: [-5.0, -5.0, -1.0],
         max: [5.0, 0.0, 0.0],
     };
-    let stroke = |y| {
+    let stroke = |y, reverse| {
         let from = Point3::new(-2.0, y, -0.5);
         let to = Point3::new(2.0, y, -0.5);
+        let (from, to) = if reverse { (to, from) } else { (from, to) };
         operation(Toolpath {
             op: OpId(OP.into()),
             tool: ToolId("flat3".into()),
@@ -905,13 +947,34 @@ fn slot_mutation_fails_independent_engagement_gate() {
     };
     // The straight stock boundary intersects the leading arc at exactly
     // 70° and a full-width residue sweep contacts the entire semicircle.
-    case.operations
-        .push(stroke(RADIUS * TARGET_DEG.to_radians().cos()));
-    let side_cut = engagement(&case, &motion(&case, Level::L3).unwrap());
+    let side = RADIUS * TARGET_DEG.to_radians().cos();
+    case.operations.push(stroke(side, false));
+    let side_cut = engagement(
+        &case,
+        &motion(&case, Level::L3).unwrap(),
+        CutDirection::Climb,
+    );
     assert_eq!(side_cut.peak, TARGET_DEG);
     assert!(peak_gate(&side_cut).pass);
-    case.operations[0] = stroke(-2.5);
-    let slot = engagement(&case, &motion(&case, Level::L3).unwrap());
+    assert!(side_cut.quality.direction_gate().pass);
+
+    case.operations[0] = stroke(side, true);
+    let reversed_motion = motion(&case, Level::L3).unwrap();
+    let reversed = engagement(&case, &reversed_motion, CutDirection::Climb);
+    assert_eq!(reversed.peak, TARGET_DEG);
+    let failure = reversed.quality.direction_gate();
+    assert!(!failure.pass);
+    assert!((failure.value.unwrap() - 4.0).abs() < 1e-8);
+    assert_eq!(failure.location.unwrap().op_id.as_deref(), Some(OP));
+    let conventional = engagement(&case, &reversed_motion, CutDirection::Conventional);
+    assert!(conventional.quality.direction_gate().pass);
+
+    case.operations[0] = stroke(-2.5, false);
+    let slot = engagement(
+        &case,
+        &motion(&case, Level::L3).unwrap(),
+        CutDirection::Climb,
+    );
     assert_eq!(slot.peak, 180.0);
     let failure = peak_gate(&slot);
     assert!(!failure.pass);

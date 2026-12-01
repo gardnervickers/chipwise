@@ -498,23 +498,24 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn rapid_margin(&self) -> f64 {
-        let lever = self.env.assembly.reach();
-        let scale = (self.radius / if lever > 0.0 { lever } else { 1.0 }).max(1.0);
-        let tolerance = self.env.tolerance;
-        self.options.stock_margin
-            + scale
-                * (tolerance.share(ToleranceStage::Orientation)
-                    + tolerance.share(ToleranceStage::Post))
+        self.options.stock_margin + self.motion_execution_margin()
     }
 
     /// Keep the original stock-bound policy even after proving stock clearance.
     pub(super) fn air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
-        Ok((self.options.allow_rapids_inside_stock_bound
-            || self
+        if !self.options.allow_rapids_inside_stock_bound
+            && self
                 .stock_bounds
-                .is_none_or(|bounds| !bounds.intersects(&motion.curve.bounds())))
-            && self.stock_clear(motion, false, self.rapid_margin())?
-            && self.line_clear(motion)?)
+                .is_some_and(|bounds| bounds.intersects(&motion.curve.bounds()))
+        {
+            return Ok(false);
+        }
+        // An uncertifiable candidate keeps its fed motion.
+        match self.stock_clear(motion, false, self.rapid_margin()) {
+            Ok(true) => self.line_clear(motion),
+            Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(false),
+            result => result,
+        }
     }
 
     pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {

@@ -677,7 +677,7 @@ struct Entry {
 }
 
 /// The enlargements between a hole's opening and its bore, widest (outermost) first.
-fn steps_of(record: &Value) -> Result<Vec<(f64, f64)>, String> {
+pub(crate) fn steps_of(record: &Value) -> Result<Vec<(f64, f64)>, String> {
     let mut steps: Vec<&Value> = record
         .get("outer_steps")
         .and_then(Value::as_array)

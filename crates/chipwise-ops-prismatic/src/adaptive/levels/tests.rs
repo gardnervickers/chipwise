@@ -234,3 +234,25 @@ fn a_shadow_protects_overhanging_geometry_in_a_tilted_chart() {
     );
     assert!(lifted.normal.get().distance(axis.get()) < 1e-10);
 }
+
+#[test]
+fn reserve_a_bore_that_opens_into_an_adjacent_pocket() {
+    let shadow = Region2::rectangle(Point2::new(0.0, -4.0), Point2::new(7.0, 4.0)).unwrap();
+    let bore = PlanarBore {
+        centre: Point2::new(-1.0, 0.0),
+        radius: 2.0,
+        top: 0.0,
+        bottom: -4.0,
+    };
+    let options = OffsetOptions {
+        tolerance_mm: 0.001,
+    };
+    let protected =
+        |depth| reserve_bores(shadow.clone(), &[bore], depth, 2.0, 0.0, options).unwrap();
+    let inside_bore = bore.centre - 1.9 * Point2::X;
+    let just_outside = bore.centre - 2.1 * Point2::X;
+    assert!(protected(1.0).signed_clearance(inside_bore) < 0.0);
+    assert!(protected(-5.0).signed_clearance(inside_bore) > 0.0);
+    assert!(protected(-5.0).signed_clearance(just_outside) < 0.0);
+    assert!(protected(-7.0).signed_clearance(inside_bore) < 0.0);
+}

@@ -10,7 +10,7 @@
     "gouge_location": null,
     "leftover_max_mm": 7.625,
     "leftover_p95_mm": 3.5,
-    "leftover_volume_mm3": 43222.6875,
+    "leftover_volume_mm3": 42919.34375,
     "faces": {},
     "per_operation": {
       "top-roughing-94b94e787248beee": {
@@ -20,33 +20,33 @@
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 7.625,
           "leftover_p95_mm": 3.5,
-          "leftover_volume_mm3": 43222.6875,
+          "leftover_volume_mm3": 42919.34375,
           "leftover_location": {
             "op_id": "top-roughing-94b94e787248beee",
             "span": null,
             "item": null,
             "point_mm": [
-              -7.625,
-              7.125,
+              -54.125,
+              32.375,
               32.625
             ]
           }
         },
         "faces": {},
         "collision_count": 0,
-        "motion_window_s": 1371.559693
+        "motion_window_s": 1522.144963
       }
     },
     "cusp_height_mm": {},
     "collisions": [],
-    "engagement_max_deg": 50.0,
-    "engagement_p95_deg": 44.0,
+    "engagement_max_deg": 49.0,
+    "engagement_p95_deg": 45.0,
     "axial_engagement_max_mm": null,
-    "air_cut_fraction": 0.208293,
-    "removed_volume_mm3": 49537.499924,
-    "cycle_time_s": 1371.559693,
+    "air_cut_fraction": 0.07853,
+    "removed_volume_mm3": 49837.327936,
+    "cycle_time_s": 1522.144963,
     "rotary_rate_max": 0.0,
-    "joint_limit_margin": 380.9914,
+    "joint_limit_margin": 381.0029,
     "tolerance_used": {
       "top-roughing-94b94e787248beee": {
         "used": {
@@ -58,8 +58,8 @@
         }
       }
     },
-    "point_count": 27697,
-    "sweep_move_count": 43240,
+    "point_count": 29260,
+    "sweep_move_count": 44803,
     "sim_spacing_mm": 0.25,
     "validation": [],
     "expectations": {},
@@ -68,10 +68,10 @@
       "count": 2,
       "gouge_count": 0,
       "max_mm": 7.625,
-      "volume_mm3": 43222.6875
+      "volume_mm3": 42919.34375
     },
-    "nominal_cycle_time_s": 484.554101,
-    "cycle_time_ratio": 2.83056,
+    "nominal_cycle_time_s": 561.972656,
+    "cycle_time_ratio": 2.708575,
     "joint_velocity_warnings": 0
   },
   "validation": [],
@@ -135,7 +135,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 3.543842,
+      "value": 2.552712,
       "limit": 5.0,
       "pass": true,
       "location": null
@@ -143,7 +143,7 @@
     {
       "name": "engagement",
       "metric": "engagement_max_deg",
-      "value": 50.0,
+      "value": 49.0,
       "limit": 50.130296,
       "pass": true,
       "location": null
@@ -173,17 +173,41 @@
       "location": null
     },
     {
-      "name": "cutting-air-fraction",
+      "name": "air-cutting",
       "metric": "air_cut_fraction",
-      "value": 0.208293,
-      "limit": 0.4,
+      "value": 0.07853,
+      "limit": 0.2,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "air-cutting-distance",
+      "metric": "air_cut_distance_fraction",
+      "value": 0.069615,
+      "limit": 0.2,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cut-direction",
+      "metric": "wrong_direction_mm",
+      "value": 0.0,
+      "limit": 0.05,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "link-through-stock",
+      "metric": "engaged_link_mm",
+      "value": 0.0,
+      "limit": 0.05,
       "pass": true,
       "location": null
     },
     {
       "name": "engagement-p95-error",
       "metric": "engagement_p95_absolute_error_deg",
-      "value": 1.572996,
+      "value": 0.572996,
       "limit": 5.0,
       "pass": true,
       "location": null
@@ -191,7 +215,7 @@
     {
       "name": "engagement-mean-error",
       "metric": "engagement_mean_absolute_error_deg",
-      "value": 15.869736,
+      "value": 13.23002,
       "limit": 25.0,
       "pass": true,
       "location": null
@@ -203,75 +227,51 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 3.543842,
-    "operation_ms": 3120.313382,
+    "elapsed_s": 2.552712,
+    "operation_ms": 2305.289194,
     "limit_s": 5.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "76b80130b66e53fbf63921b0446857c1bc8d4b9bea68987d0e9931a2c233e8b4",
-    "sections_per_level_ms": [
-      11.053,
-      94.408,
-      123.495,
-      220.557,
-      76.766,
-      70.43,
-      0.341,
-      0.322,
-      0.322,
-      6.572,
-      8.654,
-      43.542,
-      6.526,
-      43.575,
-      70.969,
-      70.998,
-      42.52,
-      74.297,
-      69.371,
-      109.391,
-      104.686,
-      115.419
-    ],
-    "kernel_per_level_ms": [
-      378.476,
-      36.61,
-      542.609,
-      20.273,
-      35.093,
-      49.813,
-      35.905,
-      54.064,
-      31.588,
-      24.005,
-      23.063,
-      2.083,
-      32.851,
-      77.238,
-      1640.81
-    ],
-    "posted_bytes": 1221682,
-    "posted_motion_blocks": 27696,
+    "plan_sha256": "3b3f44a362d2e28875739bb5077256a2c9bf44f643bd2e2eb1078ea30c77bb8b",
+    "sections_per_level_ms": [],
+    "kernel_per_level_ms": [],
+    "posted_bytes": 1288478,
+    "posted_motion_blocks": 29259,
     "posted_arc_blocks": 760
   },
   "failures": [],
   "geometry": {
-    "min_radius_mm": 3.000017,
+    "min_radius_mm": 3.000034,
     "side_orbits": 0,
-    "min_first_air_mm": 6.615507,
+    "min_first_air_mm": 6.400423,
     "failures": []
   },
   "engagement": {
     "target_deg": 45.572996,
     "limit_deg": 50.130296,
-    "max_deg": 50.0,
-    "p95_deg": 44.0,
-    "mean_abs_error_deg": 15.869736,
-    "samples": 66467,
-    "worst_line": 2155,
+    "max_deg": 49.0,
+    "p95_deg": 45.0,
+    "mean_abs_error_deg": 13.23002,
+    "samples": 63083,
+    "worst_line": 18489,
     "lifts": 16,
     "lift_time_s": 1.327031,
-    "air_cut_fraction": 0.208293,
+    "air_cut_fraction": 0.07853,
+    "cutting_quality": {
+      "cut_distance_mm": 9949.281866,
+      "cut_time_s": 760.546989,
+      "air_cut_distance_mm": 692.617326,
+      "air_cut_time_s": 59.725644,
+      "engaged_cut_moves": 18358,
+      "wrong_direction_moves": 0,
+      "wrong_direction_mm": 0.0,
+      "balanced_engagement_mm": 151.739662,
+      "substantially_balanced_engagement_mm": 3.198484,
+      "engaged_link_moves": 0,
+      "engaged_link_mm": 0.0,
+      "engaged_link_location": null,
+      "wrong_direction_location": null
+    },
     "enclosed_ramps": 16,
     "entry_violations": 0
   },
@@ -298,14 +298,14 @@
     "rest_machining_max_mm": 1.367908
   },
   "coverage": {
-    "reachable_volume_mm3": 22907.625,
+    "reachable_volume_mm3": 22604.203125,
     "reachable_max_mm": 7.625,
     "reachable_location_mm": [
-      -7.625,
-      7.125,
+      -54.125,
+      32.375,
       32.625
     ],
-    "rest_machining_volume_mm3": 2209.0625,
+    "rest_machining_volume_mm3": 2209.140625,
     "rest_machining_max_mm": 2.125,
     "pitch_mm": [
       0.25,
@@ -313,5 +313,13 @@
       0.25
     ],
     "floor_mm": 23.1598
-  }
+  },
+  "cycle_split": {
+    "cutting_s": 763.958307,
+    "fed_links_s": 446.964195,
+    "rapid_s": 56.134336,
+    "entry_s": 255.088125,
+    "other_s": 0.0
+  },
+  "bores": []
 }
