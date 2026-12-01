@@ -173,3 +173,10 @@ pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
 pub(crate) use linker::{FixedAxisCurve, resolved_curve, resolved_spans, validate_resolved_curves};
 
 pub use env::Projection;
+
+/// Run a strategy's direct gouge-at-a-pose query and include it in the
+/// current planning work counters when statistics are enabled.
+pub fn measure_pose_gouge<T>(query: impl FnOnce() -> T) -> T {
+    stats::record(|work| work.pose_gouge_checks += 1);
+    query()
+}

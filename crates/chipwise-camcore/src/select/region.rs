@@ -117,6 +117,7 @@ pub(crate) fn derive_region(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     depth: f64,
+    explicit_targets: bool,
 ) -> Result<SelectionRegion, PlanError> {
     let select = job.selection();
     let error = |kind, message| PlanError::new(&job.op, Stage::Pattern, None, kind, message);
@@ -195,7 +196,8 @@ pub(crate) fn derive_region(
         });
     }
 
-    if select.containment.is_empty()
+    if !explicit_targets
+        && select.containment.is_empty()
         && let Some(subset) = &target
     {
         let mesh = subset
@@ -896,7 +898,7 @@ mod tests {
             parameters: Default::default(),
         };
         let selected = job.with_selection(selection);
-        derive_region(&selected.as_input(), &environment, depth)
+        derive_region(&selected.as_input(), &environment, depth, false)
     }
 
     fn plane(tilt: f64) -> PlaneChart {

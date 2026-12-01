@@ -460,6 +460,11 @@ version = "0.1.0"
 dependencies = [
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-toolpath",
+ "serde",
 ]
 
 [[package]]
