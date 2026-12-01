@@ -11,7 +11,9 @@ use chipwise_sim::{
     stock::StockShape,
     tool::{Tool, ToolKind},
 };
-use chipwise_toolpath::{Clearance, CycleKind, Pose, Span, Toolpath, ToolpathDocument};
+use chipwise_toolpath::{
+    Clearance, CubicSpline, CycleKind, Pose, Span, Toolpath, ToolpathDocument,
+};
 use chipwise_tools::{Holder, HolderSegment};
 
 use serde::{Deserialize, Serialize};
@@ -360,7 +362,7 @@ impl Case {
         }
         for op in &mut result.operations {
             for span in &mut op.path.spans {
-                transform_span(span, rigid);
+                transform_span(span, rigid)?;
             }
         }
         result.expectations = self
@@ -470,7 +472,7 @@ pub(crate) fn map_unit(rigid: &Rigid<Part, Part>, unit: Unit3) -> Unit3 {
     rigid.apply_unit(UnitIn::new(unit)).into_inner()
 }
 
-fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) {
+fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) -> Result<(), Error> {
     let point = |p| map_point(rigid, p);
     let unit = |u| map_unit(rigid, u);
     let pose = |p: &mut Pose| {
@@ -493,6 +495,11 @@ fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) {
                     c.normal = unit(c.normal);
                 }
             }
+        }
+        Span::Spline { axis, curve, .. } => {
+            *axis = unit(*axis);
+            *curve = CubicSpline::new(curve.control_points().map(point))
+                .map_err(|error| Error::Invalid(format!("Cannot transform spline: {error}")))?;
         }
         Span::Cycle { axis, holes, cycle } => {
             let old = *axis;
@@ -535,6 +542,7 @@ fn transform_span(span: &mut Span, rigid: &Rigid<Part, Part>) {
         }
         Span::Event(_) => {}
     }
+    Ok(())
 }
 
 pub(crate) fn fine_bore_basis(axis: Unit3) -> (Vec3, Vec3) {

@@ -1,5 +1,7 @@
 //! Estimate elapsed time from absolute toolpath endpoints and explicit machine rates.
 
+pub mod jerk;
+
 use crate::explain::{Explanation, LimitKind};
 use crate::FeedsError;
 use serde::{Deserialize, Serialize};

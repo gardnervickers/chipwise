@@ -667,6 +667,7 @@ fn post_sample(
         machine: "xyz",
         dialect: "linuxcnc-tcp",
         setup: Some("sample"),
+        native_splines: false,
     };
     let posted = post_case(&case, options)?;
     Ok((case, posted))

@@ -14,7 +14,7 @@ use chipwise_geom::{Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, TriM
 pub struct StockDistance<'a> {
     model: &'a dyn Occupied,
     bounds: Option<Aabb3>,
-    mesh: Option<Bvh<'a>>,
+    mesh: Option<&'a TriMesh>,
     analytic_blank: Option<StockBlank>,
 }
 
@@ -74,7 +74,7 @@ pub(crate) fn source<'a>(
     Ok(StockDistance {
         model,
         bounds: mesh.map(|mesh| model.bounds().union(&mesh.bounds())),
-        mesh: mesh.map(Bvh::new),
+        mesh,
         analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
     })
 }
@@ -85,8 +85,7 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        self.mesh
-            .as_ref()?
+        Bvh::new(self.mesh?)
             .closest_point(point, f64::INFINITY)
             .map(|hit| BoundaryPoint {
                 point: hit.point,
@@ -95,11 +94,12 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
-        let Some(bvh) = &self.mesh else {
+        let Some(mesh) = self.mesh else {
             return vec![None; points.len()];
         };
         let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
-        bvh.closest_point_batch(&queries)
+        Bvh::new(mesh)
+            .closest_point_batch(&queries)
             .into_iter()
             .map(|hit| {
                 hit.map(|hit| BoundaryPoint {
@@ -115,21 +115,39 @@ impl DistanceSource for StockDistance<'_> {
         bounds: &Aabb3,
         visit: &mut dyn FnMut(BoundaryTriangle),
     ) -> std::result::Result<(), ContactError> {
-        if let Some(bvh) = &self.mesh {
-            let mut indices = Vec::new();
-            bvh.triangles_in_aabb(bounds, &mut indices)
-                .map_err(|error| ContactError::Clearance {
-                    location: bounds.center(),
-                    message: error.to_string(),
-                })?;
-            indices.sort_unstable();
-            for index in indices {
-                if let Some(vertices) = bvh.mesh().triangle(index) {
-                    visit(BoundaryTriangle {
-                        vertices,
-                        face_id: None,
-                    });
-                }
+        let Some(mesh) = self.mesh else {
+            return Ok(());
+        };
+        let boundary = mesh.bounds();
+        let mut visit_triangle = |vertices| {
+            visit(BoundaryTriangle {
+                vertices,
+                face_id: None,
+            });
+        };
+        // Facing queries the entire mesh for its projected extent. Visit the
+        // same triangles in source order without building a spatial index.
+        if bounds.min.is_finite()
+            && bounds.max.is_finite()
+            && bounds.min.cmple(boundary.min).all()
+            && bounds.max.cmpge(boundary.max).all()
+        {
+            let vertices = mesh.vertices();
+            for triangle in mesh.triangles() {
+                visit_triangle(triangle.map(|index| vertices[index as usize]));
+            }
+            return Ok(());
+        }
+        let mut indices = Vec::new();
+        Bvh::new(mesh)
+            .triangles_in_aabb(bounds, &mut indices)
+            .map_err(|error| ContactError::Clearance {
+                location: bounds.center(),
+                message: error.to_string(),
+            })?;
+        for index in indices {
+            if let Some(vertices) = mesh.triangle(index) {
+                visit_triangle(vertices);
             }
         }
         Ok(())

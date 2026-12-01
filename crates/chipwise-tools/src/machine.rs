@@ -30,6 +30,9 @@ pub struct Machine {
     pub travel: Option<Travel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_rapid_mm_min: Option<f64>,
+    /// Optional Cartesian path jerk for cycle-time estimates, in mm/s³.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_jerk_mm_s3: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linear_motion: Option<LinearMotion>,
     /// Declared joint names in XYZABC order. Existing profiles infer this list.
@@ -491,6 +494,11 @@ pub fn validate_machine(machine: &Machine) -> Vec<Issue> {
             "max_rapid_mm_min",
             "Maximum rapid feed",
             machine.max_rapid_mm_min,
+        ),
+        (
+            "max_jerk_mm_s3",
+            "Maximum Cartesian path jerk",
+            machine.max_jerk_mm_s3,
         ),
         (
             "max_tool_length",

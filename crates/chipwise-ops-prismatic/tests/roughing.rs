@@ -936,6 +936,7 @@ fn missing_allowance_and_sharp_join_fail_geometry_oracles() {
                     from: pose(pair[0]),
                     to: pose(pair[1]),
                     tag: Default::default(),
+                    chord_bound_mm: 0.0,
                 }
             })
             .collect::<Vec<_>>()
