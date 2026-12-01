@@ -64,6 +64,20 @@ pub(super) fn verify(
         },
     );
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
+    // The modeled tool change already arrives at the clearance target.
+    // Zero-length blocks are omitted from decoded motion, so check both
+    // explicit entry commands in the source as well.
+    let mut lines = source_lines(text);
+    let mut previous = 0;
+    for (&line, block) in &plan.xyz_entry_blocks {
+        if lines.nth(line - previous - 1).map(str::trim) != Some(block.as_str()) {
+            return Err(fail(
+                Some(line),
+                format!("Expected XYZ clearance entry block {block}"),
+            ));
+        }
+        previous = line;
+    }
     let syntax_error = decoded
         .diagnostics
         .iter()
