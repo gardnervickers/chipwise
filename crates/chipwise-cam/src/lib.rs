@@ -325,11 +325,14 @@ pub fn operation_catalog() -> Value {
                 "tool",
                 "plunge_mm_min",
                 "stepover_mm",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
                 "surface_finish_ra",
                 "pattern",
                 "pass_angle_deg",
                 "linking",
                 "cut_direction",
+                "containment",
             ],
         ),
         (
@@ -1390,7 +1393,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
     }
     let mut geometry = json!({});
     let keys: &[&str] = match kind {
-        "facing" | "waterline_finish" => &["floor_z"],
+        "facing" | "flat_finish" | "waterline_finish" => &["floor_z"],
         "trace" => &["points", "top_z", "floor_z"],
         "outside_profile" => &[
             "outer",

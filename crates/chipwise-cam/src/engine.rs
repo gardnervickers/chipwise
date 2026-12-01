@@ -27,6 +27,7 @@ mod contour;
 pub mod environment;
 mod facing;
 pub(crate) mod indexed;
+mod next_floor;
 mod next_surface;
 mod next_swarf;
 pub(crate) mod operation_cache;
@@ -199,6 +200,7 @@ impl NextRegistry {
             let mut registry = Self::default();
             registry.register("edge_chamfer", chamfer::Planner);
             registry.register("facing", facing::Planner);
+            registry.register("flat_finish", next_floor::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("scallop_finish", next_surface::FinishingPlanner);

@@ -91,7 +91,7 @@ export function geometryRows(s, op, kind) {
     rows.push({key,label,value,changed,editable:Boolean(editable)});
   }
   const surface = surfaceKinds.includes(kind);
-  if (op.params?.containment?.value || surface && canEdit(s,op,'containment')) {
+  if (op.params?.containment?.value || (surface || kind === 'flatFinish') && canEdit(s,op,'containment')) {
     add('boundary','Boundary',Boolean(op.params?.containment?.value),true);
   }
   if (surface || kind === 'contour') {

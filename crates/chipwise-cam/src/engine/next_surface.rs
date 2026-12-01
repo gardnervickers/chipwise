@@ -587,7 +587,7 @@ mod tests {
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
             // Other registered strategies may also publish; only check finishing.
-            .filter(|id| id.contains("_finish"))
+            .filter(|id| id.contains("-parallel_finish-") || id.contains("-waterline_finish-"))
             .collect();
         assert_eq!(published, ["top-parallel_finish-acce26915cf2086f"]);
         assert_eq!(ENTRY_PROBE_REFUSALS.get(), 3);

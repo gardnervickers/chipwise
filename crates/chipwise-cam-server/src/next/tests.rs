@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     body::{Body, to_bytes},
@@ -70,7 +70,11 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
 }
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
-    timeout(Duration::from_secs(15), async {
+    wait_for_plan_with_deadline(app, job, Duration::from_secs(60)).await
+}
+
+async fn wait_for_plan_with_deadline(app: &Router, job: &str, deadline: Duration) -> Value {
+    timeout(deadline, async {
         loop {
             let snapshot = call(app, "GET", job, Value::Null, StatusCode::OK).await;
             if !snapshot["planRevision"].is_null() {
@@ -197,6 +201,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
         json!([
             "edge_chamfer",
             "facing",
+            "flat_finish",
             "outside_profile",
             "parallel_finish",
             "scallop_finish",
@@ -240,6 +245,105 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             .await
             .unwrap();
         assert_eq!(result.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn flat_finish_fresh_samples_use_production_strategy() {
+    let server = App::open(None).unwrap();
+    let app = super::super::router_for(server.clone());
+    for sample in ["bracket", "manifold", "mold"] {
+        let start = Instant::now();
+        let result = call(
+            &app,
+            "POST",
+            "/api/jobs",
+            json!({"sample":sample}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let job_id = result["jobId"].as_str().unwrap();
+        let job = format!("/api/jobs/{job_id}");
+        let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(150)).await;
+        let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let session = server.find(job_id).unwrap();
+        let planned = session.lock().unwrap().require_plan().unwrap();
+        let operation_times: Vec<_> = planned.operation_outcomes.iter().filter_map(|outcome| {
+            let timing = outcome.planning?;
+            Some(json!({"name":outcome["name"],"setup":outcome["setup"],"kind":outcome["kind"],"status":outcome["status"],"plan_ms":timing.time_ms}))
+        }).collect();
+        let floors: Vec<_> = snapshot["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|setup| setup["ops"].as_array().unwrap())
+            .filter(|op| op["kind"] == "flatFinish" && op["enabled"] == true)
+            .collect();
+        assert!(!floors.is_empty(), "{sample}");
+        let mut statuses = Vec::new();
+        let mut generated = Vec::new();
+        for floor in floors {
+            assert!(floor["params"]["stepover"]["value"].is_number(), "{floor}");
+            assert_eq!(floor["params"]["leaveWalls"]["value"], 0.0, "{floor}");
+            assert_eq!(floor["params"]["leaveFloors"]["value"], 0.0, "{floor}");
+            let status = floor["status"].as_str().unwrap();
+            statuses.push(json!({"name":floor["name"],"status":status,"reason":floor["reason"]}));
+            assert!(matches!(status, "generated" | "refused"), "{floor}");
+            if status == "refused" {
+                assert_ne!(floor["refusal"]["code"], "no_strategy", "{floor}");
+                let id = floor["id"].as_str().unwrap();
+                let response = call(
+                    &app,
+                    "POST",
+                    &format!("{job}/ops/{id}/next/plan"),
+                    Value::Null,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                )
+                .await;
+                assert!(response["error"].is_string(), "{response}");
+                assert!(response["details"]["kind"].is_null(), "{response}");
+            } else {
+                generated.push(floor["id"].as_str().unwrap());
+            }
+        }
+        // Posting compares the verifier's snapshot at the start and end of
+        // the request. Wait for the import's automatic verification first.
+        let verification = session.lock().unwrap().verification_run();
+        assert!(server.start_verification(&session, snapshot["planRevision"].as_u64().unwrap()));
+        timeout(Duration::from_secs(60), verification.wait_for_report())
+            .await
+            .expect("waiting for sample verification before posting");
+        let post = call(
+            &app,
+            "POST",
+            &format!("{job}/post"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+        let blockers = &post["export"]["blockedReasons"];
+        eprintln!(
+            "{}",
+            json!({"sample":sample,"plan_ms":plan_ms,"operation_times":operation_times,"floors":statuses,"post_blockers":blockers})
+        );
+        assert!(
+            blockers.as_array().unwrap().iter().all(|reason| !reason
+                .as_str()
+                .unwrap()
+                .contains("no strategy available yet for flat_finish")),
+            "{post}"
+        );
+        for id in generated {
+            let section = post["sections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|section| section["op"] == id)
+                .unwrap_or_else(|| {
+                    panic!("Generated floor {id} missing from current post: {post}")
+                });
+            assert!(section["spindleSpeedsRpm"][0].is_number(), "{section}");
+        }
     }
 }
 

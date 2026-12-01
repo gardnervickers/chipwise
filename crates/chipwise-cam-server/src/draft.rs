@@ -1421,7 +1421,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             "manual",
         ]),
         "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
-        "pattern" => Some(&["parallel", "zigzag", "offset"]),
+        "pattern" => Some(&["parallel", "zigzag", "offset", "offset-outside-in"]),
         "cutDirection" => Some(&["climb", "conventional"]),
         "compensation" => Some(&["computer", "wear"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),

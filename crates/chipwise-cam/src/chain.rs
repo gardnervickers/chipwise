@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
-    pipeline::OpInput,
+    pipeline::{self, OpInput, PlanOptions},
 };
 use chipwise_contact::{ClearanceScene, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
@@ -49,7 +49,15 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_gate::chain::plan_and_link(operation, input).map_err(|failure| {
+    let options = PlanOptions {
+        local_stock_bounds: input.link_options.local_stock_clearance,
+        ..PlanOptions::default()
+    };
+    chipwise_gate::chain::with_planning_environment(operation, input, |operation, env, linker| {
+        pipeline::plan_with_options(operation, env, linker, &options)
+    })
+    .map(|(path, scene)| Planned { path, scene })
+    .map_err(|failure| {
         if let Some(source) = failure.plan_error {
             return NextPlanError::Pipeline {
                 linear_lead_proven: false,

@@ -15,6 +15,8 @@ const num = (key, label, unit, defaultValue) => [key,label,{ type:'number', unit
 const select = (key, label, options, defaultValue = options[0][0]) => [key,label,{ options },defaultValue];
 const direction = select('cutDirection','Cut direction',directions);
 const pattern = select('pattern','Pattern',choices(['parallel','Parallel'],['zigzag','Zig-zag'],['offset','Offset']));
+const floorPattern = select('pattern','Pattern',choices(['parallel','Parallel'],['zigzag','Zig-zag'],
+  ['offset','Offset, inside out'],['offset-outside-in','Offset, outside in']));
 const linking = select('linking','Linking',choices(['oneWay','One-way'],['zigzag','Zig-zag']));
 const passAngle = num('passAngle','Pass angle','°');
 const stepover = num('stepover','Stepover','mm');
@@ -52,8 +54,7 @@ const strategies = {
     select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
     ['profileStart','Start point (auto or X, Y)',{}]],
   wallFinish:[direction,stepdown,ra],
-  flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
-    num('passes','Passes','passes',1),num('springPasses','Spring passes','passes',0)],
+  flatFinish:[ra,stepover,floorPattern,passAngle,linking,direction,walls,floors],
   parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:finish3d, finish3d,
   drill, peck:drill, spot:drill, tap:threads, threadMill:threads, bore, counterbore:bore,
   chamfer:[num('chamferWidth','Chamfer width','mm'),num('angle','Angle','°'),num('tipOffset','Tool tip offset','mm'),direction],
@@ -301,9 +302,9 @@ export function opPanel(s) {
     extra.map(([key,p]) => typeof p.value === 'boolean' && canEdit(key) ?
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
-  const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
+  const finishNote = (kind === 'facing' && ['oneWay','one-way'].includes(op.params?.linking?.value)
     ? hint('Every pass runs in the same direction, with retracts between passes.') : '') +
-    (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
+    (kind === 'wallFinish' ? `<p>Job finish allowance ${h(fmt(allowance.walls,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
     p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));
