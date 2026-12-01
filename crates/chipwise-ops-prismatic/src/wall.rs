@@ -114,7 +114,9 @@ impl WallFinish {
             }),
             finish_wall_stock: true,
             cutting_leads: true,
-            stock_margin: 0.05,
+            // The exact fed approach and withdrawal can start near the floor.
+            // Inter-piece travel still uses the raised stock clearance plane.
+            stock_margin: 0.0,
             ordering: OrderingMode::AsPrepared,
             full_retract_between_pieces: true,
             entry: Vec::new(),
