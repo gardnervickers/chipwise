@@ -1,0 +1,63 @@
+{
+  "case": "indexed/bracket",
+  "machine": "xyza-table",
+  "index_degrees": [
+    0,
+    90
+  ],
+  "posted_bytes": 4560,
+  "posted_replay": {
+    "spacing_mm": 0.5,
+    "removed_mm3": 11781.111491,
+    "gates": [
+      {
+        "name": "validation",
+        "metric": "validation_error_count",
+        "value": 0.0,
+        "limit": 0.0,
+        "pass": true,
+        "location": null
+      },
+      {
+        "name": "gouge",
+        "metric": "gouge_max_mm",
+        "value": 0.0,
+        "limit": 1.1,
+        "pass": true,
+        "location": null
+      },
+      {
+        "name": "collisions",
+        "metric": "collision_count",
+        "value": 0.0,
+        "limit": 0.0,
+        "pass": true,
+        "location": null
+      },
+      {
+        "name": "rapid_through_stock",
+        "metric": "rapid_through_stock_count",
+        "value": 0.0,
+        "limit": 0.0,
+        "pass": true,
+        "location": null
+      },
+      {
+        "name": "leftover/d45dfca9-82d8-4eb2-bae9-b243db89560a/top",
+        "metric": "leftover_max_mm",
+        "value": 0.0,
+        "limit": 1.1,
+        "pass": true,
+        "location": null
+      },
+      {
+        "name": "leftover/b7f5b086-518c-4b59-b878-f82a52f6c098/back",
+        "metric": "leftover_max_mm",
+        "value": 0.0,
+        "limit": 1.1,
+        "pass": true,
+        "location": null
+      }
+    ]
+  }
+}

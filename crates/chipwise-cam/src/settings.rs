@@ -366,6 +366,35 @@ pub(crate) fn reframe_geometry(
     {
         translate_xy(center);
     }
+    for point in geometry
+        .get_mut("points")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        translate_xy(point);
+    }
+    let translate_loop = |contour: &mut Value| {
+        for vertex in contour.as_array_mut().into_iter().flatten() {
+            if let Some([x, y, _]) = vertex.as_array_mut().map(Vec::as_mut_slice)
+                && let Some((old_x, old_y)) = x.as_f64().zip(y.as_f64())
+            {
+                *x = json!(old_x + dx);
+                *y = json!(old_y + dy);
+            }
+        }
+    };
+    if let Some(outer) = geometry.get_mut("outer") {
+        translate_loop(outer);
+    }
+    for hole in geometry
+        .get_mut("holes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        translate_loop(hole);
+    }
     Ok(geometry)
 }
 
