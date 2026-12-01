@@ -513,7 +513,11 @@ impl<'m> LevelContact<'m> {
             max: a.max(b) + extents,
         };
         self.bvh
-            .triangles_in_aabb(&bounds, &mut packet.indices)
+            .triangles_in_aabb_with_simd(
+                &bounds,
+                &mut packet.indices,
+                self.bvh.simd_candidates_enabled(),
+            )
             .map_err(|_| super::finite_error("Level fibre candidate bounds", Some(tip)))
     }
 }

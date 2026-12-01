@@ -123,7 +123,7 @@ impl StandardLinker<'_> {
         let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoid_scenes = avoids
             .as_ref()
-            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
             .transpose()?;
         let fixed = ClearanceChecker::new(
             env.scene,
@@ -149,7 +149,7 @@ impl StandardLinker<'_> {
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
             stock_bounds,
             stock: None,
-            local_stock: Some(LocalStock::new(stock, true)),
+            local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
             incoming_stock: Some(stock),
             count: &AtomicUsize::new(0),
             radius: assembly_radius(env.assembly),
