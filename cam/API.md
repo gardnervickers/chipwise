@@ -39,6 +39,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
 | `GET /api/next/kinds` | | Array of registered operation kind IDs, including `swarf_finish` |
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
+| `POST /api/jobs/{id}/setups/suggest-indexes` | `{tool,setup?,faces?,maxIndexes?,minGainFraction?,allowedNormalAngleRad?}` with optional `If-Match` | Read-only ranked fixed-index coverage suggestions. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
@@ -95,6 +96,24 @@ outside stock to the first point of a cutting pass. The preview endpoint
 returns one canonical toolpath in a version 1
 `chipwise-toolpath` document. Gates are included when available.
 Otherwise `gates` is null and `gatesReason` explains why.
+
+### Fixed-index suggestions
+
+`tool` is an ID from the effective job catalog. Omit `setup` for the first
+resolved setup and `faces` for the whole part. Face IDs use the same integers
+as the part mesh. `allowedNormalAngleRad` is in radians and `minGainFraction`
+is a fraction of the selected area. The calculation uses the selected machine
+profile, setup mount, fixture envelopes, and catalog tool assembly. It estimates
+surface coverage at fixed orientations on the finished part geometry.
+
+The response includes `rev`, `setup`, `tool`, `suggestions`, `sampledAreaMm2`,
+`coveredAreaMm2`, `coveredFraction`, `uncoveredAreaMm2`, `uncovered`, `work`,
+and `timings`. Each suggestion includes an authored `orientation` and a
+resolved `index` with a part-frame unit `axis`, XYZABC `joints` in mm and
+degrees, and the column-major `partFromIndex` frame. Its area, fraction, and
+faces describe the additional coverage at that rank. Uncovered faces carry
+weighted areas and reasons. The route leaves the job revision, operations,
+and undo history intact.
 
 ## Editing routes
 
