@@ -31,7 +31,17 @@ impl NextPlanError {
                             .unwrap_or_default();
                         ("entry_blocked", detail)
                     }
+                    PlanErrorKind::CollisionUnresolved
+                        if message == "The tool assembly cannot clear target." =>
+                    {
+                        (
+                            "tool_clearance",
+                            "The tool assembly cannot clear the retained part at this point."
+                                .into(),
+                        )
+                    }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
+                    PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
                     PlanErrorKind::RegionEmpty
                         if message.starts_with("No part of the selected wall is reachable") =>
                     {

@@ -172,15 +172,22 @@ impl Region2 {
     }
 
     fn integer_offset(&self, delta: f64, tol: f64, origin: Point2) -> Result<Self> {
-        let grid = (tol / 128.0).max(1e-8);
+        let grid = (tol / 128.0).max(kernel::INTEGER_GRID_FLOOR_MM);
         let chord = if self.has_arcs() { tol / 8.0 } else { 0.0 };
+        let paths_at_grid =
+            |grid| kernel::integer_paths(self, origin, grid, chord, kernel::IntegerPathUse::Offset);
+        let (paths, grid) = match paths_at_grid(grid) {
+            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
+                if grid > kernel::INTEGER_GRID_FLOOR_MM =>
+            {
+                let grid = kernel::INTEGER_GRID_FLOOR_MM;
+                (paths_at_grid(grid)?, grid)
+            }
+            paths => (paths?, grid),
+        };
         let round_join = tol / 4.0;
         let mut offset = ClipperOffset::new(2.0, round_join / grid, false, false);
-        offset.add_paths(
-            &kernel::integer_paths(self, origin, grid, chord)?,
-            JoinType::Round,
-            EndType::Polygon,
-        );
+        offset.add_paths(&paths, JoinType::Round, EndType::Polygon);
         let mut paths = Vec::new();
         offset.execute(delta / grid, &mut paths);
         if offset.error_code() != 0 {

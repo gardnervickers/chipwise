@@ -6,9 +6,9 @@
 //! Bounded cleanup of generated linear boundaries, never authored input.
 //! Collapsing AB by moving B to A sweeps only triangle ABC and displaces the
 //! boundary by at most |AB|. An empty swept triangle preserves the embedding;
-//! full ordinary region validation still follows. Curved regions only admit
-//! removal of exact duplicate points joined by a zero-bulge segment: no arc or
-//! displaced boundary is approximated by that identity operation. A redundant
+//! a triangular loop that collapses onto a segment contributes no fill at that
+//! resolution. Full ordinary region validation still follows. Exact duplicates
+//! joined by a zero-bulge segment can be removed in curved regions. A redundant
 //! closed spur may also be removed when independently retained straight segments
 //! enclose its entire line/arc path within a reported displacement budget.
 use super::{Boundary, Component, Plane2dError, Result, contour::line_closest};
@@ -346,7 +346,7 @@ fn remove_shadowed_spurs(boundary: &mut Boundary, tolerance: f64, error: &mut f6
     removed
 }
 
-pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<(f64, usize)> {
+pub(super) fn normalize(components: &mut Vec<Component>, tolerance: f64) -> Result<(f64, usize)> {
     // Generated kernels can leave exact A->B->A straight retraces. Their two
     // oriented segments cancel identically (zero winding everywhere off the
     // segment); deleting them preserves the regular filled set and every other
@@ -408,6 +408,9 @@ pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<
     let (mut error, mut removed) = (0f64, identity_removed);
     let result = (|| {
         while let Some((ci, bi, i)) = candidates.pop_first() {
+            if links[ci][bi].len() == 0 {
+                continue;
+            }
             let ring = if bi == 0 {
                 &components[ci].outer
             } else {
@@ -418,9 +421,27 @@ pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<
             let d = short(ring.vertices[i], ring.vertices[next]);
             let local_error = chain_errors[ci][bi][i].max(chain_errors[ci][bi][next]) + d;
             if links[ci][bi].len() <= 3 {
-                return Err(Plane2dError::Topology(
-                    "removing a short edge would collapse a generated boundary",
-                ));
+                // A triangle becomes a retrace when its short edge is collapsed.
+                // Its filled sliver stays within the same tube about that segment
+                // as the prior edges. A collapsed outer also loses its holes.
+                let collapse_error = local_error.max(chain_errors[ci][bi][after]);
+                if collapse_error > tolerance {
+                    return Err(Plane2dError::Resolution(
+                        "generated loop cannot be collapsed within the error budget",
+                    ));
+                }
+                let rings = &mut links[ci];
+                let collapsed = if bi == 0 {
+                    &mut rings[..]
+                } else {
+                    &mut rings[bi..=bi]
+                };
+                for slots in collapsed {
+                    removed += slots.len();
+                    slots.clear();
+                }
+                error = error.max(collapse_error);
+                continue;
             }
             if local_error > tolerance {
                 return Err(Plane2dError::Resolution(
@@ -445,6 +466,10 @@ pub(super) fn normalize(components: &mut [Component], tolerance: f64) -> Result<
         Ok((error, removed))
     })();
     apply_links(components, &links);
+    components.retain_mut(|component| {
+        component.holes.retain(|hole| !hole.vertices.is_empty());
+        !component.outer.vertices.is_empty()
+    });
     result
 }
 
@@ -613,12 +638,23 @@ mod tests {
         ));
     }
     #[test]
-    fn collapse_cannot_delete_a_tiny_loop_or_sweep_another_component() {
-        let mut tiny = vec![component(&[[0., 0.], [4e-7, 3e-7], [0., 1.]])];
-        assert!(matches!(
-            normalize(&mut tiny, 1e-5),
-            Err(Plane2dError::Topology(_))
-        ));
+    fn generated_sliver_does_not_discard_resolved_components() {
+        let mut square = component(&[[0., 0.], [2., 0.], [2., 2.], [0., 2.]]);
+        square
+            .holes
+            .push(component(&[[1., 1.5], [1. + 4e-7, 0.5 + 3e-7], [1., 0.5]]).outer);
+        let sliver = component(&[[3., 0.], [3. + 4e-7, 3e-7], [3., 1.]]);
+        let generated = vec![square, sliver];
+        let region = super::super::kernel::finish(generated, 1e-5, Default::default()).unwrap();
+
+        assert_eq!(region.components().len(), 1);
+        assert!(region.components()[0].holes.is_empty());
+        assert_eq!(region.components()[0].outer.signed_area(), 4.);
+        assert!((4e-7..6e-7).contains(&region.approximation().normalization_error_mm));
+    }
+
+    #[test]
+    fn collapse_cannot_sweep_another_component() {
         let mut c = vec![
             component(&[[0., 0.], [4e-7, 3e-7], [1., 0.], [1., 1.], [0., 1.]]),
             component(&[[0.1, 1e-7], [0.2, 1e-7], [0.15, 2e-7]]),
