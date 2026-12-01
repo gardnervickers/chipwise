@@ -423,6 +423,32 @@ async fn contour_containment_is_rejected_before_changing_the_job() {
 }
 
 #[tokio::test]
+async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
+    let job = Job::sample("mold").await;
+    let plan = job.plan(1).await;
+    let cross = ops(&plan)
+        .find(|op| op["name"] == "Cross finish surface")
+        .expect("default cross finish operation");
+    assert_eq!(cross["status"], "generated", "{cross}");
+    let planned_rpm = cross["params"]["rpm"]["value"].as_f64().unwrap();
+    let facing_rpm = facing(&plan)["params"]["rpm"]["value"].as_f64().unwrap();
+    assert_ne!(planned_rpm, facing_rpm);
+
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let section = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == cross["id"])
+        .expect("posted cross finish section");
+    let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
+    assert_eq!(speeds.len(), 1, "{section}");
+    let posted_rpm = speeds[0].as_f64().unwrap();
+    assert!((posted_rpm - planned_rpm).abs() < 1e-6, "{section}");
+}
+
+#[tokio::test]
 async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let catalog = get("/api/operation-kinds").await;
     let parallel = catalog
