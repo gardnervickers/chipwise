@@ -443,6 +443,13 @@ pub(crate) fn snapshot(
                     notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
+            if verification.is_none() {
+                notes.extend(
+                    rows(&plan.readiness["notes"])
+                        .filter(|note| note["target"]["fixture"].is_string())
+                        .cloned(),
+                );
+            }
         }
         if let Some(verification) = verification {
             for problem in
@@ -466,6 +473,10 @@ pub(crate) fn snapshot(
                 }
                 if !problem["id"].is_null() {
                     target.insert("problem".into(), problem["id"].clone());
+                }
+                if let Some(fixture) = problem.get("fixture") {
+                    target.insert("fixture".into(), fixture.clone());
+                    target.insert("setup".into(), problem["setup"].clone());
                 }
                 if let Some(fix) = problem
                     .get("fix")
@@ -546,6 +557,19 @@ pub(crate) fn snapshot(
         settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
+    let leftover_count = verification.map_or_else(
+        || {
+            planned
+                .filter(|_| !working)
+                .and_then(|plan| plan.readiness.get("leftoverCount").cloned())
+                .unwrap_or(Value::Null)
+        },
+        |report| {
+            json!(chipwise_cam::verification::leftover_count(rows(
+                &report["problems"]
+            )))
+        },
+    );
     json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
@@ -554,7 +578,7 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
-            "leftoverCount":verification.map(|report| chipwise_cam::verification::leftover_count(rows(&report["problems"])))}})
+            "leftoverCount":leftover_count}})
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -564,11 +588,15 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         let region = (kind == "left")
             .then(|| note["target"]["problem"].as_u64())
             .flatten();
-        groups.entry((kind, region)).or_default().push(note);
+        let fixture = note["target"]["fixture"].as_str().map(str::to_owned);
+        groups
+            .entry((kind, region, fixture))
+            .or_default()
+            .push(note);
     }
     groups
         .into_iter()
-        .map(|((kind, _), entries)| {
+        .map(|((kind, _, fixture), entries)| {
             let count = entries.len();
             let first = &entries[0];
             let first_text = first["text"].as_str().unwrap_or_default();
@@ -578,6 +606,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                     format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
                 (_, 1, _) => first_text.to_owned(),
+                ("left", _, true) if fixture.is_some() => first_text.to_owned(),
                 (_, count, _) => format!("{count} {} notes", kind.replace('_', " ")),
             };
             let targets = entries
@@ -980,7 +1009,7 @@ fn operation_view(
     view
 }
 
-fn missing_tool(reason: &str) -> bool {
+pub(crate) fn missing_tool(reason: &str) -> bool {
     [
         "no tool",
         "no end mill",

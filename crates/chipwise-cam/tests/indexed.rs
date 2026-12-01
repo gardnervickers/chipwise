@@ -192,12 +192,6 @@ impl Planner<'_> {
     }
 
     fn facing(&self, id: &str, floor: f64) -> Toolpath {
-        let fixtures = self
-            .case
-            .fixtures
-            .iter()
-            .map(|fixture| &fixture.mesh)
-            .collect::<Vec<_>>();
         self.run(
             id,
             "flat",
@@ -216,7 +210,6 @@ impl Planner<'_> {
                 },
                 feed_mm_min: FEED,
                 part: &self.case.part,
-                fixtures: &fixtures,
                 blank: None,
             },
             floor,

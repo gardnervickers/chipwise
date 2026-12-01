@@ -1,7 +1,7 @@
 //! Lower canonical part-frame motion and append it to an immutable stock state.
 use crate::{
-    AnalyticStock, Cache, EngagementDensity, EngagementSample, Model, Occupancy, Result,
-    StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
+    AnalyticStock, Cache, EngagementDensity, EngagementSample, EngagementSeries, Model, Occupancy,
+    Result, StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
 };
 use chipwise_cutter::{Assembly, BandSurface, ComponentKind, SegmentRole};
 use chipwise_geom::{
@@ -266,12 +266,62 @@ impl DexelStock {
         options: CommitOptions,
         density: EngagementDensity,
     ) -> Result<(Self, Vec<EngagementSample>)> {
+        self.replay_engagement(path, tools, options, density, crate::engagement::along)
+    }
+
+    /// Query compact engagement samples on the incoming stock's timeline.
+    /// Material at a sample is the original blank minus the interior swept
+    /// strictly before its time by prior commits and the candidate's prefix.
+    /// The local heading accounts for tip motion and axis swing.
+    ///
+    /// Samples use each lowered cutting move's midpoint, or evenly spaced
+    /// subdivision midpoints. `path_step_mm` bounds tip travel plus axis
+    /// swing in radians times the sum of the profile's maximum absolute axial
+    /// coordinate and maximum radius. Non-cutting moves have no entries,
+    /// though their removal still affects later samples.
+    /// See [`crate::EngagementSummary`] for units and sampling limits.
+    ///
+    /// Uses the same temporary replay and validation as
+    /// [`Self::commit_with_engagement`]. An empty toolpath is an error. A valid
+    /// path without cutting motion returns an empty series.
+    pub fn engagement_along(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+    ) -> Result<EngagementSeries> {
+        self.replay_engagement(
+            path,
+            tools,
+            options,
+            density,
+            crate::engagement::along_summary,
+        )
+        .map(|(_, series)| series)
+    }
+
+    fn replay_engagement<T>(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+        measure: impl FnOnce(
+            &PlanningStock,
+            StockBlank,
+            &[Motion],
+            &crate::Profile,
+            EngagementDensity,
+            f64,
+        ) -> Result<T>,
+    ) -> Result<(Self, T)> {
         density.validate()?;
         let (next, replay) = self.apply(path, tools, options)?;
         let assembly = tools
             .get(&path.tool)
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
-        let samples = crate::engagement::along(
+        let samples = measure(
             &next.state.sim,
             self.blank(),
             &replay.moves,
@@ -639,6 +689,28 @@ fn lower(
                         pair[1].kind,
                         pair[1].feed,
                         from.tip.distance(to.tip),
+                    )?;
+                }
+            }
+            Span::Spline {
+                axis,
+                curve,
+                kind,
+                feed,
+                ..
+            } => {
+                let polyline = curve
+                    .linearize(chord)
+                    .map_err(|error| StockError::Geometry(error.to_string()))?;
+                replay.chord_bound = replay.chord_bound.max(polyline.deviation_mm);
+                for pair in polyline.points.windows(2) {
+                    let [from, to] = [pair[0], pair[1]];
+                    items(0).push(
+                        &mut replay,
+                        [fixed(from, *axis), fixed(to, *axis)],
+                        *kind,
+                        *feed,
+                        from.distance(to),
                     )?;
                 }
             }

@@ -73,6 +73,9 @@ pub struct PlanOptions {
     /// Use the model's conservative stock enclosure when one is available
     /// without building a sampled stock boundary.
     pub local_stock_bounds: bool,
+    /// Clip fixed-axis planar cutting motion against setup fixtures.
+    /// Tilt, lift and explicit recovery sequences keep their ordered policy.
+    pub trim_setup_fixtures: bool,
     /// Smooth contact-policy normals across dihedrals below this angle in radians.
     ///
     /// Defaults to 30 degrees. Use `None` to retain the cutter normal where
@@ -85,7 +88,18 @@ impl Default for PlanOptions {
         Self {
             smoothing: None,
             local_stock_bounds: false,
+            trim_setup_fixtures: false,
             contact_normal_crease_rad: Some(std::f64::consts::FRAC_PI_6),
+        }
+    }
+}
+
+impl PlanOptions {
+    /// Default planning options for operations in a fixtured setup.
+    pub fn for_setup() -> Self {
+        Self {
+            trim_setup_fixtures: true,
+            ..Self::default()
         }
     }
 }
@@ -100,13 +114,13 @@ pub fn plan(
     plan_with_options(job, env, linker, &PlanOptions::default())
 }
 
-/// Run the standard pipeline and linker with optional smoothing.
-pub fn plan_with_options(
+/// Plan with the standard pipeline and report the fixtures that trimmed cutting motion.
+pub fn plan_with_fixture_leftovers(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     options: &PlanOptions,
-) -> Result<Toolpath, PlanError> {
+) -> Result<(Toolpath, Vec<String>), PlanError> {
     stats::log_timings(&job.op, "pipeline", |mut stats| {
         let resolved = resolve::resolve_inner(
             job,
@@ -115,8 +129,19 @@ pub fn plan_with_options(
             linker.uses_local_stock(),
             stats.as_deref_mut(),
         )?;
-        finish_plan(job, env, linker, options, &resolved, stats)
+        let path = finish_plan(job, env, linker, options, &resolved, stats)?;
+        Ok((path, resolved.fixture_leftovers))
     })
+}
+
+/// Run the standard pipeline and linker with optional smoothing.
+pub fn plan_with_options(
+    job: &OpInput<'_>,
+    env: &mut PlanEnv<'_>,
+    linker: &dyn Linker,
+    options: &PlanOptions,
+) -> Result<Toolpath, PlanError> {
+    plan_with_fixture_leftovers(job, env, linker, options).map(|(path, _)| path)
 }
 
 /// Plan and link an operation, returning stage times and deterministic work counts.

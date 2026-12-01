@@ -261,9 +261,10 @@ impl NextPlanner for Planner {
         drop(prepare);
         let mut planned = input.chain.with_input(&op, link_options, |env_input| {
             let mut error = None;
-            let result = chipwise_gate::chain::with_planning_environment(
+            let result = chipwise_gate::chain::with_planning_environment_with_backend(
                 &op,
                 env_input,
+                input.contact_backend,
                 |op, env, linker| {
                     let selected = {
                         let _timer = timing::stage("hole mouth selection");

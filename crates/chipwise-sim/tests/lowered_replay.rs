@@ -350,6 +350,7 @@ fn mixed_program_replays_on_each_family_with_sources_events_and_timing() {
                         assert!(level(start).min(level(end)) >= safe - TIP_EPSILON);
                     }
                 }
+                Span::Spline { .. } => panic!("the baseline fixture contains no spline motion"),
                 Span::Event(_) => panic!("a machine event emitted an unlabelled motion"),
             }
         }

@@ -20,7 +20,9 @@ use chipwise_sim::{
         simulate_poses_with_transfer_and_removal,
     },
 };
-use chipwise_toolpath::{Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span};
+use chipwise_toolpath::{
+    CubicSpline, Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Case, Error, benchmark::PostedMotion};
@@ -58,7 +60,7 @@ pub struct MoveOrigin {
     /// Zero-based canonical span index.
     pub span: usize,
     /// Zero-based move index, arriving sample index, hole index, or
-    /// reposition leg index.
+    /// reposition leg index. All parts of one spline use item zero.
     pub item: usize,
     /// Canonical or expanded move intent.
     pub kind: MoveKind,
@@ -68,6 +70,13 @@ pub struct MoveOrigin {
     pub to: Pose,
     /// Pass and face tags, when provided by the canonical move.
     pub tag: MoveTag,
+    /// Spline-to-chord allowance reserved in assembly clearance sweeps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chord_bound_mm: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 /// Simulator input with an index-aligned provenance table.
@@ -79,6 +88,8 @@ pub struct Motion {
     pub origins: Vec<MoveOrigin>,
     /// Cycle duration including event gaps, in seconds. L3 is nominal, L4 is achievable.
     pub cycle_time_s: f64,
+    /// Machine-profile jerk-limited estimate in seconds, available at L4.
+    pub cycle_time_jerk_s: Option<f64>,
     /// Maximum tool-axis (L3) or rotary joint (L4) rate, in degrees per second.
     pub rotary_rate_max: f64,
     /// Posted replay's minimum joint limit margin. L3 has no machine joints.
@@ -176,6 +187,18 @@ pub fn motion(case: &Case, level: Level) -> Result<Motion, Error> {
                         }
                     }
                 },
+                Span::Spline {
+                    axis,
+                    curve,
+                    kind,
+                    feed,
+                    tag,
+                } => span_replay.spline(
+                    curve,
+                    *axis,
+                    Intent::new(*kind, *feed, tag.clone()),
+                    case.tolerance_mm * CHORD_FRACTION,
+                )?,
                 Span::Cycle { axis, cycle, holes } => span_replay.cycle(*axis, *cycle, holes)?,
                 Span::Reposition { from, to, via, .. } => {
                     span_replay.reposition(*from, *to, *via, case.tolerance_mm * CHORD_FRACTION)?;
@@ -287,11 +310,17 @@ struct Intent {
     kind: MoveKind,
     feed: Feed,
     tag: MoveTag,
+    chord_bound_mm: f64,
 }
 
 impl Intent {
     fn new(kind: MoveKind, feed: Feed, tag: MoveTag) -> Self {
-        Self { kind, feed, tag }
+        Self {
+            kind,
+            feed,
+            tag,
+            chord_bound_mm: 0.0,
+        }
     }
 
     fn untagged(kind: MoveKind, feed: Feed) -> Self {
@@ -333,6 +362,33 @@ impl SpanReplay<'_> {
             let end = start + duration * fraction;
             self.emit(item, from, to, &intent, 0.0, end)?;
             from = to;
+        }
+        Ok(())
+    }
+
+    fn spline(
+        &mut self,
+        curve: &CubicSpline,
+        axis: Unit3,
+        mut intent: Intent,
+        tolerance: f64,
+    ) -> Result<(), Error> {
+        let polyline = curve
+            .linearize(tolerance)
+            .map_err(|error| self.invalid(&error.to_string()))?;
+        let chord_length: f64 = polyline
+            .points
+            .windows(2)
+            .map(|p| p[0].distance(p[1]))
+            .sum();
+        // Distribute the nominal arc-length duration in proportion to the
+        // chords used for stock replay.
+        let speed = self.speed(&intent)? * (chord_length / curve.length());
+        intent.chord_bound_mm = polyline.deviation_mm;
+        for [from, to] in polyline.points.array_windows() {
+            let start = self.motion.cycle_time_s;
+            let end = start + 60.0 * (from.distance(*to) / speed);
+            self.emit(0, pose(*from, axis), pose(*to, axis), &intent, 0.0, end)?;
         }
         Ok(())
     }
@@ -439,6 +495,7 @@ impl SpanReplay<'_> {
             from,
             to,
             tag: intent.tag.clone(),
+            chord_bound_mm: intent.chord_bound_mm,
         });
         self.motion.rotary_rate_max = self.motion.rotary_rate_max.max(rate);
         self.motion.cycle_time_s = end;

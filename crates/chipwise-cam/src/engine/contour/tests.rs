@@ -500,7 +500,7 @@ fn replay_program(
                 Span::ConstantAxis { moves, .. } => moves.len() + 1,
                 Span::Simultaneous { samples, .. } => samples.len(),
                 Span::Cycle { holes, .. } => holes.len(),
-                Span::Reposition { .. } => 2,
+                Span::Spline { .. } | Span::Reposition { .. } => 2,
                 Span::Event(_) => 0,
             })
             .sum::<usize>();

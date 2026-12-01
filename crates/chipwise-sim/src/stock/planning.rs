@@ -411,9 +411,7 @@ impl PlanningStock {
         if let Some(axis) = cartesian_axis(direction) {
             return Ok(self.cartesian_height(origin, axis, direction[axis], false));
         }
-        self.stock
-            .ray_intervals(origin, direction)
-            .map(|ranges| ranges.last().map(|range| range[1]))
+        self.stock.ray_top(origin, direction)
     }
 
     /// Returns whether the final stock height along this line is at least zero.

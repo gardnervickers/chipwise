@@ -10,13 +10,13 @@ use chipwise_sim::{
     stock::{DeviationScope, RegionKind, Simulation},
     tool::Component,
 };
-use chipwise_toolpath::{ValidateOptions, ValidationError};
+use chipwise_toolpath::{Span, ValidateOptions, ValidationError};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Case, Error,
-    benchmark::PostedMotion,
+    benchmark::{CycleTimeModel, PostedMotion},
     case::{geom_error, stock_volume},
     cusp::{self, CuspMetrics},
     gate::{Location, Measurement, measure_expectations},
@@ -201,6 +201,10 @@ pub struct Metrics {
     /// Achievable duration divided by nonzero nominal duration, available at L4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycle_time_ratio: Option<f64>,
+    /// Modeled jerk-limited duration in seconds for L4 spline paths or when
+    /// selected by a benchmark. Absent when the estimate is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_time_jerk_s: Option<f64>,
     /// Maximum angular rate in deg/s, of the part-frame tool axis at L3 or a
     /// physical rotary joint at L4.
     pub rotary_rate_max: f64,
@@ -252,6 +256,16 @@ pub fn measure(
     let sim = &sweep.simulation;
     let probe_pitch = spacing_mm.max(0.35);
     let benchmark = case.benchmark.is_some();
+    let report_jerk = case
+        .benchmark
+        .is_some_and(|limits| limits.cycle_time_model == CycleTimeModel::JerkLimited)
+        || case.operations.iter().any(|operation| {
+            operation
+                .path
+                .spans
+                .iter()
+                .any(|span| matches!(span, Span::Spline { .. }))
+        });
     let whole_samples = samples(&case.part, probe_pitch)?;
     let whole = deviation(
         sweep,
@@ -417,6 +431,7 @@ pub fn measure(
         cycle_time_ratio: nominal_cycle_time_s
             .filter(|nominal| *nominal > 0.0)
             .map(|nominal| cycle_time_s / nominal),
+        cycle_time_jerk_s: sweep.motion.cycle_time_jerk_s.filter(|_| report_jerk),
         rotary_rate_max: sweep.motion.rotary_rate_max,
         max_winding_deg: sweep.motion.max_winding_deg.clone(),
         joint_velocity_warnings: sweep.motion.joint_velocity_warnings,
@@ -506,23 +521,28 @@ fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result
     let mut location = None;
     if leftover_max_mm > 0.0 {
         if after_last {
-            // The simulator's region witness is the worst voxel of its connected
-            // component. When a component crosses face sets, query the scope
-            // directly to obtain the scoped worst voxel.
-            let keep = |_, nearest: &chipwise_sim::part::SurfaceHit| {
-                scope.ids.is_none_or(|ids| ids.contains(&nearest.face))
-                    && nearest.distance > scope.allowance_mm
+            // The replay already grouped the unfiltered final stock. A face
+            // scope or allowance can change which voxels connect.
+            let review;
+            let regions = if scope.ids.is_none() && scope.allowance_mm == 0.0 {
+                &sim.regions
+            } else {
+                let keep = |_, nearest: &chipwise_sim::part::SurfaceHit| {
+                    scope.ids.is_none_or(|ids| ids.contains(&nearest.face))
+                        && nearest.distance > scope.allowance_mm
+                };
+                review = sim
+                    .leftover_review_where(
+                        keep,
+                        |_, _| false,
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                    .map_err(Error::Oracle)?;
+                &review.regions
             };
-            let review = sim
-                .leftover_review_where(
-                    keep,
-                    |_, _| false,
-                    &std::sync::atomic::AtomicBool::new(false),
-                )
-                .map_err(Error::Oracle)?;
-            location = review
-                .regions
+            location = regions
                 .iter()
+                .filter(|r| r.kind == RegionKind::Leftover)
                 .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm))
                 .map(|r| Location::at(Point3::from_array(r.location)));
         } else if let Some((i, height)) =

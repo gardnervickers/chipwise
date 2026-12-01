@@ -267,7 +267,7 @@ pub fn run_mutations(
         .collect()
 }
 
-/// Remove the cutting feed from one canonical move, destination sample or cycle.
+/// Remove the cutting feed from one canonical move, destination sample, spline or cycle.
 ///
 /// The canonical type requires a feed value, so zero mm/min represents the
 /// missing command and is rejected by L1 validation.
@@ -284,6 +284,7 @@ pub fn remove_feed(case: &mut Case, op_id: &str, span: usize, item: usize) -> Re
         Some(Span::Simultaneous { samples, .. }) => {
             samples.get_mut(item).map(|sample| &mut sample.feed)
         }
+        Some(Span::Spline { feed, .. }) if item == 0 => Some(feed),
         Some(Span::Cycle { cycle, .. }) if item == 0 => Some(&mut cycle.feed),
         _ => None,
     };

@@ -14,7 +14,7 @@ mod encoding;
 
 /// Camcore cache version. Bump the suffix when key encoding or planning
 /// behavior changes incompatibly within the same package version.
-pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/7");
+pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/8");
 
 /// A 32-byte SHA-256 content key, serialized as lowercase hexadecimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -260,6 +260,9 @@ fn operation_hasher(
     h.write_value(&options.smoothing.map(|smoothing| smoothing.max_turn_per_mm));
     if options.local_stock_bounds {
         h.write_str("local-stock-bounds");
+    }
+    if options.trim_setup_fixtures {
+        h.write_str("trim-setup-fixtures");
     }
     h.write_value(&options.contact_normal_crease_rad);
     collision_response(&mut h, job.collision_response);

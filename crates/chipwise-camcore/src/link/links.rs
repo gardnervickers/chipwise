@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
 use chipwise_contact::ToolPose;
-use chipwise_geom::Curve3;
+use chipwise_geom::{Curve3, Unit3};
 use chipwise_toolpath::{
-    Clearance, CompensationChange, CompensationSide, InterpRule, MoveKind, MoveTag, PoseSample,
-    RepositionReason, Span,
+    Clearance, CompensationChange, CompensationSide, CubicSpline, InterpRule, MoveKind, MoveTag,
+    PoseSample, RepositionReason, Span,
 };
 
 use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
@@ -33,6 +33,7 @@ pub(super) struct State {
 #[derive(Clone, Copy)]
 struct Endpoint {
     lead: Lead,
+    tangent: Option<Unit3>,
     cut_here: bool,
     pass: u32,
     split: Option<SplitReason>,
@@ -237,6 +238,11 @@ impl State {
         }
         self.end = Some(Endpoint {
             lead: out,
+            tangent: if checks.options.spline_stay_down {
+                endpoint_tangent(pass, out, false)
+            } else {
+                None
+            },
             cut_here: cutting_exit || (out.motion.is_none() && last.kind.is_cutting()),
             pass: pass.info.id,
             split: pass.split_after,
@@ -310,6 +316,17 @@ impl State {
                 }
             }
         }
+        if checks.fixture_relink && lead.motion.is_none() {
+            for access in entry::fixture_ramps(checks, pass) {
+                stats::link_candidate();
+                if checks.station_air(access.start, checks.options.stock_margin)?
+                    && checks.path(&access.moves, true, 0.0)?
+                    && let Some(connection) = self.access(checks, surface, &access, tag)?
+                {
+                    return Ok(Some(connection));
+                }
+            }
+        }
         Ok(None)
     }
 
@@ -365,6 +382,40 @@ impl State {
             stats::link_candidate();
             if previous.cut_here || checks.station_air(to, margin)? {
                 return Ok(Some(Connection::new(LinkKind::Direct)));
+            }
+        }
+        if checks.options.spline_stay_down
+            && d > CURVE_EPS
+            && d <= checks.options.max_stay_down_distance
+            && let Some(start) = previous.tangent
+            && let Some(end) = endpoint_tangent(pass, lead, true)
+        {
+            let chord = (to.tip - from.tip) / d;
+            // Collinear connectors already have an exact line representation.
+            if start.get().dot(chord) < 1.0 - ANGULAR_EPS
+                || end.get().dot(chord) < 1.0 - ANGULAR_EPS
+            {
+                let handle = d / 3.0;
+                let control = [
+                    from.tip,
+                    from.tip + start.get() * handle,
+                    to.tip - end.get() * handle,
+                    to.tip,
+                ];
+                if let Ok(curve) = CubicSpline::new(control) {
+                    stats::link_candidate();
+                    if checks.spline_clear(curve, from.axis)? {
+                        let mut connection = Connection::new(LinkKind::StayDown);
+                        connection.spans.push(Span::Spline {
+                            axis: from.axis,
+                            curve,
+                            kind: MoveKind::Link,
+                            feed: checks.job.feeds.for_kind(MoveKind::Link),
+                            tag: tag.clone(),
+                        });
+                        return Ok(Some(connection));
+                    }
+                }
             }
         }
         if d > 0.0
@@ -624,6 +675,20 @@ impl State {
         Err(checks.avoid_error(previous.pass).unwrap_or_else(|| checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
             "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding.")))
     }
+}
+
+fn endpoint_tangent(pass: &ResolvedPass, lead: Lead, incoming: bool) -> Option<Unit3> {
+    if pass.info.wear.is_some() {
+        return None;
+    }
+    let index = if incoming { 0 } else { pass.samples.len() - 2 };
+    let pair = &pass.samples[index..=index + 1];
+    let curve = lead
+        .extension
+        .or(lead.motion)
+        .map_or_else(|| resolved_curve(pass, index, pair), |motion| motion.curve);
+    let length = curve.length();
+    (length > CURVE_EPS).then(|| curve.tangent_at(if incoming { 0.0 } else { length }))
 }
 
 fn link_samples(checks: &Checks<'_, '_, '_>, from: ToolPose, to: ToolPose, tag: &MoveTag) -> Span {
