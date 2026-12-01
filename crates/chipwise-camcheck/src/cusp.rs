@@ -440,6 +440,22 @@ impl Chart<'_> {
             return Ok(None);
         }
         let point = hit.point;
+        let grid = sim.sampling_grid();
+        let coordinates = point.to_array();
+        let outward = hit.normal.get().to_array();
+        // At a cropped blank edge the inward half of the probe can lie
+        // outside the simulated stock. It offers no penetration evidence.
+        let edge_tolerance = 1e-9;
+        if (0..3).any(|axis| {
+            let lower = coordinates[axis] - grid.min[axis];
+            let upper = grid.max[axis] - coordinates[axis];
+            lower < -edge_tolerance
+                || upper < -edge_tolerance
+                || (lower <= edge_tolerance && outward[axis] > 0.0)
+                || (upper <= edge_tolerance && outward[axis] <= 0.0)
+        }) {
+            return Ok(None);
+        }
         let height = normal_height(sim, point, hit.normal, self.spec.probe_mm)?;
         Ok(Some(ProfilePoint {
             point,
@@ -720,6 +736,30 @@ pub fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blade_profile_requires_stock_behind_the_root_edge() -> Result<(), Error> {
+        use chipwise_sim::stock::{Settings, simulate_poses};
+
+        let case = crate::cases()
+            .into_iter()
+            .find(|case| case.id == crate::coupon::blade::BLADE_CASE_ID)
+            .expect("registered blade coupon");
+        let sim = simulate_poses(&[], case.stock, &BTreeMap::new(), None, Settings::default())
+            .map_err(Error::Oracle)?;
+        let spec = &case.cusp[0];
+        let faces = &case.face_sets[&spec.face_set];
+        let bvh = Bvh::new(&case.part);
+        let chart = Chart {
+            spec,
+            along: Unit3::X,
+            across: Unit3::Z,
+            view_height: 20.0,
+        };
+        assert!(chart.profile(&bvh, faces, &sim, 7.0, 2.5)?.is_none());
+        assert!(chart.profile(&bvh, faces, &sim, 7.0, 2.54)?.is_some());
+        Ok(())
+    }
 
     #[test]
     fn capsule_oracle_matches_flat_crest_formula() {

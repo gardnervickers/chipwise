@@ -1,0 +1,110 @@
+//! Lossless dexel histories. A contiguous run needs just its first lower
+//! endpoint, then an upper endpoint and source per interval.
+use super::{Interval, Range};
+
+fn endpoint(bits: [u32; 3]) -> f64 {
+    f64::from_bits(u64::from(bits[0]) | (u64::from(bits[1]) << 32))
+}
+
+#[derive(Debug)]
+pub(super) enum Archive {
+    Plain(Vec<Interval>),
+    Contiguous { low: f64, entries: Box<[[u32; 3]]> },
+}
+
+impl Default for Archive {
+    fn default() -> Self {
+        Self::Plain(Vec::new())
+    }
+}
+
+impl Archive {
+    pub(super) fn new(mut intervals: Vec<Interval>, compact: bool) -> Self {
+        if compact {
+            if intervals.len() >= 4
+                && intervals
+                    .windows(2)
+                    .all(|pair| pair[0].range.high.to_bits() == pair[1].range.low.to_bits())
+            {
+                let low = intervals[0].range.low;
+                let entries = intervals
+                    .into_iter()
+                    .map(|entry| {
+                        let bits = entry.range.high.to_bits();
+                        [bits as u32, (bits >> 32) as u32, entry.source]
+                    })
+                    .collect();
+                return Self::Contiguous { low, entries };
+            }
+            intervals.shrink_to_fit();
+        }
+        Self::Plain(intervals)
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        let storage = match self {
+            Self::Plain(entries) => entries.capacity() * size_of::<Interval>(),
+            Self::Contiguous { entries, .. } => size_of_val(entries.as_ref()),
+        };
+        size_of::<Self>() + 2 * size_of::<usize>() + storage
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Plain(entries) => entries.len(),
+            Self::Contiguous { entries, .. } => entries.len(),
+        }
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<Interval> {
+        match self {
+            Self::Plain(entries) => entries.get(index).copied(),
+            Self::Contiguous { low, entries } => {
+                let entry = *entries.get(index)?;
+                let low = if index == 0 {
+                    *low
+                } else {
+                    endpoint(entries[index - 1])
+                };
+                Some(Interval {
+                    range: Range::new(low, endpoint(entry)),
+                    source: entry[2],
+                })
+            }
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = Interval> + '_ {
+        self.from(0)
+    }
+
+    pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Interval> + '_ {
+        (first..self.len()).map(|index| self.get(index).expect("indexed interval"))
+    }
+
+    pub(super) fn partition_upper(&self, before: impl Fn(f64) -> bool) -> usize {
+        match self {
+            Self::Plain(entries) => entries.partition_point(|entry| before(entry.range.high)),
+            Self::Contiguous { entries, .. } => {
+                entries.partition_point(|&entry| before(endpoint(entry)))
+            }
+        }
+    }
+
+    pub(super) fn partition_point(&self, mut before: impl FnMut(&Interval) -> bool) -> usize {
+        if let Self::Plain(entries) = self {
+            return entries.partition_point(before);
+        }
+        let mut low = 0;
+        let mut high = self.len();
+        while low < high {
+            let middle = low.midpoint(high);
+            if before(&self.get(middle).expect("indexed interval")) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+}
