@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { acceptanceScope, blocksPosting, hasProblemMove, problemList, simulationProblems } from '../ui.js';
+import { acceptanceScope, blocksPosting, hasProblemMove, problemList, refusalDisplayPoint, simulationProblems } from '../ui.js';
+
+test('a refusal jump uses its own setup touch-off in the Toolpaths display frame', () => {
+  const first = {id:'face',refusal:{at:{frame:'setup',xyz:[3,4,-5]}}};
+  const other = {id:'finish',refusal:{at:{frame:'setup',xyz:[1,2,-3]}}};
+  const job = {setups:[
+    {id:'top',ops:[first],frame:{originModel:[2,0,5],rotation:[[1,0,0],[0,1,0],[0,0,1]]}},
+    {id:'bottom',ops:[other],frame:{originModel:[10,0,-4],rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}},
+  ]};
+  assert.deepEqual(refusalDisplayPoint(job,first),[3,4,-5]);
+  assert.deepEqual(refusalDisplayPoint(job,other),[9,-2,-6]);
+  delete job.setups[1].frame;
+  assert.equal(refusalDisplayPoint(job,other),undefined);
+});
 
 test('simulation findings keep anonymous and untimed locations and preserve acceptance', () => {
   const s = {

@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, refusalDisplayPoint, refusalSetupPoint, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -16,6 +16,7 @@ const passAngle = num('passAngle','Pass angle','°');
 const stepover = num('stepover','Stepover','mm');
 const stepoverPct = num('stepoverPct','Stepover %','%');
 const stepdown = num('stepdown','Stepdown','mm');
+const floorZ = num('floorZ','Depth limit Z','mm');
 const walls = num('leaveWalls','Leave on walls','mm');
 const floors = num('leaveFloors','Leave on floors','mm');
 const engagement = num('radialEngagementPct','Radial engagement','%');
@@ -35,13 +36,13 @@ const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('p
 const bore = [num('depth','Depth','mm'),stepdown,stepover];
 
 const strategies = {
-  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),pattern,passAngle,linking,direction],
+  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),floorZ,pattern,passAngle,linking,direction],
   adaptive:pocket, pocket, rest:pocket, slot:pocket,
   rough3d:rough, restRough:rough,
   contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
     num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
-    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,num('breakthrough','Breakthrough','mm'),
+    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,floorZ,num('breakthrough','Breakthrough','mm'),
     select('compensation','Compensation',options('computer','wear')),
     select('leadInType','Lead in',profileLeads),num('leadInSize','Lead-in length or radius','mm'),
     select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
@@ -57,7 +58,7 @@ const aliases = {
   face:'facing', 'flat-finish':'flatFinish', flat_finish:'flatFinish', finish:'flatFinish',
   roughing:'rough3d', '3d-rough':'rough3d', rough_3d:'rough3d', 'rest-rough':'restRough', rest_rough:'restRough',
   parallel_finish:'parallel', waterline_finish:'waterline', scallop_finish:'scallop',
-  wall_finish:'wallFinish', outside_profile:'contour', edge_chamfer:'chamfer', holes:'drill',
+  wall_finish:'wallFinish', outside_profile:'contour', profile:'contour', edge_chamfer:'chamfer', holes:'drill',
   'thread-mill':'threadMill', thread_mill:'threadMill', 'peck-drill':'peck', deburr:'chamfer',
 };
 const knownFields = [...new Map(Object.values(strategies).flat().map((definition) => [definition[0],definition])).values()];
@@ -181,6 +182,29 @@ function cycleTime(op) {
   </details>`;
 }
 
+function refusalPanel(s, op, color) {
+  const {title,detail,code,actions = []} = op.refusal;
+  const buttons = [];
+  const xyz = refusalSetupPoint(op);
+  if (refusalDisplayPoint(s.job,op)) buttons.push(button(code === 'entry_blocked' ? 'Show entry' : 'Show location','refusal-location'));
+  for (const [i,action] of actions.entries()) {
+    if (action.patch) buttons.push(button(action.label,'refusal-patch',{value:i,style:i === 0 ? 'primary' : 'small',disabled:s.pending}));
+    else if (action.field) buttons.push(button(action.label,'refusal-field',{value:action.field}));
+  }
+  const lead = actions.find(({patch}) => patch?.params?.leadInType)?.patch.params;
+  const oldLead = op.params?.leadInType?.value;
+  const leadName = (type) => profileLeads.find(([key]) => key === type)?.[1] || type;
+  const change = oldLead && lead && Number.isFinite(lead.leadInSize)
+    ? `Lead in ${leadName(oldLead)} → ${leadName(lead.leadInType)} ${lead.leadInSize.toFixed(2)} mm` : '';
+  return `<section class="op-refusal note ${color}">
+    <strong>${h(title)}</strong>${detail ? `<p>${h(detail)}</p>` : ''}
+    ${xyz ? `<p class="mono">Setup ${xyz.map((v,i) => 'XYZ'[i] + v.toFixed(2)).join(' ')}</p>` : ''}
+    ${buttons.length ? `<div class="actions">${buttons.join('')}</div>` : ''}
+    ${change ? `<p>${h(change)}</p>` : ''}
+    ${op.reason && op.reason !== detail && op.reason !== title ? `<details id="refusal-${h(op.id)}"><summary>Planner message</summary><p>${h(op.reason)}</p></details>` : ''}
+  </section>`;
+}
+
 export function opPanel(s) {
   const op = activeOp(s);
   if (!op) return `<header class="phead"><h2>Operations</h2></header><div class="sect">${note('Select an operation to inspect its geometry, tool and parameters.')}
@@ -280,7 +304,8 @@ export function opPanel(s) {
       <h2>${h(op.name)}</h2>
     </header>
     <div class="pbody op-inspector">
-      ${status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
+      ${op.refusal && !s.planning && op.enabled !== false ? refusalPanel(s,op,color) :
+        status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
         op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
@@ -302,10 +327,10 @@ export function opPanel(s) {
         <summary>More parameters</summary>
         ${section('Operation',field('op-name','Operation name',op.name,{bind:`op:${op.id}:name`}) +
           (op.skippedFeatures || []).map(({feature,reason}) => note(feature ? `${feature} · ${reason}` : reason,'warn')).join(''))}
-        ${section('Geometry & containment',`
-          <p>Job fixtures &amp; keep-outs · ${s.job.fixtures?.items?.length || 0}</p>
-          <p class="actions">${h(limit ? Object.values(limit).map((v) => fmt(v,' mm')).join(' · ') : 'Whole part')}
-          ${button(limit ? 'Edit region…' : 'Limit to region…','containment',{name:'Edit containment region'})}${limit ? button('Clear region','clear-containment') : ''}</p>` +
+        ${section(kind === 'contour' ? 'Geometry' : 'Geometry & containment',`
+          <p>Job fixtures &amp; keep-outs · ${s.job.fixtures?.items?.length || 0}</p>` +
+          (kind === 'contour' ? '' : `<p class="actions">${h(limit ? Object.values(limit).map((v) => fmt(v,' mm')).join(' · ') : 'Whole part')}
+          ${button(limit ? 'Edit region…' : 'Limit to region…','containment',{name:'Edit containment region'})}${limit ? button('Clear region','clear-containment') : ''}</p>`) +
           (kind === 'chamfer' ? `<fieldset><legend>Edges</legend>
             ${filters.slice(1).reverse().map(([filter,label]) => {
               const edges = s.features.filter((feature) => matchesFilter(feature,filter));

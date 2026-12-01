@@ -92,6 +92,30 @@ impl Draft {
         self.deleted.contains(id)
     }
 
+    pub fn validate_contour_boundaries(&self) -> Result<(), String> {
+        self.engine
+            .operations
+            .iter()
+            .try_for_each(|op| self.validate_contour_boundary(op))
+    }
+
+    fn validate_contour_boundary(&self, op: &Operation) -> Result<(), String> {
+        let authored = self
+            .ops
+            .get(&op.id)
+            .and_then(|edit| edit.params.get("containment"));
+        let native = op.overrides.get("containment");
+        if op.kind == "outside_profile"
+            && [authored, native]
+                .into_iter()
+                .flatten()
+                .any(|v| !v.is_null())
+        {
+            return Err(CONTOUR_CONTAINMENT.into());
+        }
+        Ok(())
+    }
+
     pub fn ordered_operations(&self, setup: &str) -> Vec<&Operation> {
         let mut operations = self
             .engine
@@ -428,6 +452,7 @@ impl Draft {
                 let id = op_id.ok_or("missing operation ID")?;
                 let index = self.operation_index(id)?;
                 let mut op = self.engine.operations[index].clone();
+                self.validate_contour_boundary(&op)?;
                 let mut edit = self.ops.get(id).cloned().unwrap_or_default();
                 edit.duplicate_of = Some(id.into());
                 if let Some(name) = &mut edit.name {
@@ -589,11 +614,16 @@ impl Draft {
                 if key.len() > 80 {
                     return Err("parameter key is too long".into());
                 }
-                if value["source"] == "calc" && value.get("value").is_none() {
+                let setting = value.get("value").unwrap_or(value);
+                if value["source"] == "calc" && value.get("value").is_none()
+                    || op.kind == "outside_profile" && key == "containment" && setting.is_null()
+                {
                     reset_op_param(op, edit, key);
                 } else {
-                    edit.params
-                        .insert(key.into(), value.get("value").unwrap_or(value).clone());
+                    if op.kind == "outside_profile" && key == "containment" {
+                        return Err(CONTOUR_CONTAINMENT.into());
+                    }
+                    edit.params.insert(key.into(), setting.clone());
                 }
             }
         }
@@ -1154,6 +1184,9 @@ fn native_kind(kind: &str) -> &str {
     }
 }
 
+const CONTOUR_CONTAINMENT: &str =
+    "Contour follows the selected walls and does not support a containment boundary.";
+
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     edit.params.retain(|stored, _| client_param(stored) != key);
     if matches!(key, "toolId" | "tool") {
@@ -1350,6 +1383,10 @@ pub fn client_param(key: &str) -> &str {
 }
 
 pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
+    // Forward older saved contour boundaries so the planner refuses them until reset.
+    if kind == "outside_profile" && key == "containment" {
+        return Some("containment");
+    }
     let parameter = PARAMETERS
         .iter()
         .find_map(|(client, native)| (*client == key || *native == key).then_some(*native))?;

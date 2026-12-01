@@ -107,7 +107,11 @@ pub fn plan_and_link<'scene>(
             PlanStage::Validation => Stage::Validate,
             _ => Stage::Plan,
         };
-        failure(stage, e)
+        Failure {
+            stage,
+            detail: e.to_string(),
+            plan_error: Some(Box::new(e)),
+        }
     })?;
     Ok(Planned { path, scene })
 }

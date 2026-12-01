@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
 import { atTime, jointsAt, loadSimulationManifest, loadSimulationVolume } from './simulation.js';
-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalDisplayPoint, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, featuresPanel, fillAddDialog, indexAtAngle, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
 import { canDownload, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
@@ -20,6 +20,7 @@ let modal;
 let restorePending;
 let lastPlaybackFrame;
 let pendingJump;
+let refusalJump;
 let simulationKey;
 let simulationRevision;
 let activeSimulation;
@@ -150,6 +151,8 @@ function viewMarkup() {
 }
 
 function reflectScene(reason) {
+  if (refusalJump && (s.step !== 'paths' || s.op !== refusalJump.op || s.pending || s.planning ||
+      s.job?.rev !== refusalJump.rev || s.job?.jobId !== refusalJump.jobId)) refusalJump = undefined;
   if (reason === 'new-job') { viewport.reset(); drafts.clear(); pendingJump = undefined; codeTarget = undefined; }
   if (reason === 'paths') viewport.toolpaths(s.paths);
   if (!s.job || s.step === 'post') return;
@@ -162,7 +165,7 @@ function reflectScene(reason) {
   const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
   viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
   const finding = sim && currentFinding();
-  viewport.showFinding(finding && findingLocation(finding)?.center,Boolean(finding && blocksPosting(finding)));
+  viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),Boolean(refusalJump || finding && blocksPosting(finding)));
   viewport.visibility(s.layers,s.selectedOnly ? s.op : null,{
     sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,
   });
@@ -181,6 +184,7 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
       if (!viewport.fitted) viewport.fit();
       const finding = s.step === 'sim' && currentFinding();
       if (finding) frameFinding(finding);
+      else if (refusalJump) frameFinding(refusalJump);
       viewport.origin(s.job.settings.wcs || 'G54');
       viewport.highlight(geometryHighlights(s.selected));
       s.meshError = null;
@@ -1068,12 +1072,7 @@ function focusIssueTarget(target) {
   }
   if (target.op) {
     selectOp(target.op,true);
-    if (target.field) {
-      const field = byId(`param-${target.field.split('.').at(-1)}`);
-      const disclosure = field?.closest('details');
-      if (disclosure) disclosure.open = true;
-      field?.focus();
-    }
+    if (target.field) focusOpField(target.field);
     return;
   }
   if (target.field) {
@@ -1182,6 +1181,17 @@ function setOrigin() {
   });
 }
 
+function focusOpField(path) {
+  const key = path.split('.').at(-1);
+  if (key === 'targets') return openTargets(true);
+  if (key === 'stock') return jumpSetting('stock','mode');
+  const control = key === 'orientation' ? byId('inspector').querySelector('[data-bind^="index-angle:"]') :
+    byId(key === 'toolId' ? 'op-tool' : `param-${key}`);
+  const disclosure = control?.closest('details');
+  if (disclosure) disclosure.open = true;
+  control?.focus();
+}
+
 function containmentDialog() {
   const op = activeOp(s);
   const [min,max] = partBounds();
@@ -1270,6 +1280,24 @@ const actions = {
   'close-setup':() => setStep(s.previousStep),
   retry:() => model.retry(),
   op:(id,element) => selectOp(id,element?.matches('[role=option]')),
+  'refusal-field':focusOpField,
+  'refusal-location':() => {
+    const xyz = refusalDisplayPoint(s.job,activeOp(s));
+    if (!xyz) return;
+    refusalJump = {xyz,op:s.op,rev:s.job.rev,jobId:s.job.jobId};
+    frameFinding(refusalJump);
+    reflectScene();
+  },
+  'refusal-patch':(index) => {
+    const op = activeOp(s);
+    const action = op?.refusal?.actions?.[index];
+    if (!action?.patch || s.pending || s.planning) return;
+    const rev = s.job.rev;
+    model.enqueue(action.label,(jobId,job) => {
+      if (job.rev !== rev) throw new Error('The plan changed. Review the current operation before applying the fix.');
+      return api.editOp(jobId,op.id,action.patch);
+    },{retryConflict:false});
+  },
   blocker:(index) => focusIssue(s.job.readiness?.blockers?.[index]),
   'fix-blocker':(index) => {
     closeDialog();

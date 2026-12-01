@@ -193,9 +193,24 @@ function reframeVerificationProblem(s, problem) {
   const from = first?.frame;
   const to = s.job?.setups.find(({id}) => id === setup)?.frame;
   if (!from || !to) return problem;
+  return reframeLocation(problem,from,to);
+}
 
-  // Verification locations use the first display frame. Each setup rotation
-  // is an orthonormal signed axis permutation from model to work coordinates.
+export function refusalSetupPoint(op) {
+  const at = op?.refusal?.at;
+  if (at?.frame === 'setup' && Array.isArray(at.xyz) && at.xyz.length === 3 && at.xyz.every(Number.isFinite)) return at.xyz;
+}
+
+export function refusalDisplayPoint(job, op) {
+  const xyz = refusalSetupPoint(op);
+  if (!xyz) return;
+  const setup = job.setups.find(({ops}) => ops.some(({id}) => id === op.id));
+  const first = job.setups[0];
+  if (setup === first) return xyz;
+  if (setup?.frame && first?.frame) return reframeLocation({xyz},setup.frame,first.frame).xyz;
+}
+
+function reframeLocation(problem, from, to) {
   const axes = [0,1,2];
   const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
   const rotation = to.rotation.map((row) => from.rotation.map((axis) => dot(row,axis)));

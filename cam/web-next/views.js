@@ -113,14 +113,17 @@ export function tree(s) {
       const replanned = !s.planning && planning?.source === 'planned' && Number.isFinite(planning.timeMs)
         ? `Replanned in ${planning.timeMs.toFixed(1)} ms` : '';
       const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : tone === 'off' ? '–' : '✓';
+      const cause = !s.planning && op.enabled !== false && op.refusal?.title;
+      const meta = cause || operationTool(s,op);
+      const rowStatus = [problem,status,cause ? '' : reason].filter(Boolean).join(' · ');
       return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
         ${replanned ? `aria-description="${h(replanned)}"` : ''}
         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected || (!setup.ops.some((item) => item.id === s.op) && index === 0) ? 0 : -1}">
-        <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h([problem,status,reason].filter(Boolean).join(' · '))}">
-          <span aria-hidden="true">${glyph}</span><span class="sr-only">${h([problem,status,reason].filter(Boolean).join(' · '))}</span></span>
+        <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h(rowStatus)}">
+          <span aria-hidden="true">${glyph}</span><span class="sr-only">${h(rowStatus)}</span></span>
         <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${time(op.time)}${op.dominatesTime ?
           ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
-        <span class="meta" title="${h(operationTool(s,op))}">${h(operationTool(s,op))}</span></button></li>`;
+        <span class="meta${cause && glyph === '!' ? ' attention' : ''}" title="${h(meta)}">${h(meta)}</span></button></li>`;
     }).join('')}</ul>
     </section>`).join('')}</div>
     <div class="tree-foot">${button('+ Add operation…','add-op')} ${button('Operation actions','op-actions',{style:'text-action',disabled:!activeOp(s)})}

@@ -21,6 +21,11 @@
   overflow-wrap:anywhere;
 }
 .op-inspector .sect { padding:17px 22px; border:0; }
+.op-refusal { margin:0 22px 16px; padding:13px 14px; font-size:13px; }
+.op-refusal p { margin:5px 0 0; }
+.op-refusal .actions { margin-top:10px; }
+.op-refusal details { margin-top:10px; padding-top:8px; border-top:1px solid var(--line); font-size:12px; }
+.op-refusal details p { overflow-wrap:anywhere; }
 .op-inspector .sect > h3, .op-geometry h3 {
   margin:0 0 10px;
   font-size:13px;

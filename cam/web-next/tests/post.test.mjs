@@ -84,3 +84,13 @@ test('the Post panel compares cutter assignments with the exact setup sheet', ()
   assert.match(mismatch,/T36 only in the program/);
   assert.match(mismatch,/T4 only on the sheet/);
 });
+
+test('a refused tree row shows the short cause in place of the cutter', () => {
+  const op = {...makeOp(1,'parallel'),status:'refused',reason:'Detailed planner message',
+    refusal:{title:'Stock in the way at entry'}};
+  const state = {job:{setups:[{ops:[op]}]},op:op.id,step:'paths',tools};
+  assert.match(tree(state),/<span class="meta attention"[^>]*>Stock in the way at entry<\/span>/);
+  assert.doesNotMatch(tree(state),/Detailed planner message/);
+  op.enabled = false;
+  assert.doesNotMatch(tree(state),/Stock in the way at entry/);
+});

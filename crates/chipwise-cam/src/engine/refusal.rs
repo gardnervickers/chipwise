@@ -1,0 +1,117 @@
+use chipwise_camcore::pipeline::PlanErrorKind;
+use chipwise_ops_rotary::indexed::IndexError;
+use serde_json::{Value, json};
+
+use super::NextPlanError;
+use crate::plan::setup_transform;
+
+impl NextPlanError {
+    pub(crate) fn diagnostic(&self, setup: &Value) -> Value {
+        let (code, stage, detail, point) = match self {
+            Self::Pipeline { source, .. } => {
+                let message = source.message.as_str();
+                let (code, detail) = match &source.kind {
+                    _ if message.contains("exceeds the planning boundary budget of ") => (
+                        "stock_too_large",
+                        "The remaining stock is too large to check at this tolerance.".into(),
+                    ),
+                    PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
+                        if message.starts_with("Wear compensation needs a checked linear lead") =>
+                    {
+                        ("wear_lead", message.to_owned())
+                    }
+                    PlanErrorKind::NoAdmissibleEntry => {
+                        let detail = message
+                            .split_once(" Incoming stock stands ")
+                            .map(|(_, height)| format!("Incoming stock stands {height}"))
+                            .unwrap_or_default();
+                        ("entry_blocked", detail)
+                    }
+                    PlanErrorKind::RegionEmpty
+                        if message
+                            != "No continuous cutting motion remains in the selected region." =>
+                    {
+                        ("empty_region", message.to_owned())
+                    }
+                    PlanErrorKind::UnreachableOrientation { error_rad } => (
+                        "unreachable",
+                        format!(
+                            "The nearest tool axis is {:.2}° away.",
+                            error_rad.to_degrees()
+                        ),
+                    ),
+                    _ => ("unspecified", String::new()),
+                };
+                (
+                    code,
+                    format!("{:?}", source.stage),
+                    detail,
+                    source.location.map(|p| p.to_array()),
+                )
+            }
+            Self::Index { source, .. } => {
+                let (code, detail) = match source.as_ref() {
+                    IndexError::Unreachable { error_rad, .. } => (
+                        "unreachable",
+                        format!(
+                            "The nearest tool axis is {:.2}° away.",
+                            error_rad.to_degrees()
+                        ),
+                    ),
+                    _ => ("unspecified", String::new()),
+                };
+                (code, "Orientation".into(), detail, None)
+            }
+            Self::Strategy {
+                stage, location, ..
+            } => ("unspecified", stage.clone(), String::new(), *location),
+            _ => ("unspecified", "Setup".into(), String::new(), None),
+        };
+        let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});
+        if matches!(
+            self,
+            Self::Pipeline {
+                linear_lead_proven: true,
+                ..
+            }
+        ) {
+            diagnostic["linearLeadProven"] = json!(true);
+        }
+        if let Some(point) = point
+            && let Ok(transform) = setup_transform(setup)
+        {
+            diagnostic["at"] = json!({"frame":"setup", "xyz":transform(point)});
+        }
+        diagnostic
+    }
+}
+
+pub(crate) fn stock_diagnostic(reason: &str) -> Value {
+    let size_limit = reason.contains("Stock resolution exceeds the simulator grid budget")
+        || reason.contains("exceeds the planning budget of ") && reason.contains(" dexel rays");
+    if size_limit {
+        json!({"code":"stock_too_large", "stage":"Stock", "detail":"The stock is too large to check at this tolerance."})
+    } else {
+        json!({"code":"unspecified", "stage":"Stock", "detail":""})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_uses_the_physical_setup_origin_and_rotation() {
+        let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let failure = NextPlanError::Strategy {
+            operation: "contour".into(),
+            stage: "Contour setup".into(),
+            location: Some([11., 24., 32.]),
+            message: "Cannot plan here".into(),
+        };
+        assert_eq!(
+            failure.diagnostic(&setup)["at"],
+            json!({"frame":"setup","xyz":[1.,2.,-4.]})
+        );
+    }
+}

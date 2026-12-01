@@ -228,6 +228,9 @@ impl App {
         mut draft: Draft,
         upload: Option<Vec<u8>>,
     ) -> Result<Arc<Session>, ApiError> {
+        draft
+            .validate_contour_boundaries()
+            .map_err(ApiError::invalid)?;
         let step = &mut draft.engine.step;
         check_filename(&step.filename).map_err(ApiError::invalid)?;
         if !valid_sha(&step.sha256) {

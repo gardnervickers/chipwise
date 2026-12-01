@@ -1,0 +1,95 @@
+use serde_json::{Value, json};
+
+use super::DiagnosticLabels;
+
+pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) -> Value {
+    let diagnostic = &outcome["diagnostic"];
+    let code = if outcome["status"] == "unavailable" {
+        "no_strategy"
+    } else {
+        diagnostic["code"].as_str().unwrap_or("unspecified")
+    };
+    let stage = diagnostic["stage"]
+        .as_str()
+        .unwrap_or(if code == "no_strategy" {
+            "Strategy"
+        } else {
+            "Planning"
+        });
+    let mut detail = labels.text(diagnostic["detail"].as_str().unwrap_or(""));
+    let field = |label: &str, field: &str| json!({"label":label, "field":field});
+    let mut actions = Vec::new();
+    let title = match code {
+        "entry_blocked" => {
+            if matches!(kind, "parallel" | "waterline" | "contour") {
+                actions.push(field("Change depth limit…", "floorZ"));
+            } else {
+                actions.push(field("Review cutter…", "toolId"));
+            }
+            if detail.starts_with("Incoming stock stands ") {
+                "Stock is in the way at the entry"
+            } else {
+                "No clear approach to the cut"
+            }
+        }
+        "wear_lead" => {
+            let exit = detail.contains("linear lead-out");
+            detail = if exit {
+                "The control needs a straight move to cancel wear compensation."
+            } else {
+                "The control needs a straight move to start wear compensation."
+            }
+            .into();
+            if diagnostic["linearLeadProven"] == true {
+                actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}}));
+            } else if exit {
+                actions.push(field("Change lead-out…", "leadOutType"));
+            } else {
+                actions.push(field("Change lead-in…", "leadInType"));
+            }
+            actions.push(field("Change compensation…", "compensation"));
+            if exit {
+                "Wear needs a straight lead-out"
+            } else {
+                "Wear needs a straight lead-in"
+            }
+        }
+        "stock_too_large" => {
+            actions.push(field("Review stock…", "stock"));
+            "Stock is too large at this tolerance"
+        }
+        "empty_region" => {
+            if kind == "facing" {
+                actions.push(field("Change depth limit…", "floorZ"));
+            } else {
+                actions.push(field("Review selection…", "targets"));
+            }
+            "No cutting passes in this region"
+        }
+        "unreachable" => {
+            actions.push(field("Change tool axis…", "orientation"));
+            "Tool axis is outside machine travel"
+        }
+        "no_strategy" => {
+            if let Some(name) = super::rows(&super::libraries()["operationKinds"])
+                .find(|item| item["id"] == kind)
+                .and_then(|item| item["name"].as_str())
+            {
+                detail = format!("{name} has no toolpath strategy yet.");
+            }
+            "No strategy available yet"
+        }
+        _ => {
+            if matches!(kind, "parallel" | "waterline" | "contour" | "facing") {
+                actions.push(field("Review selection…", "targets"));
+            }
+            "No toolpath generated"
+        }
+    };
+    let mut result =
+        json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
+    if let Some(at) = diagnostic.get("at") {
+        result["at"] = at.clone();
+    }
+    result
+}

@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod diagnostics;
+mod refusal;
 pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
@@ -326,6 +327,29 @@ pub(crate) fn snapshot(
 
     if !working {
         if let Some(plan) = planned {
+            for outcome in plan
+                .operation_outcomes
+                .iter()
+                .filter(|outcome| outcome["status"] == "refused")
+            {
+                let same_op = |issue: &Value| issue["target"]["op"] == outcome["id"];
+                if let Some(first) = blockers.iter().position(same_op) {
+                    let mut messages = vec![
+                        blockers[first]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ];
+                    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
+                        if let Some(text) = issue["text"].as_str()
+                            && !messages.iter().any(|m| m == text)
+                        {
+                            messages.push(text.to_owned());
+                        }
+                    }
+                    blockers[first]["text"] = json!(messages.join(" "));
+                }
+            }
             for reason in plan
                 .export
                 .blocking_reasons
@@ -417,6 +441,13 @@ pub(crate) fn snapshot(
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
+                if problem["source"] == "operationOutcome"
+                    && blockers
+                        .iter()
+                        .any(|issue| issue["target"]["op"] == problem["op"])
+                {
+                    continue;
+                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -883,6 +914,12 @@ fn operation_view(
         "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
+    if op.enabled
+        && !working
+        && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
+    {
+        view["refusal"] = refusal::refusal(outcome, kind, labels);
+    }
     if let Some(orientation) = &op.orientation {
         view["orientation"] = json!(orientation);
     }

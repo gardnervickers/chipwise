@@ -568,6 +568,9 @@ async fn mutate(
             "restore" => {
                 draft =
                     serde_json::from_value::<Draft>(edit.body).map_err(ApiError::internal_json)?;
+                draft
+                    .validate_contour_boundaries()
+                    .map_err(ApiError::invalid)?;
                 if draft.engine.step.sha256 != part.sha256 {
                     return Err(ApiError::invalid(
                         "Job file SHA-256 does not match the uploaded STEP",

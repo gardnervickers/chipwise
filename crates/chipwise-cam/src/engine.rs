@@ -28,6 +28,7 @@ mod facing;
 pub(crate) mod indexed;
 mod next_surface;
 pub(crate) mod operation_cache;
+pub(crate) mod refusal;
 pub(crate) mod stock;
 mod trace;
 
@@ -76,6 +77,16 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    Index {
+        operation: String,
+        source: std::sync::Arc<chipwise_ops_rotary::indexed::IndexError>,
+    },
+    Pipeline {
+        linear_lead_proven: bool,
+        source: Box<chipwise_camcore::pipeline::PlanError>,
+        stage: String,
+        message: String,
+    },
     Strategy {
         operation: String,
         stage: String,
@@ -92,6 +103,13 @@ impl fmt::Display for NextPlanError {
                 write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::Index { operation, source } => write!(f, "{operation} (Orientation): {source}"),
+            Self::Pipeline {
+                source,
+                stage,
+                message,
+                ..
+            } => write!(f, "{} ({stage}): {message}", source.op.0),
             Self::Strategy {
                 operation,
                 stage,

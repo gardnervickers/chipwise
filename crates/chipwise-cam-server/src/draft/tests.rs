@@ -406,6 +406,39 @@ fn e2_preferences_and_rigid_tapping_project_into_native_job() {
 }
 
 #[test]
+fn legacy_contour_containment_reaches_the_planner_until_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let boundary = json!({"minX":0,"maxX":10,"minY":0,"maxY":10});
+    draft.engine.operations.push(Operation {
+        id: "profile".into(),
+        kind: "outside_profile".into(),
+        ..Operation::default()
+    });
+    draft
+        .ops
+        .entry("profile".into())
+        .or_default()
+        .params
+        .insert("containment".into(), boundary.clone());
+    assert_eq!(
+        draft.prepare(&part).unwrap().operations[0].overrides["containment"],
+        boundary
+    );
+    assert_eq!(
+        draft
+            .edit("duplicate", Some("profile"), &json!({}), None, &part)
+            .unwrap_err(),
+        CONTOUR_CONTAINMENT
+    );
+    draft
+        .edit_op("profile", &json!({"reset":["containment"]}))
+        .unwrap();
+    draft.validate_contour_boundaries().unwrap();
+    assert!(draft.prepare(&part).unwrap().operations.is_empty());
+}
+
+#[test]
 fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);

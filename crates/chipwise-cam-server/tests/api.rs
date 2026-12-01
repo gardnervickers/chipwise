@@ -6,6 +6,7 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
+use base64::Engine;
 use chipwise_cam_server::router;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -289,6 +290,61 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
+async fn contour_containment_is_rejected_before_changing_the_job() {
+    let catalog = get("/api/operation-kinds").await;
+    let contour = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "contour")
+        .unwrap();
+    assert!(
+        !contour["editableParams"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("containment"))
+    );
+
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let contour = ops(&initial).find(|op| op["kind"] == "contour").unwrap();
+    let id = contour["id"].as_str().unwrap();
+    let bounds = json!({"minX":0, "maxX":10, "minY":0, "maxY":10});
+    let mut file = get(&job.path("/file")).await;
+    file["ops"][id]["params"]["containment"] = bounds.clone();
+    for (method, path, body) in [
+        (
+            "POST",
+            "/ops".into(),
+            json!({"setup":initial["setups"][0]["id"],"kind":"contour","params":{"containment":bounds}}),
+        ),
+        (
+            "PATCH",
+            format!("/ops/{id}"),
+            json!({"params":{"containment":{"value":bounds,"source":"override"}}}),
+        ),
+        ("PUT", "/file".into(), file),
+    ] {
+        let error = json_request(
+            method,
+            &job.path(&path),
+            body,
+            Some(1),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("Contour follows the selected walls"),
+            "{error}"
+        );
+    }
+    assert_eq!(rev(&get(&job.route).await), 1);
+}
+
+#[tokio::test]
 async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let catalog = get("/api/operation-kinds").await;
     let parallel = catalog
@@ -356,6 +412,220 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     assert_eq!(finish["toolId"], "em6");
     assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
     assert_eq!(finish["params"]["floorZ"]["source"], "override");
+}
+
+#[tokio::test]
+async fn mold_cross_finish_displays_outside_entries_as_leads() {
+    let job = Job::sample("mold").await;
+    let initial = job.plan(1).await;
+    let finish = ops(&initial)
+        .find(|op| op["name"] == "Cross finish surface")
+        .unwrap();
+    let id = finish["id"].as_str().unwrap();
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"containment":{"minX":5,"maxX":50,"minY":5,"maxY":70}}}),
+            rev(&initial),
+        )
+        .await;
+    assert_eq!(edit["op"]["status"], "generated");
+    let paths = get(&job.path(&format!("/toolpaths?ops={}", finish["n"]))).await;
+    let path = &paths["ops"][0];
+    assert_eq!(path["id"], id);
+    let segments = base64::engine::general_purpose::STANDARD
+        .decode(path["segments"].as_str().unwrap())
+        .unwrap();
+    let kinds = path["kinds"].as_array().unwrap();
+    assert_eq!(segments.len(), kinds.len() * 24);
+    let mut entries = 0;
+    for (segment, kind) in segments.chunks_exact(24).zip(kinds) {
+        let [x0, y0, _, x1, y1, _] = std::array::from_fn(|i| {
+            f32::from_le_bytes(segment[4 * i..4 * i + 4].try_into().unwrap())
+        });
+        if y0 > 70.0 && y1 == 70.0 {
+            assert_eq!(kind, "lead");
+            entries += 1;
+        }
+        if kind == "cut" {
+            assert!([x0, x1].iter().all(|x| (5.0..=50.0).contains(x)));
+            assert!([y0, y1].iter().all(|y| (5.0..=70.0).contains(y)));
+        }
+    }
+    assert!(entries > 0);
+    assert!(kinds.iter().any(|kind| kind == "cut"));
+}
+
+#[tokio::test]
+async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once() {
+    let job = Job::sample("mold").await;
+    job.verify(1).await;
+    let snapshot = job.plan(1).await;
+    let entry = op_by_id(&snapshot, "top-parallel_finish-94b94e787248beee");
+    let refusal = &entry["refusal"];
+    assert_eq!(refusal["code"], "entry_blocked");
+    assert_eq!(refusal["stage"], "Linking");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("mm above the tool tip")
+    );
+    assert_eq!(refusal["at"]["frame"], "setup");
+    let [x, y, z]: [f64; 3] = serde_json::from_value(refusal["at"]["xyz"].clone()).unwrap();
+    assert!(
+        entry["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("setup X{x:.2}, Y{y:.2}, Z{z:.2}"))
+    );
+    assert!(
+        refusal["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| action.get("patch").is_none())
+    );
+    let blockers = snapshot["readiness"]["blockers"].as_array().unwrap();
+    for op in ops(&snapshot).filter(|op| op["status"] == "refused") {
+        assert_eq!(
+            blockers
+                .iter()
+                .filter(|issue| issue["target"]["op"] == op["id"])
+                .count(),
+            1,
+            "{op}"
+        );
+    }
+    let unavailable = ops(&snapshot)
+        .find(|op| op["status"] == "unavailable")
+        .unwrap();
+    assert_eq!(unavailable["refusal"]["code"], "no_strategy");
+    let face = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", entry["id"].as_str().unwrap()),
+            json!({"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
+            1,
+        )
+        .await;
+    assert_eq!(
+        face["op"]["refusal"]["code"], "unspecified",
+        "{}",
+        face["op"]["reason"]
+    );
+    job.verify(rev(&face)).await;
+    let checked = job.plan(rev(&face)).await;
+    let blockers: Vec<_> = checked["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["target"]["op"] == entry["id"])
+        .collect();
+    assert_eq!(blockers.len(), 1);
+    assert!(blockers[0]["text"].as_str().unwrap().contains("passAngle"));
+}
+
+#[tokio::test]
+async fn empty_facing_region_and_oversized_stock_have_distinct_refusals() {
+    let job = Job::cube().await;
+    let snapshot = job.plan(1).await;
+    let path = format!("/ops/{}", facing(&snapshot)["id"].as_str().unwrap());
+    let empty = job
+        .edit("PATCH", &path, json!({"params":{"floorZ":-0.00001}}), 1)
+        .await;
+    assert_eq!(
+        empty["op"]["refusal"]["code"], "empty_region",
+        "{}",
+        empty["op"]["reason"]
+    );
+    job.edit("PATCH", &path, json!({"reset":["floorZ"]}), 2)
+        .await;
+    let stock = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"simulation":{"tolerance":0.001}}),
+            3,
+        )
+        .await;
+    assert_eq!(
+        facing(&stock["job"])["refusal"]["code"],
+        "stock_too_large",
+        "{}",
+        facing(&stock["job"])["reason"]
+    );
+}
+
+#[tokio::test]
+async fn unreachable_index_has_a_field_action() {
+    let job = Job::cube().await;
+    let snapshot = job.plan(1).await;
+    let path = format!("/ops/{}", facing(&snapshot)["id"].as_str().unwrap());
+    job.edit(
+        "PATCH",
+        "/settings",
+        json!({"machine":{"profileId":"xyza-table"}}),
+        1,
+    )
+    .await;
+    let index = job
+        .edit(
+            "PATCH",
+            &path,
+            json!({"orientation":{"kind":"tool_axis","axis":[1,0,0]}}),
+            2,
+        )
+        .await;
+    let refusal = &index["op"]["refusal"];
+    assert_eq!(refusal["code"], "unreachable", "{}", index["op"]["reason"]);
+    assert_eq!(refusal["actions"][0]["field"], "orientation");
+    assert!(refusal.get("at").is_none());
+}
+
+#[tokio::test]
+async fn wear_refusal_patch_replans_the_contour() {
+    let (job, snapshot) = bracket().await;
+    let contour = ops(&snapshot).find(|op| op["kind"] == "contour").unwrap();
+    let path = format!("/ops/{}", contour["id"].as_str().unwrap());
+    let both = job.edit("PATCH", &path, json!({"params":{
+        "compensation":"wear", "leadInType":"arc", "leadInSize":2.0, "leadOutType":"arc", "leadOutSize":2.0
+    }}), 1).await;
+    assert_eq!(
+        both["op"]["refusal"]["code"], "wear_lead",
+        "{}",
+        both["op"]["reason"]
+    );
+    assert!(
+        both["op"]["refusal"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| action.get("patch").is_none())
+    );
+    let refused = job
+        .edit(
+            "PATCH",
+            &path,
+            json!({"params":{"leadOutType":"line"}}),
+            rev(&both),
+        )
+        .await;
+    let refusal = &refused["op"]["refusal"];
+    assert_eq!(refusal["code"], "wear_lead", "{}", refused["op"]["reason"]);
+    let patch = refusal["actions"][0]["patch"].clone();
+    assert_eq!(
+        patch,
+        json!({"params":{"leadInType":"line","leadInSize":2.0}})
+    );
+    let fixed = job.edit("PATCH", &path, patch, rev(&refused)).await;
+    assert_eq!(
+        fixed["op"]["status"], "generated",
+        "{}",
+        fixed["op"]["reason"]
+    );
+    assert!(fixed["op"].get("refusal").is_none());
 }
 
 #[tokio::test]
