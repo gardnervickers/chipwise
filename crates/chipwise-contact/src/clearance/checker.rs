@@ -1,15 +1,19 @@
-use chipwise_cutter::Assembly;
+use std::sync::OnceLock;
+
+use chipwise_cutter::{Assembly, Profile};
 use chipwise_geom::{Point3, Unit3};
 use rayon::prelude::*;
 
 use super::{
-    pose_query::{Certificate, PoseReport, Query, evaluate, query},
+    pose_query::{Certificate, PoseReport, Query, evaluate, query, validate_pose},
     scene::ClearanceScene,
-    solid::{MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly, radial_scale},
+    solid::{
+        MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly, prepare_cutting, radial_scale,
+    },
     support::{ContactError, ToolPose},
     sweep::{
-        PoseCurve, SweepOptions, SweepStatus, interval_legacy_range, interval_lower, radius, sweep,
-        two_sided,
+        PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge, interval_legacy_range,
+        interval_lower, radius, sweep, sweep_collision, sweep_cutting, two_sided,
     },
     threshold,
 };
@@ -18,6 +22,8 @@ use super::{
 pub struct ClearanceChecker<'scene> {
     scene: &'scene ClearanceScene<'scene>,
     solids: Prepared,
+    profile: Profile,
+    gouge_solids: OnceLock<Result<Prepared, ContactError>>,
     radius: f64,
     options: SweepOptions,
 }
@@ -33,9 +39,43 @@ impl<'scene> ClearanceChecker<'scene> {
         Ok(Self {
             scene,
             solids: prepare_assembly(assembly)?,
+            profile: assembly.profile().clone(),
+            gouge_solids: OnceLock::new(),
             radius: radius(assembly.profile()),
             options,
         })
+    }
+
+    /// Runs the swept collision report using the prepared assembly.
+    pub fn swept_clearance(
+        &self,
+        curve: &dyn PoseCurve,
+        options: SweepOptions,
+    ) -> Result<SweptClearance, ContactError> {
+        sweep_collision(self.scene, &self.solids, self.radius, curve, options)
+    }
+
+    /// Runs the swept gouge report, preparing the cutting profile on first use.
+    pub fn swept_gouge(
+        &self,
+        curve: &dyn PoseCurve,
+        options: SweepOptions,
+    ) -> Result<SweptGouge, ContactError> {
+        // The standalone gouge report attributes surfaces to the cutter.
+        // Keep its preparation independent of the component-tagged assembly.
+        let solids = self
+            .gouge_solids
+            .get_or_init(|| prepare_cutting(&self.profile))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        sweep_cutting(
+            self.scene,
+            &self.profile,
+            solids,
+            self.radius,
+            curve,
+            options,
+        )
     }
 
     /// Conservative pose margin including both gouge and collision.
@@ -71,6 +111,116 @@ impl<'scene> ClearanceChecker<'scene> {
             self.options.tolerance,
         )
         .unwrap_or(false)
+    }
+
+    /// Looks for a boundary point that violates the collision or gouge
+    /// threshold at this pose. A miss leaves clearance unresolved.
+    pub fn sampled_violation(&self, pose: ToolPose) -> bool {
+        if validate_pose(pose, self.options.tolerance).is_err() {
+            return false;
+        }
+        let placed = PlacedTool::new(pose);
+        self.scene.obstacles.iter().any(|obstacle| {
+            let Some(bounds) = obstacle.source.bounds() else {
+                return false;
+            };
+            Query::All
+                .solids(&self.solids, obstacle.kind)
+                .into_iter()
+                .any(|(solids, gouge)| {
+                    if gouge && !self.scene.authorized_removal.is_empty() {
+                        return false;
+                    }
+                    let limit = if gouge {
+                        obstacle.allowance - self.options.tolerance
+                    } else {
+                        obstacle.required_clearance
+                    };
+                    solids.iter().any(|solid| {
+                        let tool = placed.bounds(solid);
+                        if !tool.expanded(limit.max(0.0)).intersects(&bounds) {
+                            return false;
+                        }
+                        [solid.probe, Point3::Z * solid.z_low]
+                            .into_iter()
+                            .any(|local| {
+                                let point = placed.part(local);
+                                let Some(hit) = obstacle.source.nearest_boundary(point) else {
+                                    return false;
+                                };
+                                let scale = hit.point.abs().max(point.abs()).max_element();
+                                scale <= MAX_COORDINATE / 2.0
+                                    && solid.distance(placed.local(hit.point), true).0
+                                        < limit - 4.0 * solid.roundoff(scale)
+                            })
+                    })
+                })
+        })
+    }
+
+    /// Looks for occupied points inside the stock sweep’s required tool clearance.
+    ///
+    /// The occupancy query must use the same fixed stock snapshot as the
+    /// sweep. During cutting, only probes in the non-cutting body count.
+    pub fn sampled_stock_violation(
+        &self,
+        pose: ToolPose,
+        cutting: bool,
+        margin: f64,
+        mut occupied: impl FnMut(Point3) -> bool,
+    ) -> bool {
+        if validate_pose(pose, self.options.tolerance).is_err() {
+            return false;
+        }
+        let placed = PlacedTool::new(pose);
+        let solids = if cutting {
+            &self.solids.non_cutting
+        } else {
+            &self.solids.full
+        };
+        solids.iter().any(|solid| {
+            if solid.z_low >= solid.z_high {
+                return false;
+            }
+            // A connected assembly's midpoint can sit high in the shank
+            // while the tip is buried. Probe the axial profile bands too.
+            let band_centers = solid
+                .cylinders
+                .iter()
+                .filter(|band| band.z_low < band.z_high)
+                .map(|band| Point3::Z * band.z_low.midpoint(band.z_high))
+                .filter(|point| *point != solid.probe);
+            let band_sides = solid
+                .cylinders
+                .iter()
+                .filter(|band| band.z_low < band.z_high)
+                .flat_map(|band| {
+                    let center = Point3::Z * band.z_low.midpoint(band.z_high);
+                    let radius = band.r_max + 0.5 * margin;
+                    [Point3::X, -Point3::X, Point3::Y, -Point3::Y]
+                        .into_iter()
+                        .flat_map(move |direction| {
+                            [
+                                center + direction * (0.75 * band.r_max),
+                                center + direction * radius,
+                            ]
+                        })
+                });
+            std::iter::once(solid.probe)
+                .chain(band_centers)
+                .chain([Point3::Z * (solid.z_low - 0.5 * margin)])
+                .chain(band_sides)
+                .any(|probe| {
+                    let point = placed.part(probe);
+                    let scale = point.abs().max(pose.tip.abs()).max_element();
+                    // Require strict tool interior even if occupancy
+                    // includes points on the stock boundary.
+                    scale <= MAX_COORDINATE / 2.0
+                        && solid.distance(placed.local(point), true).0
+                            < margin - 4.0 * solid.roundoff(scale)
+                        && occupied(point)
+                })
+        })
     }
 
     /// Check the winding classification of all open-source burial probes
