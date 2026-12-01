@@ -7,10 +7,10 @@
   "sha": "118a…bbaf",
   "generated_at": "2026-11-27 14:02",
   "status": {
-    "class": "ok",
-    "label": "READY TO RUN",
+    "class": "partial",
+    "label": "POSTED — PART INCOMPLETE",
     "sentences": [
-      "Native post checked 2938 motion blocks.",
+      "The program leaves part of the job undone: 32 places with material left. Native post checked 2938 motion blocks.",
       "2 notes and 0 accepted items below."
     ]
   },
@@ -559,6 +559,6 @@
   "total_time": "10:57",
   "total_changes": 6,
   "total_ops": 7,
-  "footer": "bracket · — · rev 1",
+  "footer": "bracket · — · rev 1 · POSTED — PART INCOMPLETE",
   "pages": 2
 }

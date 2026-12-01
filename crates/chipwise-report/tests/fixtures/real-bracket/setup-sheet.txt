@@ -1,6 +1,9 @@
 SETUP SHEET  bracket (bracket.step, part 120.0 x 80.0 x 25.0 mm)
 Programs - | job rev 1 | model sha256 118a...bbaf | generated 2026-11-27 14:02
-STATUS: READY TO RUN (Native post checked 2938 motion blocks. 2 notes and 0 accepted items below.)
+STATUS: POSTED - PART INCOMPLETE
+  - The program leaves part of the job undone: 32 places with material left. Native post checked 2938 motion
+    blocks.
+  - 2 notes and 0 accepted items below.
 
 Material    aluminum
 Machine     generic-vmc-linuxcnc
@@ -32,7 +35,7 @@ CHECKS AND NOTES
   NOTE      stock remains above the part mesh target surface by 1.76 mm at X 0.2 Y 0.2 Z -25.2, near 3D
             roughing.
 
-bracket | - | rev 1 | Page 1 of 2
+bracket | - | rev 1 | POSTED - PART INCOMPLETE | Page 1 of 2
 
 ==============================================================================================================
 SETUP 1/1 Top (vise)
@@ -104,4 +107,4 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________
 
-bracket | - | rev 1 | Page 2 of 2
+bracket | - | rev 1 | POSTED - PART INCOMPLETE | Page 2 of 2

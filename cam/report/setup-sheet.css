@@ -33,6 +33,7 @@ h2.sec { break-after:avoid; }
 .status { display:flex; align-items:center; gap:4mm; padding:2.5mm 3.5mm; border:.5mm solid var(--ink); }
 .status b { font:700 11pt var(--sans); letter-spacing:.06em; white-space:nowrap; }
 .status.ok b { color:var(--ok); }
+.status.partial b { color:var(--warn); }
 .status.bad { border-color:var(--bad); background:repeating-linear-gradient(135deg,#fff 0 3mm,#fbeaea 3mm 6mm); }
 .status.bad b { color:var(--bad); }
 .status span, .status ul { font-size:8.5pt; color:var(--ink-2); }
