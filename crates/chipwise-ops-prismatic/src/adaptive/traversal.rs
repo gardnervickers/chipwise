@@ -10,7 +10,7 @@ use chipwise_geom::{
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Feed, MoveKind, PoseSample};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::facing::CutDirection;
 
@@ -574,6 +574,7 @@ impl ComponentPass {
                     Some(start + 63),
                     Some(start + 15),
                     Some(start + 3),
+                    Some(start + 1),
                 ];
                 if let Some(index) = candidates.into_iter().flatten().find(|&index| {
                     index < route.len() && index > start && {
@@ -628,8 +629,15 @@ impl ComponentPass {
         max: usize,
         advance: impl Fn(&Raster<'_>, Point2, Option<Point2>) -> Option<Point2>,
     ) -> Result<(), PlanError> {
-        let mut frontier = Vec::new();
-        frontier.extend((0..self.trail.nodes.len()).step_by(stride));
+        // Nearby stations can require a long tree retrace without planar
+        // shortcut certificates. Keep the original order in that case.
+        let mut frontier = Frontier::new(
+            ctx.cutter.profile().max_radius() / 3.0,
+            self.shortcut.is_some(),
+        );
+        for index in (0..self.trail.nodes.len()).step_by(stride) {
+            frontier.push(index, self.trail.nodes[index].at);
+        }
         let mut stalled = 0;
         loop {
             self.budget(ctx, max)?;
@@ -653,14 +661,15 @@ impl ComponentPass {
                 }
                 let current = self.trail.current;
                 if current.is_multiple_of(stride) {
-                    frontier.push(current);
+                    frontier.push(current, self.trail.nodes[current].at);
                 }
                 continue;
             }
             // Use already-cut chords as the certified stay-down route. Each
-            // branch resets heading only after at least one linked chord.
+            // branch queries admissible directions at its new station. Try
+            // nearby stations first so successive cuts stay together.
             let Some((source, next)) = (|| {
-                while let Some(source) = frontier.pop() {
+                while let Some(source) = frontier.next(&self.trail) {
                     if source != self.trail.current
                         && let Some(next) = advance(stock, self.trail.nodes[source].at, None)
                     {
@@ -1068,5 +1077,85 @@ impl Trail {
         }
         prefix.extend(suffix.into_iter().rev());
         prefix
+    }
+}
+
+// Keep a bounded local search and the original newest-first order as a
+// fallback. A station is consumed only once through either index.
+struct Frontier {
+    pending: Vec<usize>,
+    active: Vec<bool>,
+    cells: Option<HashMap<(i32, i32), Vec<usize>>>,
+    cell_width: f64,
+}
+
+impl Frontier {
+    fn new(cell_width: f64, prefer_local: bool) -> Self {
+        Self {
+            pending: Vec::new(),
+            active: Vec::new(),
+            cells: prefer_local.then(HashMap::new),
+            cell_width,
+        }
+    }
+
+    fn cell(at: Point2, width: f64) -> (i32, i32) {
+        let grid = (at / width).floor();
+        (grid.x as i32, grid.y as i32)
+    }
+
+    fn push(&mut self, index: usize, at: Point2) {
+        self.pending.push(index);
+        if let Some(cells) = &mut self.cells {
+            self.active.resize(index + 1, false);
+            self.active[index] = true;
+            let cell = Self::cell(at, self.cell_width);
+            cells.entry(cell).or_default().push(index);
+        }
+    }
+
+    fn next(&mut self, trail: &Trail) -> Option<usize> {
+        let Some(cells) = &mut self.cells else {
+            return self.pending.pop();
+        };
+        let current = trail.point();
+        let (x, y) = Self::cell(current, self.cell_width);
+        let mut nearest = None;
+        let radius2 = self.cell_width.powi(2);
+        for dx in -1_i32..=1 {
+            for dy in -1_i32..=1 {
+                let key = (x.saturating_add(dx), y.saturating_add(dy));
+                let Some(indices) = cells.get_mut(&key) else {
+                    continue;
+                };
+                while indices.last().is_some_and(|&index| !self.active[index]) {
+                    indices.pop();
+                }
+                for &index in indices.iter().rev().take(8) {
+                    if !self.active[index] {
+                        continue;
+                    }
+                    let distance = current.distance_squared(trail.nodes[index].at);
+                    if distance <= radius2
+                        && nearest.is_none_or(|(best, previous)| {
+                            distance < best || (distance == best && index > previous)
+                        })
+                    {
+                        nearest = Some((distance, index));
+                    }
+                }
+            }
+        }
+        if let Some((_, index)) = nearest {
+            self.active[index] = false;
+            return Some(index);
+        }
+        while let Some(index) = self.pending.pop() {
+            if self.active[index] {
+                self.active[index] = false;
+                return Some(index);
+            }
+        }
+        None
     }
 }

@@ -2479,6 +2479,10 @@ mod tests {
         let first = simulate(&machine, &motion.moves, shape, &tools, None, settings).unwrap();
         let analytical = (8.0 * 8.0 * 4.0) - 12.0 - std::f64::consts::PI;
         assert!((first.summary.remaining_mm3 - analytical).abs() < 0.04);
+        let removed = first.removed_volume_by_line();
+        assert_eq!(removed.keys().copied().collect::<Vec<_>>(), [2, 3]);
+        assert!((removed[&2] - std::f64::consts::PI).abs() < 0.04);
+        assert!((removed[&3] - 12.0).abs() < 0.04);
         let witness = [4.0, 4.0, 3.5];
         assert!(first.contains(witness, 0.0));
         assert!(!first.contains(witness, motion.total));

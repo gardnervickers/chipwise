@@ -494,8 +494,15 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(false);
         }
         // An uncertifiable candidate keeps its fed motion.
-        match self.stock_clear(motion, false, self.rapid_margin()) {
-            Ok(true) => self.line_clear(motion),
+        match self
+            .stock_clear(motion, false, self.rapid_margin())
+            .and_then(|clear| {
+                if clear {
+                    self.line_clear(motion)
+                } else {
+                    Ok(false)
+                }
+            }) {
             Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(false),
             result => result,
         }
