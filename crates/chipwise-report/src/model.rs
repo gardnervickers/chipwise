@@ -683,7 +683,29 @@ fn op_time(op: &Op) -> Option<f64> {
     op.time.filter(|time| *time >= 0.0)
 }
 
-fn strategy(op: &Op) -> String {
+fn tab_detail(tabs: input::Tabs) -> String {
+    let mut text = match tabs.count {
+        Some(1) => "1 tab".into(),
+        Some(count) => format!("{count} tabs"),
+        None => "tabs".into(),
+    };
+    if let (Some(width), Some(height)) = (tabs.width, tabs.height) {
+        text.push_str(&format!(" {} × {} mm", length(width), length(height)));
+    }
+    let placement = match tabs.placement.as_str() {
+        "auto" => "auto evenly",
+        "pick" => "picked positions",
+        "typed" => "typed positions",
+        "positions" => "explicit positions",
+        placement => placement,
+    };
+    if !placement.is_empty() {
+        text.push_str(&format!(", {placement}"));
+    }
+    text
+}
+
+fn strategy(op: &Op, include_tabs: bool) -> String {
     let p = &op.params;
     let mut items = Vec::new();
     if let Some(strategy) = p
@@ -744,17 +766,8 @@ fn strategy(op: &Op) -> String {
             if passes == 1.0 { "pass" } else { "passes" }
         ));
     }
-    if let Some(tabs) = p.detail::<input::Tabs>(P::Tabs) {
-        let mut text = tabs
-            .count
-            .map_or_else(|| "tabs".into(), |n| format!("{n} tabs"));
-        if let (Some(width), Some(height)) = (tabs.width, tabs.height) {
-            text.push_str(&format!(" {} × {} mm", length(width), length(height)));
-        }
-        if !tabs.placement.is_empty() {
-            text.push_str(&format!(", {}", tabs.placement));
-        }
-        items.push(text);
+    if include_tabs {
+        items.extend(p.tabs().map(tab_detail));
     }
     items.join(", ")
 }
@@ -932,7 +945,7 @@ fn op_row(
     OpRow {
         n: op_number(op, j),
         name: shown(op_name(op)).into(),
-        hint: strategy(op),
+        hint: strategy(op, setup.fixture != "plate"),
         tool,
         rpm,
         feed: cell(p.get(P::Feed), None, integer),
@@ -1877,7 +1890,7 @@ fn setup_page(
             )
         });
     }
-    let hold = vec![
+    let mut hold = vec![
         Fact::new("Work offset", &wcs, ""),
         Fact::new(
             "Touch off",
@@ -1925,6 +1938,23 @@ fn setup_page(
         ),
         Fact::new("Deepest cut", deepest, ""),
     ];
+    if setup.fixture == "plate" {
+        hold.extend(
+            setup
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|(_, op)| op.enabled)
+                .filter_map(|(j, op)| {
+                    let tabs = op.params.tabs()?;
+                    Some(Fact::new(
+                        "Retention",
+                        format!("{} (op {})", tab_detail(tabs), op_number(op, j)),
+                        "",
+                    ))
+                }),
+        );
+    }
 
     let mut steps = Vec::new();
     let side_word = side.map_or_else(|| shown(&setup.side), |side| side.name());

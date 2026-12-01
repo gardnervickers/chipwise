@@ -81,6 +81,43 @@ fn setup_sheet_lists_physical_rotary_positions_per_operation() {
     assert_text_contract("rotary indexes", &text);
 }
 
+#[test]
+fn setup_sheet_lists_enabled_workbench_tabs_as_plate_retention() {
+    let input: ReportInput = serde_json::from_value(json!({
+        "job": {"setups": [{"fixture": "plate", "ops": [
+            {"n": 11, "name": "Mill outside profile", "params": {
+                "holdingTabs": {"value": true},
+                "tabCount": {"value": 4},
+                "tabWidth": {"value": 3.0},
+                "tabHeight": {"value": 1.0},
+                "tabPlacement": {"value": "auto"}
+            }},
+            {"n": 12, "name": "Profile without tabs", "params": {
+                "holdingTabs": {"value": false},
+                "tabCount": {"value": 7}
+            }},
+            {"n": 13, "name": "Disabled profile", "enabled": false, "params": {
+                "holdingTabs": {"value": true},
+                "tabCount": {"value": 8}
+            }}
+        ]}]}
+    }))
+    .unwrap();
+    let sheet = build_model(&input);
+    let retention: Vec<_> = sheet.setups[0]
+        .hold
+        .iter()
+        .filter(|fact| fact.label == "Retention")
+        .map(|fact| fact.value.as_str())
+        .collect();
+    let description = "4 tabs 3.0 × 1.0 mm, auto evenly (op 11)";
+    assert_eq!(retention, [description]);
+    assert!(render_html(&sheet).contains(description));
+    let text = render_text(&sheet);
+    assert!(text.contains(&description.replace('×', "x")));
+    assert_text_contract("plate retention", &text);
+}
+
 fn program_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     path.read_dir()
         .unwrap()

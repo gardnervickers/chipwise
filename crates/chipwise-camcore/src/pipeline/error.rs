@@ -51,6 +51,8 @@ pub enum PlanErrorKind {
     RegionEmpty,
     /// Required tolerance could not be met.
     ToleranceNotAchievable,
+    /// Holding tabs could not be placed on the contour.
+    HoldingTabPlacement,
     /// The operation was cancelled.
     Cancelled,
     /// The requested orientation cannot be reached.

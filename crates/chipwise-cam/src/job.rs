@@ -930,6 +930,17 @@ impl CutContext<'_> {
         let plastic_finish = self.preferences.full_depth_finish(self.job_material);
         let full_depth_finish = plastic_finish && wanted.get("stepdown_mm").is_none();
         let outside_profile = operation.kind == "outside_profile";
+        // A generated exterior profile normally stops at its part target.
+        // Tabs replace that continuous web with local bridges at stock bottom.
+        let tabbed_stock_profile = outside_profile
+            && target["target_key"] == "outside"
+            && matches!(wanted["side"].as_str(), None | Some("outside"))
+            && wanted["tabs"].is_object();
+        let floor = if tabbed_stock_profile {
+            Some(stock_bottom)
+        } else {
+            floor
+        };
         let mut cut = json!({
             "kind":kind,
             "top_z_mm":top,

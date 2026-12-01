@@ -1,6 +1,7 @@
 use chipwise_geom::Point2;
 use chipwise_geom::plane2d::{
-    Contour2, Seg2, TabOptions, TabPlacement, TabShape, plan_tabs, tab_positions_on_path,
+    Contour2, Plane2dError, Seg2, TabOptions, TabPlacement, TabShape, plan_tabs,
+    tab_positions_on_path,
 };
 use proptest::prelude::*;
 use std::f64::consts::PI;
@@ -167,6 +168,15 @@ fn rejects_tabs_overlapping_a_corner_each_other_or_an_unreachable_site() {
     ] {
         assert!(plan_tabs(&contour, &options(placement, TabShape::Rectangle), TOL).is_err());
     }
+    let overlap = options(
+        TabPlacement::ArcLengths(vec![11.0, 10.0]),
+        TabShape::Rectangle,
+    );
+    let error = plan_tabs(&contour, &overlap, TOL).unwrap_err();
+    assert!(
+        matches!(error, Plane2dError::TabSite { number: 1, point: Some(point), reason }
+        if point == Point2::new(11.0, 0.0) && reason.contains("overlaps tab 2"))
+    );
     let circle = circle(10.0, true);
     let spacing = circle.length() / 4.0;
     let sites = plan_tabs(

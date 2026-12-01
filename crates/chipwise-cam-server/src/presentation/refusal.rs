@@ -76,6 +76,13 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "Fixture blocks drill breakthrough"
         }
         "finish_stock" => "Too much stock for finishing",
+        "tab_setup" | "tab_placement" => {
+            if code == "tab_setup" {
+                actions.push(field("Review depth limit…", "floorZ"));
+            }
+            actions.push(field("Review tab placement…", "tabPlacement"));
+            "Holding tabs could not be generated"
+        }
         "wall_corner_fit" => {
             actions.push(field("Review cutter…", "toolId"));
             "Cutter cannot reach the selected wall"

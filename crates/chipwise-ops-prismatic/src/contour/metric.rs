@@ -42,7 +42,7 @@ impl MetricFrame {
         Point2::new(self.u * q.x + self.shear * q.y, self.v * q.y)
     }
 
-    fn chart(self, point: Point2) -> Point2 {
+    pub(super) fn chart(self, point: Point2) -> Point2 {
         let y = point.y / self.v;
         Point2::new((point.x - self.shear * y) / self.u, y)
     }

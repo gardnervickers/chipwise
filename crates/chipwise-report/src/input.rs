@@ -497,6 +497,11 @@ pub(crate) enum ProgramParam {
     GripLimit,
     Passes,
     Tabs,
+    HoldingTabs,
+    TabCount,
+    TabWidth,
+    TabHeight,
+    TabPlacement,
     Through,
     ParallelsClearX,
 }
@@ -528,6 +533,11 @@ impl ProgramParam {
             Self::GripLimit => &["toGripLimit"],
             Self::Passes => &["passes"],
             Self::Tabs => &["tabs"],
+            Self::HoldingTabs => &["holdingTabs"],
+            Self::TabCount => &["tabCount"],
+            Self::TabWidth => &["tabWidth"],
+            Self::TabHeight => &["tabHeight"],
+            Self::TabPlacement => &["tabPlacement"],
             Self::Through => &["through"],
             Self::ParallelsClearX => &["parallelsClearX"],
         }
@@ -590,6 +600,19 @@ impl Params {
     pub(crate) fn detail<T: serde::de::DeserializeOwned>(&self, key: ProgramParam) -> Option<T> {
         let param = self.get(key).filter(|p| p.valid())?;
         serde_json::from_value(param.value().clone()).ok()
+    }
+
+    pub(crate) fn tabs(&self) -> Option<Tabs> {
+        use ProgramParam as P;
+        if self.get(P::HoldingTabs).is_none() {
+            return self.detail(P::Tabs);
+        }
+        self.flag(P::HoldingTabs).then(|| Tabs {
+            count: self.detail(P::TabCount),
+            width: self.number(P::TabWidth),
+            height: self.number(P::TabHeight),
+            placement: self.text(P::TabPlacement).unwrap_or_default().into(),
+        })
     }
 }
 
