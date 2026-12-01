@@ -166,9 +166,6 @@ impl PostOptions {
         if self.air_via_m7 && self.air_output.is_some() {
             return Err("select only one air mapping: air_via_m7 or air_output".into());
         }
-        if self.coolant == Some(PostCoolant::Air) && !self.air_via_m7 && self.air_output.is_none() {
-            return Err("air coolant requires air_via_m7 or a LinuxCNC air_output pin".into());
-        }
         if self
             .program_name
             .as_ref()

@@ -38,6 +38,104 @@ gap in pose is bridged by a `Start` reposition after any leading events.
 Without any initial state, the first canonical pose is the entry point and
 zero angles are the reference for selecting its winding.
 
+### Collision bodies
+
+The optional `bodies` list defines machine collision geometry and also
+supplies the geometry displayed in the Lab. The generic profiles were
+migrated from `lab_bodies` to `bodies`. A profile with only the old field
+has no machine-body checks. `MachineModel::from_path` loads JSON or YAML
+and resolves STL path references from the profile's directory. Call
+`MachineModel::from_machine_in` when the profile is already parsed and
+requires a mesh directory.
+
+Each body has a unique `name`, a `mount`, a `shape` and an optional
+`clearance_mm` (zero by default). Geometry uses millimetres by default.
+`units: inch` scales the geometry and its `center` offset by 25.4.
+`clearance_mm` always uses millimetres. `center` defaults to `[0, 0, 0]`.
+When checking two machine bodies, their margins add.
+
+- `mount: fixed` places the solid in the stationary zero-angle work frame.
+- A linear mount (`X`, `Y` or `Z`) follows that slide and its outer slides
+  on the same side, with X/Y/Z ordered outermost first. The optional
+  `table_linear` list assigns slides to the table. Other slides are assigned
+  to the head. Positive programmed carriage travel moves head-side slides
+  in the positive direction and table-side slides in the negative direction.
+  Head-side linear geometry uses the zero-gauge reference and neither head
+  nor table linear mounts inherit a rotary stage.
+- An installed rotary mount follows its own rotation, the outer rotary
+  stages on its side and that side's linear slides. Table rotary geometry
+  starts in the zero-angle work frame. Head rotary geometry starts relative
+  to the zero-angle spindle gauge point, using the same coordinates as head
+  rotary pivots.
+
+`Setup::work_from_part` places the part and workholding into the profile's
+zero-angle work frame. `Setup::work_offset` rebases carriage travel limits
+to controller machine coordinates. It does not translate collision geometry,
+which shares the profile's rotary and body datum.
+
+`shape: box` uses full lengths `size: [x, y, z]`. `shape: cylinder` uses
+`diameter`, `length` and an optional `axis` vector (default +Z). The
+cylinder is represented by a conservative circumscribed 32-sided mesh.
+`shape: mesh` uses a `path` to a binary or ASCII STL. The STL must describe
+a nondegenerate, closed solid with outward-facing triangles and no
+self-intersections. The loader checks dimensions, edge consistency and
+net winding, while self-intersections are an authoring constraint. For STL,
+`center` adds a translation to the imported vertex coordinates. Boxes and
+cylinders are centered at `center`.
+
+Bodies rigidly mounted to the same link are treated as one assembly for
+pair checking. Use `body_collision_exclusions` for intentional contacts
+between two named machine bodies on different links, such as a slide and
+its guideway. An exclusion applies to that pair throughout travel. Machine
+body errors are reported as typed `ProfileError::Body` variants.
+
+This example describes an XYZ machine with a moving XY table, a fixed bed
+and a spindle casting carried by Z. `casting.stl` sits next to the profile
+and places its vertices relative to the head's zero-gauge reference.
+
+```yaml
+name: example-moving-table
+min_rpm: 100
+max_rpm: 12000
+peak_torque_rpm: 4000
+max_feed_mm_min: 6000
+max_rapid_mm_min: 12000
+spindle_power_kw: 2.5
+tcp: {}
+linear_motion:
+  x: { min: -350, max: 350, max_velocity: 200, max_acceleration: 800 }
+  y: { min: -250, max: 250, max_velocity: 200, max_acceleration: 800 }
+  z: { min: -200, max: 300, max_velocity: 150, max_acceleration: 600 }
+table_linear: [X, Y]
+bodies:
+  - name: Bed
+    mount: fixed
+    shape: box
+    center: [0, 0, -120]
+    size: [450, 350, 70]
+  - name: Table
+    mount: Y
+    shape: box
+    center: [0, 0, -65]
+    size: [300, 250, 40]
+  - name: Spindle casting
+    mount: Z
+    shape: mesh
+    path: casting.stl
+    units: mm
+    clearance_mm: 0.5
+body_collision_exclusions:
+  - [Bed, Table]
+```
+
+To add a machine to the Workbench, set `CHIPWISE_MACHINE_PROFILES` to the
+directory containing local `.json`, `.yaml` or `.yml` profiles when launching
+`chipwise-cam-server`. Each profile needs a unique machine name and explicit
+`tcp` codes. The machine appears in the normal machine selector under its
+profile name. Keep referenced STL files relative to the profile and restart
+the server after editing either the profile or a mesh. Plan cache keys include
+the loaded profiles and their collision meshes.
+
 ## Controller and simulator contract
 
 - The TCP program frame is the **PART frame**. `TcpMove.from` and `to`
@@ -206,10 +304,10 @@ supplies a radius covering the complete checked assembly. If clearance
 is blocked or unresolved, lowering retries with bounded outward offsets
 before reporting `RepositionBlocked`.
 
-Without a provider, generated `Start` and `Rewind` clearance uses only
-the geometric withdrawal from `rewind_distance_mm`. Lowering does not
-check it against the part. A machine-component checker can use the same
-reposition command chain in a later stage.
+Declared machine bodies are checked through the chain during lowering.
+For a profile without machine bodies and without a provider, generated
+`Start` and `Rewind` clearance uses the geometric withdrawal from
+`rewind_distance_mm`.
 
 - **WP-16** consumes the TCP primitives, feed, physical angles, timing and
   cycle intent. The post and readback agree on any conversion from the

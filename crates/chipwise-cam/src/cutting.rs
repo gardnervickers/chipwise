@@ -86,9 +86,14 @@ pub fn catalog() -> Value {
         .collect();
     json!({
         "materials": materials,
-        "machines": crate::catalogs::machines().values().collect::<Vec<_>>(),
+        "machines": crate::catalogs::machines(),
         "tool_library": default_library(),
     })
+}
+
+/// Check the configured profile directory and return its cache fingerprint.
+pub fn external_machine_fingerprint() -> Result<Option<&'static str>, String> {
+    crate::catalogs::external_machine_fingerprint()
 }
 
 pub fn machine_profile(id: &str) -> Result<MachineProfile, String> {

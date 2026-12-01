@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { loadSimulationVolume, revolvedSections } from '../simulation.js';
 import { Viewport } from '../viewport.js';
 import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, POSE_STRIDE, axisTicks, moveClass, movePose, sourceAt } from './logic.js';
-import { machineKinematics } from './machine.js';
+import { jointNames, machineKinematics } from './machine.js';
 
 const up = new THREE.Vector3(0,0,1);
 const vertical = new THREE.Vector3(0,1,0);
@@ -59,13 +59,18 @@ function stockMesh(stock) {
   return model;
 }
 
-function machineBody({shape,size,diameter,length,axis,center}, color) {
-  const geometry = shape === 'box' ? new THREE.BoxGeometry(...size) :
-    new THREE.CylinderGeometry(diameter/2,diameter/2,length,32);
-  if (axis) geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(vertical,vec(axis).normalize()));
-  const body = new THREE.Mesh(geometry,shaded(color));
-  body.position.set(...center);
-  body.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry,24),
+function machineBody({mesh:bodyMesh,shape,size,diameter,length,axis,center}, color) {
+  let body;
+  if (bodyMesh) {
+    body = mesh(bodyMesh,shaded(color));
+  } else {
+    const geometry = shape === 'box' ? new THREE.BoxGeometry(...size) :
+      new THREE.CylinderGeometry(diameter/2,diameter/2,length,32);
+    if (axis) geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(vertical,vec(axis).normalize()));
+    body = new THREE.Mesh(geometry,shaded(color));
+    body.position.set(...center);
+  }
+  body.add(new THREE.LineSegments(new THREE.EdgesGeometry(body.geometry,24),
     new THREE.LineBasicMaterial({color:0x263035})));
   return body;
 }
@@ -332,7 +337,7 @@ export class LabScene extends Viewport {
 
   setMachine(profile) {
     const frames = new Map();
-    for (const mount of ['fixed','spindle',...profile.rotaries.map(({name}) => name)]) {
+    for (const mount of ['fixed','spindle',...jointNames.slice(0,3),...profile.rotaries.map(({name}) => name)]) {
       const frame = new THREE.Group();
       frame.matrixAutoUpdate = false;
       frames.set(mount,frame);
@@ -341,7 +346,9 @@ export class LabScene extends Viewport {
     frames.get('fixed').matrix.makeTranslation(...profile.work_offset);
     for (const body of profile.bodies) {
       const color = body.mount === 'fixed' ? 0x536270 : 0x789095;
-      frames.get(body.mount)?.add(machineBody(body,color));
+      const model = machineBody(body,color);
+      model.name = body.name ?? '';
+      frames.get(body.mount)?.add(model);
     }
     let nose;
     if (profile.spindle_nose) {

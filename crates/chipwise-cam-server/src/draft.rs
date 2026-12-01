@@ -126,8 +126,7 @@ impl Draft {
             serde_json::from_value(settings["coolant"].clone())
                 .map_err(|_| "coolant must be auto, flood, mist, air or off")?
         };
-        // Job settings own the coolant mode and manual output mappings are
-        // preserved in the post settings. Resolve automatic M7 in the engine.
+        // Job settings own the coolant mode. Preserve authored output mappings.
         job.post_options.coolant = None;
 
         let wcs = string(&settings["wcs"], "wcs")?;

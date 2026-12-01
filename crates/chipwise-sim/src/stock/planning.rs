@@ -1,6 +1,7 @@
 //! Part-frame sweeps for planning, with exact continuation on the same lattice.
 use super::*;
 use crate::tool::{CircularRadius, Component};
+use sha2::{Digest, Sha256};
 
 // Planning has no dense part-classification lattice. Bound its three ray
 // grids instead, including a thin blank that would pass a voxel-only limit.
@@ -311,6 +312,7 @@ pub fn sweep(
             .collect(),
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
+        final_deviation: Samples::default(),
         part: None,
         finish_tolerance: settings.finish_tolerance,
         removal: None,
@@ -372,6 +374,60 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Fingerprint the native material votes, independent of replay time,
+    /// the tool that removed material, and first-removal provenance.
+    pub fn material_fingerprint(&self) -> [u8; 32] {
+        let sim = &self.stock;
+        let grid = sim.grid;
+        let mut hash = Sha256::new();
+        for coord in grid.min.into_iter().chain(grid.max).chain(grid.pitch) {
+            hash.update(coord.to_le_bytes());
+        }
+        for dim in grid.dims {
+            hash.update((dim as u64).to_le_bytes());
+        }
+        hash.update([
+            u8::from(self.box_blank),
+            u8::from(self.uncut_box),
+            u8::from(self.remaining_mm3() == 0.0),
+        ]);
+        for ray in sim.rays.iter().flatten() {
+            if let Some(material) = ray.material {
+                hash.update([1]);
+                hash.update(material.low.to_le_bytes());
+                hash.update(material.high.to_le_bytes());
+            } else {
+                hash.update([0]);
+            }
+            let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
+                hash.update([if live { 1 } else { 2 }]);
+                hash.update(range.low.to_le_bytes());
+                hash.update(range.high.to_le_bytes());
+            };
+            let mut run: Option<(Range, bool)> = None;
+            for interval in ray.intervals.iter() {
+                let live = interval.source == UNCUT;
+                match &mut run {
+                    Some((range, was_live))
+                        if *was_live == live && range.high == interval.range.low =>
+                    {
+                        range.high = interval.range.high;
+                    }
+                    _ => {
+                        if let Some(previous) = run.replace((interval.range, live)) {
+                            write_run(&mut hash, previous);
+                        }
+                    }
+                }
+            }
+            if let Some(last) = run {
+                write_run(&mut hash, last);
+            }
+            hash.update([0]);
+        }
+        hash.finalize().into()
+    }
+
     /// Use this snapshot's final material to start an independent replay.
     pub fn simulation_transfer(&self, new_to_previous: Transform) -> Option<StockTransfer<'_>> {
         StockTransfer::new(&self.stock, new_to_previous)
@@ -399,6 +455,12 @@ impl PlanningStock {
 
     pub fn sampling_grid(&self) -> SamplingGrid {
         self.stock.sampling_grid()
+    }
+
+    /// Whether the exported boundary is enclosed by the sampling grid.
+    /// Test the contour coordinate arithmetic without constructing the mesh.
+    pub fn boundary_within_grid(&self) -> bool {
+        boundary::boundary_within_grid(&self.stock, self.box_blank)
     }
 
     pub fn remaining_mm3(&self) -> f64 {
@@ -464,16 +526,32 @@ impl PlanningStock {
         if !origin.into_iter().all(f64::is_finite) {
             return Err("Invalid stock query origin".into());
         }
-        for axis in 0..3 {
-            let (u, v) = axes(axis);
-            if direction[axis].abs() == 1.0 && direction[u] == 0.0 && direction[v] == 0.0 {
-                return Ok(self.cartesian_height(origin, axis, direction[axis]));
-            }
+        if let Some(axis) = cartesian_axis(direction) {
+            return Ok(self.cartesian_height(origin, axis, direction[axis], false));
         }
         self.stock.ray_top(origin, direction)
     }
 
-    fn cartesian_height(&self, origin: Point, axis: usize, sign: f64) -> Option<f64> {
+    /// Returns whether the final stock height along this line is at least zero.
+    pub fn has_material_above(&self, origin: Point, direction: Point) -> Result<bool, String> {
+        if !origin.into_iter().all(f64::is_finite) {
+            return Err("Invalid stock query origin".into());
+        }
+        if let Some(axis) = cartesian_axis(direction) {
+            return Ok(self
+                .cartesian_height(origin, axis, direction[axis], true)
+                .is_some());
+        }
+        Ok(self.height(origin, direction)?.is_some_and(|z| z >= 0.0))
+    }
+
+    fn cartesian_height(
+        &self,
+        origin: Point,
+        axis: usize,
+        sign: f64,
+        above_plane: bool,
+    ) -> Option<f64> {
         let sim = &self.stock;
         let grid = sim.grid;
         let (u, v) = axes(axis);
@@ -483,38 +561,57 @@ impl PlanningStock {
         {
             return None;
         }
-        let mut indices = grid.coord_index(origin);
+        let indices = grid.coord_index(origin);
         let axial = &sim.rays[axis][indices[u] + grid.dims[u] * indices[v]];
         let upward = sign > 0.0;
-        for i in 0..grid.dims[axis] {
-            let cell = if upward { grid.dims[axis] - 1 - i } else { i };
-            indices[axis] = cell;
-            let cross = [u, v].map(|k| {
-                let (a, b) = axes(k);
-                sim.rays[k][indices[a] + grid.dims[a] * indices[b]].at(origin[k])
-            });
-            let initial = cross.iter().flatten().count();
-            let removed = cross.iter().flatten().filter(|&&s| s != UNCUT).count();
-            let low = grid.min[axis] + grid.pitch[axis] * cell as f64;
-            let high = if cell + 1 == grid.dims[axis] {
+        let len = grid.dims[axis];
+        let increasing = if above_plane { upward } else { !upward };
+        let cell_at = |i| if increasing { i } else { len - 1 - i };
+        let boundary_at = |i| {
+            if i == len {
                 grid.max[axis]
             } else {
-                grid.min[axis] + grid.pitch[axis] * (cell + 1) as f64
-            };
-            match (initial, removed) {
-                (2, 0) => return Some((if upward { high } else { low } - origin[axis]) * sign),
-                (2, 2) | (0, _) => continue,
-                _ => {}
+                grid.min[axis] + grid.pitch[axis] * i as f64
             }
+        };
+        let signed_height = |boundary| (boundary - origin[axis]) * sign;
+        let outer_height = |cell| signed_height(boundary_at(cell + usize::from(upward)));
+
+        // A section query only needs one occupied cell on or beyond its plane.
+        // Search outwards from there and retain any cell that touches the plane,
+        // comparing the same rounded boundaries as the full height query.
+        let mut first = 0;
+        if above_plane {
+            first = cell_at(indices[axis]);
+            while first > 0 && outer_height(cell_at(first - 1)) >= 0.0 {
+                first -= 1;
+            }
+        }
+        // The transverse axes of u and v are (v, axis) and (axis, u).
+        let first_cross = &sim.rays[u];
+        let second_cross = &sim.rays[v];
+        let height_in_cell = |cell| {
+            let outer = outer_height(cell);
+            if above_plane && outer < 0.0 {
+                return None;
+            }
+            let a = current_vote(&first_cross[indices[v] + grid.dims[v] * cell], origin[u]);
+            let b = current_vote(&second_cross[cell + len * indices[u]], origin[v]);
+            if a == b {
+                return (a == Some(true)).then_some(outer);
+            }
+            let initial = usize::from(a.is_some()) + usize::from(b.is_some());
+            let removed = usize::from(a == Some(false)) + usize::from(b == Some(false));
             let material = |source: Option<u32>| {
                 initial + usize::from(source.is_some()) >= 2
                     && removed + usize::from(source.is_some_and(|s| s != UNCUT)) < 2
             };
+            let low = boundary_at(cell);
+            let high = boundary_at(cell + 1);
             let start = axial.intervals.partition_point(|i| i.range.high <= low);
             let end = axial.intervals.partition_point(|i| i.range.low < high);
-            let candidates = start..end;
             let mut boundary = if upward { high } else { low };
-            for i in candidates.clone() {
+            for i in start..end {
                 let index = if upward { end - 1 - (i - start) } else { i };
                 let hit = axial.intervals.get(index).expect("indexed interval");
                 let [near, far] = if upward {
@@ -525,18 +622,19 @@ impl PlanningStock {
                 if (near != boundary && material(None))
                     || (near == boundary && material(Some(hit.source)))
                 {
-                    return Some((boundary - origin[axis]) * sign);
+                    return Some(signed_height(boundary));
                 }
                 if material(Some(hit.source)) {
-                    return Some((near - origin[axis]) * sign);
+                    return Some(signed_height(near));
                 }
                 boundary = far;
             }
-            if boundary != if upward { low } else { high } && material(None) {
-                return Some((boundary - origin[axis]) * sign);
-            }
-        }
-        None
+            (boundary != if upward { low } else { high } && material(None))
+                .then(|| signed_height(boundary))
+        };
+        (first..len).find_map(|i| {
+            height_in_cell(cell_at(i)).filter(|&height| !above_plane || height >= 0.0)
+        })
     }
 
     /// Certify that the open box has no material. Each possible solid point
@@ -585,13 +683,69 @@ impl PlanningStock {
     }
 }
 
+fn cartesian_axis(direction: Point) -> Option<usize> {
+    (0..3).find(|&axis| {
+        let (u, v) = axes(axis);
+        direction[axis].abs() == 1.0 && direction[u] == 0.0 && direction[v] == 0.0
+    })
+}
+
 #[cfg(test)]
 mod contains_tests {
     use super::*;
 
     #[test]
-    fn snapshot_votes_match_simulation_on_box_cylinder_and_cut_boundaries() {
-        let boxes = [
+    fn material_fingerprint_tracks_cut_location_independently_of_replay_timing() {
+        let shape = StockShape::Box {
+            min: [-2.; 3],
+            max: [2.; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0., 2.],
+                radius: SlabRadius::Linear {
+                    low: 0.75,
+                    high: 0.75,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let cut = |y, time| PoseMove {
+            from: Pose {
+                tip: [-1., y, -1.],
+                axis: [0., 0., 1.],
+            },
+            to: Pose {
+                tip: [1., y, -1.],
+                axis: [0., 0., 1.],
+            },
+            rapid: false,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0: 0.,
+            t1: time,
+        };
+        let run = |motion| {
+            sweep(&[motion], shape, &slabs, settings, None)
+                .unwrap()
+                .stock
+        };
+        let left = run(cut(-1., 1.));
+        let slower = run(cut(-1., 3.));
+        let right = run(cut(1., 1.));
+        assert_eq!(left.material_fingerprint(), slower.material_fingerprint());
+        assert_eq!(left.remaining_mm3(), right.remaining_mm3());
+        assert_ne!(left.material_fingerprint(), right.material_fingerprint());
+    }
+
+    fn shapes() -> [StockShape; 2] {
+        [
             StockShape::Box {
                 min: [-2.0; 3],
                 max: [2.0; 3],
@@ -601,7 +755,10 @@ mod contains_tests {
                 end: [0.0, 0.0, 2.0],
                 radius: 2.0,
             },
-        ];
+        ]
+    }
+
+    fn snapshots(shape: StockShape) -> [PlanningStock; 2] {
         let settings = Settings {
             spacing: Some(0.5),
             ..Settings::default()
@@ -633,18 +790,29 @@ mod contains_tests {
             t0: 0.0,
             t1: 1.0,
         };
-        for shape in boxes {
-            let uncut = sweep(&[], shape, &slabs, settings, None).unwrap().stock;
-            let cut = sweep(&[cut], shape, &slabs, settings, Some(&uncut))
-                .unwrap()
-                .stock;
-            let mut boundaries = vec![f64::NAN, f64::NEG_INFINITY, f64::INFINITY];
-            boundaries.extend((-8..=8).flat_map(|i| {
-                let point = f64::from(i) * 0.25;
-                [point.next_down(), point, point.next_up()]
-            }));
-            boundaries.push(-0.0);
-            for stock in [&uncut, &cut] {
+        let uncut = sweep(&[], shape, &slabs, settings, None).unwrap().stock;
+        let cut = sweep(&[cut], shape, &slabs, settings, Some(&uncut))
+            .unwrap()
+            .stock;
+        [uncut, cut]
+    }
+
+    fn coordinates() -> impl Iterator<Item = f64> {
+        (-8..=8).flat_map(|i| {
+            let point = f64::from(i) * 0.25;
+            [point.next_down(), point, point.next_up()]
+        })
+    }
+
+    #[test]
+    fn snapshot_votes_match_simulation_on_box_cylinder_and_cut_boundaries() {
+        let boundaries: Vec<_> = [f64::NAN, f64::NEG_INFINITY, f64::INFINITY]
+            .into_iter()
+            .chain(coordinates())
+            .chain([-0.0])
+            .collect();
+        for shape in shapes() {
+            for stock in snapshots(shape) {
                 for (i, &x) in boundaries.iter().enumerate() {
                     for (j, &y) in boundaries.iter().enumerate() {
                         let point = [x, y, boundaries[(i * 17 + j * 19) % boundaries.len()]];
@@ -653,6 +821,37 @@ mod contains_tests {
                             stock.stock.contains(point, f64::INFINITY),
                             "{point:?} for {shape:?}",
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stock_above_matches_full_height_on_both_sides_of_cell_boundaries() {
+        let points: Vec<_> = coordinates().collect();
+        let directions = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.6, 0.8, 0.0],
+        ];
+        for shape in shapes() {
+            for stock in snapshots(shape) {
+                for (i, &x) in points.iter().enumerate() {
+                    for (j, &y) in points.iter().enumerate() {
+                        let point = [x, y, points[(i * 17 + j * 19) % points.len()]];
+                        for direction in directions {
+                            let expected = stock.height(point, direction).unwrap();
+                            assert_eq!(
+                                stock.has_material_above(point, direction).unwrap(),
+                                expected.is_some_and(|z| z >= 0.0),
+                                "{point:?} toward {direction:?} in {shape:?}, height {expected:?}",
+                            );
+                        }
                     }
                 }
             }

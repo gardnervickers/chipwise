@@ -12,7 +12,7 @@ use crate::format::{
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
-    self, Job, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
+    self, Job, Note, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
 };
 
 mod program;
@@ -2158,7 +2158,20 @@ fn facts(input: &ReportInput, tools: &[ToolRow], total: &str, changes: usize) ->
             post_name,
             join([post_ext(input), split.into()], " · "),
         ),
-        Fact::new("Coolant", coolant(&job.settings.coolant).0, ""),
+        Fact::new(
+            "Coolant",
+            coolant(&job.settings.coolant).0,
+            job.readiness
+                .notes
+                .iter()
+                .find_map(|note| match note {
+                    Note::Details(details) if details.kind == "coolant_fallback" => {
+                        Some(note.text())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+        ),
         Fact::new(
             "Stock",
             stock_size

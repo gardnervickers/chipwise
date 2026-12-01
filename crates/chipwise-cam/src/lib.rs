@@ -34,8 +34,8 @@ pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
-use chipwise_post::PostOptions;
-use chipwise_toolpath::Toolpath;
+use chipwise_post::{PostOptions, tcp};
+use chipwise_toolpath::{CoolantMode, MachineEvent, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -671,6 +671,14 @@ fn plan_inner(
     }
 }
 
+fn cutting_setup(setup: &Value) -> Value {
+    json!({
+        "stock":setup["stock"],
+        "work_offset":setup["work_offset"],
+        "vise_lowest_side_z":setup["vise_lowest_side_z"],
+    })
+}
+
 fn plan_with_assemblies(
     part: &Part,
     mut job: Job,
@@ -693,9 +701,15 @@ fn plan_with_assemblies(
         return Err("tools.maxStickout must be finite and positive".into());
     }
     let machine = catalogs::machine_profile(&job.machine)?;
-    let kinematics = engine::environment::machine_model(machine)?;
+    let kinematics = catalogs::machine_model(&job.machine)?;
     let rotary = !kinematics.rotaries().is_empty();
-    let coolant = settings::coolant_setting(&job, machine);
+    let dialect = tcp::lookup(&job.postprocessor)
+        .ok_or_else(|| format!("Unknown postprocessor {}", job.postprocessor))?;
+    let tcp_options = tcp::Options {
+        air_via_m7: job.post_options.air_via_m7,
+        ..Default::default()
+    };
+    let coolant = settings::coolant_setting(&job, machine, dialect.as_ref(), &tcp_options);
     let effective_coolant = coolant.value;
     let coolant_details = json!(coolant);
     let effective_post_options = settings::post_options(&job, effective_coolant)?;
@@ -802,12 +816,17 @@ fn plan_with_assemblies(
     let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
+    let operation_indices: HashMap<_, _> = job
+        .operations
+        .iter()
+        .enumerate()
+        .map(|(index, op)| (op.id.clone(), index))
+        .collect();
     for setup in geometry["setups"]
         .as_array_mut()
         .ok_or("invalid setup geometry")?
     {
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
-        let setup_stickouts = assemblies.stickouts_for(&setup_id);
         let offset = setup["work_offset"]
             .as_str()
             .ok_or("setup has no work offset")?
@@ -815,11 +834,21 @@ fn plan_with_assemblies(
         if let Some(bounds) = plan::stock_bounds(stock, setup, false) {
             setup["incoming_stock"] = json!(bounds);
         }
-        let setup_inputs = json!({
-            "stock":setup["stock"],
-            "work_offset":setup["work_offset"],
-            "vise_lowest_side_z":setup["vise_lowest_side_z"],
-        });
+        let setup_inputs = cutting_setup(setup);
+        let cut_context = job::CutContext {
+            tools: &tools,
+            job_material: &job.material,
+            machine: &machine_profile,
+            coolant: effective_coolant,
+            coolant_details: &coolant_details,
+            setup: &setup_inputs,
+            stickout_cap: job.tools.max_stickout,
+            shortest_stickout,
+            setup_stickouts: None,
+            preferences: &job.prefs,
+            finish_tolerance_mm: job.finish_tolerance_mm,
+            roughing_full_depth: false,
+        };
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
         let mut authorized_removal = BTreeMap::new();
@@ -842,15 +871,83 @@ fn plan_with_assemblies(
         };
         let wall_finish = last_finish("wall_finish");
         let outside_profile = last_finish("outside_profile");
+        // A later wall finish needs exterior clearance to the full floor
+        // unless a profile will remove the lower stock.
+        let roughing_full_depth = |at| {
+            wall_finish.is_some_and(|finish| finish > at)
+                && outside_profile.is_none_or(|profile| profile <= at)
+        };
+        let mut setup_stickouts = HashMap::new();
+        if production_registry
+            && (shortest_stickout
+                || targets.iter().any(|target| {
+                    target["id"].as_str().is_some_and(|id| {
+                        job.operations[operation_indices[id]]
+                            .overrides
+                            .contains_key("stickout_mm")
+                    })
+                }))
+        {
+            let candidates = targets.iter().enumerate().filter_map(|(at, target)| {
+                let mut operation =
+                    job.operations[*operation_indices.get(target["id"].as_str()?)?].clone();
+                if !operation.enabled
+                    || !registry.supports(&operation.kind)
+                    || target["refusal"].is_string()
+                    || !finish_selection::issues(&operation.kind, Some(part), |key| {
+                        operation.overrides.get(key)
+                    })
+                    .is_empty()
+                {
+                    return None;
+                }
+                let mut indexed_target;
+                let (target, chart) = if let Some(mount) = &mount {
+                    // The requested axis determines the cutting chart. Nearby
+                    // joints only select the winding used by the final path.
+                    let index =
+                        engine::indexed::resolve(&kinematics, mount, &operation, [0.; 6]).ok()?;
+                    indexed_target = target.clone();
+                    let chart = engine::indexed::prepare(
+                        index,
+                        mount,
+                        setup,
+                        &operation,
+                        &mut indexed_target,
+                        part,
+                        &job,
+                        stock,
+                        &library,
+                        &chain_geometry,
+                    )
+                    .ok()?;
+                    (&indexed_target, chart.as_ref().map(cutting_setup))
+                } else {
+                    if operation.orientation.is_some() {
+                        return None;
+                    }
+                    (target, None)
+                };
+                job::CutContext {
+                    setup: chart.as_ref().unwrap_or(&setup_inputs),
+                    roughing_full_depth: roughing_full_depth(at),
+                    ..cut_context
+                }
+                .update_operation(&mut operation, target);
+                Some(operation)
+            });
+            setup_stickouts = job_policy::SetupAssemblies::prospective_stickouts(candidates);
+        }
+        if let Some(reconciled) = assemblies.stickouts_for(&setup_id) {
+            setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
+        }
         for (target_index, target) in targets.iter_mut().enumerate() {
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
                 .to_owned();
-            let operation_index = job
-                .operations
-                .iter()
-                .position(|op| op.id == id)
+            let operation_index = *operation_indices
+                .get(&id)
                 .ok_or("operation is missing from the job")?;
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let suggested = production_registry && suggestions.contains(&id);
@@ -910,31 +1007,15 @@ fn plan_with_assemblies(
                 _ => (None, None),
             };
             let operation = &mut job.operations[operation_index];
-            let indexed_cut_inputs = operation_setup.as_ref().map(|setup| {
-                json!({
-                    "stock":setup["stock"], "work_offset":setup["work_offset"],
-                    "vise_lowest_side_z":setup["vise_lowest_side_z"],
-                })
-            });
+            let indexed_cut_inputs = operation_setup.as_ref().map(cutting_setup);
             let inputs = job::CutContext {
-                tools: &tools,
-                job_material: &job.material,
-                machine: &machine_profile,
-                coolant: effective_coolant,
-                coolant_details: &coolant_details,
                 setup: indexed_cut_inputs.as_ref().unwrap_or(&setup_inputs),
-                stickout_cap: job.tools.max_stickout,
-                shortest_stickout,
-                setup_stickouts,
-                preferences: &job.prefs,
-                finish_tolerance_mm: job.finish_tolerance_mm,
-                // A later wall finish needs exterior clearance to the full
-                // floor unless a profile will remove the lower stock.
-                roughing_full_depth: wall_finish.is_some_and(|finish| finish > target_index)
-                    && outside_profile.is_none_or(|profile| profile <= target_index),
+                setup_stickouts: Some(&setup_stickouts),
+                roughing_full_depth: roughing_full_depth(target_index),
+                ..cut_context
             };
             inputs.update_operation(operation, target);
-            if let Some(error) = assemblies.refusal(operation) {
+            if let Some(error) = job_policy::SetupAssemblies::refusal(&setup_stickouts, operation) {
                 outcome["diagnostic"] = error.diagnostic(setup);
                 target["refusal"] = json!(error.to_string());
             }
@@ -990,7 +1071,7 @@ fn plan_with_assemblies(
                             index,
                             chain_geometry: &chain_geometry,
                             cache_scope,
-                            persist_paths: registry.revision == 0,
+                            production: production_registry,
                             contact_backend: cache.contact_backend,
                         },
                         &mut job_stock,
@@ -1256,6 +1337,42 @@ fn plan_with_assemblies(
         &options.rough_from,
     ));
     let empty = programs.iter().all(|program| program.toolpaths.is_empty());
+    let operations: HashMap<_, _> = job
+        .operations
+        .iter()
+        .map(|op| (op.id.as_str(), op))
+        .collect();
+    let mut coolant_blocked = HashSet::new();
+    for program in &programs {
+        for path in &program.toolpaths {
+            let id = path.op.0.as_str();
+            if coolant_blocked.contains(id) {
+                continue;
+            }
+            let setting = operations
+                .get(id)
+                .and_then(|op| {
+                    serde_json::from_value::<CoolantMode>(op.params["coolant"]["value"].clone())
+                        .ok()
+                })
+                .unwrap_or_else(|| settings::toolpath_coolant(effective_coolant));
+            let events = path.spans.iter().filter_map(|span| match span {
+                Span::Event(MachineEvent::Coolant(mode)) => Some(*mode),
+                _ => None,
+            });
+            if let Some(reason) = std::iter::once(setting).chain(events).find_map(|mode| {
+                settings::coolant_unavailable(mode, machine, dialect.as_ref(), &tcp_options)
+            }) {
+                coolant_blocked.insert(id);
+                let message = format!("{reason}. Select a supported coolant mode.");
+                blocking_reasons.push(format!("{id}: {message}"));
+                blockers.push(json!({
+                    "kind":"unsupported_coolant", "severity":"error", "text":message,
+                    "target":{"op":id, "setup":program.setup},
+                }));
+            }
+        }
+    }
     if empty {
         blocking_reasons.push(NO_TOOLPATHS.into());
     } else {
@@ -1269,6 +1386,14 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    if coolant.value != coolant.recommended
+        && let Some(reason) = &coolant.reason
+    {
+        notes.push(
+            json!({"kind":"coolant_fallback", "severity":"note", "text":reason,
+            "target":{"field":"coolant"}}),
+        );
+    }
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({

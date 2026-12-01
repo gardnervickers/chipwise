@@ -264,6 +264,9 @@ pub(super) fn checks(input: &ReportInput) -> Vec<Tagged> {
         let tag = check_tag(note.status(), "Note");
         let mut count = 1;
         if let Note::Details(details) = note {
+            if details.kind == "coolant_fallback" {
+                continue; // The coolant fact includes this note.
+            }
             let targets = details.targets();
             count = details.count.unwrap_or(targets.len()).max(1);
             if tag == "Note"

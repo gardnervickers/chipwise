@@ -407,9 +407,9 @@ This is the full inventory. Each line has a tier:
 chipwise-geom          math, frames, 2D and 3D curves, polygons, meshes, BVH, sampling
 chipwise-cutter        cutter and assembly solids of revolution, profile queries
 chipwise-toolpath      the canonical part-frame toolpath, validation, serialization
+chipwise-contact       cutter-to-mesh contact, gouge and clearance queries
 chipwise-kinematics    machine model, FK and IK, lowering to joint space   (simulator thread, extended)
 chipwise-sim           joint-space motion, sweeps, tri-dexel stock, reports (simulator thread)
-chipwise-contact       cutter-to-mesh contact, gouge and clearance queries
 chipwise-stockview     planning queries on in-process stock
 chipwise-camcore       the operation framework: charts, patterns, axis policies, linking, ordering
 chipwise-ops-prismatic facing, contour, pocket, adaptive 2D, holes, chamfer, trace

@@ -13,7 +13,9 @@ use chipwise_cutter::Assembly;
 use chipwise_geom::{
     Bvh, Curve3, Point3, TriMesh, Unit3, removal::RemovalVolumes, tolerance::ToleranceBudget,
 };
-use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
+use chipwise_kinematics::{
+    LowerOptions, Lowered, MachineGeometry, MachineModel, PoseClearance, Setup, TcpMotion,
+};
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Span, Toolpath};
@@ -311,7 +313,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LowerOutput, Failure> {
         let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
             .map_err(|e| failure(Stage::Lower, e))?;
         radius = radius.max(clearance.clearance_radius_mm());
-        clearances.push(clearance);
+        clearances.push((id.as_str(), clearance));
         levers.insert(
             id.clone(),
             tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
@@ -325,7 +327,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LowerOutput, Failure> {
     };
     let all = AssemblyClearance(&clearances);
     let clearance: &dyn PoseClearance = match clearances.as_slice() {
-        [only] => only,
+        [(_, only)] => only,
         _ => &all,
     };
     let lowered = chipwise_kinematics::lower(
@@ -456,26 +458,34 @@ pub(crate) fn canonical_arcs(path: &Toolpath) -> usize {
         .sum()
 }
 
-struct AssemblyClearance<'a>(&'a [ContactPoseClearance<'a>]);
+struct AssemblyClearance<'a>(&'a [(&'a str, ContactPoseClearance<'a>)]);
 
 impl PoseClearance for AssemblyClearance<'_> {
+    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
+        self.0
+            .iter()
+            .find(|(tool, _)| *tool == id)?
+            .1
+            .machine_geometry(id)
+    }
+
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
         self.0
             .iter()
-            .map(|tool| tool.pose_margin(tip, axis))
+            .map(|(_, tool)| tool.pose_margin(tip, axis))
             .fold(f64::INFINITY, f64::min)
     }
 
     fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
         self.0
             .iter()
-            .all(|tool| tool.translation_is_clear(from, to, axis))
+            .all(|(_, tool)| tool.translation_is_clear(from, to, axis))
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         self.0
             .iter()
-            .filter_map(|tool| tool.path_clear(poses, bounds).err())
+            .filter_map(|(_, tool)| tool.path_clear(poses, bounds).err())
             .min()
             .map_or(Ok(()), Err)
     }

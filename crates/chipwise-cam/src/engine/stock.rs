@@ -93,6 +93,15 @@ impl JobStock {
         }
     }
 
+    /// Native planners query the present material and whether stock has been
+    /// committed. Replays still use the full path and assembly history key.
+    pub(super) fn material_key(&self) -> Option<Key> {
+        match &self.committed {
+            Some(stock) => digest((true, stock.dexels.material_fingerprint())),
+            None => digest((false, self.blank_key?.paths)),
+        }
+    }
+
     pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>) {
         debug_assert!(self.pending.is_none());
         self.pending = Some((path, sweep));

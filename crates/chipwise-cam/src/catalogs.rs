@@ -1,25 +1,24 @@
 //! Shared catalog data, adapted to the legacy flat CAM tool and job formats.
 
 use crate::{Job, settings};
+use chipwise_kinematics::MachineModel;
 use chipwise_tools::{Library, Machine, Tool, ToolKind, import_default};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::OnceLock};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
 
 const DEFAULT_LIBRARY: &str = include_str!("../../../cam/tools/default-library.json");
 
-pub(crate) fn machines() -> &'static BTreeMap<String, Machine> {
+fn bundled_machines() -> &'static BTreeMap<String, Machine> {
     static MACHINES: OnceLock<BTreeMap<String, Machine>> = OnceLock::new();
     MACHINES.get_or_init(|| {
         let machines = chipwise_tools::bundled_machines().expect("valid bundled machine profiles");
-        let test_profiles = chipwise_kinematics::profiles::NAMES
-            .iter()
-            .filter(|name| **name != "xyz")
-            .map(|name| {
-                chipwise_kinematics::profiles::named(name)
-                    .expect("valid bundled kinematics profile")
-                    .machine()
-                    .clone()
-            });
+        let test_profiles = chipwise_kinematics::profiles::NAMES.iter().map(|name| {
+            chipwise_kinematics::profiles::named(name)
+                .expect("valid bundled kinematics profile")
+                .machine()
+                .clone()
+        });
         machines
             .into_iter()
             .chain(test_profiles)
@@ -28,10 +27,153 @@ pub(crate) fn machines() -> &'static BTreeMap<String, Machine> {
     })
 }
 
+pub(crate) fn machines() -> Vec<&'static Machine> {
+    let mut machines: Vec<_> = bundled_machines()
+        .values()
+        .chain(
+            external_machines()
+                .iter()
+                .flat_map(|catalog| catalog.machines.values().map(MachineModel::machine)),
+        )
+        .collect();
+    machines.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    machines
+}
+
 pub(crate) fn machine_profile(id: &str) -> Result<&'static Machine, String> {
-    machines()
-        .get(chipwise_tools::canonical_machine_id(id))
+    if let Some(machine) = bundled_machines().get(chipwise_tools::canonical_machine_id(id)) {
+        return Ok(machine);
+    }
+    external_machines()
+        .as_ref()
+        .map_err(Clone::clone)?
+        .machines
+        .get(id)
+        .map(MachineModel::machine)
         .ok_or_else(|| format!("unknown machine profile {id:?}"))
+}
+
+pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
+    let definition = machine_profile(id)?;
+    if let Ok(catalog) = external_machines()
+        && let Some(model) = catalog.machines.get(&definition.name)
+    {
+        return Ok(model.clone());
+    }
+    crate::engine::environment::machine_model(definition)
+}
+
+pub(crate) fn external_machine_fingerprint() -> Result<Option<&'static str>, String> {
+    external_machines()
+        .as_ref()
+        .map(|catalog| catalog.fingerprint.as_deref())
+        .map_err(Clone::clone)
+}
+
+#[derive(Default)]
+struct ExternalMachines {
+    machines: BTreeMap<String, MachineModel>,
+    fingerprint: Option<String>,
+}
+
+fn external_machines() -> &'static Result<ExternalMachines, String> {
+    static CATALOG: OnceLock<Result<ExternalMachines, String>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        std::env::var_os("CHIPWISE_MACHINE_PROFILES").map_or_else(
+            || Ok(ExternalMachines::default()),
+            |directory| load_external_machines(Path::new(&directory)),
+        )
+    })
+}
+
+fn load_external_machines(directory: &Path) -> Result<ExternalMachines, String> {
+    let list_error = |error| {
+        format!(
+            "Cannot list machine profiles in {}: {error}",
+            directory.display()
+        )
+    };
+    let entries = fs::read_dir(directory).map_err(list_error)?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(list_error)?.path();
+        if path.is_file()
+            && matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("json" | "yaml" | "yml")
+            )
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort_unstable();
+    let mut machines = BTreeMap::new();
+    for path in paths {
+        let model = MachineModel::from_path(&path)
+            .map_err(|error| format!("Machine profile {}: {error}", path.display()))?;
+        let name = &model.machine().name;
+        if name.trim().is_empty()
+            || bundled_machines().contains_key(chipwise_tools::canonical_machine_id(name))
+            || machines.contains_key(name)
+        {
+            return Err(format!(
+                "Invalid or duplicate machine profile name {name:?} in {}",
+                path.display()
+            ));
+        }
+        machines.insert(name.clone(), model);
+    }
+    // Cache keys include exactly the validated profile and mesh snapshot used
+    // in this process. Restarting after an STL-only edit invalidates old plans.
+    let mut hash = Sha256::new();
+    for model in machines.values() {
+        let record = serde_json::to_vec(model.machine()).map_err(|error| {
+            format!("Invalid machine profile {}: {error}", model.machine().name)
+        })?;
+        hash.update((record.len() as u64).to_le_bytes());
+        hash.update(record);
+        for body in model.bodies() {
+            let vertices = body.mesh.vertices();
+            let triangles = body.mesh.triangles();
+            hash.update((vertices.len() as u64).to_le_bytes());
+            for point in vertices {
+                for coordinate in point.to_array() {
+                    hash.update(coordinate.to_le_bytes());
+                }
+            }
+            hash.update((triangles.len() as u64).to_le_bytes());
+            for triangle in triangles {
+                for index in triangle {
+                    hash.update(index.to_le_bytes());
+                }
+            }
+        }
+    }
+    let fingerprint = (!machines.is_empty()).then(|| format!("{:x}", hash.finalize()));
+    Ok(ExternalMachines {
+        machines,
+        fingerprint,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_catalog_loads_mesh_profiles_by_name() {
+        let directory =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../chipwise-kinematics/tests/fixtures");
+        let catalog = load_external_machines(&directory).unwrap();
+        let machine = &catalog.machines["stl-test-profile"];
+        assert_eq!(machine.bodies()[0].mesh.triangles().len(), 4);
+        assert_eq!(catalog.machines.len(), 1);
+        assert_eq!(catalog.fingerprint.as_ref().unwrap().len(), 64);
+        assert_eq!(
+            catalog.fingerprint,
+            load_external_machines(&directory).unwrap().fingerprint
+        );
+    }
 }
 
 pub fn default_library() -> Value {
