@@ -3,11 +3,11 @@
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
-    f64::consts::{FRAC_PI_2, TAU},
+    f64::consts::{FRAC_PI_2, PI, TAU},
 };
 
 use chipwise_geom::{Aabb2, Aabb3, Curve3, Point2, Point3, Vec2};
-use chipwise_toolpath::{CompensationSide, MoveKind};
+use chipwise_toolpath::{CompensationSide, MoveKind, PoseSample};
 
 use crate::{
     chart::{Chart, OffsetModel},
@@ -15,7 +15,7 @@ use crate::{
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
 };
 
-use super::{LinkOptions, OrderingMode, stock::corners};
+use super::{LinkOptions, OrderingMode, WindingBalance, stock::corners};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PieceOrder {
@@ -110,7 +110,8 @@ pub(super) fn order(
         let unsplit = pass.split_before.is_none() && pass.split_after.is_none();
         let mut reversible = options.allow_reverse
             && pass.info.wear.is_none()
-            && options.ordering == OrderingMode::ShortestLink
+            && (options.ordering == OrderingMode::ShortestLink
+                || options.winding_balance.is_some())
             && unsplit
             && pass.samples.iter().all(|sample| {
                 sample.kind == MoveKind::Cut && sample.tag.compensation == CompensationSide::Off
@@ -143,6 +144,24 @@ pub(super) fn order(
             })
             .collect()
     };
+    let balance = |mut schedule: Vec<PieceOrder>| {
+        if let Some(balance) = options.winding_balance.filter(|_| options.allow_reverse) {
+            let mut turns = 0.0;
+            for item in &mut schedule {
+                env.cancellation.check(&job.op, Stage::Linking)?;
+                let pass = &passes[item.index];
+                if let Some(reversed) = balance.ring_direction(
+                    &pass.samples,
+                    env.tolerance.total(),
+                    pieces[item.index].reversible && !pass.info.prepared_entry,
+                    &mut turns,
+                ) {
+                    item.reversed = reversed;
+                }
+            }
+        }
+        Ok(schedule)
+    };
     let depth_ordered = pieces.windows(2).all(|pair| pair[0].depth >= pair[1].depth);
     let mode = if options.ordering == OrderingMode::AsPrepared {
         if passes.iter().any(|pass| pass.info.prepared_entry) {
@@ -153,7 +172,7 @@ pub(super) fn order(
         options.ordering
     };
     if mode == OrderingMode::AsGiven && depth_ordered {
-        return Ok(given());
+        return balance(given());
     }
     let by_region = matches!(
         mode,
@@ -192,7 +211,7 @@ pub(super) fn order(
         })?;
     }
     if mode == OrderingMode::AsGiven && graph.respects_input() {
-        return Ok(given());
+        return balance(given());
     }
     graph.deduplicate();
 
@@ -204,10 +223,64 @@ pub(super) fn order(
         let input_priority: Vec<_> = (0..pieces.len()).collect();
         let baseline = graph.schedule(&pieces, &input_priority, false, job, env)?;
         if link_length(&pieces, &baseline) < link_length(&pieces, &result) {
-            return Ok(baseline);
+            return balance(baseline);
         }
     }
-    Ok(result)
+    balance(result)
+}
+
+impl WindingBalance {
+    /// Choose a direction for an azimuth ring and update the signed turn count.
+    ///
+    /// Start `net_turns` at zero for each operation. Pass `allow_reverse` only
+    /// when either milling direction is allowed. The original direction wins
+    /// ties. An open pass, a projection that hits the pole, or a pass with no
+    /// full turn returns `None` and leaves the count untouched. A sequence of
+    /// reversible one-turn rings stays within one net turn at ring boundaries.
+    /// Lowering still enforces joint travel across both rings and connections.
+    pub fn ring_direction(
+        self,
+        samples: &[PoseSample],
+        closure_mm: f64,
+        allow_reverse: bool,
+        net_turns: &mut f64,
+    ) -> Option<bool> {
+        const ANGLE_EPSILON: f64 = 1e-6;
+        let (first, last) = samples.first().zip(samples.last())?;
+        let end_gap = first.tip.distance(last.tip);
+        if !closure_mm.is_finite()
+            || !end_gap.is_finite()
+            || end_gap > closure_mm
+            || first.axis.angle_to(&last.axis) > ANGLE_EPSILON
+            || !net_turns.is_finite()
+        {
+            return None;
+        }
+        let (u, v) = self.axis.any_orthonormal_pair();
+        let project = |sample: &PoseSample| {
+            let axis = sample.axis.get();
+            let projected = Vec2::new(axis.dot(u.get()), axis.dot(v.get()));
+            (projected.length_squared() > ANGLE_EPSILON.powi(2)).then_some(projected)
+        };
+        let mut prev = project(first)?;
+        let mut angle = 0.0;
+        for sample in &samples[1..] {
+            let next = project(sample)?;
+            let step = prev.perp_dot(next).atan2(prev.dot(next));
+            if step.abs() >= PI - ANGLE_EPSILON {
+                return None;
+            }
+            angle += step;
+            prev = next;
+        }
+        let turns = (angle / TAU).round();
+        if turns == 0.0 {
+            return None;
+        }
+        let reversed = allow_reverse && (*net_turns - turns).abs() < (*net_turns + turns).abs();
+        *net_turns += if reversed { -turns } else { turns };
+        Some(reversed)
+    }
 }
 
 fn input_error(job: &OpInput<'_>, tip: Option<Point3>, message: &str) -> PlanError {

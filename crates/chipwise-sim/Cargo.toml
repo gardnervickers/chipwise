@@ -5,6 +5,7 @@ edition = "2024"
 description = "Joint-space replay and volumetric stock verification for Chipwise CAM"
 
 [dependencies]
+ahash.workspace = true
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-tools = { path = "../chipwise-tools" }

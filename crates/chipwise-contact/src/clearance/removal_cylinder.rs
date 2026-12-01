@@ -4,8 +4,7 @@ use chipwise_cutter::{Assembly, Profile, ProfilePoint, ProfileSegment, SegmentRo
 use chipwise_geom::{Aabb3, Point3, RemovalCylinder, Unit3, Vec3};
 
 use super::{
-    axial::AxialBounds,
-    narrow::{Distance, Precision, Witness, query_distance},
+    narrow::{Distance, Precision, Separation, Witness, query_distance},
     scene::DistanceSource,
     solid::{MAX_COORDINATE, PlacedTool, Solid, radial_scale},
     support::{ContactError, ToolPose, invalid},
@@ -29,6 +28,7 @@ pub(super) fn pilot_columns(
     assembly: &Assembly,
     removal: &[RemovalCylinder],
     tolerance: f64,
+    simd: bool,
 ) -> Vec<ClearColumn> {
     let Some(bounds) = source.bounds().filter(|bounds| !bounds.is_empty()) else {
         return Vec::new();
@@ -70,6 +70,7 @@ pub(super) fn pilot_columns(
                 [low - reserve, part_top + reserve],
                 radius,
                 tolerance,
+                simd,
             )
         })
         .collect()
@@ -79,6 +80,7 @@ pub(super) fn headroom_columns(
     source: &dyn DistanceSource,
     removal: &[RemovalCylinder],
     tolerance: f64,
+    simd: bool,
 ) -> Vec<ClearColumn> {
     let Some(bounds) = source.bounds().filter(|bounds| !bounds.is_empty()) else {
         return Vec::new();
@@ -103,6 +105,7 @@ pub(super) fn headroom_columns(
                 [low, top + low],
                 cylinder.radius_mm() + low,
                 tolerance,
+                simd,
             )
         })
         .collect()
@@ -115,6 +118,7 @@ fn checked_column(
     [low, high]: [f64; 2],
     radius: f64,
     tolerance: f64,
+    simd: bool,
 ) -> Option<ClearColumn> {
     let placed = PlacedTool::new(ToolPose { tip: origin, axis });
     let profile = Profile::new(vec![
@@ -141,8 +145,11 @@ fn checked_column(
             cutoff: 0.0,
             motion: false,
         },
-        None,
-        true,
+        Separation {
+            simd,
+            cartesian: true,
+            axial: None,
+        },
     )
     .ok()?;
     (checked.lower >= 0.0
@@ -210,7 +217,7 @@ pub(super) fn distance(
     placed: &PlacedTool,
     solid: &Solid,
     precision: Precision,
-    axial: Option<&AxialBounds>,
+    separation: Separation<'_>,
     removal: &[RemovalCylinder],
     headroom: &[ClearColumn],
 ) -> Result<Distance, ContactError> {
@@ -241,7 +248,8 @@ pub(super) fn distance(
         .max(bounds.max.abs())
         .max(placed.tip().abs());
     let pad = solid.roundoff(scale.max_element());
-    let axis_slab = axial
+    let axis_slab = separation
+        .axial
         .map(|axis| axis.local_range(placed, solid))
         .or_else(|| {
             let axis = placed.cartesian_axis()?;
@@ -278,7 +286,7 @@ pub(super) fn distance(
     {
         // With no allowed volume near the cutter, reuse the original
         // boundary sweep instead of subdividing correlated permissions.
-        return query_distance(source, placed, solid, None, precision, axial, true);
+        return query_distance(source, placed, solid, None, precision, separation);
     }
     let layers = layers(placed, solid, removal, headroom, axis_slab);
     let mut cells = MAX_CELLS;
@@ -552,10 +560,11 @@ mod tests {
     use chipwise_geom::Unit3;
 
     use crate::{
-        ClearanceScene, LinearMove, SweepOptions, SweepStatus, ToolPose, gouge, swept_gouge,
+        ClearanceScene, ContactBackend, LinearMove, SweepOptions, SweepStatus, ToolPose, clearance,
+        gouge, swept_gouge,
     };
 
-    use super::super::test_support::box_mesh;
+    use super::super::test_support::{assembly, bore, box_mesh};
     use super::*;
 
     #[test]
@@ -587,5 +596,40 @@ mod tests {
             let report = gouge(&scene, &tool, pose(x, z), tol).unwrap();
             assert!(report.gouging && report.depth > tol, "{report:?}");
         }
+    }
+
+    #[test]
+    fn thread_clearance_preserves_proofs_and_fallback_across_backends() {
+        let part = bore();
+        let tool = Cutter::new(CutterShape::Flat { diameter: 1.4 }, 1.2).unwrap();
+        let assembly = assembly(tool.clone(), 12.0, 1.1);
+        let permission = RemovalCylinder::new(-Point3::Z, Unit3::Z, 4.0, 1.8).unwrap();
+        let pose = |x, z| ToolPose {
+            tip: Point3::new(x, 0.0, z),
+            axis: Unit3::Z,
+        };
+        let [scalar, simd] = [ContactBackend::Scalar, ContactBackend::Simd].map(|backend| {
+            let mut scene = ClearanceScene::with_backend(backend);
+            scene.add_part("target", &part, 0.0, 0.0).unwrap();
+            let ordinary = gouge(&scene, &tool, pose(3.0, -4.0), 0.05).unwrap();
+            scene.set_authorized_removal(chipwise_geom::removal::RemovalVolumes::from_cylinders(
+                vec![permission],
+            ));
+            let outside = gouge(&scene, &tool, pose(3.0, -4.0), 0.05).unwrap();
+            assert!(outside.gouging);
+            assert_eq!(
+                serde_json::to_vec(&outside).unwrap(),
+                serde_json::to_vec(&ordinary).unwrap()
+            );
+
+            scene.prepare_removal_clearance(&assembly, 0.05);
+            assert_eq!(scene.obstacles[0].pilot_columns.len(), 1);
+            assert_eq!(scene.obstacles[0].headroom_columns.len(), 1);
+            let pilot = clearance(&scene, &assembly, pose(0.0, -4.0), 0.05).unwrap();
+            let headroom = gouge(&scene, &tool, pose(0.0, -1.5), 0.05).unwrap();
+            assert!(pilot.ok && !headroom.gouging);
+            serde_json::to_vec(&(outside, pilot, headroom)).unwrap()
+        });
+        assert_eq!(scalar, simd);
     }
 }

@@ -275,6 +275,8 @@ impl Refine<'_, '_> {
         let first = self.sample(0.0, points[0], axis(0), direction(0))?;
         self.path.samples.push(first);
         let mut start = first;
+        let mut initial_parameters = Vec::new();
+        let mut initial_queries = Vec::new();
         for (i, pair) in points.windows(2).enumerate() {
             let delta = pair[1] - pair[0];
             let length = delta.x.hypot(delta.y).hypot(delta.z);
@@ -303,18 +305,52 @@ impl Refine<'_, '_> {
                 axes: SphericalArc::new(axis(i), axis(i + 1)),
                 projection: SphericalArc::new(direction(i), direction(i + 1)),
             };
-            for j in 1..=segments {
-                let s = if j == segments {
-                    end
-                } else {
-                    length.mul_add(j as f64 / segments as f64, segment.start)
-                };
-                if s <= start.s {
-                    return Err(ContactError::Precision { location: pair[0] });
-                }
-                let next = self.sample_at(&segment, s)?;
+            if segments == 1 {
+                let next = self.sample_at(&segment, end)?;
                 self.interval(&segment, start, next, 0, None)?;
                 start = next;
+                continue;
+            }
+            // Initial endpoints are independent. Consume the batch in the
+            // original endpoint-then-refinement order so an earlier interval
+            // still determines the first error and the reported query count.
+            const BATCH_SIZE: usize = 128;
+            for first in (1..=segments).step_by(BATCH_SIZE) {
+                initial_parameters.clear();
+                initial_queries.clear();
+                let mut previous = start.s;
+                let last = first.saturating_add(BATCH_SIZE - 1).min(segments);
+                for j in first..=last {
+                    let s = if j == segments {
+                        end
+                    } else {
+                        length.mul_add(j as f64 / segments as f64, segment.start)
+                    };
+                    if s <= previous {
+                        break;
+                    }
+                    initial_parameters.push(s);
+                    initial_queries.push(self.query_at(&segment, s));
+                    previous = s;
+                }
+                let contacts = self.locator.locate_batch_unshared(&initial_queries);
+                for ((&s, query), contact) in initial_parameters
+                    .iter()
+                    .zip(&initial_queries)
+                    .zip(contacts)
+                {
+                    self.path.stats.locate_queries += 1;
+                    let next = LocatedSample {
+                        s,
+                        axis: query.axis,
+                        contact: contact?,
+                    };
+                    self.interval(&segment, start, next, 0, None)?;
+                    start = next;
+                }
+                if initial_parameters.len() < last - first + 1 {
+                    return Err(ContactError::Precision { location: pair[0] });
+                }
             }
         }
         Ok(())
@@ -426,22 +462,41 @@ impl Refine<'_, '_> {
         axis: Unit3,
         direction: Unit3,
     ) -> Result<LocatedSample, ContactError> {
-        self.path.stats.locate_queries += 1;
         let query = LocateQuery {
             direction,
             ..LocateQuery::axial(point, axis, self.guide.t_min, self.guide.t_max)
         };
-        let contact = self.locator.locate_with(&query, &mut self.locate)?;
-        Ok(LocatedSample { s, axis, contact })
+        self.locate_sample(s, &query)
+    }
+
+    fn locate_sample(
+        &mut self,
+        s: f64,
+        query: &LocateQuery,
+    ) -> Result<LocatedSample, ContactError> {
+        self.path.stats.locate_queries += 1;
+        let contact = self.locator.locate_with(query, &mut self.locate)?;
+        Ok(LocatedSample {
+            s,
+            axis: query.axis,
+            contact,
+        })
+    }
+
+    fn query_at(&self, segment: &Segment, s: f64) -> LocateQuery {
+        LocateQuery {
+            direction: segment.direction_at(s),
+            ..LocateQuery::axial(
+                segment.point_at(s),
+                segment.axes.at(segment.fraction(s)),
+                self.guide.t_min,
+                self.guide.t_max,
+            )
+        }
     }
 
     fn sample_at(&mut self, segment: &Segment, s: f64) -> Result<LocatedSample, ContactError> {
-        self.sample(
-            s,
-            segment.point_at(s),
-            segment.axes.at(segment.fraction(s)),
-            segment.direction_at(s),
-        )
+        self.locate_sample(s, &self.query_at(segment, s))
     }
 
     fn interval(

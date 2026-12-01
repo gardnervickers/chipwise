@@ -318,9 +318,12 @@ impl NextPlanner for Planner {
             input
                 .chain
                 .with_input(&op, link_options.clone(), |env_input| {
-                    chipwise_gate::chain::with_planning_environment(&op, env_input, |op, env, _| {
-                        select_hole_mouths(op, env, &mouth_coordinates)
-                    })
+                    chipwise_gate::chain::with_planning_environment_with_backend(
+                        &op,
+                        env_input,
+                        input.contact_backend,
+                        |op, env, _| select_hole_mouths(op, env, &mouth_coordinates),
+                    )
                     .map(|(selected, _)| selected)
                     .map_err(scene_error)
                 })?
@@ -393,10 +396,11 @@ impl NextPlanner for Planner {
             .collect();
         let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
         let mut planned = input.chain.with_input(&op, link_options, |env_input| {
-            chipwise_gate::chain::with_permitted_removal(
+            chipwise_gate::chain::with_permitted_removal_with_backend(
                 &op,
                 env_input,
                 &authorized_removal,
+                input.contact_backend,
                 |op, env, linker| {
                     let _timer = timing::stage("hole strategy");
                     strategy.plan(op, env, linker)

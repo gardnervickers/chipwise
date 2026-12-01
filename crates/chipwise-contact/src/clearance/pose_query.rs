@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     extended,
-    narrow::{self, OpenProbe, Precision, Witness},
+    narrow::{self, OpenProbe, Precision, Separation, Witness},
     removal, removal_cylinder,
     scene::{ClearanceScene, Obstacle, ObstacleKind},
     solid::{
@@ -340,6 +340,7 @@ pub(super) fn evaluate(
         open_probes: Vec::new(),
     };
     let mut complete = true;
+    let simd = scene.backend() == crate::ContactBackend::Simd;
     for obstacle in &scene.obstacles {
         let mut summary = Summary::default();
         let source = obstacle.source.as_ref();
@@ -348,6 +349,11 @@ pub(super) fn evaluate(
         let axial = (motion_margin.is_some() || permits_cut)
             .then(|| obstacle.axial_cache.get(source, &placed))
             .flatten();
+        let separation = Separation {
+            axial: axial.as_ref(),
+            cartesian,
+            simd,
+        };
         for (solid, is_gouge) in mode
             .solids(tool, obstacle.kind)
             .into_iter()
@@ -397,7 +403,7 @@ pub(super) fn evaluate(
                     &placed,
                     solid,
                     precision,
-                    axial.as_ref(),
+                    separation,
                     &scene.removal_cylinders,
                     &obstacle.headroom_columns,
                 )?;
@@ -421,15 +427,7 @@ pub(super) fn evaluate(
             } else if is_gouge && overlaps_convex() {
                 removal::distance(source, &scene.authorized_removal, &placed, solid, precision)
             } else {
-                narrow::query_distance(
-                    source,
-                    &placed,
-                    solid,
-                    exclusion,
-                    precision,
-                    axial.as_ref(),
-                    cartesian,
-                )?
+                narrow::query_distance(source, &placed, solid, exclusion, precision, separation)?
             };
             let lower = distance.lower - debit;
             let sampled = distance

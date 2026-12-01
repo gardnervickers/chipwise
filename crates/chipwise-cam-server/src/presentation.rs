@@ -1291,7 +1291,7 @@ pub(crate) fn operation_motion_summary(
             let id = &motion.ops[movement.op].0;
             let summary = summaries.operations.entry(id.clone()).or_default();
             summary.first_move_start.get_or_insert(movement.start_s);
-            summary.last_move_end = movement.start_s + movement.duration_s;
+            summary.last_move_end = movement.start_s + movement.achievable_duration_s();
             if active != Some(movement.tool) {
                 active = Some(movement.tool);
                 summary.tool_changes += 1;
@@ -1302,21 +1302,21 @@ pub(crate) fn operation_motion_summary(
             };
             match movement.semantic {
                 MoveKind::Cut => {
-                    summary.cutting += movement.duration_s;
+                    summary.cutting += movement.achievable_duration_s();
                     let low = z(movement.from).min(z(movement.to));
                     summary.z_min = Some(summary.z_min.map_or(low, |previous| previous.min(low)));
                 }
                 MoveKind::Ramp | MoveKind::Plunge => {
-                    summary.ramps += movement.duration_s;
+                    summary.ramps += movement.achievable_duration_s();
                 }
                 MoveKind::Rapid => {
-                    summary.rapids += movement.duration_s;
+                    summary.rapids += movement.achievable_duration_s();
                     let high = z(movement.from).max(z(movement.to));
                     summary.rapid_z =
                         Some(summary.rapid_z.map_or(high, |previous| previous.max(high)));
                 }
                 MoveKind::Lead | MoveKind::Retract | MoveKind::Link => {
-                    summary.linking += movement.duration_s
+                    summary.linking += movement.achievable_duration_s()
                 }
             }
         }

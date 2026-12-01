@@ -39,7 +39,7 @@ pub struct Limits {
     pub cut_rotary_step_deg: f64,
     /// Maximum number of rewind repositions in the lowered program.
     pub rewind_count: usize,
-    /// Maximum nominal program duration, including dwell and event gaps.
+    /// Maximum achievable program duration, including dwell and event gaps, at L4.
     pub cycle_time_s: f64,
 }
 
@@ -74,22 +74,22 @@ pub struct PostedMotion {
 }
 
 pub(crate) fn gates(case: &Case, metrics: &Metrics, limits: Limits) -> Vec<Gate> {
-    let mut gates = vec![
-        Gate::at_most(
-            "gouge/tolerance",
-            "gouge_max_mm",
-            Some(metrics.gouge_max_mm),
-            case.tolerance_mm,
-            metrics.gouge_location.clone(),
-        ),
-        Gate::at_most(
-            "cycle-time/nominal",
+    let mut gates = vec![Gate::at_most(
+        "gouge/tolerance",
+        "gouge_max_mm",
+        Some(metrics.gouge_max_mm),
+        case.tolerance_mm,
+        metrics.gouge_location.clone(),
+    )];
+    if metrics.nominal_cycle_time_s.is_some() {
+        gates.push(Gate::at_most(
+            "cycle-time/achievable",
             "cycle_time_s",
             Some(metrics.cycle_time_s),
             limits.cycle_time_s,
             None,
-        ),
-    ];
+        ));
+    }
     for operation in &case.operations {
         let op = &operation.path.op.0;
         for face in &operation.target_faces {

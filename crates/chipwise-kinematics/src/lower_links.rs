@@ -17,6 +17,8 @@ const MAX_SWEEP_DEPTH: u8 = 20;
 const MAX_SWEEP_QUERIES: usize = 131_072;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
+type RepositionTrace = Vec<(Joints, Joints, MoveKind)>;
+
 impl Context<'_> {
     pub(super) fn xyz_entry(
         &mut self,
@@ -82,6 +84,70 @@ impl Context<'_> {
         approach_feed: Feed,
         at: &Location,
     ) -> Result<(), LoweringError> {
+        let (via, chain) = self.reposition_trace(from, to, via, reason, approach_feed, at)?;
+        let flags = MoveFlags {
+            rewind: reason == RepositionReason::Rewind,
+            singular_hold: from.singular || to.singular,
+            ..MoveFlags::default()
+        };
+        let expanded = chain
+            .into_iter()
+            .map(|(a, b, semantic)| {
+                let feed = if semantic == MoveKind::Lead {
+                    approach_feed
+                } else {
+                    Feed::Rapid
+                };
+                self.timed(
+                    Motion {
+                        from: a,
+                        to: b,
+                        semantic,
+                        feed,
+                        curve: None,
+                        tag: None,
+                        flags,
+                    },
+                    at,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.result
+            .items
+            .push(LoweredItem::Reposition(LoweredReposition {
+                reason,
+                via,
+                expanded,
+            }));
+        Ok(())
+    }
+
+    pub(super) fn rewind_is_clear(
+        &self,
+        from: &State,
+        to: &State,
+        via: Clearance,
+        at: &Location,
+    ) -> Result<bool, LoweringError> {
+        if self.clearance.is_none() {
+            return Ok(true);
+        }
+        match self.reposition_trace(from, to, via, RepositionReason::Rewind, Feed::Rapid, at) {
+            Ok(_) => Ok(true),
+            Err(LoweringError::RepositionBlocked { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reposition_trace(
+        &self,
+        from: &State,
+        to: &State,
+        via: Clearance,
+        reason: RepositionReason,
+        approach_feed: Feed,
+        at: &Location,
+    ) -> Result<(Clearance, RepositionTrace), LoweringError> {
         let failed_at = |tip| LoweringError::RepositionBlocked {
             at: Location { tip, ..at.clone() },
         };
@@ -182,41 +248,7 @@ impl Context<'_> {
                 }
             }
 
-            let flags = MoveFlags {
-                rewind: reason == RepositionReason::Rewind,
-                singular_hold: from.singular || to.singular,
-                ..MoveFlags::default()
-            };
-            let expanded = chain
-                .into_iter()
-                .map(|(a, b, semantic)| {
-                    let feed = if semantic == MoveKind::Lead {
-                        approach_feed
-                    } else {
-                        Feed::Rapid
-                    };
-                    self.timed(
-                        Motion {
-                            from: a,
-                            to: b,
-                            semantic,
-                            feed,
-                            curve: None,
-                            tag: None,
-                            flags,
-                        },
-                        at,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            self.result
-                .items
-                .push(LoweredItem::Reposition(LoweredReposition {
-                    reason,
-                    via: raised,
-                    expanded,
-                }));
-            return Ok(());
+            return Ok((raised, chain));
         }
         Err(failed_at(blocked_at))
     }

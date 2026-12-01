@@ -58,7 +58,7 @@ impl Bvh<'_> {
         if max_abs_error <= MIN_APPROXIMATE_ERROR {
             return self.winding_number_exact(p);
         }
-        let Some(root) = self.winding.first() else {
+        let Some(root) = self.moments().first() else {
             return 0.0;
         };
         if !root.area.is_normal() {
@@ -120,31 +120,45 @@ impl Bvh<'_> {
             .collect()
     }
 
+    fn moments(&self) -> &[Expansion] {
+        self.data
+            .winding
+            .get_or_init(|| build_moments(self.mesh, &self.data.nodes, &self.data.primitives))
+    }
+
     fn winding_estimate(&self, p: Point3, per_area: f64) -> Estimate {
         let mut estimate = Estimate::default();
-        if !self.winding.is_empty() {
-            self.winding_node(0, p, per_area, &mut estimate);
+        let moments = self.moments();
+        if !moments.is_empty() {
+            self.winding_node(moments, 0, p, per_area, &mut estimate);
         }
         estimate
     }
 
-    fn winding_node(&self, index: usize, p: Point3, per_area: f64, estimate: &mut Estimate) {
-        if let Some((angle, error)) = self.winding[index].evaluate(p, per_area) {
+    fn winding_node(
+        &self,
+        moments: &[Expansion],
+        index: usize,
+        p: Point3,
+        per_area: f64,
+        estimate: &mut Estimate,
+    ) {
+        if let Some((angle, error)) = moments[index].evaluate(p, per_area) {
             estimate.sum.add(angle);
             estimate.error.add(error);
             return;
         }
-        match self.nodes[index].children {
+        match self.data.nodes[index].children {
             Children::Leaf { start, count } => {
-                for primitive in &self.primitives[start..start + count] {
+                for primitive in &self.data.primitives[start..start + count] {
                     estimate
                         .sum
                         .add(solid_angle(self.mesh, primitive.triangle, p));
                 }
             }
             Children::Branch { right } => {
-                self.winding_node(index + 1, p, per_area, estimate);
-                self.winding_node(right, p, per_area, estimate);
+                self.winding_node(moments, index + 1, p, per_area, estimate);
+                self.winding_node(moments, right, p, per_area, estimate);
             }
         }
     }

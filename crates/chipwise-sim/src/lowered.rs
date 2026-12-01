@@ -43,7 +43,7 @@ fn to_joint_move(lowered: &Lowered, motion: &TcpMove) -> JointMove {
         motion.from,
         motion.to,
         motion.start_s,
-        motion.start_s + motion.duration_s,
+        motion.start_s + motion.achievable_duration_s(),
     );
     replay.gauge_length = lowered
         .tools

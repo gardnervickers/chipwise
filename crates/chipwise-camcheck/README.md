@@ -210,11 +210,12 @@ the schema supports a single unit.
 | `leftover_max_mm`, `leftover_volume_mm3` | Maximum residual beyond allowance and voxel volume farther outside than allowance. Whole-case and final face-set summaries use zero allowance. Each operation is also measured at its own checkpoint, overall and on its requested face sets. |
 | `leftover_p95_mm` | Area-weighted p95 of positive outward normal thickness beyond allowance. Uses deterministic stratified triangle samples, at most about 12,000 per scope. Final stock uses `ray_intervals`. Historical checkpoints use half-pitch occupancy samples and refine the local stock boundary with bisection. |
 | `cusp_height_mm` | Map by face set with individual crests, mean, maximum, coverage, maximum pass gap and minimum signed thickness. A missing crest statistic is `null`. |
-| `collisions`, `regions` | Ordered findings with nominal program time, component or error kind, location and provenance. A fixture has no affected stock volume. |
+| `collisions`, `regions` | Ordered findings with replay time, component or error kind, location and provenance. A fixture has no affected stock volume. |
 | `engagement_max_deg`, `engagement_p95_deg`, `axial_engagement_max_mm` | `null` until WP-13 provides per-cut engagement. |
 | `air_cut_fraction` | `null` until the stock oracle can attribute removed material continuously along cutting-feed time. Point occupancy alone misses flank contact and small cuts. |
 | `removed_volume_mm3` | Analytic replay blank volume less integrated dexel remainder. Curved initial blanks can show a small integration residual. |
-| `cycle_time_s`, `rotary_rate_max`, `joint_limit_margin` | Modeled program time, tool-axis angular rate and joint limit margin. Margin is `null` at L3. |
+| `cycle_time_s`, `nominal_cycle_time_s`, `cycle_time_ratio` | L4 cycle time uses the decoder's achievable time, including motion and event gaps. L4 also reports the L3 nominal time and the achievable-to-nominal ratio when the nominal time is nonzero. L3 reports its canonical estimate in `cycle_time_s`. |
+| `rotary_rate_max`, `joint_limit_margin`, `max_winding_deg`, `joint_velocity_warnings` | Peak angular rate (tool axis at L3 or physical rotary at L4), minimum joint travel margin, maximum absolute unwrapped angle by rotary joint, and count of decoder joint velocity warnings. The last three require L4. |
 | `tolerance_used` | Canonical tolerance recorded per stage and per operation. |
 | `point_count`, `sweep_move_count` | Caller-supplied planner count or `null`, and actual emitted replay count. |
 | `sim_spacing_mm`, `timing.sim_time_s`, `timing.plan_time_s` | Requested dexel pitch ceiling and optional wall-clock replay and planning times. |
@@ -231,6 +232,14 @@ feature-specific error. The pitch bound does not guarantee discovery of
 sub-pitch features or grazing contacts. Measure those at a finer pitch.
 A baseline gates unexpected gouge, collisions, rapid-through-stock,
 operation target excess, and the registered analytic and crest checks.
+The benchmark cycle-time gate runs at L4 and checks `cycle_time_s` against
+the case's configured time limit.
+
+The fast blade motion test checks the [L4 motion baseline][blade-motion]
+for each profile and TCP dialect. The canonical stock report remains
+the L3 comparison used by `scripts/acceptance.py`.
+
+[blade-motion]: ../../cam/acceptance/metrics/reference/coupon/turbine-blade/ball4.motion.fast.baseline.json
 
 ### Inter-pass crests
 

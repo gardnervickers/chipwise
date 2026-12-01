@@ -6,6 +6,22 @@ use crate::tool::Component;
 // grids instead, including a thin blank that would pass a voxel-only limit.
 const MAX_PLANNING_RAYS: usize = 2_000_000;
 
+#[inline]
+fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
+    let source = match ray.intervals.as_ref() {
+        Archive::Plain(intervals) => match intervals.as_slice() {
+            [] => None,
+            [interval] => (coordinate >= interval.range.low
+                && coordinate.partial_cmp(&interval.range.high)
+                    != Some(std::cmp::Ordering::Greater))
+            .then_some(interval.source),
+            _ => ray.at(coordinate),
+        },
+        Archive::Contiguous { .. } => ray.at(coordinate),
+    };
+    source.map(|source| source == UNCUT)
+}
+
 mod boundary;
 mod clearance;
 mod engagement;
@@ -89,6 +105,9 @@ pub fn sweep(
     settings: Settings,
     previous: Option<&PlanningStock>,
 ) -> Result<PlanningSweep, String> {
+    let starts_as_uncut_box = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
+        stock.uncut_box
+    });
     let prior_geometry = previous.and_then(|stock| stock.geometry.clone());
     let box_blank = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
         stock.box_blank
@@ -140,6 +159,7 @@ pub fn sweep(
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
+    let uncut_box = starts_as_uncut_box && sweeps.is_empty();
     if previous_sweeps.len() + sweeps.len() >= UNCUT as usize {
         return Err("Planning history exceeds the sweep index budget".into());
     }
@@ -253,6 +273,7 @@ pub fn sweep(
             stock,
             geometry,
             box_blank,
+            uncut_box,
         },
         removed_mm3,
         collisions,
@@ -276,6 +297,7 @@ pub struct PlanningStock {
     stock: Simulation,
     geometry: Option<Arc<MotionBlock>>,
     box_blank: bool,
+    uncut_box: bool,
 }
 
 struct MotionBlock {
@@ -327,28 +349,58 @@ impl PlanningStock {
         self.stock.summary.remaining_mm3
     }
 
+    #[inline]
     pub fn contains(&self, point: Point, time: f64) -> bool {
         if time != f64::INFINITY {
             return self.stock.contains(point, time);
         }
+        self.contains_current(point)
+    }
+
+    /// Fill one material vote per point, in order, for a common query time.
+    pub fn contains_batch(&self, points: &[Point], time: f64, occupied: &mut [bool]) {
+        assert_eq!(points.len(), occupied.len());
+        if time == f64::INFINITY {
+            for (&point, present) in points.iter().zip(occupied) {
+                *present = self.contains_current(point);
+            }
+        } else {
+            for (&point, present) in points.iter().zip(occupied) {
+                *present = self.stock.contains(point, time);
+            }
+        }
+    }
+
+    #[inline]
+    fn contains_current(&self, point: Point) -> bool {
         let grid = self.stock.grid;
         if (0..3)
             .any(|i| !point[i].is_finite() || point[i] < grid.min[i] || point[i] >= grid.max[i])
         {
             return false;
         }
-        let indices = grid.coord_index(point);
-        let mut present = 0;
-        let mut removed = 0;
-        for (axis, coordinate) in point.into_iter().enumerate() {
-            let (u, v) = axes(axis);
-            let ray = &self.stock.rays[axis][indices[u] + grid.dims[u] * indices[v]];
-            if let Some(source) = ray.at(coordinate) {
-                present += 1;
-                removed += usize::from(source != UNCUT);
-            }
+        // Every ray of an uncut box spans the full grid interval. Any
+        // point inside the half-open grid therefore has three uncut votes.
+        if self.uncut_box {
+            return true;
         }
-        present >= 2 && removed < 2
+        let [x, y, z] = grid.coord_index(point);
+        let [nx, ny, nz] = grid.dims;
+        let [x_rays, y_rays, z_rays] = &self.stock.rays;
+        let first = current_vote(&x_rays[y + ny * z], point[0]);
+        let second = current_vote(&y_rays[z + nz * x], point[1]);
+        // Equal votes already settle both the presence and removal counts.
+        if first == second {
+            return first == Some(true);
+        }
+        let third = current_vote(&z_rays[x + nx * y], point[2]);
+        if third == first || third == second {
+            third == Some(true)
+        } else {
+            // One empty, one removed and one uncut ray give two present
+            // rays and only one removal, which retains material.
+            true
+        }
     }
 
     /// Top along an arbitrary oriented line, in signed millimetres.
@@ -476,5 +528,80 @@ impl PlanningStock {
     /// projection. Rapids and non-cutting layers participate in removal.
     pub fn engagement_replay(&self) -> EngagementReplay {
         EngagementReplay::new(self)
+    }
+}
+
+#[cfg(test)]
+mod contains_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_votes_match_simulation_on_box_cylinder_and_cut_boundaries() {
+        let boxes = [
+            StockShape::Box {
+                min: [-2.0; 3],
+                max: [2.0; 3],
+            },
+            StockShape::Cylinder {
+                start: [0.0, 0.0, -2.0],
+                end: [0.0, 0.0, 2.0],
+                radius: 2.0,
+            },
+        ];
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 2.0],
+                radius: SlabRadius::Linear {
+                    low: 0.75,
+                    high: 0.75,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let cut = PoseMove {
+            from: Pose {
+                tip: [-1.0, 0.0, -1.0],
+                axis: [0.0, 0.0, 1.0],
+            },
+            to: Pose {
+                tip: [1.0, 0.0, -1.0],
+                axis: [0.0, 0.0, 1.0],
+            },
+            rapid: false,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0: 0.0,
+            t1: 1.0,
+        };
+        for shape in boxes {
+            let uncut = sweep(&[], shape, &slabs, settings, None).unwrap().stock;
+            let cut = sweep(&[cut], shape, &slabs, settings, Some(&uncut))
+                .unwrap()
+                .stock;
+            let mut boundaries = vec![f64::NAN, f64::NEG_INFINITY, f64::INFINITY];
+            boundaries.extend((-8..=8).flat_map(|i| {
+                let point = f64::from(i) * 0.25;
+                [point.next_down(), point, point.next_up()]
+            }));
+            boundaries.push(-0.0);
+            for stock in [&uncut, &cut] {
+                for (i, &x) in boundaries.iter().enumerate() {
+                    for (j, &y) in boundaries.iter().enumerate() {
+                        let point = [x, y, boundaries[(i * 17 + j * 19) % boundaries.len()]];
+                        assert_eq!(
+                            stock.contains(point, f64::INFINITY),
+                            stock.stock.contains(point, f64::INFINITY),
+                            "{point:?} for {shape:?}",
+                        );
+                    }
+                }
+            }
+        }
     }
 }
