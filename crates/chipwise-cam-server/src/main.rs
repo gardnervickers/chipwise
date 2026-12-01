@@ -6,7 +6,9 @@ use std::{
 };
 
 use chipwise_cam::{Job, Part, analyse_step};
-use chipwise_cam_server::{plan_for_part, post_for_part, read_job_file, router, write_atomic};
+use chipwise_cam_server::{
+    plan_for_part, post_for_part, read_job_file, router_with_event_log, write_atomic,
+};
 use clap::{Parser, Subcommand};
 
 const DEFAULT_JOB_HELP: &str = "Path to a Chipwise job JSON file. If omitted, use 6061 aluminum, \
@@ -40,6 +42,9 @@ enum Action {
         /// Save jobs to this directory.
         #[arg(long)]
         workspace: Option<PathBuf>,
+        /// Write session event logs here. Use "off" to disable. Overrides CHIPWISE_CAM_EVENT_LOG_DIR.
+        #[arg(long, value_name = "DIR")]
+        event_log_dir: Option<PathBuf>,
     },
     /// Write the plan, operation outcomes and export eligibility as JSON.
     #[command(
@@ -112,8 +117,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             host,
             open,
             workspace,
+            event_log_dir,
         } => {
-            let routes = router(workspace)?;
+            let routes = router_with_event_log(workspace, event_log_dir)?;
             let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             println!("Chipwise CAM at {url}");

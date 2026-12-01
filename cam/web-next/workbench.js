@@ -1,7 +1,22 @@
 import { api } from './api.js';
+import { ClientEventLog, errorFields } from './event-log.js';
 import { allOps, emptyProgramMessage, steps } from './ui.js';
 
 const sessionKey = 'chipwise.cam.open-job.v1';
+const stuckPendingMs = 15_000;
+const waitingForPlan = (state) => state === 'pending' || state === 'planning' || state === 'verifying';
+const refused = (op) => op.enabled !== false && (op.refusal || op.status === 'refused' || op.status === 'unavailable');
+
+function observedPlanState({job,offline,pending,planning,verified,blocked}) {
+  if (offline) return 'offline';
+  if (pending) return 'pending';
+  if (planning || !job) return 'planning';
+  if (job.planRevision === null || job.verification?.error) return 'failed';
+  if (!job.programEmpty && !verified) return 'verifying';
+  if (allOps(job).some(refused)) return 'refused';
+  if (job.programEmpty) return 'empty';
+  return blocked ? 'blocked' : 'ready';
+}
 
 const initialLayers = () => ({
   paths:{ Part:true, Stock:true, Fixtures:false, Toolpaths:true, Rapids:false, Origin:true },
@@ -34,7 +49,75 @@ export class Workbench extends EventTarget {
   }
 
   emit(reason) {
+    this.observePlan();
     this.dispatchEvent(new CustomEvent('change',{ detail:reason }));
+  }
+
+  enableEventLog(enabled) {
+    if (!enabled || this.eventLog || !this.jobId) return;
+    const id = this.jobId;
+    this.eventLog = new ClientEventLog((events) => api.recordEvents(id,events));
+  }
+
+  clientEvent(event, fields, revision = this.revFloor) {
+    this.eventLog?.record(revision,event,fields);
+  }
+
+  observePlan() {
+    if (!this.eventLog) return;
+    const job = this.s.job;
+    const state = observedPlanState(this.s);
+    const waiting = waitingForPlan(state);
+    const previous = this.planObservation;
+    const revision = this.revFloor;
+    const fields = {state,queued:this.queue.length > 0,editing:Boolean(this.editing),
+      server_planning:Boolean(job?.planning),snapshot_revision:job?.rev ?? null};
+    if (!previous || previous.revision !== revision || Object.keys(fields).some((key) => fields[key] !== previous.fields[key])) {
+      this.planObservation = {revision,fields};
+      this.clientEvent('plan_state',{...fields,elapsed_ms:this.elapsedPending()},revision);
+    }
+    if (waiting && this.pendingStarted == null) {
+      this.pendingStarted = performance.now();
+      this.stuckTimer = setTimeout(() => {
+        const {revision,fields} = this.planObservation;
+        this.clientEvent('stuck_pending',{...fields,elapsed_ms:this.elapsedPending()},revision);
+      },stuckPendingMs);
+    } else if (!waiting && this.pendingStarted != null) {
+      clearTimeout(this.stuckTimer);
+      this.pendingStarted = undefined;
+    }
+  }
+
+  elapsedPending() {
+    return this.pendingStarted == null ? 0 : Math.round(performance.now() - this.pendingStarted);
+  }
+
+  observeRefusals() {
+    const {s} = this;
+    if (!this.eventLog || s.step !== 'paths' || s.pending || s.planning || s.job?.rev !== this.revFloor) return;
+    if (this.refusalRevision !== s.job.rev) {
+      this.refusalRevision = s.job.rev;
+      this.shownRefusals = new Set();
+    }
+    for (const op of allOps(s.job)) {
+      if (refused(op) && Number.isInteger(op.n) && !this.shownRefusals.has(op.n)) {
+        this.shownRefusals.add(op.n);
+        this.clientEvent('refusal_shown',{op_index:op.n});
+      }
+    }
+  }
+
+  loadError(stage, error, revision) {
+    if (this.eventLog && error?.name !== 'AbortError') this.clientEvent('load_error',errorFields(stage,error),revision);
+  }
+
+  async load(stage, request, current) {
+    try {
+      return await request;
+    } catch (error) {
+      if (current()) this.loadError(stage,error);
+      throw error;
+    }
   }
 
   log(message) {
@@ -61,6 +144,10 @@ export class Workbench extends EventTarget {
   }
 
   abandon() {
+    this.eventLog?.flush(true);
+    this.eventLog = this.planObservation = this.pendingStarted = undefined;
+    this.refusalRevision = this.shownRefusals = undefined;
+    clearTimeout(this.stuckTimer);
     this.epoch++;
     this.stream?.close();
     this.stream = undefined;
@@ -132,6 +219,8 @@ export class Workbench extends EventTarget {
       if (epoch !== this.epoch) return;
       this.jobId = created.jobId;
       this.revFloor = created.rev;
+      this.enableEventLog(created.eventLogEnabled);
+      this.observePlan();
       this.log(`Opened ${typeof input === 'string' ? input + ' sample' : input?.name || 'saved job'}`);
       this.listen(created.progress,epoch);
       await this.sync(epoch);
@@ -188,7 +277,10 @@ export class Workbench extends EventTarget {
       }
       if (event.type === 'phase' || progressEvent || simulationEvent) this.emit('phase');
       if (event.type === 'rev') {
-        if (event.state === 'error' && event.phase !== 'verifying' && this.s.loading && event.message) return this.failImport(event.message);
+        if (event.state === 'error' && event.phase !== 'verifying' && this.s.loading && event.message) {
+          this.loadError('job');
+          return this.failImport(event.message);
+        }
         this.scheduleSync(15);
       }
     };
@@ -230,7 +322,7 @@ export class Workbench extends EventTarget {
     const id = this.jobId;
     const sequence = ++this.syncSequence;
     try {
-      const job = await api.job(id);
+      const job = await this.load('job',api.job(id),() => epoch === this.epoch && sequence === this.syncSequence);
       if (epoch !== this.epoch || sequence !== this.syncSequence) return;
       if (this.editing) return;
       if (!this.apply(job)) { this.scheduleSync(); return; }
@@ -293,11 +385,13 @@ export class Workbench extends EventTarget {
     }
     if (this.s.verified && job.verification?.current === false) this.markStale(job.rev);
     this.s.job = job;
+    this.enableEventLog(job.eventLogEnabled);
     this.s.tools = job.toolLibrary ?? this.defaultTools;
     this.s.blocked = job.readiness?.state === 'blocked';
     this.s.planning = this.isPlanning();
     if (job.history) Object.assign(this.s,{undoLabel:job.history.undo,redoLabel:job.history.redo});
     if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = null;
+    this.observePlan();
     return true;
   }
 
@@ -342,7 +436,7 @@ export class Workbench extends EventTarget {
     const guard = () => this.epoch === epoch && s.job?.rev === rev && this.revFloor <= rev && !signal.aborted;
     const current = () => guard() && token === this.auxToken && !this.editing;
     const programEmpty = Boolean(emptyProgramMessage(s.job));
-    const verification = api.verification(id).then((result) => {
+    const verification = this.load('verification',api.verification(id),current).then((result) => {
       if (!current() || result.rev < rev) return;
       if (result.rev > rev) {
         this.markStale(result.rev);
@@ -372,7 +466,8 @@ export class Workbench extends EventTarget {
       if (this.pathsRequest?.key !== requestKey) {
         this.pathsRequest?.controller.abort();
         const controller = new AbortController();
-        const paths = !programEmpty && selected.length ? api.paths(id,selected,controller.signal,setup,rev) : Promise.resolve([]);
+        const paths = !programEmpty && selected.length
+          ? this.load('paths',api.paths(id,selected,controller.signal,setup,rev),guard) : Promise.resolve([]);
         const pending = {key:requestKey,controller,paths};
         this.pathsRequest = pending;
         paths.catch(() => {
@@ -388,14 +483,14 @@ export class Workbench extends EventTarget {
     }
     const partKey = JSON.stringify([geometryKey,s.job.settings.origin,s.job.settings.stock]);
     if (this.featureKey !== partKey) {
-      work.push(api.features(id,setup,signal,rev).then((features) => {
+      work.push(this.load('features',api.features(id,setup,signal,rev),current).then((features) => {
         if (!current()) return;
         this.featureKey = partKey;
         s.features = features;
         this.emit();
       }));
     }
-    work.push(api.summary(id).then((summary) => { if (current()) { s.summary = summary; this.emit('summary'); } }));
+    work.push(this.load('summary',api.summary(id),current).then((summary) => { if (current()) { s.summary = summary; this.emit('summary'); } }));
     const meshes = [['Part',partKey],['Stock',geometryKey],['Fixtures',geometryKey]];
     this.meshKeys ||= {};
     for (const [layer,key] of meshes) {
@@ -443,6 +538,7 @@ export class Workbench extends EventTarget {
     if (this.editing || this.s.offline || !this.queue.length) return;
     const epoch = this.epoch;
     this.editing = true;
+    this.observePlan();
     while (this.queue.length && epoch === this.epoch) {
       const entry = this.queue[0];
       let submitting = false;

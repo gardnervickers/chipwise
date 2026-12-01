@@ -1,7 +1,8 @@
 import { api } from './api.js';
+import { SeekLog } from './event-log.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { focusRange, jointsAt, playbackRange, selectionHead, SimulationStockCache } from './simulation.js';
+import { focusRange, jointsAt, playbackRange, scrubberTime, selectionHead, SimulationStockCache } from './simulation.js';
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, fillAddDialog, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
@@ -27,11 +28,23 @@ let lastPlaybackFrame;
 let range;
 let pendingJump;
 let refusalJump;
+let viewportErrorJob;
+const seekLog = new SeekLog();
 const stockCache = new SimulationStockCache(viewport,
   (rev,setup,resolution) => api.simulationUrl(model.jobId,rev,setup,resolution),
-  (conflict) => conflict ? model.observeConflict(conflict) : render());
+  (conflict) => conflict ? model.observeConflict(conflict) : render(),{
+    failure(stage,error,rev) {
+      if (stage === 'simulation_upload') model.clientEvent('render_error',{stage},rev);
+      else model.loadError(stage,error,rev);
+    },
+  });
 let codeTarget;
 viewport.onFrame = playbackFrame;
+viewport.onDrawn = () => seekLog.drawn(viewport.displayedHead);
+viewport.onRenderError = () => {
+  model.clientEvent('render_error',{stage:'viewport'});
+  seekLog.finish('seek_failed');
+};
 let closingImport = false;
 let currentSelection;
 const drafts = new Map();
@@ -93,6 +106,10 @@ function drawProgress() {
 }
 
 function render(reason) {
+  if (!viewport.renderer && model.eventLog && viewportErrorJob !== model.jobId) {
+    viewportErrorJob = model.jobId;
+    viewport.onRenderError();
+  }
   if (!s.job?.setups.some(({id}) => id === s.simSetup)) s.simSetup = s.job?.setups[0]?.id;
   if (s.panel && (s.panel.opId !== s.op || s.step !== 'paths' || s.panel.rev !== s.job?.rev ||
       s.panel.rev < model.revFloor || s.pending || s.planning)) s.panel = null;
@@ -128,6 +145,7 @@ function render(reason) {
   patch(byId('workbench-header'),topBar(s));
   const waitingForSnapshot = s.job && s.job.rev < model.revFloor;
   patch(byId('tree'),tree(s));
+  model.observeRefusals();
   const view = byId('view');
   view.setAttribute('aria-busy',String(Boolean(s.pending || s.planning)));
   byId('scene').hidden = !s.job || (waitingForSnapshot && s.step !== 'paths') || s.step === 'post';
@@ -233,6 +251,7 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
     reflectScene();
   } catch (error) {
     if (!guard() || model.observeConflict(error)) return;
+    model.loadError({Part:'part_mesh',Stock:'stock_mesh',Fixtures:'fixture_mesh'}[layer],error);
     model.log(`Could not load ${layer.toLowerCase()} geometry: ${error.message}`);
     if (layer === 'Part') {
       s.meshError = 'Part geometry unavailable. The geometry checklist and job settings remain available.';
@@ -243,7 +262,11 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
 render();
 void model.libraries();
 void model.resumeSession();
-window.addEventListener('pagehide',() => model.rememberSession());
+window.addEventListener('pagehide',() => {
+  model.rememberSession();
+  seekLog.finish('seek_superseded');
+  model.eventLog?.flush(true);
+});
 
 function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cancel', kind } = {}) {
   closeDialog();
@@ -841,6 +864,7 @@ function syncSimulation() {
   s.staleStockTime = oldSetup && (!s.op || oldSetup.ops.some(({id}) => id === s.op))
     ? focusRange(stockCache.entry(setup).timeline,oldSetup.ops,s.op).t0 : null;
   if (stockCache.select(key,checked ? rev : undefined,setup)) {
+    seekLog.finish('seek_superseded');
     lastPlaybackFrame = undefined;
     Object.assign(s,{
       timeline:null, simResolution:null, simResolutionLimit:null, simPending:null, simError:null, simFallback:null,
@@ -937,23 +961,31 @@ function moveTool() {
 }
 
 function restPlayback() {
+  seekLog.finish('seek_superseded');
   s.playing = false;
   s.playbackStarted = false;
   lastPlaybackFrame = undefined;
 }
 
-function seek(time) {
+function seek(time, origin = 'jump') {
   if (!range.playable) return;
   const redraw = s.playing || !s.playbackStarted;
   s.playing = false;
   lastPlaybackFrame = undefined;
   s.playbackStarted = true;
-  setHead(time);
-  if (redraw) render();
-  else {
-    moveTool();
-    updatePlaybackText();
-    updatePlayButton();
+  try {
+    setHead(time);
+    seekLog.begin(model.eventLog,s.job.rev,s.playhead,s.timeline.count,origin);
+    if (redraw) render();
+    else {
+      moveTool();
+      updatePlaybackText();
+      updatePlayButton();
+    }
+    if (!viewport.renderer || viewport.contextLost) seekLog.finish('seek_failed');
+  } catch (error) {
+    viewport.onRenderError();
+    throw error;
   }
 }
 
@@ -1860,7 +1892,7 @@ function handleBinding(el, typing = false) {
     model.invalidatePost();
     render();
   } else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
-  else if (type === 'scrub' && s.timeline) seek(value >= Number(el.max) ? range.t1 : range.t0 + value);
+  else if (type === 'scrub' && s.timeline) seek(scrubberTime(value,Number(el.max),range.t0,range.t1),'scrub');
   else if (type === 'preview-file') { s.fileIndex = Number(value); s.codeLine = null; render(); }
   else if (type === 'preview-jump' && value) showCodeLine(value);
 }

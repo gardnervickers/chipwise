@@ -31,7 +31,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `POST /api/jobs` | Multipart with a STEP `file` and optional `saved` field containing a draft as JSON. JSON bodies accept `{"sample":"bracket"}` or `{"saved":draft}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed}` |
+| `POST /api/jobs` | Multipart with a STEP `file` and optional `saved` field containing a draft as JSON. JSON bodies accept `{"sample":"bracket"}` or `{"saved":draft}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed,eventLogEnabled}` |
 | `GET /api/jobs/{id}` | | Current job snapshot |
 | `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
@@ -96,6 +96,43 @@ outside stock to the first point of a cutting pass. The preview endpoint
 returns one canonical toolpath in a version 1
 `chipwise-toolpath` document. Gates are included when available.
 Otherwise `gates` is null and `gatesReason` explains why.
+
+### Diagnostic event log
+
+`chipwise-cam serve --event-log-dir DIR` takes precedence over
+`CHIPWISE_CAM_EVENT_LOG_DIR`. The default root is the workspace, or a
+temporary directory for the server lifetime when no workspace is supplied.
+Use an explicit directory to retain such logs across server restarts. The
+value `off` disables logging. Each session appends to `<root>/<session_id>/events.jsonl`.
+Workbench sessions use the job UUID, live Lab pages use `lab-<uuid>`, and API
+errors outside a known job go to `_server`.
+
+Each JSON line includes `version: 1`, server UTC epoch milliseconds in
+`ts_ms`, `session_id`, `job_id`, `revision`, `source` (`server` or `client`),
+and `event`. The job ID and revision are null for Lab and unassigned API
+errors. Event-specific fields are flat. Operation indexes are one-based
+display numbers. Seek move indexes are zero-based, and target time is in
+seconds on the active replay clock.
+
+| Events | Diagnostic fields |
+| --- | --- |
+| `plan_requested`, `plan_revision`, `plan_queued`, `plan_started`, `plan_completed`, `plan_failed`, `plan_superseded`, `plan_canceled` | Trigger, plan revision, reuse, failure stage and code, or replacement revision, as applicable. Cancellation records discarded plan work. Verification also records start, completion, failure and cancellation when a newer revision replaces an active check. |
+| `op_generated`, `op_refused` | `op_index`, `stage`, and a refusal `reason` code |
+| `job_state`, `job_state_published` | Poll and edit snapshots with planning, readiness and verification state, or the state published to SSE |
+| `api_error`, `post_requested`, `post_completed`, `export_downloaded` | Route template and HTTP status, post eligibility and file count, or artifact kind |
+| `plan_state`, `stuck_pending`, `refusal_shown` | Client state, pending duration in `elapsed_ms`, queue and planning flags, snapshot revision, or the displayed operation index |
+| `seek_requested`, `seek_completed`, `seek_timeout`, `seek_failed`, `seek_superseded` | `seek_id`, `target_time`, `move_index`, `move_total`, `elapsed_ms`, `origin` |
+| `load_error`, `render_error` | Allowlisted stage and optional HTTP status |
+
+The browser uses the `eventLogEnabled` job snapshot or
+`GET /api/event-log` configuration for Lab. It posts up to 32 events in a
+16 KiB JSON batch to `POST /api/jobs/{id}/events` or
+`POST /api/lab/events/{session}`. A valid batch returns **204**. The
+server checks event types, fields and revision bounds before appending.
+Logs hold up to 4 MiB per session, with browser writes stopping at 1 MiB
+to leave room for server events. The server accepts up to 64 live Lab
+session IDs per process. Entries use numeric measurements and allowlisted
+labels. Job names, file names, arbitrary error text and geometry are excluded.
 
 ### Fixed-index suggestions
 
