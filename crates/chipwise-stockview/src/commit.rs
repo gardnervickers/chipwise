@@ -441,6 +441,13 @@ impl Model for DexelStock {
             .map_err(StockError::Simulation)
     }
 
+    fn has_material_above(&self, point: Point3, axis: Unit3) -> Result<bool> {
+        self.state
+            .sim
+            .has_material_above(point.to_array(), axis.get().to_array())
+            .map_err(StockError::Simulation)
+    }
+
     fn is_empty(&self) -> bool {
         self.remaining_mm3() == 0.0
     }

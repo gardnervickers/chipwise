@@ -255,6 +255,11 @@ trait Model: Sync + Sized {
     }
 
     fn height(&self, point: Point3, direction: Unit3) -> Result<Option<f64>>;
+
+    fn has_material_above(&self, point: Point3, direction: Unit3) -> Result<bool> {
+        Ok(self.height(point, direction)?.is_some_and(|z| z >= 0.0))
+    }
+
     fn cache(&self) -> &Cache;
 
     fn is_empty(&self) -> bool {
