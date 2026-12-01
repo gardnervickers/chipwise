@@ -146,6 +146,7 @@ pub(super) struct SegmentBounds {
     direction: Vec3,
     margin: Vec3,
     coarse: Aabb3,
+    aligned_interior: Option<Aabb3>,
 }
 
 impl SegmentBounds {
@@ -168,28 +169,66 @@ impl SegmentBounds {
             min: coarse.min.max(-limit),
             max: coarse.max.min(limit),
         };
+        let aligned_interior = if direction.is_finite()
+            && radius > 0.0
+            && direction.to_array().iter().filter(|&&d| d != 0.0).count() <= 1
+        {
+            let low = (a.min(b) - radius).map(f64::next_up);
+            let high = (a.max(b) + radius).map(f64::next_down);
+            (low.is_finite() && high.is_finite() && low.cmple(high).all()).then_some(Aabb3 {
+                min: low,
+                max: high,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             a,
             direction,
             margin,
             coarse,
+            aligned_interior,
         })
     }
 
-    pub(super) fn overlaps(&self, bounds: &Aabb3) -> bool {
-        self.coarse.intersects(bounds)
-            && slabs(
-                bounds.min,
-                bounds.max,
-                self.a,
-                self.direction,
-                1.0,
-                self.margin,
-            )
+    pub(super) fn coarse(&self) -> &Aabb3 {
+        &self.coarse
+    }
+
+    pub(super) fn axes(&self) -> (Point3, Vec3, Vec3) {
+        (self.a, self.direction, self.margin)
+    }
+
+    pub(super) fn aligned(&self) -> bool {
+        self.direction
+            .to_array()
+            .iter()
+            .filter(|&&d| d != 0.0)
+            .count()
+            <= 1
+    }
+
+    pub(super) fn overlaps_slabs(&self, bounds: &Aabb3) -> bool {
+        // For parallel-to-axis travel the inward-rounded enclosing box
+        // certifies a parameter in all three slabs. The exact slab path
+        // still resolves bounds at the numerical fringe.
+        if self.aligned_interior.is_some_and(|inner| {
+            inner.min.cmple(bounds.max).all() && bounds.min.cmple(inner.max).all()
+        }) {
+            return true;
+        }
+        slabs(
+            bounds.min,
+            bounds.max,
+            self.a,
+            self.direction,
+            1.0,
+            self.margin,
+        )
     }
 }
 
-fn slabs(
+pub(super) fn slabs(
     min: Point3,
     max: Point3,
     origin: Point3,

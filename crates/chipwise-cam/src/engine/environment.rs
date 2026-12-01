@@ -23,6 +23,14 @@ pub struct ProgramGeometry {
 
 impl ProgramGeometry {
     pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
+        Self::with_mesh(part, job, || mesh_from_step(part, super::uses_swarf(job)))
+    }
+
+    pub(super) fn with_mesh(
+        part: &Part,
+        job: &Job,
+        mesh: impl FnOnce() -> Result<TriMesh, String>,
+    ) -> Result<Self, String> {
         let tolerance = ToleranceBudget::finishing()
             .scaled_to(job.finish_tolerance_mm)
             .map_err(|e| e.to_string())?;
@@ -35,9 +43,8 @@ impl ProgramGeometry {
             tolerance.total(),
         )
         .map_err(|e| e.to_string())?;
-        let swarf = super::uses_swarf(job);
         Ok(Self {
-            part: mesh_from_step(part, swarf)?,
+            part: mesh()?,
             stock,
             machine: machine_model(crate::catalogs::machine_profile(&job.machine)?)?,
             tolerance,
@@ -240,7 +247,7 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
     mesh_from_step(part, false)
 }
 
-fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
+pub(super) fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
     let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
     let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
     let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;

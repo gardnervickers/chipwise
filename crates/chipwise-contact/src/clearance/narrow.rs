@@ -79,6 +79,7 @@ pub(super) struct Distance {
 
 #[derive(Default)]
 struct Separation<'a> {
+    simd: bool,
     axial: Option<&'a AxialBounds>,
     cartesian: bool,
 }
@@ -109,6 +110,7 @@ pub(super) fn query_distance(
     precision: Precision,
     axial: Option<&AxialBounds>,
     cartesian: bool,
+    simd: bool,
 ) -> Result<Distance, ContactError> {
     distance_impl(
         source,
@@ -117,7 +119,11 @@ pub(super) fn query_distance(
         exclusion,
         precision,
         true,
-        Separation { axial, cartesian },
+        Separation {
+            axial,
+            cartesian,
+            simd,
+        },
     )
 }
 
@@ -144,7 +150,11 @@ fn distance_impl(
     exclusion: Option<Exclusion>,
     precision: Precision,
     fast: bool,
-    Separation { axial, cartesian }: Separation<'_>,
+    Separation {
+        axial,
+        cartesian,
+        simd,
+    }: Separation<'_>,
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
         witness: None,
@@ -386,6 +396,7 @@ fn distance_impl(
                 upper,
                 axial.map(|axis| axis.local_range(placed, solid)),
                 &mut visit,
+                simd,
             )?;
         } else {
             source.boundary_candidates(&bounds, &mut visit)?;

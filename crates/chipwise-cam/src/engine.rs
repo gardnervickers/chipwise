@@ -54,6 +54,7 @@ pub struct NextPlanInput<'a> {
     /// Operation-local stock bounds and rotation. Fixtures use resolved_setup.
     pub operation_setup: &'a Value,
     pub part: &'a Part,
+    chain_geometry: &'a ChainGeometry,
     pub stock: &'a Stock,
     /// Stock bounds in the part frame before any operation executes.
     pub stock_bounds: Bounds,
@@ -65,6 +66,15 @@ pub struct NextPlanInput<'a> {
     pub machine: &'a MachineProfile,
     /// The catalog machine, including its travel and rotary configuration.
     pub machine_definition: &'a chipwise_tools::Machine,
+    /// Backend selected by the planning caller.
+    pub contact_backend: chipwise_contact::ContactBackend,
+}
+
+impl NextPlanInput<'_> {
+    /// Validated, immutable part mesh shared with the planning chain.
+    pub fn part_mesh(&self) -> Result<&chipwise_geom::TriMesh, String> {
+        self.chain_geometry.mesh(self.part)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -279,8 +289,45 @@ fn uses_swarf(job: &Job) -> bool {
         .any(|operation| operation.enabled && operation.kind == "swarf_finish")
 }
 
-pub(crate) type ChainGeometry =
-    OnceCell<Result<(ProgramGeometry, chipwise_tools::Library), String>>;
+#[derive(Default)]
+pub(crate) struct ChainGeometry {
+    mesh: OnceCell<Result<chipwise_geom::TriMesh, String>>,
+    env: OnceCell<Result<(ProgramGeometry, chipwise_tools::Library), String>>,
+}
+
+impl ChainGeometry {
+    fn mesh(&self, part: &Part) -> Result<&chipwise_geom::TriMesh, String> {
+        self.mesh
+            .get_or_init(|| environment::part_mesh(part))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn environment(
+        &self,
+        part: &Part,
+        job: &Job,
+        library: &Value,
+    ) -> Result<&(ProgramGeometry, chipwise_tools::Library), String> {
+        self.env
+            .get_or_init(|| {
+                Ok((
+                    ProgramGeometry::with_mesh(part, job, || {
+                        // Surface planners use freeform faces. Swarf jobs need
+                        // their ruled surface hints in the planning environment.
+                        if uses_swarf(job) {
+                            environment::mesh_from_step(part, true)
+                        } else {
+                            self.mesh(part).cloned()
+                        }
+                    })?,
+                    import_library(library)?,
+                ))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct JobInputs<'a> {
@@ -295,6 +342,7 @@ pub(crate) struct JobInputs<'a> {
     pub chain_geometry: &'a ChainGeometry,
     pub cache_scope: Option<operation_cache::Key>,
     pub persist_paths: bool,
+    pub contact_backend: chipwise_contact::ContactBackend,
 }
 
 pub(crate) fn run(
@@ -362,19 +410,20 @@ pub(crate) fn run(
         resolved_setup,
         operation_setup: inputs.operation_setup.unwrap_or(resolved_setup),
         part,
+        chain_geometry,
         stock: &job.stock,
         stock_bounds,
         tools,
         tool: tool.as_ref(),
         machine,
         machine_definition,
+        contact_backend: inputs.contact_backend,
     };
     let invalid = |message| input_error(operation, message);
     let chain_environment = || {
         chain_geometry
-            .get_or_init(|| Ok((ProgramGeometry::new(part, job)?, import_library(library)?)))
-            .as_ref()
-            .map_err(|message| invalid(message.clone()))
+            .environment(part, job, library)
+            .map_err(invalid)
     };
     let stock_view = stock.query_view();
     planner.plan(input, &|op, link_options| {
@@ -406,9 +455,9 @@ pub(crate) fn run(
             link_options,
         };
         if operation.kind == "edge_chamfer" {
-            chamfer::checked_path(op, input)
+            chamfer::checked_path(op, input, inputs.contact_backend)
         } else {
-            let planned = chain::plan_and_link(op, input)?;
+            let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
             Ok(PlannedOperation::with_path(planned.path, op.allowance))
         }
     })
@@ -428,14 +477,8 @@ fn prepare_sweep(
     }
     let (env, library) = inputs
         .chain_geometry
-        .get_or_init(|| {
-            Ok((
-                ProgramGeometry::new(inputs.part, inputs.job)?,
-                import_library(inputs.library)?,
-            ))
-        })
-        .as_ref()
-        .map_err(|message| invalid(message.clone()))?;
+        .environment(inputs.part, inputs.job, inputs.library)
+        .map_err(invalid)?;
     let tool = tool_definition(library, operation, &path.tool.0).map_err(invalid)?;
     let assembly = assembly_for_machine(library, &tool, &env.machine).map_err(invalid)?;
     Ok(Sweep::new(env.stock.blank(), assembly, env.tolerance))
