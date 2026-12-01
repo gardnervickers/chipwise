@@ -459,10 +459,13 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
     Some((high / std::f64::consts::SQRT_2 * 1000.0).ceil() / 1000.0)
 }
 
-fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
+pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
-    let target = if input.geometry["selected_floor_z"].is_number() {
+    let target = if input.geometry["selected_floor_z"].is_number()
+        || crate::operation_targets::rest_kind(&input.operation.kind)
+            && input.geometry["target_faces"].is_array()
+    {
         Target::Faces(
             serde_json::from_value(input.geometry["target_faces"].clone()).map_err(|err| {
                 input_error(input.operation, format!("Finishing target faces: {err}"))
@@ -600,7 +603,7 @@ fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<(f64, f64)>, NextPlan
     Ok(Some((min.to_radians(), max.to_radians())))
 }
 
-fn bounds_in_chart(
+pub(super) fn bounds_in_chart(
     bounds: crate::Bounds,
     frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
 ) -> Aabb3 {

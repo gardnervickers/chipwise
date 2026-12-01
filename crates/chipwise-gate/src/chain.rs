@@ -77,25 +77,30 @@ pub fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, Failure> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..planning_options(&input.link_options)
+    };
     let ((path, fixture_leftovers), scene, _) = with_environment(
         operation,
         input,
         backend,
         Authorization::None,
-        |job, env, linker| {
-            pipeline::plan_with_fixture_leftovers(
-                job,
-                env,
-                linker,
-                &pipeline::PlanOptions::for_setup(),
-            )
-        },
+        |job, env, linker| pipeline::plan_with_fixture_leftovers(job, env, linker, &options),
     )?;
     Ok(Planned {
         path,
         fixture_leftovers,
         scene,
     })
+}
+
+/// Pipeline options for a standard linker's stock model.
+pub fn planning_options(links: &LinkOptions) -> pipeline::PlanOptions {
+    pipeline::PlanOptions {
+        local_stock_bounds: links.local_stock_clearance,
+        ..pipeline::PlanOptions::default()
+    }
 }
 
 /// Use the standard planning environment and linker with an operation-specific

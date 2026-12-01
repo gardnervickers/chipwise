@@ -530,7 +530,9 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-stockview",
  "chipwise-toolpath",
+ "rayon",
 ]
 
 [[package]]

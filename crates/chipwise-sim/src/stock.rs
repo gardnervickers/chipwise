@@ -539,11 +539,7 @@ impl Ray {
     }
 
     fn has_material(&self, range: Range) -> bool {
-        let first = self.intervals.partition_upper(|high| high <= range.low);
-        self.intervals
-            .from(first)
-            .take_while(|interval| interval.range.low < range.high)
-            .any(|interval| interval.source == UNCUT)
+        self.intervals.has_material(range)
     }
 }
 

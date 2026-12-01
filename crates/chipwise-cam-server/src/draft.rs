@@ -1194,8 +1194,8 @@ fn native_kind(kind: &str) -> &str {
         "tapping" => "tap",
         "threadMill" | "thread_mill" => "thread",
         "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
-        "rest" if supports_kind("rest_pocket") => "rest_pocket",
-        "restRough" => "rest_rough",
+        "rest_pocket" => "rest",
+        "restRough" | "rest-rough" => "rest_rough",
         "parallel" | "finish_3d" => "parallel_finish",
         "contour" | "profile" => "outside_profile",
         "wallFinish" => "wall_finish",
@@ -1472,6 +1472,16 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("boundary", "boundary"),
     ("avoid", "avoid"),
     ("height", "height"),
+    ("restSource", "rest_source"),
+    ("referenceDiameter", "reference_diameter_mm"),
+    ("referenceCornerRadius", "reference_corner_radius_mm"),
+    ("referenceAllowance", "reference_allowance_mm"),
+    ("restTolerance", "rest_tolerance_mm"),
+    ("restOverlap", "rest_overlap_mm"),
+    ("minRestVolume", "minimum_rest_volume_mm3"),
+    ("stockToLeave", "stock_to_leave_mm"),
+    ("restSlope", "rest_slope_deg"),
+    ("offsetPasses", "offset_passes"),
 ];
 
 pub fn client_param(key: &str) -> &str {
@@ -1518,7 +1528,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         ]),
         "threadDirection" => Some(&["bottom_up", "top_down"]),
         "threadHand" => Some(&["right", "left"]),
-        "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
+        "finishStrategy" => Some(&["automatic", "parallel", "waterline", "scallop"]),
+        "restSource" => Some(&["in_process", "reference_tool"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
         "compensation" => Some(&["computer", "wear"]),
@@ -1541,7 +1552,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         }
         return None;
     }
-    if matches!(key, "slopeMin" | "slopeMax") {
+    if matches!(key, "slopeMin" | "slopeMax" | "restSlope") {
         return (!value.is_null()
             && !value
                 .as_f64()
@@ -1577,6 +1588,12 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             | "radial_allowance_mm"
             | "bottom_allowance_mm"
             | "breakthrough"
+            | "offsetPasses"
+            | "referenceCornerRadius"
+            | "referenceAllowance"
+            | "restOverlap"
+            | "minRestVolume"
+            | "stockToLeave"
             | "floorOffset"
             | "maxTilt"
     );
@@ -1627,6 +1644,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 | "finishPasses"
                 | "finishStepdown"
                 | "totalDepth"
+                | "referenceDiameter"
+                | "restTolerance"
                 | "maxSegment"
                 | "maxFanning"
                 | "nearRuledTolerance"
@@ -1650,6 +1669,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     if matches!(
         key,
         "tabCount"
+            | "offsetPasses"
             | "passes"
             | "finishPasses"
             | "radialPasses"

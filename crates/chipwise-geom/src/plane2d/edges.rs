@@ -93,29 +93,49 @@ pub fn classify_open_contour(
     stock: &Region2,
     clearance_mm: f64,
 ) -> Result<Vec<ClassifiedEdge2>> {
-    if !clearance_mm.is_finite() {
-        return Err(Plane2dError::Resolution("invalid stock clearance"));
-    }
-    let partition = ClearancePartition::new(stock);
-    let mut result = Vec::new();
-    for (segment_index, &segment) in contour.segments().iter().enumerate() {
-        let query = QuerySegment::new(segment)?;
-        for (fraction, open) in partition.intervals_for(&query, clearance_mm)? {
-            result.push(ClassifiedEdge2 {
-                component_index: 0,
-                boundary_index: 0,
-                segment_index,
-                segment,
-                fraction,
-                kind: if open {
-                    EdgeKind::Open
-                } else {
-                    EdgeKind::Closed
-                },
-            });
+    ContourClassifier::new(stock, clearance_mm)?.classify(contour)
+}
+
+/// Reuses the signed-clearance boundary index across directed contours.
+pub struct ContourClassifier<'a> {
+    partition: ClearancePartition<'a>,
+    clearance_mm: f64,
+}
+
+impl<'a> ContourClassifier<'a> {
+    /// Prepare classification against one fixed stock boundary and clearance.
+    pub fn new(stock: &'a Region2, clearance_mm: f64) -> Result<Self> {
+        if !clearance_mm.is_finite() {
+            return Err(Plane2dError::Resolution("invalid stock clearance"));
         }
+        Ok(Self {
+            partition: ClearancePartition::new(stock),
+            clearance_mm,
+        })
     }
-    Ok(result)
+
+    /// Classify a directed contour, retaining its seam and winding.
+    pub fn classify(&self, contour: &super::Contour2) -> Result<Vec<ClassifiedEdge2>> {
+        let mut result = Vec::new();
+        for (segment_index, &segment) in contour.segments().iter().enumerate() {
+            let query = QuerySegment::new(segment)?;
+            for (fraction, open) in self.partition.intervals_for(&query, self.clearance_mm)? {
+                result.push(ClassifiedEdge2 {
+                    component_index: 0,
+                    boundary_index: 0,
+                    segment_index,
+                    segment,
+                    fraction,
+                    kind: if open {
+                        EdgeKind::Open
+                    } else {
+                        EdgeKind::Closed
+                    },
+                });
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// Bounds on the largest wall-to-part gap on a physical stock edge.

@@ -486,12 +486,9 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
 fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
     let legacy = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
     let mut draft = Draft::new("cube.step", "test-part");
-    for kind in [
-        "parallel_finish",
-        "waterline_finish",
-        "scallop_finish",
-        "facing",
-    ] {
+    let finish_kinds = ["parallel_finish", "waterline_finish", "scallop_finish"];
+    let rest_kinds = ["rest_rough", "rest", "pencil"];
+    for kind in finish_kinds.into_iter().chain(rest_kinds).chain(["facing"]) {
         draft.engine.operations.push(Operation {
             id: kind.into(),
             kind: kind.into(),
@@ -504,7 +501,7 @@ fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
         json!({"kind":"edgeLoop","edges":["edge-0","edge-2"]}),
         json!({"kind":"silhouette"}),
     ];
-    for kind in ["parallel_finish", "waterline_finish", "scallop_finish"] {
+    for kind in finish_kinds {
         for source in &sources {
             for mode in ["inside", "center", "on", "outside"] {
                 draft
@@ -551,6 +548,28 @@ fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
                 "{invalid}"
             );
         }
+    }
+    for kind in rest_kinds {
+        let limits = json!({
+            "containment":legacy,
+            "avoid":[{"name":"Keep clear","faces":["face-0"]}],
+            "height":{"bottom":-1,"top":3},
+            "slopeMax":85,
+        });
+        draft
+            .edit_op(None, kind, &json!({"params":limits}))
+            .unwrap();
+        assert_eq!(draft.ops[kind].params, *limits.as_object().unwrap());
+        let mut candidate = draft.clone();
+        assert!(
+            candidate
+                .edit_op(
+                    None,
+                    kind,
+                    &json!({"params":{"boundary":{"mode":"on","source":{"kind":"silhouette"}}}}),
+                )
+                .is_err()
+        );
     }
     for key in ["boundary", "containment", "avoid", "height", "slopeMax"] {
         assert!(

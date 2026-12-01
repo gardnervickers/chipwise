@@ -3,13 +3,14 @@ use chipwise_contact::{
     ObstacleKind,
 };
 use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, Unit3};
-use chipwise_stockview::{StockDistance, StockView};
+use chipwise_stockview::{LocalStockClearance, StockDistance, StockView};
 use std::sync::{Arc, OnceLock};
 
 /// Stock at a fixed-axis operation boundary, with an optional lazy mesh
 /// fallback for hole making.
 pub(super) struct LocalStock<'a> {
     pub(super) view: &'a dyn StockView,
+    pub(super) scoped: Option<&'a LocalStockClearance<'a>>,
     backend: ContactBackend,
     fallback: Option<OnceLock<Result<StockScenes<'a>, String>>>,
 }
@@ -22,9 +23,15 @@ impl<'a> LocalStock<'a> {
     ) -> Self {
         Self {
             view,
+            scoped: None,
             backend,
             fallback: allow_boundary_fallback.then(OnceLock::new),
         }
+    }
+
+    pub(super) fn with_scope(mut self, scoped: Option<&'a LocalStockClearance<'a>>) -> Self {
+        self.scoped = scoped;
+        self
     }
 
     pub(super) fn allows_boundary_fallback(&self) -> bool {

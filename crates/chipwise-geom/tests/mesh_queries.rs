@@ -163,6 +163,8 @@ fn closest_point_reports_local_feature_and_winding_normal() {
         ),
     ] {
         let hit = tree.closest_point(query, 1.0).unwrap();
+        assert_eq!(tree.closest_point_on_triangle(query, 0), Some(hit));
+        assert!(tree.closest_point_on_triangle(query, 1).is_none());
         assert_eq!(hit.feature, feature);
         assert_eq!(hit.face, face);
         assert_eq!(hit.triangle, 0);
