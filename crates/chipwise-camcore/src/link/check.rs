@@ -101,11 +101,34 @@ impl SupportCache {
 
 // Geometry on env.scene is fixed for this operation. This cache contains
 // only exact, certified chords. It survives stock commits because stock is
-// checked independently, and is used only on the serial connector path.
+// checked independently.
 type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
 
 #[derive(Default)]
 pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
+
+impl LineCertificates {
+    fn key(motion: Motion) -> Option<LineKey> {
+        let Curve3::Line { from, to } = motion.curve else {
+            return None;
+        };
+        let key = |point: Point3| point.to_array().map(f64::to_bits);
+        let mut ends = [key(from), key(to)];
+        ends.sort_unstable();
+        Some((ends[0], ends[1], key(motion.axis.get())))
+    }
+
+    fn contains(&self, key: LineKey) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+    }
+
+    fn insert(&self, key: LineKey) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    }
+}
 
 pub(super) struct LinkAvoids<'a> {
     scenes: &'a AvoidScenes<'a>,
@@ -286,24 +309,19 @@ impl<'a> Checks<'a, '_, '_> {
         if motion.curve.validate(CURVE_EPS).is_err() {
             return Ok(false);
         }
-        let Curve3::Line { from, to } = motion.curve else {
+        self.certified_line(motion, true)
+    }
+
+    fn certified_line(&self, motion: Motion, exterior: bool) -> Result<bool, PlanError> {
+        let Some(key) = LineCertificates::key(motion) else {
             return self.scene_clear(&motion.path());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        let key = |point: Point3| point.to_array().map(f64::to_bits);
-        let mut ends = [key(from), key(to)];
-        ends.sort_unstable();
-        let key = (ends[0], ends[1], key(motion.axis.get()));
-        let mut cache = self
-            .line_certificates
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if cache.contains(&key) {
+        if self.line_certificates.contains(key) {
             return Ok(true);
         }
         let path = motion.path();
-        let clear = if self.exterior_scene(motion) {
+        let clear = if exterior && self.exterior_scene(motion) {
             match &self.avoid {
                 Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
                 None => true,
@@ -312,7 +330,7 @@ impl<'a> Checks<'a, '_, '_> {
             self.scene_clear(&path)?
         };
         if clear {
-            cache.insert(key);
+            self.line_certificates.insert(key);
         }
         Ok(clear)
     }
@@ -542,9 +560,16 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        Ok(motion.curve.validate(CURVE_EPS).is_ok()
-            && self.stock_clear(motion, cutting, margin)?
-            && self.scene_clear(&motion.path())?)
+        if motion.curve.validate(CURVE_EPS).is_err()
+            || !self.stock_clear(motion, cutting, margin)?
+        {
+            return Ok(false);
+        }
+        if self.options.prefer_local_link && self.avoid.is_none() {
+            self.certified_line(motion, false)
+        } else {
+            self.scene_clear(&motion.path())
+        }
     }
 
     pub(super) fn path(
@@ -565,6 +590,9 @@ impl<'a> Checks<'a, '_, '_> {
                 cutting,
                 margin,
             );
+        if motions.len() >= 4 && self.options.prefer_local_link && self.avoid.is_none() {
+            return self.batched_path(motions, cutting, margin, stock_clear);
+        }
         let check = |motion: &Motion| {
             if stock_clear {
                 Ok(motion.curve.validate(CURVE_EPS).is_ok() && self.scene_clear(&motion.path())?)
@@ -602,6 +630,103 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         Ok(true)
+    }
+
+    fn batched_path(
+        &self,
+        motions: &[Motion],
+        cutting: bool,
+        margin: f64,
+        stock_clear: bool,
+    ) -> Result<bool, PlanError> {
+        let enabled = stats::enabled();
+        let stock: Vec<_> = motions
+            .par_iter()
+            .map(|motion| {
+                stats::measure(enabled, || {
+                    if motion.curve.validate(CURVE_EPS).is_err() {
+                        return Ok(false);
+                    }
+                    if !stock_clear && !self.stock_clear(*motion, cutting, margin)? {
+                        return Ok(false);
+                    }
+                    self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+                    Ok(true)
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(motions.len());
+        let mut pending = Vec::new();
+        for (&motion, (ready, work)) in motions.iter().zip(stock) {
+            stats::record(|total| total.merge(work));
+            let key = LineCertificates::key(motion);
+            if matches!(ready, Ok(true))
+                && !key.is_some_and(|key| self.line_certificates.contains(key))
+            {
+                pending.push((results.len(), motion.path(), key));
+            }
+            results.push(ready);
+        }
+        let paths: Vec<_> = pending.iter().map(|(_, path, _)| path).collect();
+        let checked = self.fixed_scene_batch(&paths);
+        for ((index, _, key), (outcome, work)) in pending.into_iter().zip(checked) {
+            stats::record(|total| total.merge(work));
+            results[index] = outcome.map(|blocked| blocked.is_none());
+            if matches!(results[index], Ok(true))
+                && let Some(key) = key
+            {
+                self.line_certificates.insert(key);
+            }
+        }
+        for result in results {
+            if !result? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn fixed_scene_batch(
+        &self,
+        paths: &[&FixedAxisCurve],
+    ) -> Vec<(Result<Option<Point3>, PlanError>, PlanWork)> {
+        let tolerance = self.env.tolerance.total();
+        let mut results = Vec::with_capacity(paths.len());
+        let mut pending = Vec::new();
+        for (index, &path) in paths.iter().enumerate() {
+            let bounded = self.fixed.sweep_bounds_clear(path, tolerance);
+            if !bounded {
+                pending.push((index, path));
+            }
+            results.push((
+                Ok(None),
+                PlanWork {
+                    bounded_path_checks: usize::from(bounded),
+                    ..PlanWork::default()
+                },
+            ));
+        }
+        let paths: Vec<_> = pending.iter().map(|&(_, path)| path).collect();
+        let checked = scene_sweeps(
+            self.env.scene,
+            self.env.assembly,
+            &paths,
+            self.sweep(),
+            tolerance,
+        );
+        for ((index, path), (outcome, work)) in pending.into_iter().zip(checked) {
+            self.count.fetch_add(
+                work.swept_checks + usize::from(outcome.is_err()),
+                Ordering::Relaxed,
+            );
+            results[index] = (
+                outcome
+                    .map(|block| block.map(|block| path.pose(block.parameter()).tip))
+                    .map_err(|error| self.contact(path.pose(0.0).tip, error)),
+                work,
+            );
+        }
+        results
     }
 
     // A single swept enclosure can certify the stock side of a fixed-axis
@@ -795,33 +920,14 @@ impl<'a> Checks<'a, '_, '_> {
                 };
             }
         }
-        let tolerance = self.env.tolerance.total();
-        pending.retain(|&(i, curve)| {
-            if results[i].0.is_err() {
-                return false;
-            }
-            let bounded = self.fixed.sweep_bounds_clear(curve, tolerance);
-            results[i].1.bounded_path_checks += usize::from(bounded);
-            !bounded
-        });
+        pending.retain(|&(i, _)| results[i].0.is_ok());
         let motions: Vec<_> = pending.iter().map(|&(_, curve)| curve).collect();
-        let checked = scene_sweeps(
-            self.env.scene,
-            self.env.assembly,
-            &motions,
-            self.sweep(),
-            tolerance,
-        );
-        for ((i, curve), (outcome, work)) in pending.into_iter().zip(checked) {
-            self.count.fetch_add(
-                work.swept_checks + usize::from(outcome.is_err()),
-                Ordering::Relaxed,
-            );
+        for ((i, _), (outcome, work)) in pending.into_iter().zip(self.fixed_scene_batch(&motions)) {
             results[i].1.merge(work);
             results[i].0 = match outcome {
-                Err(error) => Err(self.contact(curve.pose(0.0).tip, error)),
-                Ok(Some(block)) => Err(self.error(
-                    curve.pose(block.parameter()).tip,
+                Err(error) => Err(error),
+                Ok(Some(at)) => Err(self.error(
+                    at,
                     PlanErrorKind::CollisionUnresolved,
                     "A curved cutting move cannot clear the part and fixed obstacles.",
                 )),
