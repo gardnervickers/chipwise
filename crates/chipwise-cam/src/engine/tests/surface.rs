@@ -259,6 +259,7 @@ fn run(
 ) -> GateRun {
     let targets = faces.iter().map(|face| (*face).into()).collect::<Vec<_>>();
     GateRun::run(&Slice {
+        preparation: &[],
         case,
         operation: op,
         machine,

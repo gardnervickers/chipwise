@@ -1,7 +1,7 @@
 //! Constant-cusp finishing through contact, linking, posting and replay.
 
 use chipwise_camcheck::coupon::{
-    blade::{AIRFOIL_FACES, BLADE_CASE_ID, BladeParams},
+    blade::{AIRFOIL_FACES, BladeParams, prepared_ball_case},
     scallop::{self, BALL_RADIUS_MM, CUSP_MM, FACE, RIM_MM, Surface},
 };
 use chipwise_camcore::{
@@ -280,6 +280,7 @@ fn scallop_mold_preview_plan_budget() {
     assert!(total.0 >= 0.95 * total.1, "{areas:?}");
     assert!(floor.0 >= 0.95 * floor.1);
     verified(GateRun::run(&Slice {
+        preparation: &[],
         case: &case,
         operation: &op,
         machine: "xyz",
@@ -555,9 +556,11 @@ impl Chart for BladeChart {
 }
 
 #[test]
-#[ignore = "blade LeadLean replays but its nominal cycle time is 1.07e6 s against 1800 s; follow-up"]
+#[ignore = "prepared blade cycle-time gate under investigation"]
 fn scallop_blade_lead_lean_posts_and_replays() {
-    let mut case = coupon(BLADE_CASE_ID);
+    let mut case = prepared_ball_case().unwrap();
+    // The authored Ball4 finish is replaced by the scallop under test.
+    let (_, preparation) = case.operations.split_last().unwrap();
     case.cusp.clear();
     let chart = BladeChart(BladeParams::default());
     let policy = LeadLean {
@@ -583,6 +586,7 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         directions: 8,
     };
     let report = GateRun::run(&Slice {
+        preparation,
         case: &case,
         operation: &op,
         machine: "xyzac-table-table",
@@ -590,8 +594,22 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         setup: Setup::default(),
         target_faces: &AIRFOIL_FACES.map(str::to_owned),
         spacing_mm: 0.22,
-        link_options: links(OrderingMode::AsGiven),
+        link_options: LinkOptions {
+            stock_linking: StockLinking::Incoming,
+            local_stock_clearance: true,
+            allow_rapids_inside_stock_bound: true,
+            ..links(OrderingMode::AsGiven)
+        },
         assembly: None,
     });
+    if let Some(lowered) = &report.lowered {
+        let mut by_kind = BTreeMap::<_, (usize, f64)>::new();
+        for motion in lowered.moves() {
+            let (count, seconds) = by_kind.entry(format!("{:?}", motion.semantic)).or_default();
+            *count += 1;
+            *seconds += motion.achievable_duration_s();
+        }
+        eprintln!("blade scallop achievable time by move kind: {by_kind:?}");
+    }
     verified(report);
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chipwise_camcheck::{Case, Fixture};
+use chipwise_camcheck::{Case, Fixture, Operation};
 use chipwise_camcore::{
     axis::{AxisCtx, AxisPolicy, AxisRequest, Fixed, PassPoint},
     chart::PlaneChart,
@@ -65,6 +65,7 @@ fn verify(
     let mut operation = operation(&case, "plane-lines", &chart, pattern, policy);
     operation.region = Some(&region);
     GateRun::verify(&Slice {
+        preparation: &[],
         case: &case,
         operation: &operation,
         machine,
@@ -93,6 +94,53 @@ fn plane_lines_z_up_and_tilted_fixed_axis() {
                 if axis.angle_to(cut_axis) < 1e-8));
         }
     }
+}
+
+#[test]
+fn prepared_slice_measures_removal_after_preparation() {
+    let case = part();
+    let policy = Fixed(Unit3::Z);
+    let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap();
+    let chart = PlaneChart::new(frame);
+    let region = Region2::rectangle(Point2::new(-2.0, -1.6), Point2::new(2.0, 1.6)).unwrap();
+    let mut finish = operation(&case, "plane-finish", &chart, &ROWS, &policy);
+    finish.region = Some(&region);
+    finish.allowance = 0.06;
+    let mut slice = Slice {
+        preparation: &[],
+        case: &case,
+        operation: &finish,
+        machine: "xyz",
+        dialect: "iso-tcp",
+        setup: Setup::default(),
+        assembly: None,
+        target_faces: &["top".into()],
+        spacing_mm: 0.12,
+        link_options: stock_entry(),
+    };
+    let prep = verify(&ROWS, &policy, "xyz", "iso-tcp", Setup::default());
+    let preparation = [Operation {
+        path: prep.canonical.unwrap(),
+        allowance_mm: 0.01,
+        target_faces: Vec::new(),
+    }];
+    assert!(
+        GateRun::run(&slice)
+            .gates
+            .iter()
+            .any(|gate| gate.name == "stock_removed" && gate.pass)
+    );
+    slice.preparation = &preparation;
+    let report = GateRun::run(&slice);
+    let removed = report
+        .gates
+        .iter()
+        .find(|gate| gate.name == "stock_removed");
+    assert!(
+        removed.is_some_and(|gate| !gate.pass),
+        "{:?}",
+        report.failure
+    );
 }
 
 #[test]

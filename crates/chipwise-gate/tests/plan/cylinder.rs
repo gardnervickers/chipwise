@@ -44,6 +44,7 @@ fn cylinder_trace_crosses_the_seam() {
     let mut op = operation(&case, "seam-trace", &chart, &trace, &ChartNormal);
     op.allowance = 0.0;
     let report = GateRun::verify(&Slice {
+        preparation: &[],
         case: &case,
         operation: &op,
         machine: "xyza-table",

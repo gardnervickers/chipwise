@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, fmt};
 use chipwise_camcheck::{
     Case, Operation,
     gate::{Gate, standard_gates},
-    metrics,
+    metrics, sweep,
 };
 use chipwise_camcore::{
     link::LinkOptions,
@@ -20,8 +20,10 @@ use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Lowered, Setup, profiles};
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_sim::stock::{Settings, StockShape, simulate_poses};
-use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_sim::stock::{Settings, Simulation, StockShape, simulate_poses};
+use chipwise_stockview::{
+    AnalyticStock, CommitOptions, DexelStock, StockBlank, StockView, ToolTable,
+};
 use chipwise_toolpath::{MoveKind, Toolpath};
 
 use chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput};
@@ -29,8 +31,13 @@ use chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput};
 /// One framework operation on an independently described part and stock blank.
 pub struct Slice<'a> {
     /// Coupon geometry, stock blank, fixtures, tool catalog and optional expectations.
-    /// The runner uses the blank to start both planning and posted replay.
+    /// The runner starts both stock models from this blank.
     pub case: &'a Case,
+    /// Prior canonical operations in execution order, in the same part frame.
+    /// Their final material is used for linking and replay. The gates score the
+    /// operation under test, with cycle time and stock removal measured from
+    /// the end of preparation.
+    pub preparation: &'a [Operation],
     /// Operation inputs, including the extension points under test.
     pub operation: &'a OpInput<'a>,
     /// Name from the bundled machine profile registry.
@@ -197,6 +204,10 @@ impl GateRun {
         let stock = AnalyticStock::new(blank(case.stock), tolerance.total())
             .map_err(|e| failure(Stage::Configure, e))?;
         chain::lookup_dialect(slice.dialect)?;
+        let prepared = prepare_planning_stock(slice, &stock, tolerance)?;
+        let stock: &dyn StockView = prepared
+            .as_ref()
+            .map_or(&stock, |prepared| prepared as &dyn StockView);
         let fixtures: Vec<_> = case
             .fixtures
             .iter()
@@ -215,7 +226,7 @@ impl GateRun {
                 machine: &machine,
                 setup: &setup,
                 tolerance,
-                stock: &stock,
+                stock,
                 link_options: slice.link_options.clone(),
             },
         );
@@ -238,7 +249,7 @@ impl GateRun {
             setup: &setup,
             tolerance,
             scene: &scene,
-            stock: &stock,
+            stock,
             tools: &BTreeMap::from([(
                 job.tool.0.clone(),
                 LowerTool {
@@ -285,9 +296,14 @@ impl GateRun {
             .count();
         let decoded = chain::decode_posted(lowering, posted, slice.spacing_mm)?;
         self.stages.push(Stage::Parse);
-        let replay = decoded
-            .simulate(&case)
-            .map_err(|e| failure(Stage::Simulate, e))?;
+        let (replay, incoming_volume) = if slice.preparation.is_empty() {
+            (decoded.simulate(&case), None)
+        } else {
+            let incoming = replay_preparation(slice)?;
+            let volume = incoming.summary.remaining_mm3;
+            (decoded.simulate_from_stock(&case, incoming), Some(volume))
+        };
+        let replay = replay.map_err(|e| failure(Stage::Simulate, e))?;
         self.stages.push(Stage::Simulate);
 
         let mut metrics = replay
@@ -313,20 +329,26 @@ impl GateRun {
             1.0,
             None,
         ));
-        // Use the same sampling grid for both volumes, including when a
-        // cylindrical blank's discretized volume differs from its exact one.
-        let uncut = simulate_poses(
-            &[],
-            case.stock,
-            &BTreeMap::new(),
-            None,
-            Settings {
-                spacing: Some(slice.spacing_mm),
-                finish_tolerance: 0.0,
-            },
-        )
-        .map_err(|e| failure(Stage::Verify, e))?;
-        let removed = uncut.summary.remaining_mm3 - replay.sweep.simulation.summary.remaining_mm3;
+        // Compare both volumes on the same grid, including for cylinders.
+        let incoming_volume = match incoming_volume {
+            Some(volume) => volume,
+            None => {
+                simulate_poses(
+                    &[],
+                    case.stock,
+                    &BTreeMap::new(),
+                    None,
+                    Settings {
+                        spacing: Some(slice.spacing_mm),
+                        finish_tolerance: 0.0,
+                    },
+                )
+                .map_err(|e| failure(Stage::Verify, e))?
+                .summary
+                .remaining_mm3
+            }
+        };
+        let removed = incoming_volume - replay.sweep.simulation.summary.remaining_mm3;
         self.gates.push(Gate::at_least(
             "stock_removed",
             "removed_volume_mm3",
@@ -347,6 +369,94 @@ impl GateRun {
         self.stages.push(Stage::Verify);
         Ok(())
     }
+}
+
+fn prepare_planning_stock(
+    slice: &Slice<'_>,
+    blank: &AnalyticStock,
+    tolerance: ToleranceBudget,
+) -> Result<Option<DexelStock>, Failure> {
+    if slice.preparation.is_empty() {
+        return Ok(None);
+    }
+    let mut tools = ToolTable::new();
+    for operation in slice.preparation {
+        let id = &operation.path.tool;
+        if tools.get(id).is_none() {
+            let tool = slice.case.tool(&id.0).ok_or_else(|| {
+                failure(
+                    Stage::Configure,
+                    format!("Preparation tool {} is absent from the case", id.0),
+                )
+            })?;
+            tools.insert(
+                id.clone(),
+                tool.assembly().map_err(|e| failure(Stage::Configure, e))?,
+            );
+        }
+    }
+    // As in the app, keep the maximum transverse distance to a native ray
+    // within the tolerance used for planning.
+    let spacing = slice.spacing_mm.min(tolerance.total() * 2.0_f64.sqrt());
+    let mut stock = DexelStock::from_analytic(
+        blank,
+        Settings {
+            spacing: Some(spacing),
+            finish_tolerance: tolerance.total(),
+        },
+    )
+    .map_err(|e| failure(Stage::Configure, e))?;
+    for operation in slice.preparation {
+        stock = stock
+            .commit(
+                &operation.path,
+                &tools,
+                CommitOptions {
+                    budget: tolerance,
+                    ..CommitOptions::default()
+                },
+            )
+            .map_err(|e| failure(Stage::Configure, e))?;
+        if let Some(collision) = stock
+            .last_commit()
+            .and_then(|commit| commit.collisions.first())
+        {
+            return Err(failure(
+                Stage::Configure,
+                format!(
+                    "Preparation {} hit stock: {collision:?}",
+                    operation.path.op.0
+                ),
+            ));
+        }
+    }
+    Ok(Some(stock))
+}
+
+fn replay_preparation(slice: &Slice<'_>) -> Result<Simulation, Failure> {
+    let mut case = slice.case.clone();
+    case.operations = slice.preparation.to_vec();
+    let replay = sweep::sweep(&case, sweep::Level::L3, slice.spacing_mm)
+        .map_err(|e| failure(Stage::Simulate, e))?;
+    if let Some(collision) = replay.simulation.collisions.first() {
+        return Err(failure(
+            Stage::Simulate,
+            format!("Preparation hit stock: {collision:?}"),
+        ));
+    }
+    if let Some(collision) = replay.fixture_collisions.first() {
+        return Err(failure(
+            Stage::Simulate,
+            format!("Preparation hit a fixture: {collision:?}"),
+        ));
+    }
+    if let Some(collision) = replay.part_collisions.first() {
+        return Err(failure(
+            Stage::Simulate,
+            format!("Preparation hit the part: {collision:?}"),
+        ));
+    }
+    Ok(replay.simulation)
 }
 
 fn failure(stage: Stage, detail: impl fmt::Display) -> Failure {

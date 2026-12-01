@@ -337,7 +337,14 @@ pub fn measure(
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     // This alternate replay supplies only leftover volume,
                     // which is independent of authorized removal.
-                    entry.insert(simulate(case, &sweep.motion, spacing_mm, allowance, None)?)
+                    entry.insert(simulate(
+                        case,
+                        &sweep.motion,
+                        spacing_mm,
+                        allowance,
+                        sweep.incoming.as_deref(),
+                        None,
+                    )?)
                 }
             }
         };

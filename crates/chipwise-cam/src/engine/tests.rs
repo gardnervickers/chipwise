@@ -547,6 +547,7 @@ impl NextPlanner for MoldDomeReplay {
                 .expect("mold dome cap");
             case.face_sets.insert("cap".into(), [cap].into());
             let report = GateRun::run(&Slice {
+                preparation: &[],
                 case: &case,
                 operation: op,
                 machine: "xyz",

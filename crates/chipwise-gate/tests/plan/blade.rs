@@ -169,6 +169,7 @@ fn blade_slice<'a>(
     dialect: &'a str,
 ) -> Slice<'a> {
     Slice {
+        preparation: &[],
         case,
         operation,
         machine,
