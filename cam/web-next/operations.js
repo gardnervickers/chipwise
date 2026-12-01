@@ -281,9 +281,11 @@ export function opPanel(s) {
   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
-  const restNotes = (readouts.restNotes || []).map(({kind,location,volumeMm3}) => {
-    const reason = kind === 'below_minimum_volume' ? 'Residue below minimum volume' : 'No reachable pass found';
+  const restNotes = (readouts.restNotes || []).map(({kind,location,volumeMm3,levelZMm}) => {
     const point = location.map((axis) => fmt(axis)).join(', ');
+    if (kind === 'open_part_section')
+      return `Skipped a region at chart Z ${fmt(levelZMm,' mm')} because the part section is open near part coordinates (${point}) mm.`;
+    const reason = kind === 'below_minimum_volume' ? 'Residue below minimum volume' : 'No reachable pass found';
     return `${reason}. ${fmt(volumeMm3,' mm³')} near part coordinates (${point}) mm.`;
   });
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;

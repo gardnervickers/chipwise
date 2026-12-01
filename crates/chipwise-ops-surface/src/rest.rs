@@ -53,25 +53,30 @@ pub struct RestSettings {
     pub overlap_mm: f64,
 }
 
-/// Reason a measured stock region was skipped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Reason a stock region or cutting level was skipped.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RestNoteKind {
     /// The sampled volume is smaller than the minimum set by the operation.
     BelowMinimumVolume,
     /// No reachable cutting pass was found for this region and selection.
     Unreachable,
+    /// The nominal part section is open at this cutting level.
+    OpenPartSection {
+        /// Scheduled cutting level along the chart axis, in mm.
+        level_z_mm: f64,
+    },
 }
 
 /// Diagnostic about stock left in the part frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RestNote {
-    /// Why the region was skipped.
+    /// Why the region or cutting level was skipped.
     pub kind: RestNoteKind,
-    /// Part-frame sample at the thickest point of the residue.
+    /// Thickest residue sample or open section endpoint, in the part frame.
     pub location: Point3,
-    /// Sampled region volume above the allowance and tolerance, in mm³.
+    /// Sampled region volume above the allowance and tolerance, in mm³. Zero for section notes.
     pub volume_mm3: f64,
-    /// Maximum sampled material thickness beyond the allowance, in mm.
+    /// Maximum sampled thickness beyond the allowance, in mm. Zero for section notes.
     pub max_thickness_mm: f64,
 }
 

@@ -1,6 +1,6 @@
 //! Fixed-axis rest roughing with stock-clipped level regions.
 
-use std::sync::Mutex;
+use std::{collections::BTreeSet, sync::Mutex};
 
 use chipwise_camcore::{
     pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx},
@@ -9,8 +9,11 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{LevelContact, LevelOptions, PlanarLevel, build_level};
 use chipwise_geom::{
-    Aabb2, Bvh, Point2,
-    plane2d::{BooleanOp, Contour2, EdgeKind, OffsetOptions, Region2, Seg2, classify_open_contour},
+    Aabb2, Bvh, Point2, Point3,
+    plane2d::{
+        BooleanOp, Contour2, EdgeKind, OffsetOptions, Plane2dError, Region2, Seg2,
+        classify_open_contour,
+    },
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, PoseSample};
@@ -92,6 +95,7 @@ impl Pattern for RestRough<'_> {
                 .clamp(1e-7, 0.001),
         };
         let mut result = Vec::new();
+        let mut open_levels = BTreeSet::new();
         for component in &residue.components {
             let start = result.len();
             let domain = Aabb2 {
@@ -109,7 +113,7 @@ impl Pattern for RestRough<'_> {
                 for i in 1..=(count as usize).max(1) {
                     ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                     let height = (top - i as f64 * self.stepdown_mm).max(bottom);
-                    let level = level_region(
+                    let level = match level_region(
                         &residue,
                         self.part,
                         &contact,
@@ -118,7 +122,21 @@ impl Pattern for RestRough<'_> {
                         height,
                         spacing,
                         options,
-                    )?;
+                    )? {
+                        LevelOutcome::Ready(level) => level,
+                        LevelOutcome::OpenPartSection { location } => {
+                            // The part section is shared by components at this height.
+                            if open_levels.insert(height.to_bits()) {
+                                residue.notes.push(RestNote {
+                                    kind: RestNoteKind::OpenPartSection { level_z_mm: height },
+                                    location,
+                                    volume_mm3: 0.0,
+                                    max_thickness_mm: 0.0,
+                                });
+                            }
+                            continue;
+                        }
+                    };
                     if level.centres.components().is_empty() {
                         continue;
                     }
@@ -264,6 +282,11 @@ pub(crate) struct LevelRegion {
     front: Region2,
 }
 
+pub(crate) enum LevelOutcome {
+    Ready(LevelRegion),
+    OpenPartSection { location: Point3 },
+}
+
 /// Compute the admissible tool-centre region for one level independently of
 /// the filler. A future adaptive filler can consume these same regions.
 pub(crate) fn level_region(
@@ -275,7 +298,7 @@ pub(crate) fn level_region(
     height: f64,
     spacing: f64,
     options: OffsetOptions,
-) -> Result<LevelRegion, PlanError> {
+) -> Result<LevelOutcome, PlanError> {
     let ctx = residue.ctx;
     let frame = residue.frame;
     let free = free_region(
@@ -287,7 +310,7 @@ pub(crate) fn level_region(
         options,
     )?;
     if free.components().is_empty() {
-        return Ok(LevelRegion::default());
+        return Ok(LevelOutcome::Ready(LevelRegion::default()));
     }
     // Query inside the cutting slab. At a coplanar floor, the section below
     // would still include the plate that is intentionally retained.
@@ -318,17 +341,14 @@ pub(crate) fn level_region(
             break;
         }
     }
-    if nominal.iter().any(|path| !path.closed) {
-        return Err(PlanError::new(
-            ctx.op,
-            Stage::Pattern,
-            Some(frame.point(domain.center(), sample_height)),
-            PlanErrorKind::ToleranceNotAchievable,
-            "The protected part section has an open contour.",
-        ));
-    }
-    let nominal = Region2::from_contours(
-        nominal
+    let open = nominal
+        .iter()
+        .find(|path| !path.closed)
+        .map(|path| path.polyline.points()[0]);
+    let nominal = if open.is_some() {
+        None
+    } else {
+        let contours = nominal
             .iter()
             .map(|path| {
                 let points = path.polyline.points();
@@ -342,11 +362,13 @@ pub(crate) fn level_region(
                 Contour2::from_bulges(&bulges, true, options.tolerance_mm)
             })
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| invalid(ctx, error.to_string()))?,
-        options.tolerance_mm,
-    )
-    .map_err(|error| invalid(ctx, error.to_string()))?;
-    let geometry = |error: chipwise_geom::plane2d::Plane2dError| {
+            .map_err(|error| invalid(ctx, error.to_string()))?;
+        Some(
+            Region2::from_contours(contours, options.tolerance_mm)
+                .map_err(|error| invalid(ctx, error.to_string()))?,
+        )
+    };
+    let geometry = |error: Plane2dError| {
         PlanError::new(
             ctx.op,
             Stage::Pattern,
@@ -357,11 +379,7 @@ pub(crate) fn level_region(
     };
     let blank = Region2::rectangle(domain.min, domain.max).map_err(geometry)?;
     let stock = section.as_ref().map_or(&blank, |section| &section.region);
-    let mut material = stock
-        .boolean(&nominal, BooleanOp::Difference, options)
-        .map_err(geometry)?
-        .region;
-    if let Some((tool, contact)) = reference {
+    let removed = if let Some((tool, contact)) = reference {
         // A flat cutter can remove a point at this height exactly when
         // a valid cutter centre lies within one radius at that height.
         let radius = tool.diameter_mm * 0.5;
@@ -373,40 +391,64 @@ pub(crate) fn level_region(
             radius,
             options,
         )?;
-        let removed = centres.offset(radius, options).map_err(geometry)?.region;
-        material = material
-            .boolean(&removed, BooleanOp::Difference, options)
-            .map_err(geometry)?
-            .region;
-    }
+        Some(centres.offset(radius, options).map_err(geometry)?.region)
+    } else {
+        None
+    };
     let sample_radius = ctx
         .cutter
         .profile()
         .radius_at(sample_height - height)
         .unwrap_or(0.0);
-    // Keep the first ring inside the material's cutting footprint. At the
-    // full-radius offset the cutter would only touch the stock boundary.
-    let inset = spacing.min(sample_radius * 0.5);
-    let reachable = material
-        .offset(sample_radius - inset, options)
-        .map_err(geometry)?
-        .region;
-    let free = if let Some(selected) = ctx.region {
-        free.boolean(selected, BooleanOp::Intersection, options)
-            .map_err(geometry)?
-            .region
-    } else {
-        free
+    let make_level = || -> chipwise_geom::plane2d::Result<LevelRegion> {
+        let mut material = match nominal {
+            Some(nominal) => {
+                stock
+                    .boolean(&nominal, BooleanOp::Difference, options)?
+                    .region
+            }
+            None => {
+                // The accessible footprint at the sample slice is the union of
+                // cutter disks over the free centres. Usable cutting centres
+                // are still clipped to the contact solution below.
+                let footprint = free.offset(sample_radius, options)?.region;
+                stock
+                    .boolean(&footprint, BooleanOp::Intersection, options)?
+                    .region
+            }
+        };
+        if let Some(removed) = removed {
+            material = material
+                .boolean(&removed, BooleanOp::Difference, options)?
+                .region;
+        }
+        // Keep the first ring inside the material's cutting footprint. At the
+        // full-radius offset the cutter would only touch the stock boundary.
+        let inset = spacing.min(sample_radius * 0.5);
+        let reachable = material.offset(sample_radius - inset, options)?.region;
+        let free = if let Some(selected) = ctx.region {
+            free.boolean(selected, BooleanOp::Intersection, options)?
+                .region
+        } else {
+            free
+        };
+        let centres = free
+            .boolean(&reachable, BooleanOp::Intersection, options)?
+            .region;
+        Ok(LevelRegion {
+            centres,
+            free,
+            front: reachable,
+        })
     };
-    let centres = free
-        .boolean(&reachable, BooleanOp::Intersection, options)
-        .map_err(geometry)?
-        .region;
-    Ok(LevelRegion {
-        centres,
-        free,
-        front: reachable,
-    })
+    match (make_level(), open) {
+        (Ok(level), _) => Ok(LevelOutcome::Ready(level)),
+        (
+            Err(Plane2dError::Topology(_) | Plane2dError::Kernel(_) | Plane2dError::Resolution(_)),
+            Some(location),
+        ) => Ok(LevelOutcome::OpenPartSection { location }),
+        (Err(error), _) => Err(geometry(error)),
+    }
 }
 
 fn clipped_ring(

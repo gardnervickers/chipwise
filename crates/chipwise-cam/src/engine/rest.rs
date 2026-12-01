@@ -313,6 +313,11 @@ fn rest_notes(notes: &[RestNote]) -> Value {
         let kind = match note.kind {
             RestNoteKind::BelowMinimumVolume => "below_minimum_volume",
             RestNoteKind::Unreachable => "unreachable",
+            RestNoteKind::OpenPartSection { level_z_mm } => return json!({
+                "kind": "open_part_section",
+                "levelZMm": level_z_mm,
+                "location": note.location.to_array(),
+            }),
         };
         json!({"kind": kind, "location": note.location.to_array(), "volumeMm3": note.volume_mm3, "maxThicknessMm": note.max_thickness_mm})
     }).collect();
