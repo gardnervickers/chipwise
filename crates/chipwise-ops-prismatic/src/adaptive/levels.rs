@@ -275,38 +275,18 @@ impl LevelFamily for PlanarLevels<'_> {
             )
         } else {
             (
-                part_reserved.clone(),
+                part_reserved,
                 expand(&shadow, radius + params.radial_allowance + reserve)?,
             )
         };
-        let removable = match ctx.region {
-            // The same set as stock minus protected. Subtracting the part from
-            // the clipped stock avoids a difference against boundaries that
-            // coincide with the stock's own.
-            Some(extent) => combine(
-                &combine(&stock, extent, BooleanOp::Intersection)?,
-                &part_reserved,
-                BooleanOp::Difference,
-            )?,
-            None => combine(&stock, &protected, BooleanOp::Difference)?,
-        };
+        let removable = combine(&stock, &protected, BooleanOp::Difference)?;
         let edges = classify_open_edges(
             &removable,
             &stock,
             tol + removable.approximation().total_error_mm(),
         )
         .map_err(|err| geometry(format!("Classifying open roughing edges: {err}")))?;
-        let air_margin = radius + (radius * 0.5).max(4.0 * pitch);
-        let mut air_envelope = expand(&stock, air_margin)?;
-        if let Some(extent) = ctx.region {
-            // A selected region also bounds air travel, so approaches and
-            // links stay beside it instead of circling the whole stock.
-            air_envelope = combine(
-                &air_envelope,
-                &expand(extent, air_margin)?,
-                BooleanOp::Intersection,
-            )?;
-        }
+        let air_envelope = expand(&stock, radius + (radius * 0.5).max(4.0 * pitch))?;
         let centre_domain = combine(&air_envelope, &wall_offset, BooleanOp::Difference)?;
         if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
             let offsets_time = started.elapsed() - stock_time - shadow_time;

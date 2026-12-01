@@ -27,7 +27,7 @@ const LEVEL_EPSILON: f64 = 5e-5;
 const ORBIT_SWEEP_DEG: f64 = 300.0;
 const STOCK_EDGE_BAND_MM: f64 = 8.0;
 
-pub(super) fn moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
+fn moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
     path.spans
         .iter()
         .filter_map(|span| match span {

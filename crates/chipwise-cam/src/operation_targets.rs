@@ -269,9 +269,6 @@ pub(crate) fn geometry(
         }
         return Ok(json!({"faces":faces,"target_faces":faces}));
     }
-    if kind == "roughing" && (!targets.faces.is_empty() || !targets.features.is_empty()) {
-        return roughing_region(templates, surface, targets);
-    }
     let nominal_tap = kind == "tap" && operation.overrides.contains_key("tap_drill_mm");
     let source_kind = match kind {
         "scallop_finish" | "waterline_finish" => "parallel_finish",
@@ -478,61 +475,6 @@ pub(crate) fn geometry(
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),
     }
-}
-
-/// Roughing has one whole-setup template. Picked faces or features keep that
-/// template and name the faces whose footprint bounds the clearing region.
-fn roughing_region(
-    templates: &[Value],
-    surface: &SurfaceTargets<'_>,
-    targets: &OperationTargets,
-) -> Result<Value, String> {
-    let template = templates
-        .iter()
-        .find(|candidate| candidate["kind"] == "roughing")
-        .ok_or("this setup has no roughing region for the selected geometry")?;
-    if let Some(refusal) = template["refusal"].as_str() {
-        return Err(refusal.to_owned());
-    }
-    // Each picked feature bounds its own region. Loose picked faces form one
-    // more region together, so the walls of one pocket can be picked singly.
-    let mut groups = Vec::new();
-    for id in &targets.features {
-        groups.push(surface.faces(&OperationTargets {
-            features: vec![id.clone()],
-            ..OperationTargets::default()
-        })?);
-    }
-    if !targets.faces.is_empty() {
-        groups.push(targets.faces.clone());
-    }
-    let ranges = template["face_ranges"]
-        .as_array()
-        .ok_or("this setup is missing its roughing face ranges")?;
-    for &face in groups.iter().flatten() {
-        let triangles = usize::try_from(face)
-            .ok()
-            .and_then(|face| ranges.get(face))
-            .and_then(|range| range[1].as_u64())
-            .unwrap_or(0);
-        if triangles == 0 {
-            return Err(format!(
-                "Face {face} has no machinable surface in this setup"
-            ));
-        }
-    }
-    let mut faces: Vec<u64> = groups.iter().flatten().copied().collect();
-    faces.sort_unstable();
-    faces.dedup();
-    let mut geometry = template.clone();
-    geometry["selected_region_faces"] = json!(groups);
-    geometry["target_faces"] = json!(faces);
-    if targets.features.is_empty() {
-        geometry.as_object_mut().unwrap().remove("target_features");
-    } else {
-        geometry["target_features"] = json!(targets.features);
-    }
-    Ok(geometry)
 }
 
 pub(crate) fn rest_kind(kind: &str) -> bool {
