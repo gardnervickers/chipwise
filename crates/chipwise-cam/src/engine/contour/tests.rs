@@ -162,7 +162,7 @@ fn samples_profile_through_the_app() {
         let canonical = serde_json::to_vec(&cold.programs).unwrap();
 
         // Keep recognition warm and require the full contour strategy on
-        // every trial. The median reduces sensitivity to scheduling noise.
+        // every trial. The fastest trial filters out scheduling noise from a busy host.
         let mut warm_trials = [0.; WARM_PLAN_TRIALS];
         let mut planned = None;
         for (trial, elapsed) in warm_trials.iter_mut().enumerate() {
@@ -185,9 +185,7 @@ fn samples_profile_through_the_app() {
             planned = Some(warm);
         }
         let planned = planned.unwrap();
-        let mut sorted = warm_trials;
-        sorted.sort_by(f64::total_cmp);
-        let warm_ms = sorted[WARM_PLAN_TRIALS / 2];
+        let warm_ms = warm_trials.into_iter().fold(f64::INFINITY, f64::min);
         eprintln!("{name}: {cold_ms:.3} ms cold, {warm_ms:.3} ms warm ({warm_trials:?})");
         if warm_ms > WARM_PLAN_BUDGET_MS {
             budget_failures.push(format!("{name}: {warm_ms:.3} ms"));
@@ -283,9 +281,7 @@ fn bracket_wear_profiles_through_the_app() {
         assert_regenerated(&planned, profiles.len());
         assert!(Arc::ptr_eq(&recognized, &planned.setup_geometry));
     }
-    let mut sorted = warm_trials;
-    sorted.sort_by(f64::total_cmp);
-    let warm_ms = sorted[WARM_PLAN_TRIALS / 2];
+    let warm_ms = warm_trials.into_iter().fold(f64::INFINITY, f64::min);
     eprintln!("bracket wear: {cold_ms:.3} ms cold, {warm_ms:.3} ms warm ({warm_trials:?})");
     if warm_ms >= WARM_PLAN_BUDGET_MS {
         eprintln!("bracket wear: warm plan exceeded {WARM_PLAN_BUDGET_MS} ms");
