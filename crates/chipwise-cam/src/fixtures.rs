@@ -519,8 +519,10 @@ pub(crate) fn limit_side_depth(
     let minimum = lowest_side_depth(setup)?;
     let cuts_side = matches!(
         operation["kind"].as_str(),
-        Some("roughing" | "contour" | "waterline" | "parallel" | "flat")
-    ) || geometry["kind"] == "slot" && slot_reaches_stock_edge(setup, geometry);
+        Some("contour" | "waterline" | "parallel" | "flat")
+    ) || operation["kind"] == "roughing"
+        && geometry.get("roughing_bores").is_none()
+        || geometry["kind"] == "slot" && slot_reaches_stock_edge(setup, geometry);
     if !cuts_side {
         return None;
     }

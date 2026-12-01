@@ -15,7 +15,10 @@ use chipwise_ops_prismatic::{
 use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::Value;
 
-use crate::{Operation, operation_settings, operation_targets::WORKBENCH_TARGETS};
+use crate::{
+    Operation, operation_settings,
+    operation_targets::{WORKBENCH_TARGETS, roughing::min_bore_diameter},
+};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
@@ -53,6 +56,14 @@ impl NextPlanner for Planner {
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| invalid(format!("Roughing requires a finite {key}.")))
         };
+        if let Some(bore) = min_bore_diameter(input.geometry)
+            && let Some(diameter) = tool["diameter"].as_f64()
+            && diameter + 2.0 * number("radial_allowance_mm")? >= bore
+        {
+            return Err(invalid(format!(
+                "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
+            )));
+        }
         let floor = number("floor_z_mm")?;
         let feed = number("feed_mm_min")?;
         let plunge = number("plunge_mm_min")?;
@@ -147,9 +158,23 @@ impl NextPlanner for Planner {
         let axis = Fixed(unit(z)?);
         let part = input.part_mesh().map_err(invalid)?;
         let planar = PlanarLevels { part };
-        let bores = bores::model_bores(input.part, frame.inverse());
-        let reserved = planar.reserving_bores(&bores);
-        let levels: &dyn LevelFamily = &reserved;
+        let picked = bores::picked_levels(
+            &planar,
+            input.geometry,
+            &params,
+            crate::fixtures::lowest_side_depth(input.operation_setup),
+        )
+        .map_err(invalid)?;
+        let reservations = if region.is_none() {
+            bores::model_bores(input.part, frame.inverse())
+        } else {
+            Vec::new()
+        };
+        let reserved = planar.reserving_bores(&reservations);
+        let levels: &dyn LevelFamily = match &picked {
+            Some(picked) => picked,
+            None => &reserved,
+        };
         #[cfg(test)]
         let closed = tests::ClosedEdges(levels);
         #[cfg(test)]
