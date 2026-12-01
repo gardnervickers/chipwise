@@ -24,6 +24,15 @@ pub(super) fn contour_bounded(
     canceled: &AtomicBool,
     max_triangles: usize,
 ) -> Option<StockMesh> {
+    contour_with(grid, |index| classes[index], canceled, max_triangles)
+}
+
+pub(super) fn contour_with(
+    grid: Grid,
+    class_at: impl Fn(usize) -> u8,
+    canceled: &AtomicBool,
+    max_triangles: usize,
+) -> Option<StockMesh> {
     let mut mesh = Mesh::default();
     let dims = grid.dims.map(|dimension| dimension + 2);
     let id = |[x, y, z]: [usize; 3]| x + dims[0] * (y + dims[1] * z);
@@ -42,7 +51,7 @@ pub(super) fn contour_bounded(
                     if (0..3).any(|axis| p[axis] == 0 || p[axis] > grid.dims[axis]) {
                         AIR
                     } else {
-                        classes[grid.index(p.map(|value| value - 1))]
+                        class_at(grid.index(p.map(|value| value - 1)))
                     }
                 });
                 let solid = cell.map(|class| class == STOCK || class == LEFTOVER);
