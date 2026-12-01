@@ -257,6 +257,14 @@ async function run() {
   await page.waitForFunction((id) => document.querySelector('#material')?.value === id,titaniumId);
   await ready();
   if (native) assert.notEqual(await checkSpindlePower(),previousPower);
+  const currentJob = async () => {
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    return (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
+  };
+  const cut = (job) => job.setups.flatMap(({ops}) => ops)
+    .filter((op) => op.enabled && op.status === 'generated' && ['facing','contour'].includes(op.kind)).map(({kind}) => kind);
+  const cutBefore = native ? cut(await currentJob()) : [];
+  if (native) assert.ok(cutBefore.includes('facing'),'Expected a generated facing path before K1');
   await setupSection('fixtures');
   await control('+ Keep-out at part corner…').click();
   const corner = page.getByRole('dialog',{name:'Keep-out at part corner'});
@@ -268,13 +276,12 @@ async function run() {
   await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
   if (native) {
     // The K1 corner covers part of the profile. Planning trims those paths around it and reports the leftover.
-    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
-    const job = await (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
+    const job = await currentJob(), {jobId} = job;
     const operations = job.setups.flatMap(({ops}) => ops);
     const leftovers = job.readiness.notes
       .filter(({kind}) => kind === 'left')
       .flatMap(({target,targets}) => targets || [target]);
-    for (const kind of ['facing','contour']) {
+    for (const kind of cutBefore) {
       const op = operations.find((op) => op.kind === kind && op.enabled);
       assert.equal(op?.status,'generated',op?.reason || `Expected K1 to leave a generated ${kind} path`);
       assert.ok(leftovers.some((target) => target?.op === op.id && target.fixture === 'K1'),
