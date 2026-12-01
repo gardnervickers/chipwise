@@ -67,6 +67,14 @@ impl NextPlanError {
                 };
                 (code, "Orientation".into(), detail, None)
             }
+            Self::BreakthroughFixture {
+                fixture, location, ..
+            } => (
+                "breakthrough_fixture",
+                "Linking".into(),
+                format!("The drill breakthrough contacts fixture {fixture}."),
+                Some(*location),
+            ),
             Self::Strategy {
                 stage, location, ..
             } => ("unspecified", stage.clone(), String::new(), *location),
@@ -87,6 +95,15 @@ impl NextPlanError {
             }
         ) {
             diagnostic["linearLeadProven"] = json!(true);
+        }
+        if let Self::BreakthroughFixture {
+            raise_mm,
+            depth_limit_z_mm,
+            ..
+        } = self
+        {
+            diagnostic["raiseMm"] = json!(raise_mm);
+            diagnostic["depthLimitZ"] = json!(depth_limit_z_mm);
         }
         if let Some(point) = point
             && let Ok(transform) = setup_transform(setup)

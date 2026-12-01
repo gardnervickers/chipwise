@@ -443,6 +443,7 @@ pub fn operation_catalog() -> Value {
                 "peck_mm",
                 "chip_break_mm",
                 "dwell_s",
+                "depth_z_mm",
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
@@ -1024,6 +1025,50 @@ fn plan_with_assemblies(
         if let Some(reconciled) = assemblies.stickouts_for(&setup_id) {
             setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
         }
+        if job.fixtures.automatic_vise(setup) {
+            let mut drills = Vec::new();
+            let inputs = job::CutContext {
+                setup_stickouts: Some(&setup_stickouts),
+                ..cut_context
+            };
+            for target in targets.iter() {
+                cache.check_canceled()?;
+                let id = target["id"].as_str().ok_or("missing operation ID")?;
+                let operation = &job.operations[operation_indices[id]];
+                if !operation.enabled
+                    || operation.orientation.is_some()
+                    || !matches!(operation.kind.as_str(), "holes" | "drilling")
+                    || !registry.supports(&operation.kind)
+                {
+                    continue;
+                }
+                let mut operation = operation.clone();
+                inputs.update_operation(&mut operation, target);
+                let Some(cut) = operation.calculated.as_ref() else {
+                    continue;
+                };
+                if cut["operation_kind"] == "drilling"
+                    && let Some(tool) = library["tools"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|tool| tool["id"] == cut["tool"])
+                {
+                    drills.extend(
+                        engine::breakthroughs(
+                            &operation,
+                            target,
+                            tool,
+                            setup,
+                            job.finish_tolerance_mm,
+                        )
+                        .into_iter()
+                        .flatten(),
+                    );
+                }
+            }
+            fixtures::seat_automatic_vise(setup, &drills, job.finish_tolerance_mm)?;
+        }
         for (target_index, target) in targets.iter_mut().enumerate() {
             cache.check_canceled()?;
             let id = target["id"]
@@ -1224,7 +1269,13 @@ fn plan_with_assemblies(
             done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
             // strategy can plan it against the selected tool and incoming stock.
-            if suggested && outcome["status"] != "planned" && outcome["status"] != "planning" {
+            // Keep a witnessed breakthrough refusal visible so the user can
+            // resolve its workholding or revise the operation.
+            if suggested
+                && outcome["status"] != "planned"
+                && outcome["status"] != "planning"
+                && outcome["diagnostic"]["code"] != "breakthrough_fixture"
+            {
                 operation.enabled = false;
                 target["enabled"] = json!(false);
                 outcome["status"] = json!("disabled");
