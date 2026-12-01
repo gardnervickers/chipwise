@@ -35,7 +35,7 @@ fn time_edit(
     let mut edit = job.clone();
     edit.operations.clone_from(&baseline.job.operations);
     let operation = edit.operations.iter_mut().find(|op| op.id == id).unwrap();
-    let (parameter, value) = if operation.kind == "waterline_finish" {
+    let (parameter, value) = if matches!(operation.kind.as_str(), "roughing" | "waterline_finish") {
         let feed = operation.calculated.as_ref().unwrap()["feed_mm_min"]
             .as_f64()
             .unwrap();

@@ -260,6 +260,7 @@ pub fn operation_catalog() -> Value {
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
                 "max_engagement_pct",
+                "strategy",
                 "cut_direction",
             ],
         ),
@@ -604,10 +605,49 @@ impl Planner {
 
 fn plan_inner(
     part: &Part,
+    job: Job,
+    cache: &mut Planner,
+    registry: &engine::NextRegistry,
+    final_stock: bool,
+) -> Result<Planned, String> {
+    let mut assemblies = job_policy::SetupAssemblies::default();
+    let mut prior_planning = HashMap::<String, f64>::new();
+    loop {
+        let mut planned =
+            plan_with_assemblies(part, job.clone(), cache, registry, final_stock, &assemblies)?;
+        // Indexed targets and the set of actual users depend on successful
+        // preceding paths. Replan from the original job with the shared
+        // assemblies so feeds, clearance, and incoming stock agree.
+        if !assemblies.reconcile(&planned)? {
+            for outcome in &mut planned.operation_outcomes {
+                if let Some(time_ms) = outcome["id"].as_str().and_then(|id| prior_planning.get(id))
+                {
+                    outcome.planning = Some(OperationPlanning {
+                        source: OperationPlanningSource::Planned,
+                        time_ms: *time_ms + outcome.planning.map_or(0., |item| item.time_ms),
+                    });
+                }
+            }
+            return Ok(planned);
+        }
+        for outcome in &planned.operation_outcomes {
+            if let Some(item) = outcome.planning
+                && item.source == OperationPlanningSource::Planned
+                && let Some(id) = outcome["id"].as_str()
+            {
+                *prior_planning.entry(id.to_owned()).or_default() += item.time_ms;
+            }
+        }
+    }
+}
+
+fn plan_with_assemblies(
+    part: &Part,
     mut job: Job,
     cache: &mut Planner,
     registry: &engine::NextRegistry,
     final_stock: bool,
+    assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
     for op in &mut job.operations {
         finish_selection::normalize_slopes(&mut op.overrides);
@@ -737,6 +777,7 @@ fn plan_inner(
         .ok_or("invalid setup geometry")?
     {
         let setup_id = setup["id"].as_str().ok_or("setup has no id")?.to_owned();
+        let setup_stickouts = assemblies.stickouts_for(&setup_id);
         let offset = setup["work_offset"]
             .as_str()
             .ok_or("setup has no work offset")?
@@ -759,10 +800,19 @@ fn plan_inner(
             .then(|| engine::environment::setup_mount(setup))
             .transpose()?;
         let mut setup_operations = std::mem::take(&mut setup["operations"]);
-        for target in setup_operations
+        let targets = setup_operations
             .as_array_mut()
-            .ok_or("setup has no operations")?
-        {
+            .ok_or("setup has no operations")?;
+        let last_finish = |kind: &str| {
+            targets.iter().rposition(|target| {
+                target["enabled"] == true
+                    && target["kind"] == kind
+                    && target.get("refusal").is_none()
+            })
+        };
+        let wall_finish = last_finish("wall_finish");
+        let outside_profile = last_finish("outside_profile");
+        for (target_index, target) in targets.iter_mut().enumerate() {
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
@@ -845,9 +895,18 @@ fn plan_inner(
                 setup: indexed_cut_inputs.as_ref().unwrap_or(&setup_inputs),
                 stickout_cap: job.tools.max_stickout,
                 shortest_stickout,
+                setup_stickouts,
                 preferences: &job.prefs,
+                // A later wall finish needs exterior clearance to the full
+                // floor unless a profile will remove the lower stock.
+                roughing_full_depth: wall_finish.is_some_and(|finish| finish > target_index)
+                    && outside_profile.is_none_or(|profile| profile <= target_index),
             };
             inputs.update_operation(operation, target);
+            if let Some(error) = assemblies.refusal(operation) {
+                outcome["diagnostic"] = error.diagnostic(setup);
+                target["refusal"] = json!(error.to_string());
+            }
             operation.params["rigidTap"] = settings::rigid_tap_param(rigid_tap);
             operation.planned_order = None;
             operation.tool_ids.clear();
@@ -1208,12 +1267,7 @@ fn normalize_operations(
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
         if operation.targets.is_some() {
-            if operation.kind == "adaptive" {
-                operation
-                    .overrides
-                    .entry("strategy")
-                    .or_insert(json!("adaptive"));
-            }
+            operation_targets::roughing_alias(&operation.kind, &mut operation.overrides);
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
             }

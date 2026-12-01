@@ -165,6 +165,7 @@ impl Contour {
         let matrix = frame.to_matrix();
         let x = Unit3::new(matrix.x_axis.truncate()).unwrap();
         let y = Unit3::new(matrix.y_axis.truncate()).unwrap();
+        let section_pitch = ctx.tolerance.total().max(0.2);
         let section = |depth| -> Result<_, PlanError> {
             let map_error =
                 |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
@@ -176,7 +177,7 @@ impl Contour {
             let plane = Rigid::from_axes(origin, x, y, 1e-10)
                 .map_err(|error| map_error(error.to_string()))?;
             stock
-                .section_above(&plane, ctx.tolerance.total().max(0.2))
+                .section_above(&plane, section_pitch)
                 .map_err(|error| map_error(error.to_string()))
         };
         let incoming = section(self.floor)?;
@@ -191,6 +192,9 @@ impl Contour {
         // edge and approximate offsets, especially where an offset rounds a corner.
         let spacing = cutting.rough_stepover.min(radius) * 0.9;
         let air_margin = ctx.tolerance.total().max(0.1);
+        // A sampled boundary can sit inside the remaining stock. Give the
+        // prepared entry room for a cell of section error before link checks.
+        let entry_clearance = radius + air_margin + section_pitch;
         let convex_enclosure = convex_enclosure(&incoming.region, tol);
         // A separating half-plane of a convex enclosure also bounds the
         // material inside it. Use the enclosure for the cutter cap proof,
@@ -274,7 +278,7 @@ impl Contour {
                         } else {
                             ring
                         };
-                        let access = clip_ring(&ring, &incoming.region, radius + air_margin, tol)
+                        let access = clip_ring(&ring, &incoming.region, entry_clearance, tol)
                             .map_err(geometry_error)?;
                         if let Some(access) = access {
                             rings.push(Ring {
@@ -372,7 +376,7 @@ impl Contour {
                             } else if layer.region == incoming.region {
                                 Some(ring.access.clone())
                             } else {
-                                clip_ring(&ring.path, &layer.region, radius + air_margin, tol)
+                                clip_ring(&ring.path, &layer.region, entry_clearance, tol)
                                     .map_err(geometry_error)?
                             };
                             if let Some(access) = access {
@@ -438,7 +442,7 @@ impl Contour {
                             .map_err(geometry_error)?;
                         if path.depths.is_none() {
                             if let Some(access) =
-                                clip_ring(&ring, &incoming.region, radius + air_margin, tol)
+                                clip_ring(&ring, &incoming.region, entry_clearance, tol)
                                     .map_err(geometry_error)?
                             {
                                 if access.is_closed() && info.wear.is_none() {

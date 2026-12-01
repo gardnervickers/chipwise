@@ -1,6 +1,7 @@
 //! Validation and selection from the effective tool library.
 
 use serde_json::Value;
+use std::collections::HashMap;
 
 const TOOL_KEYS: [&str; 8] = [
     "id",
@@ -499,7 +500,9 @@ pub(crate) struct CutContext<'a> {
     pub setup: &'a Value,
     pub stickout_cap: Option<f64>,
     pub shortest_stickout: bool,
+    pub setup_stickouts: Option<&'a HashMap<String, f64>>,
     pub preferences: &'a JobPreferences,
+    pub roughing_full_depth: bool,
 }
 
 impl CutContext<'_> {
@@ -554,7 +557,16 @@ impl CutContext<'_> {
                 (results, values)
             } else {
                 let results = regions.iter().map(&mut calculate).collect::<Vec<_>>();
-                let values = operation_metadata::common_calculation(&results).unwrap_or_default();
+                let mut values =
+                    operation_metadata::common_calculation(&results).unwrap_or_default();
+                if values["tool"].is_string()
+                    && let Some(minimum) = results
+                        .iter()
+                        .filter_map(|cut| cut["minimum_stickout_mm"].as_f64())
+                        .reduce(f64::max)
+                {
+                    values["minimum_stickout_mm"] = json!(minimum);
+                }
                 (results, values)
             };
             operation.regions = regions
@@ -638,6 +650,11 @@ impl CutContext<'_> {
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
         let floor = target["selected_floor_z"]
             .as_f64()
+            .or_else(|| {
+                (kind == "roughing" && !self.roughing_full_depth)
+                    .then(|| target["feature_floor_z"].as_f64())
+                    .flatten()
+            })
             .or_else(|| target["floor_z"].as_f64())
             .or_else(|| target["bottom_z"].as_f64())
             .or_else(|| target["flat_levels"][0]["z"].as_f64());
@@ -768,11 +785,29 @@ impl CutContext<'_> {
             settings.resolve("thread_direction", wanted, &Value::Null, json!(direction));
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }
-        let adaptive = matches!(kind, "roughing" | "slot")
-            && wanted["strategy"]
-                .as_str()
-                .or(self.preferences.pocket_roughing.as_deref())
-                == Some("adaptive");
+        if kind == "roughing" {
+            // Entry into solid stock favors the existing shallow roughing
+            // envelope. The solver still picks the stepdown and respects overrides.
+            cut["axial_step_limit_mm"] =
+                json!(diameter(tool) * cutting::SOLID_ENTRY_ROUGHING_STEP_RATIO);
+            let (walls, floors) = self.preferences.finish_allowance.values();
+            settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
+            settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
+            settings.resolve(
+                "strategy",
+                wanted,
+                &json!(self.preferences.pocket_roughing),
+                json!("adaptive"),
+            );
+        }
+        // Both roughing patterns use stock-aware adaptive clearing. Match the
+        // feeds calculation to the cap consumed by the applicable pattern.
+        let adaptive = kind == "roughing"
+            || kind == "slot"
+                && wanted["strategy"]
+                    .as_str()
+                    .or(self.preferences.pocket_roughing.as_deref())
+                    == Some("adaptive");
         if adaptive {
             settings.resolve(
                 "max_engagement_pct",
@@ -810,7 +845,18 @@ impl CutContext<'_> {
                 json!(default.map(|c| &c.tool["stickout"])),
             );
         }
-        let tool = &choice.tool;
+        let stickout = choice.tool["stickout"].as_f64().expect("resolved stickout");
+        let shared = self
+            .setup_stickouts
+            .and_then(|tools| tools.get(id(tool)))
+            .copied()
+            .filter(|shared| *shared != stickout);
+        let mounted_tool = shared.map(|shared| {
+            let mut tool = choice.tool.clone();
+            tool["stickout"] = json!(shared);
+            tool
+        });
+        let tool = mounted_tool.as_ref().unwrap_or(&choice.tool);
         let data = cutting::calculate_for_job(
             self.job_material,
             self.machine.clone(),
@@ -831,8 +877,17 @@ impl CutContext<'_> {
         }
         values["work_offset"] = self.setup["work_offset"].clone();
         values["stickout_mm"] = tool["stickout"].clone();
-        values["sources"]["stickout_mm"] = json!(choice.source);
-        values["reach"] = json!(choice.plan);
+        values["minimum_stickout_mm"] = json!(job_policy::minimum_stickout(tool, reach));
+        values["sources"]["stickout_mm"] = json!(if shared.is_some() {
+            "setup"
+        } else {
+            choice.source
+        });
+        values["reach"] = if shared.is_none() {
+            json!(choice.plan)
+        } else {
+            Value::Null
+        };
         if matches!(
             kind,
             "flat" | "facing" | "contour" | "parallel" | "scallop" | "waterline"

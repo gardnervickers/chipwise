@@ -132,19 +132,40 @@ impl PassResolver<'_, '_, '_> {
             runs.push((start..end, candidate));
             start = end;
         }
+        let level = (!self.has_filters
+            && self.avoids.is_none()
+            && runs.iter().any(|(_, run)| run.is_some()))
+        .then(|| {
+            self.planar_clearance
+                .for_path(self.context.env, &piece.samples)
+        })
+        .flatten();
         let enabled = stats::enabled();
         let checked: Vec<_> = runs
             .into_par_iter()
             .map(|(run, candidate)| {
                 stats::measure(enabled, || {
                     let joined = if let Some((curve, axis)) = candidate
-                        && self.checked_curve(
+                        && (level.as_ref().is_some_and(|level| {
+                            curve
+                                .validate(
+                                    super::super::validation_options(self.context.env).continuity,
+                                )
+                                .is_ok()
+                                && if level.has_open_boundary {
+                                    level.curve_clear(curve).is_some_and(|(midpoint, travel)| {
+                                        self.checker.open_probes_clear(midpoint, axis, travel)
+                                    })
+                                } else {
+                                    level.orbit_clear(curve)
+                                }
+                        }) || self.checked_curve(
                             curve,
                             axis,
                             Stage::Clearance,
                             piece.info.depth,
                             true,
-                        )? {
+                        )?) {
                         Some(curve)
                     } else {
                         None

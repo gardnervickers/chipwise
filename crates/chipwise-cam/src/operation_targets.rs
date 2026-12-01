@@ -48,6 +48,15 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
     })
 }
 
+pub(crate) fn roughing_alias(kind: &str, overrides: &mut Map<String, Value>) {
+    let strategy = match kind {
+        "adaptive" => "adaptive",
+        "pocket" | "pocket_roughing" => "pocket",
+        _ => return,
+    };
+    overrides.entry("strategy").or_insert(json!(strategy));
+}
+
 impl Job {
     /// Create an operation for a selected setup. Geometry and calculated values
     /// are resolved from the current part the next time the job is planned.
@@ -67,9 +76,7 @@ impl Job {
         if !self.setups.iter().any(|candidate| candidate.id == setup) {
             return Err(format!("unknown setup {setup}"));
         }
-        if kind == "adaptive" {
-            overrides.entry("strategy").or_insert(json!("adaptive"));
-        }
+        roughing_alias(kind, &mut overrides);
         if kind == "bore" {
             overrides.entry("hole_method").or_insert(json!("bore"));
         }

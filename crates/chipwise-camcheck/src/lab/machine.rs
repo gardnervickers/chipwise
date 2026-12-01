@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chipwise_cutter::AxialCylinder;
 use chipwise_geom::{Part, Rigid, Vec3, glam::DQuat};
-use chipwise_kinematics::{Joints, LoweredItem, RotaryTravel, TcpMove};
+use chipwise_kinematics::{Joints, LoweredItem, RotaryTravel, TcpMove, jerk_time};
 use chipwise_sim::{lowered::joint_moves, motion::MoveKind as SimMove};
 use chipwise_toolpath::{MachineEvent, MoveKind, RepositionReason, Span};
 use chipwise_tools::RotarySide;
@@ -28,6 +28,8 @@ pub(super) struct Replay {
     bodies: Vec<Body>,
     spindle_nose: Option<AxialCylinder>,
     total_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle_time_jerk_s: Option<f64>,
     moves: Vec<Move>,
     events: Vec<Event>,
 }
@@ -359,6 +361,9 @@ fn project(
             .unwrap_or_default(),
         spindle_nose: read_geometry("spindle_nose").map(geometry).transpose()?,
         total_s: lowered.total_time_s,
+        cycle_time_jerk_s: jerk_time::estimate(lowered, machine, 0.0, |_| true)
+            .ok()
+            .flatten(),
         moves,
         events,
     })

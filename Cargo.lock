@@ -463,6 +463,7 @@ dependencies = [
 name = "chipwise-kinematics"
 version = "0.1.0"
 dependencies = [
+ "chipwise-feeds",
  "chipwise-geom",
  "chipwise-toolpath",
  "chipwise-tools",

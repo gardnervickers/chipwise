@@ -2,12 +2,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::collections::BTreeMap;
+
 use chipwise_gcode::contract::Severity;
 use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
-use chipwise_kinematics::{IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, norm, sub};
+use chipwise_kinematics::{
+    IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, jerk_time, norm, sub,
+};
 use chipwise_sim::{
     lowered::joint_moves,
-    motion::{JointMove, OperationLines, decode_with_tools},
+    motion::{JointMove, MoveKind as SimMove, OperationLines, decode_with_tools},
     stock::PoseMove,
 };
 use chipwise_toolpath::{MoveKind, RepositionReason};
@@ -57,6 +61,12 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
     );
     let inputs: Vec<_> = posted.lowered.moves().collect();
     let planned = joint_moves(&posted.lowered);
+    let splines: BTreeMap<_, _> = posted
+        .lowered
+        .splines
+        .iter()
+        .map(|spline| ((spline.op, spline.source.span, spline.source.index), spline))
+        .collect();
     if let Some(finding) = decoded.findings.iter().find(|f| {
         // The trace's independent travel checks use the supplied physical
         // offsets. Configuration-less warnings are retained by the post.
@@ -78,8 +88,22 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             post.decoded_moves.len()
         )));
     }
+    let native_splines: std::collections::BTreeSet<_> = post
+        .decoded_moves
+        .iter()
+        .filter(|entry| entry.spline)
+        .map(|entry| entry.move_index)
+        .collect();
+    // Built-in TCP posts initialize exact path (G61). Geometric replay and
+    // the decoded achievable clock are still available without a jerk estimate.
+    let cycle_time_jerk_s = jerk_time::estimate(&posted.lowered, &posted.machine, 0.0, |index| {
+        native_splines.contains(&index)
+    })
+    .ok()
+    .flatten();
     let mut motion = Motion {
         cycle_time_s: decoded.total,
+        cycle_time_jerk_s,
         max_winding_deg: decoded
             .winding_turns_by_axis
             .iter()
@@ -137,6 +161,21 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 actual.line
             )));
         }
+        let spline = match (map.spline, actual.kind) {
+            (true, SimMove::Spline(decoded)) => {
+                let key = (canonical.op, canonical.source.span, canonical.source.index);
+                let expected = splines
+                    .get(&key)
+                    .ok_or_else(|| fail("Decoded spline has no canonical curve".into()))?;
+                Some((*expected, decoded))
+            }
+            (true, _) | (false, SimMove::Spline(_)) => {
+                return Err(fail(
+                    "Simulator and post readback disagree on spline motion".into(),
+                ));
+            }
+            (false, _) => None,
+        };
         let part_pose = |pose: Pose| to_part(posted, pose);
         let sample_pose = |f| part_pose(actual.pose(work.as_ref(), f));
         let make_origin = |from, to| origin(operation, canonical, from, to);
@@ -146,8 +185,16 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 (1.0, actual.t1, sample_pose(1.0)),
             ]
         } else {
-            actual
-                .samples(work.as_ref(), spacing)
+            let samples = if let Some((expected, _)) = spline {
+                actual.samples_with_chord_tolerance(
+                    work.as_ref(),
+                    spacing,
+                    expected.chord_tolerance_mm,
+                )
+            } else {
+                actual.samples(work.as_ref(), spacing)
+            };
+            samples
                 .map_err(|e| fail(e.to_string()))?
                 .into_iter()
                 .map(|sample| (sample.f, sample.time, part_pose(sample.pose)))
@@ -159,7 +206,10 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             .chain([0.25, 0.5, 0.75].into_iter().map(|f| (f, sample_pose(f))))
         {
             let expected_f = map.start_fraction + (map.end_fraction - map.start_fraction) * f;
-            let expected = reference.pose(part.as_ref(), expected_f);
+            let mut expected = reference.pose(part.as_ref(), expected_f);
+            if let Some((spline, _)) = spline {
+                expected.tip = spline.curve.point(expected_f).to_array();
+            }
             let tip_error = norm(sub(p.tip, expected.tip));
             let axis_error = norm(cross(p.axis, expected.axis)).atan2(dot(p.axis, expected.axis));
             let lever = posted.levers[&posted.lowered.tools[canonical.tool].id.0];
@@ -232,7 +282,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             }
         }
         for pair in samples.windows(2) {
-            let [(_, t0, from), (_, t1, to)] = [pair[0], pair[1]];
+            let [(f0, t0, from), (f1, t1, to)] = [pair[0], pair[1]];
             motion.moves.push(PoseMove {
                 from,
                 to,
@@ -243,7 +293,11 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 t0,
                 t1,
             });
-            motion.origins.push(make_origin(from, to));
+            let mut origin = make_origin(from, to);
+            if let Some((_, curve)) = spline {
+                origin.chord_bound_mm = curve.chord_error_bound() * (f1 - f0).powi(2);
+            }
+            motion.origins.push(origin);
             physical_lines.push(actual.line);
         }
     }
@@ -381,6 +435,7 @@ fn origin(op: &str, canonical: &chipwise_kinematics::TcpMove, from: Pose, to: Po
         from: pose(from),
         to: pose(to),
         tag: canonical.tag.clone().unwrap_or_default(),
+        chord_bound_mm: 0.0,
     }
 }
 

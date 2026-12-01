@@ -344,6 +344,18 @@ fn plane_cylinder_and_arbitrary_axis_queries_follow_side_cut() {
     let oblique = sim.ray_intervals([0.0, 2.0, 2.0], [1.0, 0.1, 0.0]).unwrap();
     assert_eq!(oblique.len(), 2);
     assert!(oblique[0][1] > 2.0 && oblique[1][0] > 4.0);
+    for (origin, direction) in [
+        ([0.0, 2.0, 2.0], [1.0, 0.1, 0.0]),
+        ([0.0, 2.0, 2.0], [-1.0, -0.1, 0.0]),
+        ([0.0, 2.0, 2.0], [1.0, 1e-16, 0.0]),
+        ([0.0, -1.0, 2.0], [1.0, -0.1, 0.0]),
+    ] {
+        let intervals = sim.ray_intervals(origin, direction).unwrap();
+        assert_eq!(
+            sim.ray_top(origin, direction).unwrap(),
+            intervals.last().map(|range| range[1]),
+        );
+    }
 
     let plane = PlaneGrid {
         origin: [0.0, 1.9, 1.9],
@@ -663,6 +675,53 @@ fn replay_inherits_planning_stock_on_its_native_grid() {
     assert!(replay.contains([4.0, 3.0, 3.0], 0.0));
     assert!(!replay.contains([4.0, 3.0, 3.0], f64::INFINITY));
     assert!(prior.contains([4.0, 3.0, 3.0], f64::INFINITY));
+}
+
+#[test]
+fn cylindrical_stock_continuation_matches_a_single_sweep() {
+    let shape = StockShape::Cylinder {
+        start: [0.0, 0.0, -2.0],
+        end: [0.0, 0.0, 2.0],
+        radius: 3.0,
+    };
+    let settings = Settings {
+        spacing: Some(0.125),
+        ..Settings::default()
+    };
+    let slabs = BTreeMap::from([(
+        1,
+        vec![planning::ProfileSlab {
+            z: [0.0, 6.0],
+            radius: planning::SlabRadius::Linear {
+                low: 0.5,
+                high: 0.5,
+            },
+            component: Component::Cutter,
+        }],
+    )]);
+    let axis = [0.0, 0.0, 1.0];
+    let first = cut(axis, [-4.0, 0.0, -1.0], [4.0, 0.0, -1.0], 0, 0.0);
+    let second = cut(axis, [-4.0, 1.5, -1.0], [4.0, 1.5, -1.0], 1, 4.0);
+    let prior = planning::sweep(&[first], shape, &slabs, settings, None).unwrap();
+    let resumed = planning::sweep(&[second], shape, &slabs, settings, Some(&prior.stock)).unwrap();
+    let combined = planning::sweep(&[first, second], shape, &slabs, settings, None).unwrap();
+    assert_eq!(
+        resumed.stock.remaining_mm3(),
+        combined.stock.remaining_mm3()
+    );
+    assert!((prior.removed_mm3 + resumed.removed_mm3 - combined.removed_mm3).abs() < 1e-9);
+
+    let first_cut = [0.0, 0.0, 0.0];
+    let second_cut = [0.0, 1.5, 0.0];
+    assert!(resumed.stock.contains(first_cut, 0.0));
+    assert!(!resumed.stock.contains(first_cut, 3.0));
+    assert!(resumed.stock.contains(second_cut, 3.0));
+    assert!(!resumed.stock.contains(second_cut, f64::INFINITY));
+    assert!(resumed.stock.contains([0.0, -1.5, 0.0], f64::INFINITY));
+    assert!(!resumed.stock.contains([2.75, 2.75, 0.0], 0.0));
+
+    let replay = simulate_poses(&[first, second], shape, &tools(), None, settings).unwrap();
+    assert_eq!(replay.summary.remaining_mm3, combined.stock.remaining_mm3());
 }
 
 #[test]

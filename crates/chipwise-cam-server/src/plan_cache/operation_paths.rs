@@ -116,8 +116,9 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // Two facings, one profile, six hole-making paths and one thread mill.
-        const EXPECTED_PATHS: usize = 10;
+        // The default manifold produces two facings, one roughing operation,
+        // one profile, six hole-making paths and one thread mill.
+        const EXPECTED_PATHS: usize = 11;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -136,7 +137,11 @@ mod tests {
                 .map(|setup| setup.toolpaths.len())
                 .sum();
             assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
-            for (setup, kind) in [("top", "outside_profile"), ("bottom", "facing")] {
+            for (setup, kind) in [
+                ("top", "roughing"),
+                ("top", "outside_profile"),
+                ("bottom", "facing"),
+            ] {
                 assert!(plan.job.operations.iter().any(|operation| {
                     operation.setup == setup
                         && operation.kind == kind

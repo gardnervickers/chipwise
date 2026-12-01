@@ -391,6 +391,9 @@ pub struct Segment {
     pub compensation: Option<CutterCompensation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arc: Option<Arc>,
+    /// Cubic requested by a G5 feed block, in millimetres in the work frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spline: Option<Cubic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feed_mm_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,6 +537,14 @@ pub struct Arc {
     pub plane: Plane,
     pub turns: u32,
     pub sweep_radians: f64,
+}
+
+/// A clamped, unit-weight cubic B-spline with one knot interval (cubic Bézier).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cubic {
+    /// Start, first and second interior controls, and end.
+    pub controls_work: [Xyz; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -722,6 +733,9 @@ pub struct PlannedMotion {
     pub plane: Option<Plane>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<ArcDirection>,
+    /// Commanded cubic for `PlannedKind::Spline`, in the plan's interpolation frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spline: Option<Cubic>,
     #[serde(default = "one_turn")]
     pub turns: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -755,6 +769,7 @@ pub enum PlannedKind {
     Rapid,
     Feed,
     Arc,
+    Spline,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

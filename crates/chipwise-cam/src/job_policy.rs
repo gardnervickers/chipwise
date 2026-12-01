@@ -1,8 +1,137 @@
 //! Policy applied at the point where recognized geometry meets a selected tool.
-use crate::cutting;
+use crate::{Operation, Planned, cutting, effective_tool_library, engine::NextPlanError};
 use chipwise_feeds::{ReachPlan, ReachRequest, reach_plan};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+
+#[derive(Default)]
+pub(crate) struct SetupAssemblies {
+    setups: HashMap<String, HashMap<String, f64>>,
+}
+
+impl SetupAssemblies {
+    pub fn stickouts_for(&self, setup: &str) -> Option<&HashMap<String, f64>> {
+        self.setups.get(setup)
+    }
+
+    pub fn refusal(&self, operation: &Operation) -> Option<NextPlanError> {
+        let tool = operation.calculated.as_ref()?["tool"].as_str()?;
+        let requested = operation.overrides.get("stickout_mm")?.as_f64()?;
+        let mounted = *self.stickouts_for(&operation.setup)?.get(tool)?;
+        (requested != mounted).then(|| NextPlanError::ToolAssembly {
+            operation: operation.id.clone(),
+            setup: operation.setup.clone(),
+            tool: tool.into(),
+            requested,
+            mounted,
+        })
+    }
+
+    /// Only successful paths establish mounting requirements. Another pass
+    /// can introduce a new tool, but a tool already reconciled can only
+    /// acquire a catalog-only user, which pins it to the catalog length.
+    pub fn reconcile(&mut self, planned: &Planned) -> Result<bool, String> {
+        let library = effective_tool_library(&planned.job)?;
+        let catalog: HashMap<_, _> = library["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| Some((tool["id"].as_str()?, tool["stickout"].as_f64()?)))
+            .collect();
+        let operations: HashMap<_, _> = planned
+            .job
+            .operations
+            .iter()
+            .map(|operation| (operation.id.as_str(), operation))
+            .collect();
+        let mut changed = false;
+        for program in &planned.programs {
+            let mut users = HashMap::<&str, ToolUsers>::new();
+            for path in &program.toolpaths {
+                let tool = path.tool.0.as_str();
+                let operation = operations
+                    .get(path.op.0.as_str())
+                    .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
+                let cut = operation
+                    .calculated
+                    .as_ref()
+                    .filter(|cut| cut["tool"] == tool);
+                let calculated = cut.and_then(|cut| cut["stickout_mm"].as_f64());
+                let Some(stickout) = calculated.or_else(|| catalog.get(tool).copied()) else {
+                    continue;
+                };
+                let group = users.entry(tool).or_default();
+                group.record(stickout, calculated.is_none(), cut, operation);
+            }
+            for (tool, users) in users {
+                if let Some(stickout) = users.shared_stickout() {
+                    let previous = self
+                        .setups
+                        .entry(program.setup.clone())
+                        .or_default()
+                        .insert(tool.into(), stickout);
+                    if previous == Some(stickout) {
+                        return Err(format!(
+                            "Tool {tool} could not be assigned a shared assembly in setup {}",
+                            program.setup
+                        ));
+                    }
+                    changed = true;
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
+#[derive(Default)]
+struct ToolUsers {
+    shortest: Option<f64>,
+    longest: f64,
+    minimum_automatic: f64,
+    requested: Option<f64>,
+    catalog_only: Option<f64>,
+}
+
+impl ToolUsers {
+    fn record(
+        &mut self,
+        stickout: f64,
+        catalog_only: bool,
+        cut: Option<&Value>,
+        operation: &Operation,
+    ) {
+        self.shortest = Some(self.shortest.map_or(stickout, |prior| prior.min(stickout)));
+        self.longest = self.longest.max(stickout);
+        if catalog_only {
+            self.catalog_only = Some(stickout);
+        } else if operation
+            .overrides
+            .get("stickout_mm")
+            .and_then(Value::as_f64)
+            == Some(stickout)
+        {
+            self.requested = Some(self.requested.map_or(stickout, |prior| prior.max(stickout)));
+        } else {
+            let minimum = cut
+                .and_then(|cut| cut["minimum_stickout_mm"].as_f64())
+                .unwrap_or(stickout);
+            self.minimum_automatic = self.minimum_automatic.max(minimum.min(stickout));
+        }
+    }
+
+    fn shared_stickout(&self) -> Option<f64> {
+        (self.shortest? != self.longest).then(|| {
+            // Honor a compatible exact override. Automatic sizing prefers
+            // the longest resolved length when no exact length can be used.
+            self.catalog_only
+                .or(self
+                    .requested
+                    .filter(|requested| *requested >= self.minimum_automatic))
+                .unwrap_or(self.longest)
+        })
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ReachSelection {
@@ -85,6 +214,10 @@ fn holder_clearance(tool: &Value, reach: f64) -> f64 {
         number(tool, "flute_length")
     };
     1.0f64.max(shoulder - reach)
+}
+
+pub(crate) fn minimum_stickout(tool: &Value, reach: f64) -> f64 {
+    reach + holder_clearance(tool, reach)
 }
 
 pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) -> f64 {

@@ -12,6 +12,8 @@ mod plane;
 mod ruled;
 #[path = "plan/sphere.rs"]
 mod sphere;
+#[path = "plan/spline.rs"]
+mod spline;
 #[path = "plan/swarf.rs"]
 mod swarf;
 

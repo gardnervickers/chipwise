@@ -21,6 +21,7 @@ const LINUXCNC: L4Options<'_> = L4Options {
     machine: "xyz-rigid-tap",
     dialect: "linuxcnc-tcp",
     setup: None,
+    native_splines: false,
 };
 const COLD_POCKET_PLAN_LIMIT_MS: f64 = 50.0;
 

@@ -9,8 +9,8 @@ use std::{
 
 pub use chipwise_gcode::contract::MoveSemantic;
 use chipwise_gcode::contract::{
-    EventKind, Interpolation as ReadbackInterpolation, InterpretedProgram, MachineConfig, Plane,
-    Severity, SpindleDirection,
+    Cubic, EventKind, Interpolation as ReadbackInterpolation, InterpretedProgram, MachineConfig,
+    Plane, Severity, SpindleDirection,
 };
 pub use chipwise_kinematics::Joints;
 use chipwise_kinematics::{JointName, Kinematics, Point, Pose, add, cross, norm, scale, sub};
@@ -47,6 +47,8 @@ pub enum MoveKind {
         normal: Point,
         sweep: f64,
     },
+    /// Cubic tip motion with the endpoint and control coordinates in the command frame.
+    Spline(Cubic),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -405,6 +407,8 @@ pub fn from_interpreted_with_tools_until(
                 },
                 sweep: arc.sweep_radians,
             }
+        } else if let Some(spline) = &segment.spline {
+            MoveKind::Spline(*spline)
         } else if segment.is_rapid() {
             MoveKind::Rapid
         } else {
@@ -713,6 +717,8 @@ impl JointMove {
         let mut result = std::array::from_fn(|i| lerp(self.from[i], self.to[i], f));
         if let Some(arc) = arc {
             result[..3].copy_from_slice(&arc.point(f));
+        } else if let MoveKind::Spline(curve) = self.kind {
+            result[..3].copy_from_slice(&curve.point(f));
         }
         result
     }
@@ -795,7 +801,7 @@ impl JointMove {
 
     /// Such a piece is a translation of the same tool solid in the part frame.
     pub fn is_constant_axis_linear(&self) -> bool {
-        !matches!(self.kind, MoveKind::Arc { .. }) && !self.has_rotary_motion()
+        matches!(self.kind, MoveKind::Rapid | MoveKind::Linear) && !self.has_rotary_motion()
     }
 
     pub fn samples(
@@ -804,6 +810,16 @@ impl JointMove {
         spacing: f64,
     ) -> Result<Vec<Sample>, MotionError> {
         self.samples_with_extent(machine, spacing, 0.0)
+    }
+
+    /// Sample with an explicit chord error allowance in millimeters.
+    pub fn samples_with_chord_tolerance(
+        &self,
+        machine: &dyn Kinematics,
+        spacing: f64,
+        chord_tolerance: f64,
+    ) -> Result<Vec<Sample>, MotionError> {
+        self.sample_until(machine, spacing, 0.0, chord_tolerance, &NEVER_CANCELED)
     }
 
     /// `extent` bounds the distance from the tool tip to any sampled point on
@@ -825,11 +841,24 @@ impl JointMove {
         extent: f64,
         canceled: &AtomicBool,
     ) -> Result<Vec<Sample>, MotionError> {
+        self.sample_until(machine, spacing, extent, CHORD_TOLERANCE, canceled)
+    }
+
+    fn sample_until(
+        &self,
+        machine: &dyn Kinematics,
+        spacing: f64,
+        extent: f64,
+        chord_tolerance: f64,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Sample>, MotionError> {
         let error = MotionError { line: self.line };
         if !spacing.is_finite()
             || spacing <= 0.0
             || !extent.is_finite()
             || extent < 0.0
+            || !chord_tolerance.is_finite()
+            || chord_tolerance <= 0.0
             || canceled.load(Ordering::Relaxed)
         {
             return Err(error);
@@ -869,7 +898,7 @@ impl JointMove {
             // second derivative of the position over a parameter interval h.
             // Limiting angular travel also prevents aliasing an entire turn.
             if (speed + extent * angular_speed) * span <= 0.5 * spacing
-                && curvature * span * span <= 8.0 * CHORD_TOLERANCE
+                && curvature * span * span <= 8.0 * chord_tolerance
                 && angular_speed * span <= ANGLE_TOLERANCE
             {
                 save(&mut output, end)?;
@@ -926,6 +955,8 @@ impl JointMove {
                 speed: arc.speed_at(first).max(arc.speed_at(last)),
                 curvature: arc.curvature_between(first, last),
             }
+        } else if let MoveKind::Spline(curve) = self.kind {
+            spline_bounds(curve, [0.0; 3])
         } else {
             let from = xyz(self.from);
             let delta = sub(xyz(self.to), from);
@@ -959,7 +990,7 @@ impl JointMove {
     fn timing_path(&self) -> TcpPath {
         let motion = match self.kind {
             MoveKind::Rapid => TcpMotion::Rapid,
-            MoveKind::Linear => TcpMotion::Linear,
+            MoveKind::Linear | MoveKind::Spline(_) => TcpMotion::Linear,
             MoveKind::Arc {
                 center,
                 normal,
@@ -980,15 +1011,24 @@ impl JointMove {
         machine_to: Joints,
         canceled: &AtomicBool,
     ) -> Option<TcpTrace> {
-        self.timing_path().trace(
-            machine,
-            self.gauge_length,
-            [
-                std::array::from_fn(|i| machine_from[i] - self.from[i]),
-                std::array::from_fn(|i| machine_to[i] - self.to[i]),
-            ],
-            || canceled.load(Ordering::Relaxed),
-        )
+        let path = self.timing_path();
+        let offsets = [
+            std::array::from_fn(|i| machine_from[i] - self.from[i]),
+            std::array::from_fn(|i| machine_to[i] - self.to[i]),
+        ];
+        let canceled = || canceled.load(Ordering::Relaxed);
+        if let MoveKind::Spline(curve) = self.kind {
+            path.trace_with_tip_curve(
+                machine,
+                self.gauge_length,
+                offsets,
+                spline_bounds(curve, [0.0; 3]),
+                |f| curve.point(f),
+                canceled,
+            )
+        } else {
+            path.trace(machine, self.gauge_length, offsets, canceled)
+        }
     }
 
     fn check_tcp(
@@ -1041,16 +1081,26 @@ impl JointMove {
         tcp: Option<&TcpTrace>,
     ) -> Rates {
         let mut rates = Rates::default();
-        let delta = std::array::from_fn::<_, 6, _>(|i| (self.to[i] - self.from[i]).abs());
         let path = self.timing_path();
         let use_rapid_rates = self.kind == MoveKind::Rapid || self.missing_per_rev_speed();
         let mut fallback_xyz = false;
         for joint in machine.joints() {
             let i = joint.name.index();
-            let (speed, curvature) = tcp.map_or_else(
-                || path.joint_derivatives(joint.name),
-                |trace| (trace.speed[i], trace.curvature[i]),
-            );
+            let (speed, curvature) = if let Some(trace) = tcp {
+                (trace.speed[i], trace.curvature[i])
+            } else if let MoveKind::Spline(curve) = self.kind
+                && i < 3
+            {
+                let controls = curve.controls_work.map(|point| point[i]);
+                let [a, b, c, d] = controls;
+                let [u, v, w] = [b - a, c - b, d - c];
+                (
+                    3.0 * u.abs().max(v.abs()).max(w.abs()),
+                    6.0 * (v - u).abs().max((w - v).abs()),
+                )
+            } else {
+                path.joint_derivatives(joint.name)
+            };
             if speed == 0.0 {
                 continue;
             }
@@ -1072,10 +1122,7 @@ impl JointMove {
         }
         if fallback_xyz {
             let linear_span = tcp.map_or_else(
-                || {
-                    self.arc()
-                        .map_or_else(|| norm([delta[0], delta[1], delta[2]]), ArcGeometry::length)
-                },
+                || self.programmed_linear_span(),
                 |trace| norm(std::array::from_fn(|i| trace.speed[i])),
             );
             if linear_span > 0.0 {
@@ -1088,7 +1135,12 @@ impl JointMove {
     }
 
     fn timed_profile(&self, rates: &Rates) -> (Profile, bool) {
-        let distance = self.commanded_distance();
+        // Cubic parameter progress is nonlinear in distance. Cap parameter
+        // speed by an upper bound on the tip speed per unit of progress.
+        let distance = match self.kind {
+            MoveKind::Spline(curve) => spline_bounds(curve, [0.0; 3]).speed,
+            _ => self.commanded_distance(),
+        };
         let requested = self
             .per_min_feed()
             .map_or(f64::INFINITY, |feed| feed / (60.0 * distance));
@@ -1104,8 +1156,21 @@ impl JointMove {
         (profile, false)
     }
 
+    fn programmed_linear_span(&self) -> f64 {
+        match self.kind {
+            MoveKind::Spline(curve) => spline_bounds(curve, [0.0; 3]).speed,
+            _ => self.arc().map_or_else(
+                || norm(sub(xyz(self.to), xyz(self.from))),
+                ArcGeometry::length,
+            ),
+        }
+    }
+
     fn commanded_distance(&self) -> f64 {
-        self.timing_path().commanded_distance()
+        match self.kind {
+            MoveKind::Spline(curve) => curve.length(),
+            _ => self.timing_path().commanded_distance(),
+        }
     }
 
     fn motion_bounds(
@@ -1119,15 +1184,24 @@ impl JointMove {
         let from = xyz(self.from);
         let to = xyz(self.to);
         let delta = sub(to, from);
-        let (work_speed, work_curvature) = arc.map_or_else(
-            || (norm(delta), 0.0),
-            |arc| {
-                (
-                    arc.speed_at(first).max(arc.speed_at(last)),
-                    arc.curvature_between(first, last),
-                )
-            },
-        );
+        let spline = match self.kind {
+            MoveKind::Spline(curve) => Some(curve),
+            _ => None,
+        };
+        let (work_speed, work_curvature) = if let Some(curve) = spline {
+            let bounds = spline_bounds(curve, [0.0; 3]);
+            (bounds.speed, bounds.curvature)
+        } else {
+            arc.map_or_else(
+                || (norm(delta), 0.0),
+                |arc| {
+                    (
+                        arc.speed_at(first).max(arc.speed_at(last)),
+                        arc.curvature_between(first, last),
+                    )
+                },
+            )
+        };
         let Some((omega, center)) = rotation else {
             let angular_speed = self.angular_span(machine);
             if self.interp == Interpolation::Tcp || angular_speed == 0.0 {
@@ -1151,6 +1225,16 @@ impl JointMove {
             let radial = norm(sub(arc.center, center))
                 + arc.radius_between(first, last)
                 + arc.rise.abs() * last;
+            return (
+                work_speed + angular_speed * radial,
+                work_curvature
+                    + 2.0 * angular_speed * work_speed
+                    + angular_speed * angular_speed * radial,
+                angular_speed,
+            );
+        }
+        if let Some(curve) = spline {
+            let radial = spline_bounds(curve, center).radius;
             return (
                 work_speed + angular_speed * radial,
                 work_curvature
@@ -1193,6 +1277,10 @@ impl JointMove {
     fn peak_tip_speed(&self, machine: &dyn Kinematics) -> f64 {
         let arc = self.arc();
         let rotation = self.table_rotation(machine);
+        if matches!(self.kind, MoveKind::Spline(_)) {
+            let (speed, _, _) = self.motion_bounds(machine, arc, rotation, 0.0, 1.0);
+            return speed * self.profile.peak_speed();
+        }
         let generic_rotary =
             self.interp == Interpolation::Joint && self.has_rotary_motion() && rotation.is_none();
         if !generic_rotary && rotation.is_none() && arc.is_none_or(ArcGeometry::constant_radius) {
@@ -1260,6 +1348,13 @@ impl JointMove {
                 hi = (arc_hi.0 + offset, arc_hi.1);
             }
         }
+        if let MoveKind::Spline(curve) = self.kind
+            && i < 3
+        {
+            let offset = from[i] - self.from[i];
+            let (low, high) = curve.range(i);
+            return ((low.0 + offset, low.1), (high.0 + offset, high.1));
+        }
         (lo, hi)
     }
 
@@ -1281,6 +1376,21 @@ impl JointMove {
             location: Some(self.pose(machine, f).tip),
             severity,
         }
+    }
+}
+
+fn spline_bounds(curve: Cubic, center: Point) -> PathBounds {
+    let [a, b, c, d] = curve.controls_work;
+    let speed = [sub(b, a), sub(c, b), sub(d, c)].into_iter().map(norm);
+    // Bézier position and derivative fields lie in their respective control hulls.
+    PathBounds {
+        radius: curve
+            .controls_work
+            .into_iter()
+            .map(|point| norm(sub(point, center)))
+            .fold(0.0, f64::max),
+        speed: 3.0 * speed.fold(0.0, f64::max),
+        curvature: 8.0 * curve.chord_error_bound(),
     }
 }
 

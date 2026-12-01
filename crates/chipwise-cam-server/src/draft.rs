@@ -391,13 +391,17 @@ impl Draft {
                     after,
                 )?;
                 self.edit_op(Some(part), &id, body)?;
-                if kind == "adaptive" {
+                if let Some(strategy) = match kind {
+                    "adaptive" => Some("adaptive"),
+                    "pocket" | "pocket_roughing" => Some("pocket"),
+                    _ => None,
+                } {
                     self.ops
                         .get_mut(&id)
                         .unwrap()
                         .params
                         .entry("strategy")
-                        .or_insert(json!("adaptive"));
+                        .or_insert(json!(strategy));
                 }
                 // Automatic filters remain authorable and resolve with the plan.
                 // Check explicit geometry picks before committing the new operation.
@@ -1495,7 +1499,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     if key == "strategy" {
         if !matches!(
             value.as_str(),
-            Some("adaptive" | "offset" | "zigzag" | "raster" | "automatic" | "rest")
+            Some("adaptive" | "pocket" | "offset" | "zigzag" | "raster" | "automatic" | "rest")
         ) {
             return Some("Choose a supported strategy.".into());
         }

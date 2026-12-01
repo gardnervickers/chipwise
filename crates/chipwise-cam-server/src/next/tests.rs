@@ -70,6 +70,7 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
 }
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
+    // An uploaded STEP can plan a full default job with roughing and stock commits.
     timeout(Duration::from_secs(60), async {
         loop {
             let snapshot = call(app, "GET", job, Value::Null, StatusCode::OK).await;
@@ -240,6 +241,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "outside_profile",
             "parallel_finish",
             "reaming",
+            "roughing",
             "scallop_finish",
             "spot",
             "spot_drill",
@@ -257,7 +259,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|operation| operation["kind"] == "rough3d")
+        .find(|operation| operation["kind"] == "flatFinish")
         .unwrap();
     let id = operation["id"].as_str().unwrap();
     assert_eq!(operation["status"], "disabled");

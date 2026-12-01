@@ -114,6 +114,8 @@ pub struct Segments {
     from: Vec<f64>,
     to: Vec<f64>,
     arc: Arcs,
+    #[serde(skip_serializing_if = "Splines::is_empty")]
+    spline: Splines,
 }
 
 #[derive(Default, Serialize)]
@@ -122,6 +124,18 @@ struct Arcs {
     center: Vec<f64>,
     normal: Vec<f64>,
     sweep: Vec<f64>,
+}
+
+#[derive(Default, Serialize)]
+struct Splines {
+    index: Vec<usize>,
+    controls: Vec<f64>,
+}
+
+impl Splines {
+    fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
 }
 
 /// Bind decoded tool numbers to a geometry table in playback order. The
@@ -169,6 +183,7 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
         from: Vec::with_capacity(count * joints.len()),
         to: Vec::with_capacity(count * joints.len()),
         arc: Arcs::default(),
+        spline: Splines::default(),
     };
     for (i, motion) in moves.iter().enumerate() {
         out.t0.push(motion.t0);
@@ -186,6 +201,13 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
                 out.arc.normal.extend(normal);
                 out.arc.sweep.push(sweep);
                 if sweep < 0. { 2 } else { 3 }
+            }
+            MoveKind::Spline(curve) => {
+                out.spline.index.push(i);
+                out.spline
+                    .controls
+                    .extend(curve.controls_work.into_iter().flatten());
+                4
             }
         });
         out.interp.push(motion.interp as u8);

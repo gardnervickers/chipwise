@@ -107,6 +107,14 @@ pub fn plan_with_options(
     linker: &dyn Linker,
     options: &PlanOptions,
 ) -> Result<Toolpath, PlanError> {
+    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+        let (path, stats) = plan_with_stats(job, env, linker, options)?;
+        eprintln!(
+            "camcore {}: {:?}, {:?}",
+            job.op.0, stats.timings, stats.work
+        );
+        return Ok(path);
+    }
     let resolved = resolve::resolve_inner(job, env, options, linker.uses_local_stock(), None)?;
     finish_plan(job, env, linker, options, &resolved, None)
 }

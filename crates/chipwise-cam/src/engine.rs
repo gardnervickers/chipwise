@@ -33,6 +33,7 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod operation_cache;
 pub(crate) mod refusal;
+mod roughing;
 pub(crate) mod stock;
 mod trace;
 
@@ -92,6 +93,13 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    ToolAssembly {
+        operation: String,
+        setup: String,
+        tool: String,
+        requested: f64,
+        mounted: f64,
+    },
     Index {
         operation: String,
         source: std::sync::Arc<chipwise_ops_rotary::indexed::IndexError>,
@@ -118,6 +126,16 @@ impl fmt::Display for NextPlanError {
                 write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::ToolAssembly {
+                operation,
+                setup,
+                tool,
+                requested,
+                mounted,
+            } => write!(
+                f,
+                "{operation}: Tool {tool} uses {mounted:.3} mm stickout in setup {setup}; this operation requests {requested:.3} mm. Use the setup's stickout or clear the override."
+            ),
             Self::Index { operation, source } => write!(f, "{operation} (Orientation): {source}"),
             Self::Pipeline {
                 source,
@@ -214,6 +232,7 @@ impl NextRegistry {
             registry.register("facing", facing::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
+            registry.register("roughing", roughing::Planner::default());
             registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);

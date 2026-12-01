@@ -894,12 +894,41 @@ fn bulge(sweep: f64) -> f64 {
     }
 }
 
-pub(super) fn line_closest(p: Point2, a: Point2, b: Point2) -> Point2 {
-    let d = b - a;
-    let size = norm(d);
-    if size == 0.0 {
-        return a;
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LineProjection {
+    start: Point2,
+    direction: Vec2,
+    unit: Vec2,
+    length: f64,
+}
+
+impl LineProjection {
+    pub(super) fn new(start: Point2, end: Point2) -> Self {
+        let direction = end - start;
+        let length = norm(direction);
+        let unit = if length == 0.0 {
+            Vec2::ZERO
+        } else {
+            direction / length
+        };
+        Self {
+            start,
+            direction,
+            unit,
+            length,
+        }
     }
-    let t = ((p - a).dot(d / size) / size).clamp(0.0, 1.0);
-    a + d * t
+
+    #[inline]
+    pub(super) fn closest(self, point: Point2) -> Point2 {
+        if self.length == 0.0 {
+            return self.start;
+        }
+        let t = ((point - self.start).dot(self.unit) / self.length).clamp(0.0, 1.0);
+        self.start + self.direction * t
+    }
+}
+
+pub(super) fn line_closest(p: Point2, a: Point2, b: Point2) -> Point2 {
+    LineProjection::new(a, b).closest(p)
 }
