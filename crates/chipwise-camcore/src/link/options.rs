@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use chipwise_geom::Point3;
+use chipwise_geom::{Point3, Unit3};
 use chipwise_toolpath::Clearance;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,14 @@ pub enum OrderingMode {
     InsideOut,
     /// Prefer pieces farthest from the centroid of their region.
     OutsideIn,
+}
+
+/// Balance the azimuth turns of closed, reversible cutting passes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindingBalance {
+    /// Part-frame direction used to measure tool-axis azimuth.
+    pub axis: Unit3,
 }
 
 /// Stock snapshot used to certify cutting moves and their connections.
@@ -214,8 +222,11 @@ pub struct LinkOptions {
     pub entry_probe: Option<EntryProbe>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
-    /// Permit reversal of eligible passes. Default is false.
+    /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
     pub allow_reverse: bool,
+    /// Balance closed rings in scheduled order when reversal is permitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_balance: Option<WindingBalance>,
     /// Lead-in styles, in priority order. Default is no lateral lead.
     pub lead_in: Vec<LeadStyle>,
     /// Lead-out styles, in priority order. Default is no lateral lead.
@@ -263,6 +274,7 @@ impl Default for LinkOptions {
             entry_probe: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
+            winding_balance: None,
             lead_in: vec![LeadStyle::None],
             lead_out: vec![LeadStyle::None],
             lead_side: LeadSide::Auto,

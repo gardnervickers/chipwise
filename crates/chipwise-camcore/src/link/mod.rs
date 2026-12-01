@@ -12,7 +12,7 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
     ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
-    LinkOptions, OrderingMode, StockLinking,
+    LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 
 use std::{
@@ -187,7 +187,7 @@ impl<'a> StandardLinker<'a> {
         let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoids = avoid_meshes
             .as_ref()
-            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
             .transpose()?;
         let schedule = order(passes, job, env, &self.options)?;
         let witness = passes
@@ -331,7 +331,7 @@ impl<'a> StandardLinker<'a> {
                     .or(initial.as_ref())
                     .or(virtual_source.as_ref());
                 let stock = source
-                    .map(|source| StockScenes::new(source))
+                    .map(|source| StockScenes::new(source, env.scene.backend()))
                     .transpose()
                     .map_err(|err| contact_error(job, witness, err))?;
                 let checks = Checks {

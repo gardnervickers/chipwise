@@ -33,6 +33,7 @@ pub use chipwise_sim::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
+use rayon::prelude::*;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -92,6 +93,12 @@ type Result<T> = std::result::Result<T, StockError>;
 /// Part-frame planning queries. Returned views share immutable cached data.
 pub trait StockView: Send + Sync {
     fn occupied(&self, point: Point3) -> Result<Occupancy>;
+
+    /// Classifies independent points in input order, including per-point errors.
+    fn occupied_batch(&self, points: &[Point3]) -> Vec<Result<Occupancy>> {
+        points.iter().map(|&point| self.occupied(point)).collect()
+    }
+
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>>;
     fn drop_field(
         &self,
@@ -157,6 +164,20 @@ pub trait StockView: Send + Sync {
         heading: Unit3,
         density: EngagementDensity,
     ) -> Result<Engagement>;
+
+    /// Evaluates independent poses and headings for the same cutter and density.
+    fn engagement_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<Engagement>> {
+        queries
+            .iter()
+            .map(|&(pose, heading)| self.engagement(cutter, pose, heading, density))
+            .collect()
+    }
+
     fn distance_source(&self) -> Result<StockDistance<'_>>;
 
     /// An enclosing box available without constructing the sampled boundary.
@@ -197,9 +218,23 @@ trait Model: Sync + Sized {
     }
     fn occupancy(&self, point: Point3) -> Occupancy;
 
+    fn occupancy_batch(&self, points: &[Point3]) -> Vec<Result<Occupancy>> {
+        points
+            .iter()
+            .map(|&point| checked_occupancy(point, || self.occupancy(point)))
+            .collect()
+    }
+
     fn contains(&self, point: Point3) -> bool {
         self.occupancy(point).inside
     }
+
+    fn contains_batch(&self, points: &[Point3], inside: &mut [bool]) {
+        for (&point, inside) in points.iter().zip(inside) {
+            *inside = point.is_finite() && self.contains(point);
+        }
+    }
+
     fn height(&self, point: Point3, direction: Unit3) -> Result<Option<f64>>;
     fn cache(&self) -> &Cache;
 
@@ -294,12 +329,35 @@ fn nonnegative(value: f64, message: &'static str) -> Result<()> {
     }
 }
 
+fn checked_occupancy(point: Point3, query: impl FnOnce() -> Occupancy) -> Result<Occupancy> {
+    if !point.is_finite() {
+        return Err(StockError::InvalidInput("Invalid occupancy point"));
+    }
+    Ok(query())
+}
+
+fn native_point_batches(
+    points: &[Point3],
+    flags: &mut [bool],
+    mut query: impl FnMut(&[[f64; 3]], &mut [bool]),
+) {
+    assert_eq!(points.len(), flags.len());
+    let mut native = [[0.0; 3]; 64];
+    for (points, flags) in points.chunks(64).zip(flags.chunks_mut(64)) {
+        for (native, point) in native.iter_mut().zip(points) {
+            *native = point.to_array();
+        }
+        query(&native[..points.len()], flags);
+    }
+}
+
 impl<M: Model + Send> StockView for M {
     fn occupied(&self, point: Point3) -> Result<Occupancy> {
-        if !point.is_finite() {
-            return Err(StockError::InvalidInput("Invalid occupancy point"));
-        }
-        Ok(self.occupancy(point))
+        checked_occupancy(point, || self.occupancy(point))
+    }
+
+    fn occupied_batch(&self, points: &[Point3]) -> Vec<Result<Occupancy>> {
+        self.occupancy_batch(points)
     }
 
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>> {
@@ -362,27 +420,28 @@ impl<M: Model + Send> StockView for M {
         heading: Unit3,
         density: EngagementDensity,
     ) -> Result<Engagement> {
-        let key = [
-            density.angular_samples as u64,
-            density.axial_step_mm.to_bits(),
-        ]
-        .into_iter()
-        .chain(views::profile_key(cutter))
-        .collect();
-        density.validate()?;
-        let analytic = self.analytic();
-        let prepared = self.cache().engagement.get(key, || {
-            engagement::Prepared::new(cutter, density, analytic.is_some())
-        })?;
-        prepared.evaluate(
-            pose,
-            heading.get(),
-            chipwise_geom::Vec3::ZERO,
-            analytic,
-            self.dexel_blank()
-                .map(|blank| (self.pitch() / 2.0_f64.sqrt(), blank)),
-            |point| self.contains(point),
-        )
+        engagement::Prepared::cached(self, cutter, density)?.at(self, pose, heading)
+    }
+
+    fn engagement_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<Engagement>> {
+        if queries.is_empty() {
+            return Vec::new();
+        }
+        let prepared = match engagement::Prepared::cached(self, cutter, density) {
+            Ok(prepared) => prepared,
+            Err(error) => return vec![Err(error); queries.len()],
+        };
+        let evaluate = |&(pose, heading): &(Pose, Unit3)| prepared.at(self, pose, heading);
+        if queries.len() < 16 || rayon::current_num_threads() == 1 {
+            queries.iter().map(evaluate).collect()
+        } else {
+            queries.par_iter().with_min_len(8).map(evaluate).collect()
+        }
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {

@@ -86,6 +86,7 @@ pub(super) struct Plan<'a> {
     pub vector: bool,
     pub rotary_epsilon: f64,
     pub feed_epsilon: f64,
+    pub feed_format: NumberFormat,
     pub lever: f64,
     pub events: Vec<ModalEvent>,
     pub item_context: Vec<Option<&'a TcpMove>>,
@@ -315,10 +316,12 @@ pub(super) fn emit<'a>(
             xyz_entry_blocks: BTreeMap::new(),
             rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
             feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
+            feed_format: num(desc.feed_decimals),
             lever,
             posted: Posted {
                 text: String::new(),
                 warnings: Vec::new(),
+                joint_velocity_warnings: Vec::new(),
                 checks: Checks {
                     rounding_mm,
                     linearization_mm,
@@ -1168,12 +1171,16 @@ impl<'a> Writer<'a> {
 
     fn rate(&mut self, motion: &TcpMove, angular: Option<f64>) -> Result<Rate, Error> {
         let result = if let Some(distance) = angular {
-            if self.desc.angular_feed != AngularFeed::Euclidean || motion.duration_s <= 0.0 {
+            let seconds = motion.duration_s;
+            if self.desc.angular_feed != AngularFeed::Euclidean
+                || !seconds.is_finite()
+                || seconds <= 0.0
+            {
                 return Err(self.bad("The dialect cannot time this pure rotary feed"));
             }
             Rate::Rotary {
-                feed: 60.0 * distance / motion.duration_s,
-                seconds: motion.duration_s,
+                feed: 60.0 * distance / seconds,
+                seconds,
             }
         } else {
             match motion.feed {

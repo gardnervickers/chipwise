@@ -527,7 +527,7 @@ fn tip_feed_is_unchanged_when_rotary_rates_lengthen_a_move() {
             assert!(move_.duration_s + 1e-12 >= min_duration);
         }
         limited |= move_.flags.rate_limited;
-        total += move_.duration_s;
+        total += move_.achievable_duration_s();
     }
     assert!(limited);
     assert!(total > 0.01 / 10.0);
@@ -726,7 +726,10 @@ fn principal_arcs_keep_exact_geometry_and_the_three_axis_timing() {
         assert!((move_.from[3] - a).abs() < 1e-8);
         assert_eq!(&move_.from[3..], &move_.to[3..]);
         assert_eq!(move_.feed, FEED);
-        assert!((move_.duration_s - curve.length() / 10.0).abs() < 1e-12);
+        let nominal = curve.length() / 10.0;
+        assert!((move_.duration_s - nominal).abs() < 1e-12);
+        let achievable = move_.achievable_duration_s();
+        assert!(achievable > nominal && achievable < nominal + 0.05);
 
         let helix_end = to + axis.get() * 3.0;
         let helix = Curve3::helix(from, helix_end, center, axis, 0, 1e-9).unwrap();
@@ -742,7 +745,10 @@ fn principal_arcs_keep_exact_geometry_and_the_three_axis_timing() {
         assert_eq!(moves.len(), 1);
         assert_eq!(moves[0].motion, move_.motion);
         assert_eq!(tip(moves[0].to), helix_end);
-        assert!((moves[0].duration_s - helix.length() / 10.0).abs() < 1e-12);
+        let nominal = helix.length() / 10.0;
+        assert!((moves[0].duration_s - nominal).abs() < 1e-12);
+        let achievable = moves[0].achievable_duration_s();
+        assert!(achievable > nominal && achievable < nominal + 0.05);
     }
 }
 

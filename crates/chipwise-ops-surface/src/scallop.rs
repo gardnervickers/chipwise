@@ -282,10 +282,10 @@ impl<'a> Scallop<'a> {
         let mut result = Vec::with_capacity(points.len());
         let contact_share = ctx.tolerance.share(ToleranceStage::Contact);
         let count = points.len();
-        for (i, &point) in points.iter().enumerate() {
-            let hit = bvh
-                .closest_point(point, contact_share)
-                .ok_or("A scallop guide could not be placed on its working surface.")?;
+        let queries: Vec<_> = points.iter().map(|&point| (point, contact_share)).collect();
+        let hits = bvh.closest_point_batch(&queries);
+        for (i, (&point, hit)) in points.iter().zip(hits).enumerate() {
+            let hit = hit.ok_or("A scallop guide could not be placed on its working surface.")?;
             let n = surface.normal(&hit);
             let before = points[i.saturating_sub(1)];
             let after = points[(i + 1).min(count - 1)];

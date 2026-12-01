@@ -676,3 +676,106 @@ fn adaptive_mold_raster_agrees_with_dense_uniform_drop() {
         "{count} dense mold probes | {transitions} inside transition brackets | {unresolved} unresolved intervals | max height above chord {worst:.6} mm",
     );
 }
+
+#[test]
+#[ignore = "alternating optimized scalar and SIMD contact timings"]
+fn mold_contact_backend_timing() {
+    use chipwise_contact::{
+        ClearanceScene, ContactBackend, ObstacleKind, ToolPose, clearance_batch,
+    };
+    use chipwise_cutter::{Assembly, AssemblyGeometry};
+
+    let mesh = mold();
+    let bvh = Bvh::new(&mesh);
+    let cutter = ball();
+    let assembly = Assembly::new(
+        ball(),
+        AssemblyGeometry {
+            stickout: 20.0,
+            shank_diameter: 6.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let [scalar, simd] = [ContactBackend::Scalar, ContactBackend::Simd];
+    let locator = |backend| {
+        Locator::new(&bvh, &cutter, 0.0, &ToleranceBudget::finishing())
+            .unwrap()
+            .with_backend(backend)
+    };
+    let locators = [locator(scalar), locator(simd)];
+    let scenes = [scalar, simd].map(|backend| {
+        let mut scene = ClearanceScene::with_backend(backend);
+        scene
+            .add_mesh("mold fixture", ObstacleKind::Fixture, &mesh, 0.02)
+            .unwrap();
+        scene
+    });
+    let grid = timing_grid(0.0);
+    let direction = Unit3::new(Vec3::new(0.0, 1.0, 1.0)).unwrap();
+    let tilted = grid_queries(
+        LocateGrid {
+            nx: 125,
+            ny: 100,
+            step: 0.96,
+            ..grid
+        },
+        direction,
+    );
+    let guides: Vec<_> = (0..4000)
+        .map(|i| Point3::new(0.0, (i as f64 * 0.021) - 42.0, 26.25))
+        .collect();
+    let poses: Vec<_> = (0..768)
+        .map(|i| ToolPose {
+            tip: Point3::new(
+                (i % 32) as f64 * 3.0 - 48.0,
+                (i / 32) as f64 * 3.0 - 36.0,
+                37.0,
+            ),
+            axis: if i % 4 == 0 { direction } else { Unit3::Z },
+        })
+        .collect();
+    let pool = pool();
+    println!(
+        "{} Rayon threads, {} SIMD lanes",
+        pool.current_num_threads(),
+        simd.lanes()
+    );
+    fn compare<T: serde::Serialize>(name: &str, mut run: impl FnMut(usize) -> T) {
+        let expected = serde_json::to_vec(&run(0)).unwrap();
+        assert!(expected == serde_json::to_vec(&run(1)).unwrap(), "{name}");
+        let mut durations = [[0.0; 5]; 2];
+        for trial in 0..5 {
+            for backend in [trial % 2, 1 - trial % 2] {
+                let started = Instant::now();
+                std::hint::black_box(run(backend));
+                durations[backend][trial] = started.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        for trials in &mut durations {
+            trials.sort_by(f64::total_cmp);
+        }
+        let [scalar, simd] = durations.map(|trials| trials[2]);
+        println!(
+            "{name}: scalar {scalar:.3} ms, SIMD {simd:.3} ms, {:.3}x",
+            scalar / simd
+        );
+    }
+    pool.install(|| {
+        compare("axial grid (200000)", |i| {
+            locators[i].locate_grid(&grid).unwrap()
+        });
+        compare("directional (12500)", |i| locators[i].locate_batch(&tilted));
+        compare("push (4000)", |i| {
+            locators[i]
+                .locate_push_fibres(&guides, Unit3::Z, Unit3::X, [-65.0, 65.0])
+                .unwrap()
+        });
+        compare("clearance (768)", |i| {
+            clearance_batch(&scenes[i], &assembly, &poses, 0.025)
+        });
+    });
+}

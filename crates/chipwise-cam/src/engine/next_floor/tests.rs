@@ -43,7 +43,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();
         let library = effective_tool_library(job).unwrap();
         let machine = job.machine_overrides.resolve(&job.machine).unwrap();
-        let chain_geometry = std::cell::OnceCell::new();
+        let chain_geometry = engine::ChainGeometry::default();
         let mut generated = 0;
         for setup in default_job.plan["setups"].as_array().unwrap() {
             for target in setup["operations"].as_array().unwrap() {
@@ -74,6 +74,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                             chain_geometry: &chain_geometry,
                             cache_scope: None,
                             persist_paths: false,
+                            contact_backend: Default::default(),
                         },
                         stock,
                     )

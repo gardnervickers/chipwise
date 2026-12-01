@@ -6,9 +6,9 @@ use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
-    pipeline::{self, OpInput, PlanEnv, PlanError, Stage as PlanStage},
+    pipeline::{self, OpInput, PlanEnv, PlanError, PlanOptions, Stage as PlanStage},
 };
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Bvh, Curve3, Point3, TriMesh, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{LowerOptions, Lowered, MachineModel, PoseClearance, Setup, TcpMotion};
@@ -64,9 +64,29 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, Failure> {
-    let (path, scene) = with_planning_environment(operation, input, |operation, env, linker| {
-        pipeline::plan(operation, env, linker)
-    })?;
+    plan_and_link_with_backend(operation, input, ContactBackend::default())
+}
+
+/// Plan and link using the caller's contact backend.
+pub fn plan_and_link_with_backend<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+) -> Result<Planned<'scene>, Failure> {
+    plan_and_link_with_options(operation, input, backend, &PlanOptions::default())
+}
+
+/// Plan and link using the caller's contact backend and pipeline options.
+pub fn plan_and_link_with_options<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+    options: &PlanOptions,
+) -> Result<Planned<'scene>, Failure> {
+    let (path, scene, _) =
+        with_environment(operation, input, backend, false, |job, env, linker| {
+            pipeline::plan_with_options(job, env, linker, options)
+        })?;
     Ok(Planned { path, scene })
 }
 
@@ -77,7 +97,8 @@ pub fn with_planning_environment<'scene, T>(
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
-    with_environment(operation, input, false, plan).map(|(value, scene, _)| (value, scene))
+    with_environment(operation, input, ContactBackend::default(), false, plan)
+        .map(|(value, scene, _)| (value, scene))
 }
 
 /// Supply the pattern's operation-local authorization to the standard scene.
@@ -86,12 +107,24 @@ pub fn with_authorized_removal<'scene, T>(
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, chipwise_geom::removal::RemovalVolumes), Failure> {
-    with_environment(operation, input, true, plan).map(|(value, _, removal)| (value, removal))
+    with_authorized_removal_with_backend(operation, input, ContactBackend::default(), plan)
+}
+
+/// Plan with operation-local authorization and the selected contact backend.
+pub fn with_authorized_removal_with_backend<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, chipwise_geom::removal::RemovalVolumes), Failure> {
+    with_environment(operation, input, backend, true, plan)
+        .map(|(value, _, removal)| (value, removal))
 }
 
 fn with_environment<'scene, T>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
     authorize: bool,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<
@@ -102,7 +135,7 @@ fn with_environment<'scene, T>(
     ),
     Failure,
 > {
-    let mut scene = ClearanceScene::new();
+    let mut scene = ClearanceScene::with_backend(backend);
     scene
         .add_part("target", input.part, 0.0, operation.allowance)
         .map_err(|e| failure(Stage::Configure, e))?;
@@ -125,9 +158,11 @@ fn with_environment<'scene, T>(
         () => {
             PlanEnv {
                 part: input.part,
-                part_bvh: scene
-                    .part_bvh(input.part)
-                    .unwrap_or_else(|| fallback.get_or_init(|| Bvh::new(input.part))),
+                part_bvh: scene.part_bvh(input.part).unwrap_or_else(|| {
+                    fallback.get_or_init(|| {
+                        Bvh::new(input.part).with_simd_candidates(backend == ContactBackend::Simd)
+                    })
+                }),
                 scene: &scene,
                 pose_obstacles: None,
                 assembly: input.assembly,
