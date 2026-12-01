@@ -1811,6 +1811,23 @@ fn rough_feature_floor(
         .reduce(f64::min)
 }
 
+/// A flat blind hole's defining faces can omit its planar bottom. Locate
+/// the narrow bore's end after any steps between the mouth and narrow bore.
+fn flat_hole_bottom(record: &Value, frame: &Frame) -> Option<(V3, f64)> {
+    if record["bottom"] != "flat" {
+        return None;
+    }
+    let axis = unit(v3(&record["axis"]).ok()?).ok()?;
+    if rotate(&frame.rows, axis)[2] > -1.0 + AXIS_TOLERANCE {
+        return None;
+    }
+    let mouth = v3(&record["location"]).ok()?;
+    let steps = steps_of(record).ok()?;
+    let depth = record["depth"].as_f64()? + steps.iter().map(|&(_, depth)| depth).sum::<f64>();
+    let bottom = frame.point(add(mouth, scale(axis, depth)));
+    Some((bottom, record["diameter"].as_f64()? / 2.0))
+}
+
 /// The part's box in model coordinates: quiddity gives `bounds` in its dimensioning `frame`.
 fn model_bounds(dimensioning: &Value) -> Result<Option<(V3, V3)>, String> {
     let Some(b) = dimensioning.get("bounds").filter(|b| truthy(Some(b))) else {
@@ -1956,11 +1973,14 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
     let opposite = opposite_of(rough_from);
     let mut second_floor: Option<f64> = None;
     if let (true, Some(m), Some(all)) = (options.second_side, mesh, triangles.as_deref()) {
-        let hole_faces: std::collections::HashSet<u64> = analysis["features"]
+        let holes: Vec<_> = analysis["features"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|f| f["family"].as_str() == Some("holes"))
+            .collect();
+        let hole_faces: std::collections::HashSet<u64> = holes
+            .iter()
             .flat_map(|f| {
                 f["faces"]
                     .as_array()
@@ -1970,6 +1990,10 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             })
             .collect();
         let frame = &frames[opposite];
+        let hole_bottoms: Vec<_> = holes
+            .iter()
+            .filter_map(|hole| flat_hole_bottom(&hole["record"], frame))
+            .collect();
         let face_top = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p))).1[2];
         let mut lowest: Option<f64> = None;
         for (fi, range) in m["faces"].as_array().into_iter().flatten().enumerate() {
@@ -1979,7 +2003,17 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
             let (Some(start), Some(count)) = (range[0].as_u64(), range[1].as_u64()) else {
                 continue;
             };
-            for t in all.iter().skip(start as usize).take(count as usize) {
+            let face = all.iter().skip(start as usize).take(count as usize);
+            if hole_bottoms.iter().any(|&(bottom, radius)| {
+                face.clone().flatten().all(|&point| {
+                    let [x, y, z] = frame.point(point);
+                    (z - bottom[2]).abs() <= LEVEL_EPS
+                        && (x - bottom[0]).hypot(y - bottom[1]) <= radius + LEVEL_EPS
+                })
+            }) {
+                continue;
+            }
+            for t in face {
                 let [a, b, c] = t.map(|p| frame.point(p));
                 let (u, v) = (
                     [b[0] - a[0], b[1] - a[1], b[2] - a[2]],

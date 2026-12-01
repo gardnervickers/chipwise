@@ -379,6 +379,7 @@ fn rebuild(located: &mut Located, clipped_chords: Vec<ClippedChord>, result: &mu
         samples: Vec::new(),
         policy_normals: Vec::new(),
         guide_parameters: located.guide_parameters.as_ref().map(|_| Vec::new()),
+        certified_chords: Vec::new(),
         splits: Vec::new(),
         tolerance: located.tolerance,
         explicit: located.explicit,

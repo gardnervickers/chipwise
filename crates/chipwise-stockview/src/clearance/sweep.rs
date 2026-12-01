@@ -81,13 +81,19 @@ impl<'a> LocalStockClearance<'a> {
             bounds.min.to_array().map(f64::to_bits),
             bounds.max.to_array().map(f64::to_bits),
         );
-        let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(clear) = boxes.exclusions.get(&key).copied() {
-            boxes.hits += 1;
-            return clear;
+        {
+            let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(clear) = boxes.exclusions.get(&key).copied() {
+                boxes.hits += 1;
+                return clear;
+            }
+            boxes.misses += 1;
         }
-        boxes.misses += 1;
+        // The stock is immutable for the lifetime of the cache. Concurrent
+        // candidates may compute the same answer, and independent queries
+        // can run without holding the cache lock over a native grid walk.
         let clear = self.stock.excludes_clearance_box(bounds);
+        let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
         if boxes.exclusions.len() < MAX_CACHED_BOXES {
             boxes.exclusions.insert(key, clear);
         }

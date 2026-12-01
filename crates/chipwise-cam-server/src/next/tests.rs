@@ -27,6 +27,8 @@ use tower::ServiceExt;
 
 use super::*;
 
+#[path = "tests/bottom_roughing.rs"]
+mod bottom_roughing;
 #[path = "tests/indexed.rs"]
 mod indexed;
 #[path = "tests/workbench_preview.rs"]
