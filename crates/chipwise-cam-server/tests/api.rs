@@ -1900,6 +1900,16 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
         .as_str()
         .unwrap()
         .to_owned();
+    // Keep the floor enabled as an authored choice when its facing pass is removed.
+    let enabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{floor}"),
+            json!({"enabled": true}),
+            rev(&snapshot),
+        )
+        .await;
+    snapshot = job.plan(rev(&enabled)).await;
     let planned: Vec<_> = ops(&snapshot)
         .filter(|op| op["id"] != floor && op["enabled"] == true && op["status"] != "unavailable")
         .map(|op| op["id"].as_str().unwrap().to_owned())
