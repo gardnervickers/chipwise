@@ -22,7 +22,7 @@ N90 M30
 """
 
 
-def run_checker(tmp_path, challenge, *programs, options=()):
+def run_checker(tmp_path, challenge, *programs, options=(), part="bracket"):
     paths = []
     for index, program in enumerate(programs):
         path = tmp_path / f"trial-{index}.ngc"
@@ -31,7 +31,7 @@ def run_checker(tmp_path, challenge, *programs, options=()):
 
     completed = subprocess.run(
         [sys.executable, CHECKER, *paths, "--challenge", challenge,
-         "--part", "bracket", "--json", *options],
+         "--part", part, "--json", *options],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -110,6 +110,71 @@ def test_invalid_stock_is_a_cli_failure_not_manual(tmp_path):
 
     assert completed.returncode == 1
     assert "min < max" in completed.stderr
+
+
+@pytest.fixture
+def challenge_spec(tmp_path):
+    path = tmp_path / "challenge.json"
+    path.write_text(json.dumps({
+        "overall_mm": [60, 44, 12],
+        "stock_box_mm": {"minimum": [-32, -24, -16], "maximum": [32, 24, 0]},
+        "feature_boxes_mm": {
+            "exclude-region": {"minimum": [-30, -22, -13], "maximum": [-10, -2, -1]},
+        },
+    }), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("challenge, stock, expected", [
+    ("no-coolant", [[-32, -24, -16], [32, 24, 0]], 0),
+    ("wcs-g55", [[0, 0, -16], [64, 48, 0]], 0),
+    ("oversize-stock", [[-35, -27, -15], [35, 27, 0]], 2),
+])
+def test_challenge_part_default_stock(tmp_path, challenge_spec, challenge, stock, expected):
+    code, report = run_checker(tmp_path, challenge, PROGRAM, part="challenge",
+                               options=("--part-spec", str(challenge_spec)))
+
+    assert code == expected
+    assert report["results"][0]["stock_mm"] == stock
+
+
+@pytest.mark.parametrize("stock_options, x, y, top", [
+    ((), -18, -12, 0),
+    (("--stock", "10,20,-5,90,80,15"), 32, 38, 15),
+])
+def test_challenge_part_datum_box_tracks_stock_origin(tmp_path, challenge_spec, stock_options, x, y, top):
+    program = PROGRAM.replace("N30 G0 Z5", f"N30 G0 Z{top + 5}").replace("X0 Y0", f"X{x} Y{y}")
+    above_pad = program.replace("N50 Z0", f"N50 Z{top - 0.5}")
+    into_pad = program.replace("N50 Z0", f"N50 Z{top - 2}")
+    code, report = run_checker(tmp_path, "exclude-region", above_pad, into_pad, part="challenge",
+                               options=("--part-spec", str(challenge_spec), *stock_options))
+
+    assert code == 1
+    assert get_check(report, "exclude-region")["status"] == "PASS"
+    assert get_check(report, "exclude-region", file_index=1)["status"] == "FAIL"
+    assert 5 in get_check(report, "exclude-region", file_index=1)["lines"]
+
+
+@pytest.mark.parametrize("spec, message", [
+    (None, "--part challenge requires --part-spec"),
+    ("{", "invalid part spec"),
+    ('{"overall_mm":[60,44,12],"stock_box_mm":{"minimum":[0,0,-16],"maximum":[0,24,0]}}', "min < max"),
+    ('{"overall_mm":[60,44,12],"stock_box_mm":{"minimum":[-32,-24,-16],"maximum":[32,24,0]}}',
+     "feature_boxes_mm.exclude-region"),
+])
+def test_challenge_part_rejects_incomplete_specs(tmp_path, spec, message):
+    options = []
+    if spec is not None:
+        path = tmp_path / "challenge.json"
+        path.write_text(spec, encoding="utf-8")
+        options.extend(("--part-spec", str(path)))
+    completed = subprocess.run(
+        [sys.executable, CHECKER, "trial.ngc", "--challenge", "exclude-region", "--part", "challenge", *options],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+    assert completed.returncode == 1
+    assert message in completed.stderr
 
 
 @pytest.mark.parametrize("coolant", ["", "M8", "M7 M8"])
