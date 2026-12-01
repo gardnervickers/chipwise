@@ -82,3 +82,9 @@ pub fn channel(radius_mm: f64) -> Result<TriMesh, Error> {
     }
     mesh.build()
 }
+
+// Analytic reference programs used by the Lab and by the mutation oracle.
+// The standalone harness only depends on library crates below the strategy
+// layer. Strategy integration tests can replace these reference paths.
+mod reference;
+pub(super) use reference::{finishing, pencil, roughing};

@@ -1,7 +1,10 @@
 {
   "coupon/cone-frustum/flat0.9": "waterline",
   "coupon/helical-groove/ball4": "reference",
+  "coupon/pencil-channel/ball1.4": "pencil",
   "coupon/pocket-box/flat6": "reference",
+  "coupon/rest-channel/ball0.5": "rest",
+  "coupon/rest-pocket/flat0.4": "rest-rough",
   "coupon/sphere-cap/ball6": "reference",
   "coupon/stepped-block/flat0.5": "waterline",
   "coupon/turbine-blade/ball4": "reference"
