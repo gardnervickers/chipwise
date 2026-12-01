@@ -1,6 +1,7 @@
 //! Validation and selection from the effective tool library.
 
 use serde_json::Value;
+use std::collections::HashMap;
 
 const TOOL_KEYS: [&str; 8] = [
     "id",
@@ -47,7 +48,7 @@ impl<'a> Library<'a> {
                 "drill" | "spot_drill" => &["flute_length", "point_angle"],
                 "tap" => &["flute_length", "pitch_mm"],
                 "reamer" | "boring_bar" | "counterbore" => &["flute_length"],
-                // A single-profile thread mill: `diameter` is the tooth's, on a narrower neck.
+                // The tooth envelope sits on a narrower neck.
                 "thread_mill" => &["tooth_height", "neck_diameter", "neck_length"],
                 "chamfer_mill" => &["flute_length", "angle", "tip_diameter"],
                 other => return Err(format!("tool {name}: unsupported tool type {other:?}")),
@@ -183,14 +184,20 @@ impl<'a> Library<'a> {
         operation: &Operation,
         target: &Value,
         wanted: &Value,
+        stock_top: f64,
         material: &str,
         machine: &MachineProfile,
         coolant: CoolantMode,
     ) -> Result<(&'a Value, &'static str), String> {
         let kind = operation.kind.as_str();
+        let thread_pilot = target["thread"]["optional_thread"] != true
+            && target["thread"]["start_diameter"]
+                .as_f64()
+                .is_some_and(|pilot| (pilot - diameter(target)).abs() < 1e-6);
         let drill = |tool: &Value| {
             let gap = diameter(target) - diameter(tool);
             (-1e-9..=self.drill_tolerance).contains(&gap)
+                || thread_pilot && gap.abs() <= self.drill_tolerance.min(0.035)
                 || kind == "drilling"
                     && gap > 0.0
                     && wanted["pilot_diameter_mm"]
@@ -220,23 +227,40 @@ impl<'a> Library<'a> {
                 .as_f64()
                 .is_none_or(|width| diameter(tool) < width - 0.05)
         };
-        let tap = |tool: &Value| {
+        let tap_diameter = |tool: &Value| {
             target["major"]
                 .as_f64()
                 .is_some_and(|major| (major - diameter(tool)).abs() < 1e-6)
-                && (target["pitch"].is_null() || tool["pitch_mm"] == target["pitch"])
         };
-        let thread = |tool: &Value| {
-            let pitch = target["pitch"].as_f64().unwrap_or(0.);
-            let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.);
-            let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
+        let tap = |tool: &Value| {
+            tap_diameter(tool)
+                && (target["pitch"].is_null()
+                    || tool["pitch_mm"]
+                        .as_f64()
+                        .zip(target["pitch"].as_f64())
+                        .is_some_and(|(tool, thread)| (tool - thread).abs() <= 1e-6))
+        };
+        let thread_diameter = |tool: &Value| {
             let major = target["major"].as_f64().unwrap_or(0.);
             target["start_diameter"].as_f64().is_some_and(|start| {
                 diameter(tool) < start - 0.05
                     && tool["neck_diameter"].as_f64().is_some_and(|neck| {
                         neck / 2. < (start - major + diameter(tool)) / 2. - 0.01
                     })
-            }) && (minimum..=maximum).contains(&pitch)
+            })
+        };
+        let thread = |tool: &Value| {
+            let pitch = target["pitch"].as_f64().unwrap_or(0.);
+            let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.);
+            let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
+            let fixed_pitch = if tool["thread_form"] == "single_point" {
+                None
+            } else {
+                tool["pitch_mm"].as_f64()
+            };
+            thread_diameter(tool)
+                && (minimum..=maximum).contains(&pitch)
+                && fixed_pitch.is_none_or(|tool_pitch| (tool_pitch - pitch).abs() <= 1e-6)
         };
         let finish = |tool: &Value| {
             target["max_tool_diameter"]
@@ -313,18 +337,22 @@ impl<'a> Library<'a> {
                 "counterbore" if shape == "counterbore" && drill(tool) => Some("boring_cycle"),
                 "edge_chamfer" if cutting::chamfer_slope(tool).is_ok() => Some("chamfer"),
                 "tap" | "tapping"
-                    if shape == "tap" && tap(tool) && wanted["tap_mode"] != "threadMill" =>
+                    if shape == "tap"
+                        && tap_diameter(tool)
+                        && wanted["tap_mode"] != "threadMill" =>
                 {
                     Some("tapping")
                 }
-                "tap"
+                "tap" | "tapping"
                     if shape == "thread_mill"
                         && wanted["tap_mode"] == "threadMill"
-                        && thread(tool) =>
+                        && thread_diameter(tool) =>
                 {
                     Some("thread_mill")
                 }
-                "thread" if shape == "thread_mill" && thread(tool) => Some("thread_mill"),
+                "thread" | "thread_mill" if shape == "thread_mill" && thread_diameter(tool) => {
+                    Some("thread_mill")
+                }
                 _ => None,
             }
         };
@@ -401,7 +429,9 @@ impl<'a> Library<'a> {
                     } else {
                         self.preferred(&["end_mill"], bore)
                     };
-                    if flat_floor || wanted["hole_method"] == "bore" {
+                    if thread_pilot && wanted["hole_method"] != "bore" {
+                        self.preferred(&["drill"], drill)
+                    } else if flat_floor || wanted["hole_method"] == "bore" {
                         mill.or_else(|| {
                             (wanted["hole_method"] != "bore")
                                 .then(|| self.preferred(&["drill"], drill))
@@ -419,15 +449,32 @@ impl<'a> Library<'a> {
                 "counterbore" => self
                     .preferred(&["counterbore"], drill)
                     .or_else(|| self.preferred(&["end_mill"], |tool| bore(tool) || drill(tool))),
-                "spot" | "spot_drill" => self.preferred(&["spot_drill"], |_| true),
+                "spot" | "spot_drill" => self
+                    .preferred(&["spot_drill"], |tool| {
+                        let top = target["top_z"].as_f64().unwrap_or(stock_top);
+                        let point = cutting::drill_tip_length(tool).unwrap_or(f64::INFINITY);
+                        tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - top + point
+                    })
+                    .or_else(|| self.preferred(&["spot_drill"], |_| true)),
                 "edge_chamfer" => self
                     .preferred(&["chamfer_mill", "spot_drill", "drill"], |tool| {
                         cutting::chamfer_slope(tool).is_ok()
                     }),
-                "tap" | "tapping" if wanted["tap_mode"] != "threadMill" => {
-                    self.preferred(&["tap"], tap)
-                }
-                "tap" | "thread" => self.preferred(&["thread_mill"], thread),
+                "tap" | "tapping" if wanted["tap_mode"] != "threadMill" => self
+                    .preferred(&["tap"], |tool| {
+                        let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
+                        tap(tool)
+                            && tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - floor
+                    })
+                    .or_else(|| self.preferred(&["tap"], tap)),
+                "tap" | "tapping" | "thread" | "thread_mill" => self
+                    .preferred(&["thread_mill"], |tool| {
+                        let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
+                        let head = tool["tooth_height"].as_f64().unwrap_or(0.);
+                        let neck = tool["neck_length"].as_f64().unwrap_or(0.);
+                        thread(tool) && head + neck >= stock_top - floor
+                    })
+                    .or_else(|| self.preferred(&["thread_mill"], thread)),
                 _ => None,
             }
         };
@@ -559,7 +606,9 @@ pub(crate) struct CutContext<'a> {
     pub setup: &'a Value,
     pub stickout_cap: Option<f64>,
     pub shortest_stickout: bool,
+    pub setup_stickouts: Option<&'a HashMap<String, f64>>,
     pub preferences: &'a JobPreferences,
+    pub roughing_full_depth: bool,
 }
 
 impl CutContext<'_> {
@@ -616,7 +665,16 @@ impl CutContext<'_> {
                 (results, values)
             } else {
                 let results = regions.iter().map(&mut calculate).collect::<Vec<_>>();
-                let values = operation_metadata::common_calculation(&results).unwrap_or_default();
+                let mut values =
+                    operation_metadata::common_calculation(&results).unwrap_or_default();
+                if values["tool"].is_string()
+                    && let Some(minimum) = results
+                        .iter()
+                        .filter_map(|cut| cut["minimum_stickout_mm"].as_f64())
+                        .reduce(f64::max)
+                {
+                    values["minimum_stickout_mm"] = json!(minimum);
+                }
                 (results, values)
             };
             operation.regions = regions
@@ -667,10 +725,14 @@ impl CutContext<'_> {
             PostCoolant::Air => CoolantMode::Air,
             PostCoolant::Off => CoolantMode::Off,
         };
+        let stock_top = self.setup["stock"]["max"][2]
+            .as_f64()
+            .ok_or("missing setup stock top")?;
         let (tool, kind) = self.tools.select(
             operation,
             target,
             wanted,
+            stock_top,
             self.job_material,
             self.machine,
             coolant,
@@ -690,9 +752,6 @@ impl CutContext<'_> {
             None
         };
         let wanted = fractional_stepover.as_ref().unwrap_or(wanted);
-        let stock_top = self.setup["stock"]["max"][2]
-            .as_f64()
-            .ok_or("missing setup stock top")?;
         let stock_bottom = self.setup["stock"]["min"][2]
             .as_f64()
             .ok_or("missing setup stock bottom")?;
@@ -707,6 +766,13 @@ impl CutContext<'_> {
         let floor = floor.or_else(|| {
             target["selected_floor_z"]
                 .as_f64()
+                .or_else(|| {
+                    if kind == "roughing" && !self.roughing_full_depth {
+                        target["feature_floor_z"].as_f64()
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| target["floor_z"].as_f64())
                 .or_else(|| target["bottom_z"].as_f64())
                 .or_else(|| target["flat_levels"][0]["z"].as_f64())
@@ -729,7 +795,7 @@ impl CutContext<'_> {
         } else if kind == "drilling" {
             let (z, reference) = self.tools.drilling_depth(target, tool, stock_bottom)?;
             (Some(z), reference)
-        } else if matches!(kind, "reaming" | "boring_cycle") {
+        } else if matches!(kind, "reaming" | "boring_cycle" | "tapping") {
             (floor, "tip")
         } else if kind == "chamfer" {
             let slope = cutting::chamfer_slope(tool)?;
@@ -812,11 +878,65 @@ impl CutContext<'_> {
                 json!("climb"),
             );
         }
-        let adaptive = matches!(kind, "roughing" | "slot")
-            && wanted["strategy"]
-                .as_str()
-                .or(self.preferences.pocket_roughing.as_deref())
-                == Some("adaptive");
+        if matches!(operation.kind.as_str(), "tap" | "tapping") {
+            settings.resolve("tap_mode", wanted, &Value::Null, json!("rigid"));
+            let mut alternative = wanted.as_object().cloned().unwrap_or_default();
+            alternative.remove("tool");
+            alternative.insert("tap_mode".into(), json!("threadMill"));
+            if self
+                .tools
+                .select(
+                    operation,
+                    target,
+                    &Value::Object(alternative),
+                    stock_top,
+                    self.job_material,
+                    self.machine,
+                    coolant,
+                )
+                .is_ok()
+            {
+                settings.set("thread_mill_alternative", json!(true), "auto");
+            }
+        }
+        if kind == "thread_mill" {
+            let hand = if target["left_hand"] == true {
+                "left"
+            } else {
+                "right"
+            };
+            settings.resolve("thread_hand", wanted, &Value::Null, json!(hand));
+            let direction = if settings.values["thread_hand"] == "left" {
+                "top_down"
+            } else {
+                "bottom_up"
+            };
+            settings.resolve("thread_direction", wanted, &Value::Null, json!(direction));
+            settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
+        }
+        if kind == "roughing" {
+            // Entry into solid stock favors the existing shallow roughing
+            // envelope. The solver still picks the stepdown and respects overrides.
+            cut["axial_step_limit_mm"] =
+                json!(diameter(tool) * cutting::SOLID_ENTRY_ROUGHING_STEP_RATIO);
+            let (walls, floors) = self.preferences.finish_allowance.values();
+            settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
+            settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
+            settings.resolve(
+                "strategy",
+                wanted,
+                &json!(self.preferences.pocket_roughing),
+                json!("adaptive"),
+            );
+        }
+        // Both roughing patterns use stock-aware adaptive clearing. Match the
+        // feeds calculation to the cap consumed by the applicable pattern.
+        let adaptive = kind == "roughing"
+            || kind == "slot"
+                && wanted["strategy"]
+                    .as_str()
+                    .or(self.preferences.pocket_roughing.as_deref())
+                    == Some("adaptive");
         if adaptive {
             settings.resolve(
                 "max_engagement_pct",
@@ -854,7 +974,18 @@ impl CutContext<'_> {
                 json!(default.map(|c| &c.tool["stickout"])),
             );
         }
-        let tool = &choice.tool;
+        let stickout = choice.tool["stickout"].as_f64().expect("resolved stickout");
+        let shared = self
+            .setup_stickouts
+            .and_then(|tools| tools.get(id(tool)))
+            .copied()
+            .filter(|shared| *shared != stickout);
+        let mounted_tool = shared.map(|shared| {
+            let mut tool = choice.tool.clone();
+            tool["stickout"] = json!(shared);
+            tool
+        });
+        let tool = mounted_tool.as_ref().unwrap_or(&choice.tool);
         let data = cutting::calculate_for_job(
             self.job_material,
             self.machine.clone(),
@@ -875,8 +1006,17 @@ impl CutContext<'_> {
         }
         values["work_offset"] = self.setup["work_offset"].clone();
         values["stickout_mm"] = tool["stickout"].clone();
-        values["sources"]["stickout_mm"] = json!(choice.source);
-        values["reach"] = json!(choice.plan);
+        values["minimum_stickout_mm"] = json!(job_policy::minimum_stickout(tool, reach));
+        values["sources"]["stickout_mm"] = json!(if shared.is_some() {
+            "setup"
+        } else {
+            choice.source
+        });
+        values["reach"] = if shared.is_none() {
+            json!(choice.plan)
+        } else {
+            Value::Null
+        };
         if matches!(
             kind,
             "flat" | "facing" | "contour" | "parallel" | "scallop" | "waterline"

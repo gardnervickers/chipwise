@@ -240,6 +240,18 @@ impl Linker for DirectRetractLinker {
                 ));
             };
             validate_resolved_curves(pass, job, env)?;
+            if let Some(sample) = pass
+                .samples
+                .iter()
+                .skip(1)
+                .find(|sample| !sample.kind.is_cutting())
+            {
+                return Err(linker.error(
+                    Some(sample.tip),
+                    PlanErrorKind::InvalidInput,
+                    "Use the standard linker to certify supplied links against stock.",
+                ));
+            }
             let fixed = pass
                 .samples
                 .iter()

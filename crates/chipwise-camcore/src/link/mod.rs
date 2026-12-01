@@ -2,6 +2,7 @@
 
 mod check;
 mod clearance;
+mod cleared_plane;
 mod cycles;
 mod entry;
 mod finish_stock;
@@ -11,6 +12,7 @@ mod order;
 mod stock;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
+pub use cleared_plane::ClearedPlane;
 pub use options::{
     ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
     LinkOptions, OrderingMode, StockLinking, WindingBalance,
@@ -487,6 +489,7 @@ impl<'a> StandardLinker<'a> {
                     stock_support: &stock_support,
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
+                    scene_checked: verified_arcs,
                     virtual_stock: self.stock.is_none(),
                     #[cfg(test)]
                     test_fault: self.test_fault,

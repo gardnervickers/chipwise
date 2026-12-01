@@ -83,6 +83,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             actions.push(field("Review stock…", "stock"));
             "Stock is too large at this tolerance"
         }
+        "tool_assembly_conflict" => {
+            actions.push(json!({"label":"Use setup stickout","patch":{"reset":["stickout"]}}));
+            "Stickout conflicts with the setup assembly"
+        }
         "empty_region" => {
             if kind == "facing" {
                 actions.push(field("Change depth limit…", "floorZ"));

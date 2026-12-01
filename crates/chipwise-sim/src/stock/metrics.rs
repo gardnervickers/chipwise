@@ -84,30 +84,45 @@ impl Simulation {
                             else {
                                 continue;
                             };
-                            let (material, gouge) = match self.material(point, indices) {
+                            let (material, permitted_distance) = match self.material(point, indices)
+                            {
                                 Material::Air => continue,
-                                Material::Stock => (true, false),
+                                Material::Stock => (true, f64::INFINITY),
                                 Material::Removed { source, .. } => {
                                     let sweep = &self.sweeps[source as usize];
                                     let motion = sweep.motion;
                                     if last_move.is_some_and(|last| motion > last) {
-                                        (true, false)
+                                        (true, f64::INFINITY)
                                     } else {
+                                        if inside
+                                            && scope
+                                                .operation
+                                                .is_some_and(|op| self.moves[motion].op != Some(op))
+                                        {
+                                            continue;
+                                        }
                                         (
                                             false,
-                                            inside
-                                                && scope.operation.is_none_or(|op| {
-                                                    self.moves[motion].op == Some(op)
-                                                })
-                                                && !self.removal_is_authorized(sweep, point),
+                                            if inside {
+                                                self.authorized_distance(sweep, point)
+                                            } else {
+                                                f64::INFINITY
+                                            },
                                         )
                                     }
                                 }
                             };
-                            if material == inside || inside && !gouge {
+                            if material == inside || permitted_distance <= self.finish_tolerance {
                                 continue;
                             }
-                            self.add_deviation(&mut samples, part, scope, point, inside);
+                            self.add_deviation(
+                                &mut samples,
+                                part,
+                                scope,
+                                point,
+                                inside,
+                                permitted_distance,
+                            );
                         }
                     }
                     samples
@@ -133,6 +148,7 @@ impl Simulation {
                     let indices = [x, row % ny, row / ny];
                     let point = grid.point(indices);
                     let inside = class != LEFTOVER;
+                    let mut permitted_distance = f64::INFINITY;
                     if inside && (scope.operation.is_some() || self.removal.is_some()) {
                         let Material::Removed { source, .. } = self.material(point, indices) else {
                             return;
@@ -141,12 +157,19 @@ impl Simulation {
                         if scope
                             .operation
                             .is_some_and(|op| self.moves[sweep.motion].op != Some(op))
-                            || self.removal_is_authorized(sweep, point)
                         {
                             return;
                         }
+                        permitted_distance = self.authorized_distance(sweep, point);
                     }
-                    self.add_deviation(&mut samples, part, scope, point, inside);
+                    self.add_deviation(
+                        &mut samples,
+                        part,
+                        scope,
+                        point,
+                        inside,
+                        permitted_distance,
+                    );
                 });
                 samples
             })
@@ -160,6 +183,7 @@ impl Simulation {
         scope: DeviationScope<'_>,
         point: chipwise_kinematics::Point,
         inside: bool,
+        permitted_distance: f64,
     ) {
         let distance = if let Some(faces) = scope.faces {
             let Some(hit) = part
@@ -172,6 +196,7 @@ impl Simulation {
         } else {
             part.distance(point)
         };
+        let distance = distance.min(permitted_distance);
         if distance <= self.finish_tolerance {
             return;
         }

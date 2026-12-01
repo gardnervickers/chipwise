@@ -100,6 +100,8 @@ pub enum Pass {
     },
     /// Explicit poses, such as rulings from a flank contact solver.
     /// The pipeline checks reachability, gouge and clearance without relocating them.
+    /// An arriving fed [MoveKind::Link] may propose a connection between cuts
+    /// for the standard linker to check against stock in execution order.
     Poses {
         /// Pass metadata.
         info: PassInfo,

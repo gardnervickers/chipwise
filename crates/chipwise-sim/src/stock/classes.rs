@@ -273,7 +273,7 @@ impl RunGrid {
             let run = self.runs[deepest];
             let deepest = if tied {
                 self.first_deepest(
-                    grid,
+                    sim,
                     part,
                     kind,
                     root.indices(nx).start,
@@ -308,13 +308,14 @@ impl RunGrid {
     /// Replay that order for tied maxima, with a packed, lazy visited set.
     fn first_deepest(
         &self,
-        grid: Grid,
+        sim: &Simulation,
         part: &PartMesh,
         kind: RegionKind,
         root: usize,
         max: f32,
         canceled: &AtomicBool,
     ) -> Result<usize, String> {
+        let grid = sim.grid;
         let mut seen = HashMap::<usize, u64>::from([(root / 64, 1 << (root % 64))]);
         let mut frontier = VecDeque::from([root]);
         while let Some(index) = frontier.pop_front() {
@@ -328,9 +329,20 @@ impl RunGrid {
             }
             let indices = grid.xyz(index);
             let run = self.runs[self.at(index)];
+            let matches_max = || {
+                let point = grid.point(indices);
+                let mut distance = part.distance(point);
+                if kind == RegionKind::Gouge
+                    && sim.removal.is_some()
+                    && let Material::Removed { source, .. } = sim.material(point, indices)
+                {
+                    distance =
+                        distance.min(sim.authorized_distance(&sim.sweeps[source as usize], point));
+                }
+                distance as f32 == max
+            };
             if run.distance == max
-                && (indices[0] == run.deepest as usize
-                    || run.tied && part.distance(grid.point(indices)) as f32 == max)
+                && (indices[0] == run.deepest as usize || run.tied && matches_max())
             {
                 return Ok(index);
             }

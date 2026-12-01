@@ -70,6 +70,12 @@ impl NextPlanError {
             Self::Strategy {
                 stage, location, ..
             } => ("unspecified", stage.clone(), String::new(), *location),
+            Self::ToolAssembly { .. } => (
+                "tool_assembly_conflict",
+                "Tool assembly".into(),
+                self.to_string(),
+                None,
+            ),
             _ => ("unspecified", "Setup".into(), String::new(), None),
         };
         let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});

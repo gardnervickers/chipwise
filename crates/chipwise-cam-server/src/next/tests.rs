@@ -73,6 +73,7 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
 }
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
+    // An uploaded STEP can plan a full default job with roughing and stock commits.
     wait_for_plan_with_deadline(app, job, Duration::from_secs(60)).await
 }
 
@@ -83,6 +84,11 @@ async fn wait_for_plan_with_deadline(app: &Router, job: &str, deadline: Duration
             if !snapshot["planRevision"].is_null() {
                 return snapshot;
             }
+            assert_ne!(
+                snapshot["planning"], false,
+                "{job}: {}",
+                snapshot["readiness"]
+            );
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -255,25 +261,40 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "reaming",
             "rest",
             "rest_rough",
+            "roughing",
             "scallop_finish",
             "spot",
             "spot_drill",
             "swarf_finish",
             "tap",
             "tapping",
+            "thread",
+            "thread_mill",
             "trace",
             "waterline_finish"
         ])
     );
-    let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
-    let operation = snapshot["setups"][0]["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|operation| operation["status"] == "unavailable")
-        .unwrap();
-    let id = operation["id"].as_str().unwrap();
-    assert_eq!(operation["status"], "unavailable");
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    let (job, _) = create_job(&recognized, "cube.step", CUBE).await;
+    let mut draft = call(
+        &recognized,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let id = "3c1275d1-1008-407e-ba03-abb216640731";
+    let setup = draft["engine"]["setups"][0]["id"].clone();
+    let operations = draft["engine"]["operations"].as_array_mut().unwrap();
+    for operation in operations.iter_mut() {
+        operation["enabled"] = json!(false);
+    }
+    operations.push(json!({
+        "id": id, "kind": "wall_finish", "setup": setup, "targets": {}, "enabled": false
+    }));
+    let (job, _) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
     let result = call(
         &app,
         "POST",
@@ -307,21 +328,57 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
 async fn flat_finish_fresh_samples_require_roughing() {
     let server = App::open(None, None, None).unwrap();
     let app = super::super::router_for(server.clone());
-    for (sample, expected_floors) in [("bracket", 4), ("manifold", 6), ("mold", 4)] {
-        let start = Instant::now();
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    for (sample, step, expected_floors) in [
+        ("bracket", BRACKET, 4),
+        (
+            "manifold",
+            include_bytes!("../../../../cam/samples/manifold.step").as_slice(),
+            6,
+        ),
+        (
+            "mold",
+            include_bytes!("../../../../cam/samples/mold.step").as_slice(),
+            4,
+        ),
+    ] {
         let result = call(
-            &app,
+            &recognized,
             "POST",
             "/api/jobs",
             json!({"sample":sample}),
             StatusCode::ACCEPTED,
         )
         .await;
-        let job_id = result["jobId"].as_str().unwrap();
-        let job = format!("/api/jobs/{job_id}");
+        let recognized_job = format!("/api/jobs/{}", result["jobId"].as_str().unwrap());
+        wait_for_plan(&recognized, &recognized_job).await;
+        let mut draft = call(
+            &recognized,
+            "GET",
+            &format!("{recognized_job}/file"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let facing_and_floors: Vec<_> = draft["engine"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter_map(|op| {
+                let enabled = matches!(op["kind"].as_str(), Some("facing" | "flat_finish"));
+                op["enabled"] = json!(enabled);
+                enabled.then(|| op["id"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        for id in facing_and_floors {
+            draft["ops"][id]["enabledEdited"] = json!(true);
+        }
+        let start = Instant::now();
+        let job = submit_step(&app, &format!("{sample}.step"), step, Some(&draft)).await;
         let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(150)).await;
         let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let session = server.find(job_id).unwrap();
+        let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
         let planned = session.lock().unwrap().require_plan().unwrap();
         let operation_times: Vec<_> = planned.operation_outcomes.iter().filter_map(|outcome| {
             let timing = outcome.planning?;

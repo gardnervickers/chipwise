@@ -1,4 +1,7 @@
-use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3, removal::RemovalVolumes};
+use chipwise_cutter::Assembly;
+use chipwise_geom::{
+    Aabb3, Bvh, FaceId, Point3, RemovalCylinder, TriMesh, Vec3, removal::RemovalVolumes,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     f64::consts::{PI, TAU},
@@ -8,6 +11,7 @@ use std::{
 
 use super::{
     axial::AxialCache,
+    removal_cylinder::{ClearColumn, headroom_columns, pilot_columns},
     support::{ContactError, candidate_triangles, invalid},
 };
 
@@ -475,6 +479,8 @@ pub(super) struct Obstacle<'scene> {
     pub required_clearance: f64,
     pub allowance: f64,
     pub axial_cache: AxialCache,
+    pub pilot_columns: Vec<ClearColumn>,
+    pub headroom_columns: Vec<ClearColumn>,
 }
 
 /// Ordered collection of fixed obstacles for a planning query.
@@ -482,6 +488,7 @@ pub(super) struct Obstacle<'scene> {
 pub struct ClearanceScene<'scene> {
     backend: crate::ContactBackend,
     pub(super) obstacles: Vec<Obstacle<'scene>>,
+    pub(super) removal_cylinders: Vec<RemovalCylinder>,
     pub(super) authorized_removal: RemovalVolumes,
 }
 
@@ -503,6 +510,33 @@ impl<'scene> ClearanceScene<'scene> {
     /// Creates an empty scene. An empty scene has unbounded clearance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Certify air around finite thread removals against the finished part.
+    /// These local proofs cover pilots and headroom. Unresolved volumes
+    /// fall back to the regular clearance query.
+    pub fn prepare_removal_clearance(&mut self, assembly: &Assembly, tolerance: f64) {
+        if self.removal_cylinders.is_empty() || !tolerance.is_finite() || tolerance <= 0.0 {
+            return;
+        }
+        let simd = self.backend == crate::ContactBackend::Simd;
+        for obstacle in &mut self.obstacles {
+            if obstacle.kind == ObstacleKind::Part {
+                obstacle.pilot_columns = pilot_columns(
+                    obstacle.source.as_ref(),
+                    assembly,
+                    &self.removal_cylinders,
+                    tolerance,
+                    simd,
+                );
+                obstacle.headroom_columns = headroom_columns(
+                    obstacle.source.as_ref(),
+                    &self.removal_cylinders,
+                    tolerance,
+                    simd,
+                );
+            }
+        }
     }
 
     /// Creates an empty scene with the specified contact backend.
@@ -527,7 +561,17 @@ impl<'scene> ClearanceScene<'scene> {
     /// Set the closed volumes where cutting surfaces may enter the part.
     /// Fixtures, stock, and non-cutting surfaces retain their original rules.
     pub fn set_authorized_removal(&mut self, volumes: RemovalVolumes) {
+        self.removal_cylinders = volumes.cylinders().copied().collect();
         self.authorized_removal = volumes;
+        for obstacle in &mut self.obstacles {
+            obstacle.pilot_columns.clear();
+            obstacle.headroom_columns.clear();
+        }
+    }
+
+    /// Closed volumes where cutting surfaces may enter the part.
+    pub fn authorized_removal(&self) -> &RemovalVolumes {
+        &self.authorized_removal
     }
 
     /// Returns the boundary index for the supplied part mesh, if registered.
@@ -566,9 +610,12 @@ impl<'scene> ClearanceScene<'scene> {
                     required_clearance: body.required_clearance,
                     allowance: body.allowance,
                     axial_cache: AxialCache::default(),
+                    pilot_columns: Vec::new(),
+                    headroom_columns: Vec::new(),
                 })
                 .collect(),
             authorized_removal: self.authorized_removal.clone(),
+            removal_cylinders: self.removal_cylinders.clone(),
         }
     }
 
@@ -629,6 +676,8 @@ impl<'scene> ClearanceScene<'scene> {
             required_clearance,
             allowance,
             axial_cache: AxialCache::default(),
+            pilot_columns: Vec::new(),
+            headroom_columns: Vec::new(),
         });
         Ok(())
     }

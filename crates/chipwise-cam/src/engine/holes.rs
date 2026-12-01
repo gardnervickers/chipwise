@@ -7,9 +7,9 @@
 //! lead compensation. Flat CAD bottoms cap pointed drill tips. A modeled
 //! drill-point cone supplies a separate tip limit when recognized.
 //!
-//! Helix pitch uses the authored pitch or the calculated axial stepdown.
-//! Stepover and surface finish are milling readouts and do not alter the
-//! compensated bore orbit. Thread milling is a separate, unavailable strategy.
+//! Boring uses the authored helix pitch or calculated axial stepdown. Thread
+//! milling uses the recognized pitch. With a clockwise cutter, an internal
+//! right-hand thread climbs bottom-up and cuts conventionally top-down.
 
 use std::collections::BTreeMap;
 
@@ -20,8 +20,12 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError},
     select::{AvoidGeometry, Selection, Target, select_hole_mouths},
 };
-use chipwise_geom::{FaceId, Point2, Point3, Unit3, Vec3};
-use chipwise_ops_prismatic::holes::{Hole, HoleKind, HoleNote, Holes};
+use chipwise_geom::{
+    FaceId, Point2, Point3, RemovalCylinder, Unit3, Vec3, removal::RemovalVolumes,
+};
+use chipwise_ops_prismatic::holes::{
+    Hole, HoleKind, HoleNote, Holes, Thread, ThreadMill, ThreadMillForm,
+};
 use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
@@ -63,6 +67,11 @@ impl NextPlanner for Planner {
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| invalid("The hole tool needs a positive diameter.".into()))?;
         let kind = kind(operation, tool).map_err(invalid)?;
+        let mut thread_mill = if kind == HoleKind::ThreadMill {
+            Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
+        } else {
+            None
+        };
         if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
             return Err(invalid(
                 "Rigid tapping requires a machine with spindle synchronization enabled.".into(),
@@ -126,7 +135,7 @@ impl NextPlanner for Planner {
             {
                 continue;
             }
-            if kind == HoleKind::Tapping {
+            if kind == HoleKind::Tapping && dimensions.thread.is_none() {
                 let diameter = group["start_diameter"].as_f64();
                 if group["finished_thread_diameter"] != true
                     && diameter
@@ -172,13 +181,32 @@ impl NextPlanner for Planner {
                         depth_mm: dimensions.depth,
                         diameter_mm: dimensions.diameter,
                         through: dimensions.through,
+                        thread: dimensions.thread,
                         thread_pitch_mm: dimensions.thread_pitch,
                         tip_depth_mm: dimensions.tip_depth,
                     },
-                    (uv, dimensions.diameter.max(tool_diameter) / 2.0, face_match),
+                    (
+                        uv,
+                        dimensions
+                            .thread
+                            .map_or(dimensions.diameter, |t| t.major_diameter_mm)
+                            .max(tool_diameter)
+                            / 2.0,
+                        face_match,
+                    ),
+                    group["left_hand"] == true,
                 ));
             }
         }
+        // A tap has a full-diameter face at its tip. Leave room for the
+        // stock clearance envelope over the tapered wall of the spot.
+        let retract = if kind == HoleKind::Tapping
+            && candidates.iter().any(|(hole, _, _)| hole.thread.is_some())
+        {
+            1.0
+        } else {
+            0.5
+        };
         let mut strategy = Holes {
             holes: Vec::new(),
             axis,
@@ -190,14 +218,21 @@ impl NextPlanner for Planner {
             chip_break_mm: chip_break,
             dwell_s: dwell,
             bore_stop,
-            tap_pitch_mm: tool["pitch_mm"].as_f64(),
+            tap_pitch_mm: if thread_mill
+                .is_some_and(|mill| mill.form == ThreadMillForm::SinglePoint)
+            {
+                None
+            } else {
+                tool["pitch_mm"].as_f64()
+            },
             tap_pilot_diameter_mm: tap_pilot,
             tap_lead_mm: number("tap_lead_mm")?,
+            thread_mill,
             helix_pitch_mm: helix_pitch,
             breakthrough_mm: breakthrough,
             axial_stock_mm: axial_stock,
             radial_stock_mm: radial_stock,
-            retract_mm: number("retract_mm")?.unwrap_or(0.5),
+            retract_mm: number("retract_mm")?.unwrap_or(retract),
             initial_clearance_mm: clearance,
         };
         let stock_top = input.operation_setup["stock"]["max"][2]
@@ -217,8 +252,10 @@ impl NextPlanner for Planner {
             .unwrap_or_default();
         // The final strategy receives physical avoid zones for swept validation.
         // The mouth query also applies the chart containment and exclusions.
-        let mouth_coordinates: Vec<_> =
-            candidates.iter().map(|(_, selection)| *selection).collect();
+        let mouth_coordinates: Vec<_> = candidates
+            .iter()
+            .map(|(_, selection, _)| *selection)
+            .collect();
         let empty_pattern = strategy.clone();
         let op = OpInput {
             op: OpId(operation.id.clone()),
@@ -252,48 +289,125 @@ impl NextPlanner for Planner {
             location: error.location.map(|point| point.to_array()),
             message: error.message,
         };
-        let link_options = LinkOptions {
+        let mut link_options = LinkOptions {
             clearance: clearance_choice,
             ordering: OrderingMode::AsGiven,
             allow_rapids_inside_stock_bound: true,
             ..Default::default()
         };
         drop(prepare);
-        let mut planned = input.chain.with_input(&op, link_options, |env_input| {
-            let mut error = None;
-            let result = chipwise_gate::chain::with_planning_environment_with_backend(
-                &op,
-                env_input,
-                input.contact_backend,
-                |op, env, linker| {
-                    let selected = {
-                        let _timer = timing::stage("hole mouth selection");
-                        select_hole_mouths(op, env, &mouth_coordinates)
-                    };
-                    selected
-                        .and_then(|selected| {
-                            strategy.holes = candidates
-                                .into_iter()
-                                .zip(selected)
-                                .filter_map(|((hole, _), selected)| selected.then_some(hole))
-                                .collect();
-                            let _timer = timing::stage("hole strategy");
-                            strategy.plan(op, env, linker)
-                        })
-                        .inspect_err(|err| error = Some(err.clone()))
-                },
-            );
-            result.map(|(planned, _)| planned).map_err(|failure| {
-                error.map_or_else(
-                    || NextPlanError::Strategy {
+        let scene_error = |failure: chipwise_gate::Failure| match failure.plan_error {
+            Some(error) => to_next_error(*error),
+            None => NextPlanError::Strategy {
+                operation: operation.id.clone(),
+                stage: format!("{:?}", failure.stage),
+                location: None,
+                message: failure.detail,
+            },
+        };
+        let selection_timer = timing::stage("hole mouth selection");
+        let selected = if matches!(selection.target, Target::WholePart)
+            && selection.containment.is_empty()
+            && !selection
+                .avoid
+                .iter()
+                .any(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+        {
+            vec![true; candidates.len()]
+        } else {
+            input
+                .chain
+                .with_input(&op, link_options.clone(), |env_input| {
+                    chipwise_gate::chain::with_planning_environment_with_backend(
+                        &op,
+                        env_input,
+                        input.contact_backend,
+                        |op, env, _| select_hole_mouths(op, env, &mouth_coordinates),
+                    )
+                    .map(|(selected, _)| selected)
+                    .map_err(scene_error)
+                })?
+        };
+        drop(selection_timer);
+        let selected: Vec<_> = candidates
+            .into_iter()
+            .zip(selected)
+            .filter_map(|((hole, _, left_hand), selected)| selected.then_some((hole, left_hand)))
+            .collect();
+        let left_hand = selected.iter().any(|(_, left)| *left);
+        if left_hand {
+            if kind == HoleKind::Tapping {
+                return Err(invalid(
+                    "This rigid tapping cycle requires a right-hand thread.".into(),
+                ));
+            }
+            if let Some(settings) = &mut thread_mill {
+                if selected.iter().any(|(_, left)| !left)
+                    || parameter(operation, "thread_hand").is_some_and(|value| value != "left")
+                {
+                    return Err(invalid(
+                        "Select one thread hand per machining operation.".into(),
+                    ));
+                }
+                settings.left_hand = true;
+            }
+        }
+        strategy.thread_mill = thread_mill;
+        strategy.holes = selected.into_iter().map(|(hole, _)| hole).collect();
+        if thread_mill.is_some() {
+            // Centreline approaches share the drilled pilot with the head.
+            // Reserve half its nominal radial clearance for the stock check.
+            link_options.stock_margin = strategy
+                .holes
+                .iter()
+                .map(|hole| (hole.diameter_mm - tool_diameter) / 4.0)
+                .filter(|margin| *margin > 0.0)
+                .fold(link_options.stock_margin, f64::min);
+            let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.0);
+            let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
+            for hole in &strategy.holes {
+                if let Some(thread) = hole.thread
+                    && !(minimum..=maximum).contains(&thread.pitch_mm)
+                {
+                    return Err(NextPlanError::Strategy {
                         operation: operation.id.clone(),
-                        stage: format!("{:?}", failure.stage),
-                        location: None,
-                        message: failure.detail,
-                    },
-                    to_next_error,
+                        stage: "Validate".into(),
+                        location: Some(hole.mouth.to_array()),
+                        message: "The thread pitch is outside the cutter's pitch range.".into(),
+                    });
+                }
+            }
+        }
+        let cylinders = strategy
+            .holes
+            .iter()
+            .filter_map(|hole| {
+                let thread = hole.thread?;
+                if hole.axis.angle_to(&axis) > 1e-4 {
+                    return None;
+                }
+                RemovalCylinder::new(
+                    hole.mouth,
+                    axis,
+                    thread.depth_mm,
+                    thread.major_diameter_mm / 2.0,
                 )
             })
+            .collect();
+        let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
+        let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+            chipwise_gate::chain::with_permitted_removal_with_backend(
+                &op,
+                env_input,
+                &authorized_removal,
+                input.contact_backend,
+                |op, env, linker| {
+                    let _timer = timing::stage("hole strategy");
+                    strategy.plan(op, env, linker)
+                },
+            )
+            .map(|(planned, _)| planned)
+            .map_err(scene_error)
         })?;
         if let Some(path) = &mut planned.path {
             let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {
@@ -316,6 +430,7 @@ impl NextPlanner for Planner {
         Ok(PlannedOperation {
             path: planned.path,
             hole_notes: planned.notes,
+            authorized_removal,
             ..Default::default()
         })
     }
@@ -342,8 +457,9 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
             if operation.overrides.get("tap_mode").and_then(Value::as_str)
                 == Some("threadMill") =>
         {
-            return Err("Thread milling has no native strategy yet.".into());
+            HoleKind::ThreadMill
         }
+        "thread" | "thread_mill" => HoleKind::ThreadMill,
         "tap" | "tapping" => HoleKind::Tapping,
         "counterbore" => HoleKind::Counterbore,
         "reaming" => HoleKind::Reaming,
@@ -375,6 +491,37 @@ fn optional_number(operation: &Operation, key: &str) -> Result<Option<f64>, Stri
                 .ok_or_else(|| format!("Supply a finite {key}."))
         })
         .transpose()
+}
+
+fn thread_mill_parameters(operation: &Operation, tool: &Value) -> Result<ThreadMill, String> {
+    let passes = |key: &str, default| {
+        parameter(operation, key).map_or(Ok(default), |value| {
+            value
+                .as_u64()
+                .and_then(|count| usize::try_from(count).ok())
+                .ok_or_else(|| format!("Supply a whole number for {key}."))
+        })
+    };
+    let choice = |key: &str, default, alternate| match parameter(operation, key) {
+        None => Ok(false),
+        Some(value) if value == default => Ok(false),
+        Some(value) if value == alternate => Ok(true),
+        Some(_) => Err(format!("Supply {default} or {alternate} for {key}.")),
+    };
+    let form = match tool["thread_form"].as_str() {
+        Some("single_point") => ThreadMillForm::SinglePoint,
+        Some("multi_form") => ThreadMillForm::MultiForm,
+        None if tool["pitch_mm"].is_number() => ThreadMillForm::MultiForm,
+        None => ThreadMillForm::SinglePoint,
+        Some(_) => return Err("Choose a single_point or multi_form thread mill.".into()),
+    };
+    Ok(ThreadMill {
+        radial_passes: passes("radial_passes", 1)?,
+        spring_passes: passes("spring_passes", 0)?,
+        top_down: choice("thread_direction", "bottom_up", "top_down")?,
+        left_hand: choice("thread_hand", "right", "left")?,
+        form,
+    })
 }
 
 fn cycle_parameters(
@@ -440,6 +587,8 @@ struct Dimensions {
     diameter: f64,
     through: bool,
     thread_pitch: Option<f64>,
+    thread: Option<Thread>,
+    thread_pilot: bool,
     tip_depth: Option<f64>,
 }
 
@@ -472,6 +621,36 @@ impl Dimensions {
             top - floor.ok_or("Hole geometry needs a bottom level.")?
         };
         let selected_floor = explicit_number(operation, "floor_z_mm")?;
+        let thread_pitch = group["pitch"].as_f64();
+        let thread = if matches!(kind, HoleKind::Tapping | HoleKind::ThreadMill)
+            && (group["thread_depth_mm"].is_number() || kind == HoleKind::ThreadMill)
+        {
+            let pitch_mm = thread_pitch.ok_or("Recognized thread geometry needs a pitch.")?;
+            if explicit_number(operation, "pitch_mm")?
+                .is_some_and(|requested| (requested - pitch_mm).abs() > 1e-6)
+            {
+                return Err("The requested pitch differs from the recognized thread pitch.".into());
+            }
+            let length = group["thread_depth_mm"].as_f64().unwrap_or(depth);
+            let depth_mm = selected_floor.map_or(length, |floor| top - floor);
+            if depth_mm <= 0.0 || depth_mm > length + 1e-6 {
+                return Err("The selected depth is outside the recognized thread length.".into());
+            }
+            Some(Thread {
+                major_diameter_mm: diameter,
+                depth_mm,
+                pitch_mm,
+            })
+        } else {
+            None
+        };
+        let diameter = if thread.is_some() {
+            group["start_diameter"]
+                .as_f64()
+                .ok_or("Recognized thread geometry needs a pilot diameter.")?
+        } else {
+            diameter
+        };
         let through = feature_through
             && selected_floor
                 .zip(floor)
@@ -493,7 +672,10 @@ impl Dimensions {
         }
         if tip_depth.is_none()
             && through
-            && !matches!(kind, HoleKind::SpotDrill | HoleKind::Tapping)
+            && !matches!(
+                kind,
+                HoleKind::SpotDrill | HoleKind::Tapping | HoleKind::ThreadMill
+            )
         {
             let end = top - depth;
             let tip = if drill { tip_length } else { 0.0 };
@@ -510,7 +692,12 @@ impl Dimensions {
             depth,
             diameter,
             through,
-            thread_pitch: group["pitch"].as_f64(),
+            thread_pitch,
+            thread,
+            thread_pilot: group["thread"]["optional_thread"] != true
+                && group["thread"]["start_diameter"]
+                    .as_f64()
+                    .is_some_and(|pilot| (pilot - diameter).abs() < 1e-6),
             tip_depth,
         })
     }
@@ -519,10 +706,14 @@ impl Dimensions {
         let gap = self.diameter - tool;
         match kind {
             HoleKind::SpotDrill => true,
+            HoleKind::Drilling if self.thread_pilot => gap.abs() <= 0.035_f64.min(tolerance),
             HoleKind::Drilling | HoleKind::Reaming => {
                 (-1e-8..=0.05_f64.min(tolerance)).contains(&gap)
             }
-            HoleKind::Tapping => gap.abs() <= 1e-6,
+            HoleKind::Tapping => self.thread.map_or(gap.abs() <= 1e-6, |thread| {
+                (thread.major_diameter_mm - tool).abs() <= 1e-6
+            }),
+            HoleKind::ThreadMill => self.thread.is_some(),
             HoleKind::Counterbore | HoleKind::Bore => gap >= -1e-8,
         }
     }

@@ -51,6 +51,14 @@ pub(super) fn evaluate(
         },
     );
     case.tolerance_mm = planned.job.finish_tolerance_mm;
+    if let Some(volumes) = planned
+        .programs
+        .iter()
+        .find_map(|setup| setup.authorized_removal.get(&operation.id))
+    {
+        case.authorized_removal
+            .insert(operation.id.clone(), volumes.clone());
+    }
     case.fixtures = fixture_meshes(setup, &[&operation.id])?
         .into_iter()
         .map(|fixture| Fixture {

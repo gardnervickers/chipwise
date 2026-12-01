@@ -713,6 +713,16 @@ impl State {
                 .max((to.tip - from.tip).dot(axis) + height),
         );
         let b = raised(to, (a.tip - to.tip).dot(axis).max(height));
+        // The two calculations of the common height can differ by roundoff.
+        // Reuse the exact withdrawal station and check the resulting approach
+        // from it when a transfer would be below canonical move resolution.
+        let b = if a.tip.distance(b.tip)
+            <= crate::pipeline::validation_options(checks.env).continuity
+        {
+            a
+        } else {
+            b
+        };
         let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link);
         if let Some(motion) = shift
             && !checks.exterior_transfer(&[motion])?

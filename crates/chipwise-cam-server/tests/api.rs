@@ -379,6 +379,22 @@ fn ops(job: &Value) -> impl Iterator<Item = &Value> {
         .flat_map(|setup| setup["ops"].as_array().unwrap())
 }
 
+fn assert_simulation_available(report: &Value) {
+    assert!(report["deviationTolerance"].is_number(), "{report}");
+    assert!(
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|problem| {
+                !problem["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Simulation unavailable:"))
+            }),
+        "{report}"
+    );
+}
+
 fn op_by_id<'a>(job: &'a Value, id: &str) -> &'a Value {
     ops(job)
         .find(|op| op["id"] == id)
@@ -417,6 +433,185 @@ async fn bracket() -> (Job, Value) {
     let job = Job::sample("bracket").await;
     let snapshot = job.plan(1).await;
     (job, snapshot)
+}
+
+#[tokio::test]
+async fn default_sample_jobs_generate_every_enabled_operation() {
+    for (name, expected_thread) in [
+        ("bracket", Some(("M5×0.8", 0.8))),
+        ("manifold", Some(("M8×1.25", 1.25))),
+        ("mold", None),
+    ] {
+        let job = Job::sample(name).await;
+        let snapshot = job.plan(1).await;
+        assert_eq!(snapshot["programEmpty"], false, "{name}");
+        let enabled: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == true).collect();
+        assert!(!enabled.is_empty(), "{name}");
+        for op in &enabled {
+            assert_eq!(op["status"], "generated", "{name}: {op}");
+        }
+        for op in ops(&snapshot).filter(|op| op["enabled"] == false) {
+            assert_eq!(op["status"], "disabled", "{name}: {op}");
+        }
+        let spots: Vec<_> = enabled.iter().filter(|op| op["kind"] == "spot").collect();
+        assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
+        if name == "bracket" {
+            assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+        }
+        let threads: Vec<_> = enabled
+            .into_iter()
+            .filter(|op| matches!(op["kind"].as_str(), Some("tap" | "threadMill")))
+            .collect();
+        if let Some((designation, pitch)) = expected_thread {
+            assert_eq!(threads.len(), 1, "{name}: {threads:?}");
+            let thread = threads[0];
+            assert_eq!(thread["kind"], "threadMill", "{name}");
+            assert_eq!(thread["params"]["rigidTap"]["value"], false, "{name}");
+            assert_eq!(thread["params"]["thread"]["value"], designation, "{name}");
+            assert_eq!(thread["params"]["pitch"]["value"], pitch, "{name}");
+            assert!(
+                snapshot["toolLibrary"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["id"] == thread["toolId"] && tool["kind"] == "threadMill"),
+                "{name}: {thread}"
+            );
+        } else {
+            assert!(threads.is_empty(), "{name}: {threads:?}");
+        }
+        assert_simulation_available(&job.verify(1).await);
+    }
+}
+
+#[tokio::test]
+async fn manifold_verifies_with_top_roughing_enabled() {
+    let job = Job::sample("manifold").await;
+    let initial = job.plan(1).await;
+    let top = initial["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["side"] == "top")
+        .expect("top setup");
+    let roughing = top["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "rough3d")
+        .expect("top roughing suggestion");
+    let id = roughing["id"].as_str().unwrap().to_owned();
+    let setup_id = top["id"].as_str().unwrap().to_owned();
+    let snapshot = if roughing["enabled"] == true {
+        initial
+    } else {
+        let enabled = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"enabled": true}),
+                rev(&initial),
+            )
+            .await;
+        job.plan(rev(&enabled)).await
+    };
+    let revision = rev(&snapshot);
+    let roughing = op_by_id(&snapshot, &id);
+    assert_eq!(roughing["enabled"], true, "{roughing}");
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    assert_simulation_available(&job.verify(revision).await);
+
+    let top = snapshot["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["id"] == setup_id)
+        .expect("top setup with roughing enabled");
+    let spots: Vec<_> = top["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["kind"] == "spot" && op["enabled"] == true)
+        .map(|op| op["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(spots.len(), 2, "{spots:?}");
+    let snapshot = if let Some(long) = spots
+        .iter()
+        .find(|id| op_by_id(&snapshot, id)["toolId"] != "spot1")
+    {
+        let edited = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{long}"),
+                json!({"toolId": "spot1"}),
+                revision,
+            )
+            .await;
+        let revision = rev(&edited);
+        let updated = job.plan(revision).await;
+        assert_simulation_available(&job.verify(revision).await);
+        updated
+    } else {
+        snapshot
+    };
+    let stickouts: Vec<_> = spots
+        .iter()
+        .map(|id| {
+            let spot = op_by_id(&snapshot, id);
+            assert_eq!(spot["status"], "generated", "{spot}");
+            assert_eq!(spot["toolId"], "spot1", "{spot}");
+            spot["params"]["stickout"]["value"].as_f64().unwrap()
+        })
+        .collect();
+    assert_eq!(stickouts[0], stickouts[1], "{stickouts:?}");
+}
+
+#[tokio::test]
+async fn conflicting_explicit_stickouts_refuse_only_the_incompatible_operation() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let face = facing(&initial);
+    let id = face["id"].as_str().unwrap();
+    let tool_id = &face["toolId"];
+    let stickout = initial["toolLibrary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| &tool["id"] == tool_id)
+        .unwrap()["stickout"]
+        .as_f64()
+        .unwrap();
+    let floor = face["params"]["floorZ"]["value"].as_f64().unwrap();
+    let first = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"toolId":tool_id,"params":{"floorZ":floor + 0.5,"stickout":stickout}}),
+            rev(&initial),
+        )
+        .await;
+    assert_eq!(first["op"]["status"], "generated", "{}", first["op"]);
+    let second = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind":"facing","setup":initial["setups"][0]["id"],"after":id,"toolId":tool_id,
+                "params":{"floorZ":floor,"stickout":stickout - 1.0}
+            }),
+            rev(&first),
+        )
+        .await;
+    let incompatible = &second["op"];
+    assert_eq!(incompatible["enabled"], true, "{incompatible}");
+    assert_eq!(incompatible["status"], "refused", "{incompatible}");
+    assert_eq!(
+        incompatible["refusal"]["code"], "tool_assembly_conflict",
+        "{incompatible}"
+    );
+    let compatible = op_by_id(&second["job"], id);
+    assert_eq!(compatible["status"], "generated", "{compatible}");
+    assert_eq!(compatible["params"]["stickout"]["value"], stickout);
 }
 
 #[tokio::test]
@@ -531,7 +726,8 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
             "PATCH",
             &format!("/ops/{id}"),
             json!({
-                "targets":targets, "params":{"linking":"oneWay","cutDirection":"conventional"}
+                "enabled":true, "targets":targets,
+                "params":{"linking":"oneWay","cutDirection":"conventional"}
             }),
             1,
         )
@@ -704,9 +900,31 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
 #[tokio::test]
 async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once() {
     let job = Job::sample("mold").await;
-    job.verify(1).await;
-    let snapshot = job.plan(1).await;
-    let entry = op_by_id(&snapshot, "top-parallel_finish-94b94e787248beee");
+    let initial = job.plan(1).await;
+    let mut revision = rev(&initial);
+    if let Some(roughing) = ops(&initial)
+        .filter(|op| op["kind"] == "rough3d" && op["enabled"] == true)
+        .filter_map(|op| op["id"].as_str())
+        .find(|id| id.starts_with("top-"))
+    {
+        let disabled = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{roughing}"),
+                json!({"enabled": false}),
+                revision,
+            )
+            .await;
+        revision = rev(&disabled);
+    }
+    let entry_id = "top-parallel_finish-94b94e787248beee";
+    let path = format!("/ops/{entry_id}");
+    let enabled = job
+        .edit("PATCH", &path, json!({"enabled": true}), revision)
+        .await;
+    job.verify(rev(&enabled)).await;
+    let snapshot = job.plan(rev(&enabled)).await;
+    let entry = op_by_id(&snapshot, entry_id);
     assert!(!entry["targets"]["faces"].as_array().unwrap().is_empty());
     assert_eq!(entry["planFaces"], json!([]));
     assert_eq!(entry["targetsAuthored"], false);
@@ -749,16 +967,12 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
             "{op}"
         );
     }
-    let unavailable = ops(&snapshot)
-        .find(|op| op["status"] == "unavailable")
-        .unwrap();
-    assert_eq!(unavailable["refusal"]["code"], "no_strategy");
     let face = job
         .edit(
             "PATCH",
-            &format!("/ops/{}", entry["id"].as_str().unwrap()),
+            &path,
             json!({"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
-            1,
+            rev(&snapshot),
         )
         .await;
     assert_eq!(
@@ -769,7 +983,7 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     job.verify(rev(&face)).await;
     let checked = job.plan(rev(&face)).await;
     assert_eq!(
-        op_by_id(&checked, entry["id"].as_str().unwrap())["planFaces"],
+        op_by_id(&checked, entry_id)["planFaces"],
         json!(["face-26"])
     );
     let blockers: Vec<_> = checked["readiness"]["blockers"]
@@ -959,7 +1173,7 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
             "PATCH",
             &format!("/ops/{}", finish["id"].as_str().unwrap()),
             json!({
-                "toolId":tool_id
+                "enabled":true, "toolId":tool_id
             }),
             rev(&added),
         )
@@ -1329,9 +1543,16 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     let roughing_op = ops(&snapshot)
         .find(|op| op["kind"] == "rough3d")
         .expect("automatic roughing");
-    let baseline_status = &roughing_op["status"];
-    assert_eq!(baseline_status, "unavailable", "{roughing_op}");
+    assert_eq!(roughing_op["status"], "generated", "{roughing_op}");
     let roughing = roughing_op["id"].as_str().unwrap();
+    let enabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{roughing}"),
+            json!({"enabled": true}),
+            rev(&snapshot),
+        )
+        .await;
     let update = job
         .edit(
             "PUT",
@@ -1340,7 +1561,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
                 "id":"outer-box","name":"Workholding cover","kind":"box",
                 "min":[-100,-100,-50],"max":[100,100,20],"appliesTo":[roughing]
             }]}),
-            rev(&snapshot),
+            rev(&enabled),
         )
         .await;
     let snapshot = job.plan(rev(&update)).await;
@@ -1353,7 +1574,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         "Workholding cover"
     );
     assert_eq!(facing(&snapshot)["status"], "generated");
-    assert_eq!(op_by_id(&snapshot, roughing)["status"], "unavailable");
+    assert_eq!(op_by_id(&snapshot, roughing)["status"], "refused");
     assert_ne!(job.verify(rev(&snapshot)).await["programEmpty"], true);
     let bytes = response_bytes(
         request(
@@ -1379,10 +1600,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         .edit("PUT", "/fixtures", json!({"items":[]}), rev(&snapshot))
         .await;
     let restored = job.plan(rev(&update)).await;
-    assert_eq!(
-        op_by_id(&restored, roughing)["status"],
-        baseline_status.clone()
-    );
+    assert_eq!(op_by_id(&restored, roughing)["status"], "generated");
     assert_eq!(restored["fixtures"]["items"], json!([]));
 }
 
@@ -1682,22 +1900,8 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
         .as_str()
         .unwrap()
         .to_owned();
-    let registered = get("/api/next/kinds").await;
-    let registered = registered.as_array().unwrap();
     let planned: Vec<_> = ops(&snapshot)
-        .filter(|op| {
-            // Leave the floor enabled to exercise a registered operation
-            // with no toolpath once facing no longer removes the top skin.
-            if op["id"] == floor {
-                return false;
-            }
-            let kind = match op["kind"].as_str() {
-                Some("contour") => json!("outside_profile"),
-                Some("flatFinish") => json!("flat_finish"),
-                _ => op["kind"].clone(),
-            };
-            registered.contains(&kind)
-        })
+        .filter(|op| op["id"] != floor && op["enabled"] == true && op["status"] != "unavailable")
         .map(|op| op["id"].as_str().unwrap().to_owned())
         .collect();
     assert!(!planned.is_empty());
@@ -1719,19 +1923,11 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     assert_eq!(floor["enabled"], true);
     assert_eq!(floor["status"], "refused", "{floor}");
     assert_eq!(floor["refusal"]["code"], "finish_stock", "{floor}");
-    let unavailable: Vec<_> = ops(&snapshot)
-        .filter(|op| op["enabled"] == true && op["kind"] != "flatFinish")
-        .collect();
-    assert!(!unavailable.is_empty());
-    for op in unavailable {
-        assert_eq!(op["status"], "unavailable", "{op}");
-        assert!(
-            op["reason"]
-                .as_str()
-                .unwrap()
-                .starts_with("no strategy available yet for ")
-        );
-    }
+    assert!(
+        ops(&snapshot)
+            .filter(|op| op["id"] != floor["id"])
+            .all(|op| op["status"] == "disabled")
+    );
 
     assert_eq!(get(&job.path("/toolpaths")).await["ops"], json!([]));
     let simulation = get(&job.path("/sim")).await;
@@ -1800,11 +1996,26 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
 fn cli_post_refuses_operations_without_a_strategy() {
     let directory = tempfile::tempdir().unwrap();
     let step = directory.path().join("cube.step");
+    let job_file = directory.path().join("cube.json");
     let program = directory.path().join("cube.ngc");
     fs::write(&step, CUBE).unwrap();
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let mut job = chipwise_cam::plan(&part, chipwise_cam::Job::default())
+        .unwrap()
+        .job;
+    job.operations.push(chipwise_cam::Operation {
+        id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
+        setup: job.setups[0].id.clone(),
+        kind: "wall_finish".into(),
+        targets: Some(Default::default()),
+        ..Default::default()
+    });
+    fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
         .arg("post")
         .arg(step)
+        .arg("--job")
+        .arg(job_file)
         .arg("--out")
         .arg(&program)
         .output()
@@ -1835,34 +2046,46 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
 
 #[tokio::test]
 async fn readiness_names_operations_without_a_strategy_until_disabled() {
-    let (job, snapshot) = bracket().await;
-    let skipped: Vec<String> = ops(&snapshot)
-        .filter(|op| op["enabled"] == true && op["status"] == "unavailable")
-        .map(|op| op["id"].as_str().unwrap().to_owned())
-        .collect();
-    assert!(!skipped.is_empty());
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"wallFinish","setup":initial["setups"][0]["id"],"enabled":false}),
+            rev(&initial),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap();
+    let route = format!("/ops/{id}");
+    let initial = job.plan(rev(&added)).await;
+    assert_eq!(op_by_id(&initial, id)["status"], "disabled");
+    let enabled = job
+        .edit("PATCH", &route, json!({"enabled": true}), rev(&initial))
+        .await;
+    let snapshot = job.plan(rev(&enabled)).await;
+    assert_eq!(op_by_id(&snapshot, id)["status"], "unavailable");
+    let saved = get(&job.path("/file")).await;
+    let restored = job.edit("PUT", "/file", saved, rev(&snapshot)).await;
+    let snapshot = job.plan(rev(&restored)).await;
+    let finish = op_by_id(&snapshot, id);
+    assert_eq!(finish["enabled"], true);
+    assert_eq!(finish["status"], "unavailable");
+    assert_eq!(finish["refusal"]["code"], "no_strategy");
     assert_eq!(snapshot["readiness"]["state"], "blocked");
     let blocked: Vec<_> = snapshot["readiness"]["blockers"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|blocker| blocker["kind"] == "unavailable")
-        .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
+        .map(|blocker| blocker["target"]["op"].as_str().unwrap())
         .collect();
-    assert_eq!(blocked, skipped);
+    assert_eq!(blocked, [id]);
 
-    let mut snapshot = snapshot;
-    for id in &skipped {
-        let edit = job
-            .edit(
-                "PATCH",
-                &format!("/ops/{id}"),
-                json!({"enabled": false}),
-                rev(&snapshot),
-            )
-            .await;
-        snapshot = job.plan(rev(&edit)).await;
-    }
+    let disabled = job
+        .edit("PATCH", &route, json!({"enabled": false}), rev(&snapshot))
+        .await;
+    let snapshot = job.plan(rev(&disabled)).await;
     assert!(
         !snapshot["readiness"]["blockers"]
             .as_array()

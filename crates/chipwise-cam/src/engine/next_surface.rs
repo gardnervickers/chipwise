@@ -624,7 +624,7 @@ pub(super) fn bounds_in_chart(
 mod tests {
     use std::cell::Cell;
 
-    use crate::{Job, OperationPlanningSource, Planner, analyse_step};
+    use crate::{Job, OperationPlanningSource, Planner, analyse_step, engine::NextRegistry};
 
     thread_local! {
         pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
@@ -702,11 +702,21 @@ mod tests {
     }
 
     #[test]
-    fn faced_mold_generates_cross_finish_and_explains_remaining_refusals() {
+    fn faced_mold_generates_cross_finish_and_explains_entry_refusals() {
         let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+        let mut job = Planner::default()
+            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled &= matches!(
+                operation.kind.as_str(),
+                "facing" | "parallel_finish" | "waterline_finish"
+            );
+        }
         let mut planner = Planner::default();
         ENTRY_PROBE_REFUSALS.set(0);
-        let cold = planner.plan_preview(&part, Job::default()).unwrap();
+        let cold = planner.plan_preview(&part, job.clone()).unwrap();
 
         let operation = |id| cold.job.operations.iter().find(|op| op.id == id).unwrap();
         let published: Vec<_> = cold
@@ -731,6 +741,7 @@ mod tests {
             ),
         ] {
             let refused = operation(id);
+            assert!(refused.enabled);
             assert_eq!(refused.status.as_deref(), Some("refused"));
             let reason = refused.reason.as_deref().unwrap();
             assert!(reason.contains("Rough an entry opening"), "{reason}");
@@ -739,19 +750,20 @@ mod tests {
             assert!(reason.contains("near setup X"), "{reason}");
         }
         let rest = operation("top-parallel_finish-be3dcc38178570ba");
+        assert!(rest.enabled);
         assert_eq!(rest.status.as_deref(), Some("refused"));
         let reason = rest.reason.as_deref().unwrap();
         // The coarse stock bound lets rest finishing reach the entry probe.
         assert!(reason.contains("Rough an entry opening"), "{reason}");
         assert!(!reason.contains("lattice"), "{reason}");
 
-        let warm = planner.plan_preview(&part, Job::default()).unwrap();
+        let warm = planner.plan_preview(&part, job).unwrap();
         let activity: Vec<_> = warm
             .operation_outcomes
             .iter()
             .filter_map(|outcome| outcome.planning)
             .collect();
-        // Every planned operation is reused, however many strategies are registered.
+        // This fixture's facing and finishing paths fit in the bounded cache.
         let planned = cold
             .operation_outcomes
             .iter()

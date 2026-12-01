@@ -237,11 +237,13 @@ impl SetupSimulation {
                 .iter()
                 .map(|op| program.authorized_removal.get(&op.0).cloned())
                 .collect();
-            Some(Arc::new(move |op, point| {
+            Some(RemovalAuthorization::distance(move |op, point| {
                 volumes
                     .get(op)
                     .and_then(Option::as_ref)
-                    .is_some_and(|volumes| volumes.contains(frame.model(point).into()))
+                    .map_or(f64::INFINITY, |volumes| {
+                        volumes.deviation_distance(frame.model(point).into())
+                    })
             }))
         };
         let started = Instant::now();

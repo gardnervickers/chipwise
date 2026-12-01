@@ -40,6 +40,13 @@ pub enum Stage {
 pub enum PlanErrorKind {
     /// The operation or one of its inputs is invalid.
     InvalidInput,
+    /// The cutter pitch cannot produce the selected thread.
+    ThreadPitchMismatch {
+        /// Catalog cutter pitch in millimetres per revolution.
+        tool_pitch_mm: f64,
+        /// Feature thread pitch in millimetres per revolution.
+        thread_pitch_mm: f64,
+    },
     /// The requested region has no usable motion.
     RegionEmpty,
     /// Required tolerance could not be met.

@@ -19,6 +19,7 @@ pub const DEFAULT_MACHINE: &str = "generic-mill";
 pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
 
 const POWER_FRACTION: f64 = 0.85;
+pub(crate) const SOLID_ENTRY_ROUGHING_STEP_RATIO: f64 = 0.35;
 
 fn reserve_power(machine: &mut MachineProfile) {
     machine.power_scale = machine.power_scale.min(POWER_FRACTION);
@@ -669,17 +670,25 @@ fn calculate_cut(
             None,
         ),
         "roughing" if full_width_roughing => (
-            depth.unwrap_or(reach).min(reach).min(diameter * 0.35).min(
-                operation["axial_step_limit_mm"]
-                    .as_f64()
-                    .unwrap_or(f64::INFINITY),
-            ),
+            depth
+                .unwrap_or(reach)
+                .min(reach)
+                .min(diameter * SOLID_ENTRY_ROUGHING_STEP_RATIO)
+                .min(
+                    operation["axial_step_limit_mm"]
+                        .as_f64()
+                        .unwrap_or(f64::INFINITY),
+                ),
             None,
             None,
             None,
         ),
         "roughing" | "adaptive" | "adaptive_pocket" => (
-            depth.unwrap_or(reach).min(reach).min(diameter * 1.75),
+            depth.unwrap_or(reach).min(reach).min(diameter * 1.75).min(
+                operation["axial_step_limit_mm"]
+                    .as_f64()
+                    .unwrap_or(f64::INFINITY),
+            ),
             None,
             Some(
                 operation["clearing"]["max_radial_engagement_mm"]

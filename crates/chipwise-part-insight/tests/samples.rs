@@ -105,6 +105,9 @@ fn bracket_counterbores_tap_drills_and_slot() {
     let guess = tap.thread_guess.as_ref().unwrap();
     assert_eq!(guess.designation, "M5×0.8");
     assert_eq!(guess.basis, ThreadBasis::TapDrillDiameter);
+    assert_eq!(guess.pitch_mm, Some(0.8));
+    assert_eq!(guess.major_diameter_mm, Some(5.));
+    assert_eq!(guess.thread_depth_mm, Some(9.5));
     assert!(
         a.features
             .iter()
@@ -193,6 +196,14 @@ fn manifold_deep_pocket_thin_ligament_and_flip() {
     let wall = a.thickness.wall.as_ref().unwrap();
     assert!((wall.value_mm - 2.6).abs() <= 0.025);
     assert!(a.findings.iter().any(|f| f.code == "thin_wall"));
+    let tap = a.holes.iter().find(|hole| hole.diameter_mm == 6.8).unwrap();
+    assert_eq!(tap.count, 4);
+    let guess = tap.thread_guess.as_ref().unwrap();
+    assert_eq!(guess.designation, "M8×1.25");
+    assert_eq!(guess.basis, ThreadBasis::TapDrillDiameter);
+    assert_eq!(guess.pitch_mm, Some(1.25));
+    assert_eq!(guess.major_diameter_mm, Some(8.));
+    assert_eq!(guess.thread_depth_mm, Some(16.));
     assert_eq!(a.setup.first.direction, Direction::Top);
     assert!(a.setup.flip_needed);
     assert_eq!(
