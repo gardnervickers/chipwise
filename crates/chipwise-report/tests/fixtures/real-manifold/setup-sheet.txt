@@ -56,14 +56,14 @@ HOLDING AND ORIGIN
   Clamps       None
   Keep-outs    None
   Clearance    Z 18.0 mm
-  Deepest cut  Z -40.2 mm (op 2, rough3d)
+  Deepest cut  Z -40.248 mm (op 2, rough3d)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
     1  Face stock                           T31      5093    1528   1.0 / 12.5      -1.0  25-40           0:36
          DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
          NOTE      Calculator limits: feed, rpm, torque.
-    2  3D roughing                          T7       8092    2549    4.1 / 6.0     -40.2  47-2560        13:55
+    2  3D roughing                          T7       8092    2549    4.1 / 6.0   -40.248  47-2560        13:55
          DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
          NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
                    Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
@@ -116,7 +116,7 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     5  Face stock                           T31      5093    1528   1.0 / 12.5       0.0  25-40           0:36
          DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
          NOTE      Calculator limits: feed, rpm, torque.
-    6  3D roughing                          T7       8092    2549    4.1 / 6.0      -9.7  47-355          3:19
+    6  3D roughing                          T7       8092    2549    4.1 / 6.0    -9.748  47-355          3:19
          DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
          NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
                    Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool

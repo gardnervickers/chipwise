@@ -77,6 +77,85 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
 }
 
 #[test]
+fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut job = sample_job("bracket");
+    job.workholding = Some(Workholding::Vise);
+    job.stock = Stock::Offsets {
+        min: [2., 2., 1.],
+        max: [2., 2., 1.],
+    };
+    let mut planner = JobPlanner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    let id = "top-holes-33937eacb67c3637";
+    assert!(job.operations.iter().any(|op| op.id == id));
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+    }
+
+    let mut drill = NextRegistry::default();
+    drill.register("holes", Planner);
+    let mut plan = |job: Job| {
+        planner
+            .plan_preview_with_registry(&part, job, &drill)
+            .unwrap()
+    };
+    let close = plan(job.clone());
+    let result = close
+        .operation_outcomes
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(result["status"], "refused", "{result:?}");
+    assert!(
+        result["reason"].as_str().unwrap().contains("fixture"),
+        "{result:?}"
+    );
+    let location = &result["diagnostic"]["at"];
+    assert_eq!(location["frame"], "setup", "{result:?}");
+    let tip_z = location["xyz"][2].as_f64().unwrap();
+    assert!(tip_z < -27., "{result:?}");
+
+    let [x, y, _]: [f64; 3] = serde_json::from_value(location["xyz"].clone()).unwrap();
+    let with_parallels = |y: f64| {
+        serde_json::from_value(json!({
+            "vise":{"underStockClearance":6.0},
+            "items":[{"id":"parallel","kind":"box","min":[x-8.,y-2.,-33.],
+                      "max":[x+8.,y+2.,-27.]}],
+        }))
+        .unwrap()
+    };
+    job.fixtures = with_parallels(y);
+    let blocked = plan(job.clone());
+    let result = blocked
+        .operation_outcomes
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(result["status"], "refused", "{result:?}");
+    assert!(
+        result["reason"].as_str().unwrap().contains("fixture"),
+        "{result:?}"
+    );
+    assert_eq!(&result["diagnostic"]["at"], location);
+
+    job.fixtures = with_parallels(y - 10.);
+    let raised = plan(job);
+    let result = raised
+        .operation_outcomes
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(result["status"], "planned", "{result:?}");
+    assert!(raised.programs[0].toolpaths[0].spans.iter().any(|span| {
+        matches!(span, Span::Cycle { cycle, .. } if cycle.kind == CycleKind::Peck)
+    }));
+}
+
+#[test]
 fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = JobPlanner::default();

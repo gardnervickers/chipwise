@@ -350,8 +350,15 @@ impl Job {
     }
 
     async fn cube_step(step: &[u8]) -> Self {
+        Self::upload_step("test-cube.step", step).await
+    }
+
+    async fn upload_step(name: &str, step: &[u8]) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
-        let mut data = b"--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test-cube.step\"\r\nContent-Type: application/step\r\n\r\n".to_vec();
+        let mut data = format!(
+            "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
+        )
+        .into_bytes();
         data.extend_from_slice(step);
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
@@ -546,6 +553,11 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
         if name == "bracket" {
             assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+            let drill = enabled
+                .iter()
+                .find(|op| op["toolId"] == "drill4.2")
+                .expect("bracket Ø4.2 blind drill");
+            assert!(drill["zMin"].as_f64().is_some_and(|z| z < 0.), "{drill}");
         }
         let threads: Vec<_> = enabled
             .into_iter()
@@ -983,6 +995,38 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     }
     assert!(entries > 0);
     assert!(kinds.iter().any(|kind| kind == "cut"));
+}
+
+#[tokio::test]
+async fn trial_challenge_plans_the_suggested_five_mm_blind_hole() {
+    // Persona round goal-r1 used generator seed 20261201, yielding this part.
+    let job = Job::upload_step(
+        "challenge-16653068502039449290.step",
+        include_bytes!("../../../cam/fixtures/challenge-16653068502039449290.step"),
+    )
+    .await;
+    let imported = job.plan(1).await;
+    let hole = ops(&imported)
+        .find(|op| op["name"] == "Machine 1 × Ø5 mm")
+        .expect("suggested Ø5 flat-bottom blind hole");
+    assert_eq!(hole["status"], "generated", "{hole}");
+    assert_eq!(hole["enabled"], true, "{hole}");
+    let id = hole["id"].as_str().unwrap();
+
+    let setup = job
+        .settings(json!({"stock": {"bottom": 7}}), rev(&imported))
+        .await;
+    let result = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled": true}),
+            rev(&setup),
+        )
+        .await;
+    assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
+    assert_eq!(result["op"]["toolId"], "em4");
+    assert_eq!(result["op"]["zMin"], -12.0);
 }
 
 #[tokio::test]
@@ -1586,7 +1630,7 @@ async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
         (None, "flood", "auto", false),
         (
             Some(json!({"machine":{"profileId":"compact-er11-router","rigidTap":true}})),
-            "air",
+            "off",
             "auto",
             true,
         ),
@@ -1613,12 +1657,109 @@ async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
                 .as_str()
                 .expect("explanation of automatic coolant");
             assert!(reason.contains("material profile"));
-            if expected == "air" {
+            if rigid_tap {
                 assert!(reason.contains("compact-er11-router"));
             }
             assert_eq!(op["params"]["coolant"]["reason"], reason);
         }
     }
+}
+
+#[tokio::test]
+async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let snapshot = job
+        .settings(json!({"material":"acetal"}), rev(&initial))
+        .await;
+    let status = &snapshot["settings"]["coolantStatus"];
+    assert_eq!(status["value"], "off");
+    assert_eq!(status["recommended"], "air");
+    let reason = status["reason"].as_str().unwrap();
+    assert!(reason.contains("LinuxCNC TCP (switchkins) post does not declare air blast"));
+    assert!(
+        snapshot["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| { note["kind"] == "coolant_fallback" && note["text"] == reason })
+    );
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/setup-sheet.txt"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("Automatic coolant uses off.")
+    );
+}
+
+#[tokio::test]
+async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let mut saved = get(&job.path("/file")).await;
+    saved["settings"]["material"] = json!("acetal");
+    saved["engine"]["post_options"]["air_via_m7"] = json!(true);
+    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
+    let snapshot = job.plan(rev(&restored)).await;
+    assert_eq!(snapshot["settings"]["coolantStatus"]["value"], "air");
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    let url = posted["files"][0]["url"].as_str().unwrap();
+    let bytes = response_bytes(
+        request("GET", url, "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .any(|line| line == "M7")
+    );
+}
+
+#[tokio::test]
+async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operation() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let snapshot = job.settings(json!({"coolant":"air"}), rev(&initial)).await;
+    let face = facing(&snapshot);
+    assert_eq!(face["params"]["coolant"]["value"], "air");
+    let finding = snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["kind"] == "unsupported_coolant" && issue["target"]["op"] == face["id"])
+        .expect("typed coolant readiness blocker");
+    assert_eq!(finding["postDisposition"], "resolve");
+    assert!(
+        finding["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(face["name"].as_str().unwrap())
+    );
+    let report = job.verify(rev(&snapshot)).await;
+    assert!(report["problems"].as_array().unwrap().iter().any(|issue| {
+        issue["kind"] == "unsupported_coolant"
+            && issue["op"] == face["id"]
+            && issue["severity"] == "error"
+    }));
 }
 
 #[tokio::test]

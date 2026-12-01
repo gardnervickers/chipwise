@@ -193,7 +193,7 @@
         },
         {
           "label": "Deepest cut",
-          "value": "Z −40.2 mm (op 2, rough3d)",
+          "value": "Z −40.248 mm (op 2, rough3d)",
           "detail": ""
         }
       ],
@@ -267,7 +267,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−40.2",
+            "text": "−40.248",
             "overridden": false,
             "invalid": false
           },
@@ -546,7 +546,7 @@
             "invalid": false
           },
           "z": {
-            "text": "−9.7",
+            "text": "−9.748",
             "overridden": false,
             "invalid": false
           },

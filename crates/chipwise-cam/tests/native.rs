@@ -61,12 +61,18 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
         (json!({}), "flood", CoolantMode::Flood, "auto"),
         (
             json!({"machine":"compact-er11-router"}),
-            "air",
-            CoolantMode::Air,
+            "off",
+            CoolantMode::Off,
             "auto",
         ),
         (
             json!({"material":"acetal"}),
+            "off",
+            CoolantMode::Off,
+            "auto",
+        ),
+        (
+            json!({"material":"acetal","post_options":{"air_via_m7":true}}),
             "air",
             CoolantMode::Air,
             "auto",

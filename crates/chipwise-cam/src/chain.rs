@@ -13,7 +13,7 @@ use chipwise_camcore::{
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Point2, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, MachineGeometry, MachineModel, PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
@@ -76,7 +76,14 @@ pub(crate) fn plan_finishing(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
-    let options = chipwise_gate::chain::planning_options(&input.link_options);
+    let prefix = input.link_options.entry_probe.is_some()
+        && operation
+            .chart
+            .lift(Point2::ZERO, 0.0)
+            .is_ok_and(|point| point.normal == Unit3::Z)
+        && input.stock.entry_probe_bounds().is_some();
+    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    options.local_stock_bounds |= prefix;
     chipwise_gate::chain::with_planning_environment_with_backend(
         operation,
         input,

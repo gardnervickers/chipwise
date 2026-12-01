@@ -249,6 +249,12 @@ pub trait StockView: Send + Sync {
         None
     }
 
+    /// Cheap native occupancy bounds for an entry refusal probe. These must
+    /// equal the distance-source bounds, so generated access paths match.
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        None
+    }
+
     /// Project the initial blank onto this part-frame axis to propose entry
     /// heights. The linker independently checks the resulting motion against
     /// the current stock. An unsupported estimate falls back to the enclosure.
@@ -282,6 +288,9 @@ const MAX_CELLS: usize = 64_000_000;
 
 trait Model: Sync + Sized {
     fn bounds(&self) -> Aabb3;
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        None
+    }
     fn pitch(&self) -> f64;
     fn native_dimensions(&self) -> Option<[usize; 3]> {
         None
@@ -306,6 +315,11 @@ trait Model: Sync + Sized {
     }
 
     fn height(&self, point: Point3, direction: Unit3) -> Result<Option<f64>>;
+
+    fn has_material_above(&self, point: Point3, direction: Unit3) -> Result<bool> {
+        Ok(self.height(point, direction)?.is_some_and(|z| z >= 0.0))
+    }
+
     fn cache(&self) -> &Cache;
 
     fn is_empty(&self) -> bool {
@@ -353,6 +367,7 @@ struct Cache {
     cylinders: Cached<CylinderSection>,
     bitmaps: Cached<Bitmap>,
     engagement: Cached<engagement::Prepared>,
+    entry_probe_bounds: OnceLock<Option<Aabb3>>,
     mesh: OnceLock<Result<Option<TriMesh>>>,
 }
 
@@ -563,6 +578,13 @@ impl<M: Model + Send> StockView for M {
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
         Some(self.bounds())
+    }
+
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        *self
+            .cache()
+            .entry_probe_bounds
+            .get_or_init(|| Model::entry_probe_bounds(self))
     }
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
