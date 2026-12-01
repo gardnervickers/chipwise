@@ -1,6 +1,6 @@
 //! Machine-profile cycle time for lowered tool-tip motion.
 //!
-//! Uses a scalar Cartesian path limit and the nominal lowering durations as
+//! Uses a scalar Cartesian path limit and velocity-only lowering durations as
 //! feed caps, retaining their linear and rotary rate limits. Rotaries-only
 //! retain their nominal time. No rotary jerk, TCP carriage dynamics, or tool
 //! change delay beyond the lowered dwell schedule is modeled.
@@ -51,7 +51,7 @@ pub fn estimate(
         segments: Vec::new(),
         previous: None,
         seconds: 0.0,
-        nominal_end: 0.0,
+        lowered_end: 0.0,
     };
     let splines: BTreeMap<_, _> = lowered
         .splines
@@ -67,9 +67,10 @@ pub fn estimate(
                 if let Some(spline) = splines.get(&key) {
                     let native = native_spline(index);
                     if !native {
-                        timing.push(movement, movement, Geometry::movement(movement))?;
+                        timing.push_move(movement)?;
                     }
                     let mut last = movement;
+                    let mut velocity_only_s = movement.duration_s;
                     while let Some(LoweredItem::Move(next)) = items.peek().copied() {
                         if next.op != movement.op || next.source != movement.source {
                             break;
@@ -77,15 +78,22 @@ pub fn estimate(
                         last = next;
                         items.next();
                         index += 1;
-                        if !native {
-                            timing.push(next, next, Geometry::movement(next))?;
+                        if native {
+                            velocity_only_s += next.duration_s;
+                        } else {
+                            timing.push_move(next)?;
                         }
                     }
                     if native {
-                        timing.push(movement, last, Geometry::spline(&spline.curve))?;
+                        timing.push(
+                            movement,
+                            last,
+                            Geometry::spline(&spline.curve),
+                            velocity_only_s,
+                        )?;
                     }
                 } else {
-                    timing.push(movement, movement, Geometry::movement(movement))?;
+                    timing.push_move(movement)?;
                 }
                 index += 1;
             }
@@ -101,7 +109,7 @@ pub fn estimate(
         }
     }
     timing.flush()?;
-    let total = timing.seconds + (lowered.total_time_s - timing.nominal_end).max(0.0);
+    let total = timing.seconds + (lowered.total_time_s - timing.lowered_end).max(0.0);
     if !total.is_finite() {
         return Err(FeedsError::new(
             "Machine cycle time exceeds the supported range",
@@ -116,7 +124,7 @@ struct Timing<'a> {
     segments: Vec<Segment>,
     previous: Option<&'a TcpMove>,
     seconds: f64,
-    nominal_end: f64,
+    lowered_end: f64,
 }
 
 impl<'a> Timing<'a> {
@@ -130,9 +138,18 @@ impl<'a> Timing<'a> {
     fn isolated(&mut self, movements: &'a [TcpMove]) -> Result<(), FeedsError> {
         self.flush()?;
         for movement in movements {
-            self.push(movement, movement, Geometry::movement(movement))?;
+            self.push_move(movement)?;
         }
         self.flush()
+    }
+
+    fn push_move(&mut self, movement: &'a TcpMove) -> Result<(), FeedsError> {
+        self.push(
+            movement,
+            movement,
+            Geometry::movement(movement),
+            movement.duration_s,
+        )
     }
 
     fn push(
@@ -140,9 +157,10 @@ impl<'a> Timing<'a> {
         first: &'a TcpMove,
         last: &'a TcpMove,
         geometry: Geometry,
+        velocity_only_s: f64,
     ) -> Result<(), FeedsError> {
         let rapid = first.feed == Feed::Rapid;
-        let gap = (first.start_s - self.nominal_end).max(0.0);
+        let gap = (first.start_s - self.lowered_end).max(0.0);
         if gap > 0.0
             || self.previous.is_some_and(|previous| {
                 previous.op != first.op
@@ -158,12 +176,11 @@ impl<'a> Timing<'a> {
             self.flush()?;
         }
         self.seconds += gap;
-        self.nominal_end = last.start_s + last.duration_s;
-        let nominal_s = self.nominal_end - first.start_s;
+        self.lowered_end = last.start_s + last.achievable_duration_s();
         if geometry.length == 0.0 {
             // A pure-rotary block has no Cartesian path to schedule.
             self.flush()?;
-            self.seconds += nominal_s;
+            self.seconds += velocity_only_s;
             return Ok(());
         }
         let profile = self.machine.machine();
@@ -184,7 +201,9 @@ impl<'a> Timing<'a> {
         };
         self.segments.push(Segment {
             length_mm: geometry.length,
-            speed_mm_s: feed_cap.min(axis_cap).min(geometry.length / nominal_s),
+            speed_mm_s: feed_cap
+                .min(axis_cap)
+                .min(geometry.length / velocity_only_s),
             tangents: geometry.tangents.map(|tangent| tangent.to_array()),
             curvature_per_mm: geometry.curvature,
             curvature_vector_rate_per_mm2: geometry.curvature_rate,

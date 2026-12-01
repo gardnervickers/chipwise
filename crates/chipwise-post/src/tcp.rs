@@ -5,10 +5,11 @@
 mod curve;
 mod dialect;
 mod emit;
+mod feed_limit;
 mod readback;
 
 pub use dialect::{
-    AngularFeed, Descriptor, Dialect, Options, Orientation, Switch, lookup, registry,
+    AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, lookup, registry,
 };
 
 use std::{collections::BTreeMap, fmt};
@@ -145,6 +146,19 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+/// A joint velocity violation requested by a TCP feed word.
+#[derive(Debug, Clone, Serialize)]
+pub struct JointVelocityWarning {
+    /// One-based physical block number.
+    pub line: usize,
+    /// Physical joint address.
+    pub joint: String,
+    /// Requested velocity, in mm/s or degrees/s.
+    pub requested: f64,
+    /// Profile limit in the same units.
+    pub limit: f64,
+}
+
 /// Checked program and physical-to-canonical mapping.
 #[derive(Debug)]
 pub struct Posted {
@@ -152,6 +166,8 @@ pub struct Posted {
     pub text: String,
     /// Controller-managed motion and conversion notices.
     pub warnings: Vec<String>,
+    /// Joint velocity warnings for the emitted feed in [FeedLimit::Warn] mode.
+    pub joint_velocity_warnings: Vec<JointVelocityWarning>,
     /// Readback evidence.
     pub checks: Checks,
     /// Physical ranges indexed by lowered item.
@@ -188,6 +204,8 @@ pub enum ErrorKind {
     Readback,
     /// Readback encountered a physical joint outside travel.
     TravelExceeded,
+    /// The permitted feed cannot be represented or safely applied.
+    FeedLimit,
 }
 
 /// Posting or verification failure with canonical and physical provenance.
@@ -241,6 +259,7 @@ pub fn post(
     options: &Options,
 ) -> Result<Posted, Error> {
     let mut plan = emit::emit(request, dialect, options)?;
+    feed_limit::apply(request, &mut plan, options.feed_limit)?;
     let readback = readback::verify(request, &plan, &plan.posted.text)?;
     plan.posted.checks = readback.checks;
     plan.posted.decoded_moves = readback.mapping;
@@ -258,7 +277,8 @@ pub fn verify_text(
     options: &Options,
     text: &str,
 ) -> Result<Checks, Error> {
-    let plan = emit::emit(request, dialect, options)?;
+    let mut plan = emit::emit(request, dialect, options)?;
+    feed_limit::apply(request, &mut plan, options.feed_limit)?;
     readback::verify(request, &plan, text).map(|readback| readback.checks)
 }
 

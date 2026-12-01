@@ -1,5 +1,5 @@
 use chipwise_gcode::contract::{RotaryAxis as ReadbackRotary, TcpCodes};
-use chipwise_kinematics::{IDENTITY, Joint, JointName, Xyz, for_machine};
+use chipwise_kinematics::{IDENTITY, Joint, JointName, Xyz, dot, for_machine};
 use chipwise_tools::{AxisMotion, LinearAxis, LinearMotion, RotarySide};
 
 use super::*;

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    environment::part_mesh, input_error,
+    input_error,
 };
 
 pub(super) struct FinishingPlanner;
@@ -180,7 +180,7 @@ impl NextPlanner for FinishingPlanner {
         };
 
         let mut planned = if kind == FinishKind::Scallop {
-            let mesh = part_mesh(input.part).map_err(error)?;
+            let mesh = input.part_mesh().map_err(error)?;
             let cusp = match wanted("max_cusp_height_mm")? {
                 Some(cusp) if cusp.is_finite() && cusp > 0.0 => cusp,
                 Some(_) => {
@@ -208,7 +208,7 @@ impl NextPlanner for FinishingPlanner {
                     positive("stepover_mm")?.powi(2) / (8.0 * radius)
                 }
             };
-            let mut pattern = Scallop::new(&mesh, cusp).with_cusp_metric(&axis, None);
+            let mut pattern = Scallop::new(mesh, cusp).with_cusp_metric(&axis, None);
             if let Some(value) = operation.overrides.get("scallop_seeds") {
                 let seeds: Vec<[f64; 3]> =
                     serde_json::from_value(value.clone()).map_err(|err| {
@@ -291,8 +291,10 @@ impl NextPlanner for FinishingPlanner {
             };
             submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)?
         } else {
-            let mesh = part_mesh(input.part).map_err(error)?;
-            let part = Bvh::new(&mesh);
+            let mesh = input.part_mesh().map_err(error)?;
+            let part = Bvh::new(mesh).with_simd_candidates(
+                input.contact_backend == chipwise_contact::ContactBackend::Simd,
+            );
             let pattern = Waterline {
                 part: &part,
                 allowance,

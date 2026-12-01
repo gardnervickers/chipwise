@@ -11,6 +11,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 
 # WP-12
 rayon.workspace = true
+pulp.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

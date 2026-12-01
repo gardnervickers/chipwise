@@ -193,8 +193,14 @@ pub struct Metrics {
     pub air_cut_fraction: Option<f64>,
     /// Analytic initial stock less integrated dexel volume, in mm³.
     pub removed_volume_mm3: f64,
-    /// Nominal program duration including event gaps, in seconds.
+    /// Achievable duration at L4, or nominal duration at L3, including event gaps, in seconds.
     pub cycle_time_s: f64,
+    /// Canonical L3 duration in seconds, shown alongside the achievable L4 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal_cycle_time_s: Option<f64>,
+    /// Achievable duration divided by nonzero nominal duration, available at L4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_time_ratio: Option<f64>,
     /// Modeled jerk-limited duration in seconds for L4 spline paths or when
     /// selected by a benchmark. Absent when the estimate is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +213,12 @@ pub struct Metrics {
     pub posted_motion: Option<PostedMotion>,
     /// Minimum joint limit margin, unavailable for part-frame L3.
     pub joint_limit_margin: Option<f64>,
+    /// Maximum absolute unwrapped rotary commands by joint, in degrees, at L4.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub max_winding_deg: BTreeMap<String, f64>,
+    /// Number of joint velocity warnings from the independent decoder at L4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_velocity_warnings: Option<usize>,
     /// Recorded canonical stage error by operation.
     pub tolerance_used: BTreeMap<String, ToleranceUse>,
     /// Optional strategy-supplied point count.
@@ -389,6 +401,13 @@ pub fn measure(
         );
         tolerance_used.insert(id.clone(), op.path.tolerance);
     }
+    let cycle_time_s = sweep.motion.cycle_time_s;
+    let nominal_cycle_time_s = sweep
+        .motion
+        .posted_motion
+        .as_ref()
+        .map(|_| crate::sweep::motion(case, crate::sweep::Level::L3).map(|m| m.cycle_time_s))
+        .transpose()?;
     let mut metrics = Metrics {
         gouge_max_mm: whole.gouge_max_mm,
         gouge_volume_mm3: whole.gouge_volume_mm3,
@@ -407,9 +426,15 @@ pub fn measure(
         air_cut_fraction: None,
         joint_limit_margin: sweep.motion.joint_limit_margin,
         removed_volume_mm3: stock_volume(case.stock) - sim.summary.remaining_mm3,
-        cycle_time_s: sweep.motion.cycle_time_s,
+        cycle_time_s,
+        nominal_cycle_time_s,
+        cycle_time_ratio: nominal_cycle_time_s
+            .filter(|nominal| *nominal > 0.0)
+            .map(|nominal| cycle_time_s / nominal),
         cycle_time_jerk_s: sweep.motion.cycle_time_jerk_s.filter(|_| report_jerk),
         rotary_rate_max: sweep.motion.rotary_rate_max,
+        max_winding_deg: sweep.motion.max_winding_deg.clone(),
+        joint_velocity_warnings: sweep.motion.joint_velocity_warnings,
         posted_motion: if benchmark {
             sweep.motion.posted_motion.clone()
         } else {

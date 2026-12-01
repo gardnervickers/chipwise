@@ -25,8 +25,8 @@ fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
 | Type or method | What the caller supplies or receives |
 |---|---|
 | `StockBlank`, `AnalyticStock::new`, `DexelStock::new` | A part-aligned `Aabb3` or a finite cylinder with endpoints and radius. The analytic tolerance controls curved output tessellation and the requested rest sampling pitch. `DexelSettings` aliases the simulator settings. `spacing()` gives the three actual native pitches. |
-| `StockView::occupied`, `Occupancy` | A part-frame point. Analytic occupancy includes the solid boundary and returns the unsigned boundary distance. Dexel occupancy follows the simulator's majority rule and half-open lattice bounds. Outside the blank AABB, its optional distance is a certified lower bound to the reconstructed boundary. |
-| `DexelStock::occupied_at` | Occupancy on the continuous planning clock, including previous commits. At a recorded removal time, the simulator classifies the selected projected removal as already gone. Use `occupied` for final stock. |
+| `StockView::occupied`, `occupied_batch`, `Occupancy` | One or more part-frame points. Analytic occupancy includes the solid boundary and returns the unsigned boundary distance. Dexel occupancy follows the simulator's majority rule and half-open lattice bounds. Outside the blank AABB, its optional distance is a certified lower bound to the reconstructed boundary. |
+| `DexelStock::occupied_at`, `occupied_at_batch` | Occupancy at a common time on the continuous planning clock, including previous commits. At a recorded removal time, the simulator classifies the selected projected removal as already gone. Use `occupied` for final stock. |
 | `PlaneFrame`, `Grid2` | `Rigid<Chart, Part>` supplies the origin and basis. `Grid2` takes a positive-area chart rectangle and dimensions or a maximum pitch. Samples sit at cell centres. |
 | `heightfield`, `HeightField` | The largest signed height on the line through each cell along frame Z. Each `None` is an empty ray. Overhangs contribute their uppermost intersection. |
 | `drop_field`, `DropField` | On every output cell, the tip height at first contact when descending from frame +Z. Supply the cutter profile or the whole assembly profile, and a nonnegative spherical allowance. An empty footprint gives `None`. |
@@ -37,15 +37,16 @@ fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
 | `section_on`, `Bitmap` | A shared `ChartGeometry`, signed depth, chart rectangle and maximum cell pitch. Material is sampled at the centres of the lifted cells. |
 | `material_intervals_on` | A chart, signed depth, fixed chart X, chart Y limits and maximum pitch. Returns ordered intervals formed by adjacent material cells, clipped to the supplied range and kept in its unwrapped coordinates. |
 | `rest_regions`, `RestRegion` | Six-connected voxel components with nearest-part distance strictly greater than the supplied tolerance. Each result contains voxel bounds, volume, maximum and mean thickness, sorted closest-face IDs, and the centre of a deepest voxel. `finishing_rest_regions` uses the configured `finish_tolerance`. |
-| `engagement`, `EngagementDensity` | Static leading-surface engagement for a cutting `Profile`, tool `Pose`, and unit direction of tool travel. Configure circumferential, axial and optional path sample spacing. |
+| `engagement`, `engagement_batch`, `EngagementDensity` | Static leading-surface engagement for one or more tool poses and headings with a shared cutting `Profile` and sample density. Configure circumferential, axial and optional path sample spacing. |
 | `Engagement`, `EngagementHeading`, `EngagementBand`, `BandResolution`, `AngleInterval` | Signed angular intervals and resolution per axial ring, max angular coverage, axial contact interval and extent, and equivalent radial immersion for lateral travel. |
 | `StockView::commit`, `DexelStock::commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The trait returns an `Arc<dyn StockView>` successor. The inherent method returns a concrete `DexelStock`. The table maps canonical `ToolId` strings to assemblies and the options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
 | `commit_with_engagement`, `EngagementSample` | A successor and ordered cutting-pose results against the moving stock. Each sample gives a source span and item, lowered move, time, pose and engagement. |
 | `CommitRecord`, `StockView::last_commit`, `DexelStock::history` | Latest replay record, when available, with the operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and collision findings. Dexel history is returned in execution order. |
-| `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock`. |
+| `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock` with point and batch occupancy and nearest-boundary queries. |
 | `StockError` | Non-exhaustive typed failures for invalid or oversized queries, invalid paths, missing tools or RPM, unsupported profiles, analytic commits and geometry/simulator failures. |
 
 `StockView` is object-safe, `Send + Sync`, and has no mutable query inputs.
+Batch results preserve input order and carry per-query errors where applicable.
 Views return `Arc`s. Each state caches height, drop, plane, shell and raster
 views keyed by input dimensions and numeric bit patterns. Each view cache
 holds up to 16 keys. Motion commits create a fresh cache. Event-only commits
@@ -210,7 +211,12 @@ projection is `eₛ / |d(clearance)/dθ|`. At straight-wall grazing the
 corresponding scale is `acos(1 − eₛ/r)`. Axial bands can miss contact
 thinner than the axial step. A resolved isolated axial crossing is
 quantized to half the band step, with an additional spatial error from
-projected occupancy for static dexel queries.
+projected occupancy for static dexel queries. Sector-centre probes fill an
+occupancy bitmask for each ring. Transition bisections and the paired floor
+test retain their point order and short circuit.
+
+Run the chronological stock engagement comparison with
+`cargo test --release -p chipwise-stockview --lib stock_batch_timing -- --ignored --nocapture`.
 
 `commit_with_engagement` samples the midpoint of each lowered cutting move.
 A `path_step_mm` adds uniformly spaced midpoint samples according to tip

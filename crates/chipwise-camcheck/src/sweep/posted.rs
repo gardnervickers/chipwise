@@ -94,8 +94,8 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         .filter(|entry| entry.spline)
         .map(|entry| entry.move_index)
         .collect();
-    // Built-in TCP posts initialize exact path (G61). An unavailable
-    // estimate leaves geometric replay and the nominal clock usable.
+    // Built-in TCP posts initialize exact path (G61). Geometric replay and
+    // the decoded achievable clock are still available without a jerk estimate.
     let cycle_time_jerk_s = jerk_time::estimate(&posted.lowered, &posted.machine, 0.0, |index| {
         native_splines.contains(&index)
     })
@@ -104,6 +104,18 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
     let mut motion = Motion {
         cycle_time_s: decoded.total,
         cycle_time_jerk_s,
+        max_winding_deg: decoded
+            .winding_turns_by_axis
+            .iter()
+            .map(|(&axis, &turns)| (axis.to_ascii_uppercase(), turns * 360.0))
+            .collect(),
+        joint_velocity_warnings: Some(
+            decoded
+                .findings
+                .iter()
+                .filter(|f| f.severity == Severity::Warning && f.code == "tcp_joint_velocity")
+                .count(),
+        ),
         ..Motion::default()
     };
     let mut physical_lines = Vec::new();

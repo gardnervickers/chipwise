@@ -220,7 +220,7 @@ fn blade_lead_lean_wrap_passes_posted_stock_replay() {
                 || gate.name.starts_with("leftover-mean/")
                 || (gate.name.starts_with("cusp/")
                     && (gate.name.ends_with("/height") || gate.name.ends_with("/coverage")))
-                || gate.name == "cycle-time/nominal";
+                || gate.name == "cycle-time/achievable";
             assert!(gate.pass || full_blade, "{machine}: {gate:?}");
         }
     }
@@ -348,6 +348,7 @@ fn check_split(machine: &str, dialect: &str) {
     for name in [
         "validation",
         "gouge/tolerance",
+        "cycle-time/achievable",
         "l5/tip",
         "l5/axis",
         "stock_removed",
@@ -360,6 +361,21 @@ fn check_split(machine: &str, dialect: &str) {
             "{name}: {failure}"
         );
     }
+    let cycle = report
+        .gates
+        .iter()
+        .find(|gate| gate.name == "cycle-time/achievable")
+        .unwrap();
+    assert_eq!(cycle.value, Some(metrics.cycle_time_s));
+    assert_eq!(cycle.limit, 1800.0);
+    let lowered_time = report.lowered.as_ref().unwrap().total_time_s;
+    assert!(
+        (lowered_time - metrics.cycle_time_s).abs() <= 0.01 * metrics.cycle_time_s,
+        "{machine}/{dialect}: lowered {lowered_time:.6} s, decoded {:.6} s",
+        metrics.cycle_time_s
+    );
+    assert_eq!(metrics.joint_velocity_warnings, Some(0));
+    assert!(metrics.cycle_time_ratio.unwrap() > 0.0);
     // Two diagnostic tracks leave most of the blank. Keep the production
     // face limits in the test so a completed simulation cannot hide this.
     assert!(

@@ -263,7 +263,7 @@ fn project(
             }
         }
         for tcp in moves {
-            time = tcp.start_s + tcp.duration_s;
+            time = tcp.start_s + tcp.achievable_duration_s();
             tagged.push(TaggedMove {
                 tcp,
                 reposition,
@@ -412,18 +412,19 @@ fn part_clock(case: &Case, motion: &Motion, moves: &[TaggedMove<'_>]) -> Vec<[f6
         };
         let t0 = first.tcp.start_s;
         let last = group.last().expect("nonempty source").tcp;
-        let duration = last.start_s + last.duration_s - t0;
+        let duration = last.start_s + last.achievable_duration_s() - t0;
         let at = |t: f64| {
             if duration <= 0.0 {
                 return finish;
             }
             start + (finish - start) * ((t - t0) / duration).clamp(0.0, 1.0)
         };
-        result.extend(
-            group
-                .iter()
-                .map(|m| [at(m.tcp.start_s), at(m.tcp.start_s + m.tcp.duration_s)]),
-        );
+        result.extend(group.iter().map(|m| {
+            [
+                at(m.tcp.start_s),
+                at(m.tcp.start_s + m.tcp.achievable_duration_s()),
+            ]
+        }));
         previous = finish;
     }
     result

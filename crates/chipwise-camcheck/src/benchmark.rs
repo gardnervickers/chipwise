@@ -12,9 +12,11 @@ use crate::{
 /// Cycle-time observation selected by a finishing benchmark gate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CycleTimeModel {
-    /// The existing nominal simulation clock.
+    /// The canonical L3 clock, available in both L3 and L4 reports.
     #[default]
     Nominal,
+    /// The decoded exact-stop clock, gated only at L4.
+    Achievable,
     /// The L4 scalar path estimate, requiring a machine profile with jerk.
     JerkLimited,
 }
@@ -37,7 +39,7 @@ pub struct Limits {
     pub cut_rotary_step_deg: f64,
     /// Maximum number of rewind repositions in the lowered program.
     pub rewind_count: usize,
-    /// Maximum modeled program duration in seconds.
+    /// Maximum program duration in seconds, including dwell and event gaps.
     pub cycle_time_s: f64,
     /// Selects the measurement to which the cycle-time threshold applies.
     pub cycle_time_model: CycleTimeModel,
@@ -74,34 +76,44 @@ pub struct PostedMotion {
 }
 
 pub(crate) fn gates(case: &Case, metrics: &Metrics, limits: Limits) -> Vec<Gate> {
-    let (cycle_gate, cycle_metric, cycle_time) = match limits.cycle_time_model {
-        CycleTimeModel::Nominal => (
-            "cycle-time/nominal",
-            "cycle_time_s",
-            Some(metrics.cycle_time_s),
-        ),
-        CycleTimeModel::JerkLimited => (
+    let mut gates = vec![Gate::at_most(
+        "gouge/tolerance",
+        "gouge_max_mm",
+        Some(metrics.gouge_max_mm),
+        case.tolerance_mm,
+        metrics.gouge_location.clone(),
+    )];
+    let cycle = match limits.cycle_time_model {
+        CycleTimeModel::Nominal => {
+            let (metric, seconds) = metrics
+                .nominal_cycle_time_s
+                .map_or(("cycle_time_s", metrics.cycle_time_s), |seconds| {
+                    ("nominal_cycle_time_s", seconds)
+                });
+            Some(("cycle-time/nominal", metric, Some(seconds)))
+        }
+        CycleTimeModel::Achievable => metrics.nominal_cycle_time_s.map(|_| {
+            (
+                "cycle-time/achievable",
+                "cycle_time_s",
+                Some(metrics.cycle_time_s),
+            )
+        }),
+        CycleTimeModel::JerkLimited => Some((
             "cycle-time/jerk-limited",
             "cycle_time_jerk_s",
             metrics.cycle_time_jerk_s,
-        ),
+        )),
     };
-    let mut gates = vec![
-        Gate::at_most(
-            "gouge/tolerance",
-            "gouge_max_mm",
-            Some(metrics.gouge_max_mm),
-            case.tolerance_mm,
-            metrics.gouge_location.clone(),
-        ),
-        Gate::at_most(
-            cycle_gate,
-            cycle_metric,
-            cycle_time,
+    if let Some((name, metric, seconds)) = cycle {
+        gates.push(Gate::at_most(
+            name,
+            metric,
+            seconds,
             limits.cycle_time_s,
             None,
-        ),
-    ];
+        ));
+    }
     for operation in &case.operations {
         let op = &operation.path.op.0;
         for face in &operation.target_faces {

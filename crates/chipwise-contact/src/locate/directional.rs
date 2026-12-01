@@ -208,7 +208,7 @@ pub(super) fn bands(profile: &Profile) -> Vec<Band> {
 #[derive(Default)]
 pub(super) struct Scratch {
     indices: Vec<u32>,
-    start_indices: Vec<u32>,
+    simd: bool,
     spans: Vec<BandProjection>,
     space: Option<ProjectionSpace>,
     projections: Vec<ProjectedTriangle>,
@@ -232,6 +232,13 @@ struct ProjectedTriangle {
 }
 
 impl Scratch {
+    pub(super) fn batch(backend: crate::ContactBackend) -> Self {
+        Self {
+            simd: backend == crate::ContactBackend::Simd,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn begin_packet(&mut self) {
         self.space = None;
     }
@@ -435,10 +442,11 @@ impl Locator<'_> {
             what: "Directional locate bounds",
             location: Some(query.guide),
         };
-        self.bvh
-            .triangles_in_aabb(&start_box, &mut scratch.start_indices)
-            .map_err(|_| invalid())?;
-        if !scratch.start_indices.is_empty() {
+        if self
+            .bvh
+            .any_triangle_in_aabb(&start_box)
+            .map_err(|_| invalid())?
+        {
             let stationary =
                 self.locate_axial_with(&LocateQuery::axial(start, query.axis, 0.0, 0.0), axial)?;
             if stationary.touched {
@@ -494,22 +502,24 @@ impl Locator<'_> {
                 let transverse_height = axis.cross(direction).length() * half_height;
                 let longitudinal_height = axis.dot(direction).abs() * half_height;
                 self.bvh
-                    .triangles_near_segment_cylinder(
+                    .triangles_near_segment_cylinder_with_simd(
                         end + center - longitudinal_height * direction,
                         start + center + longitudinal_height * direction,
                         bound.r_max + transverse_height + 4.0 * pad + reuse_radius,
                         &mut scratch.indices,
+                        scratch.simd,
                     )
                     .map_err(|_| invalid())?;
             } else {
                 let margin = reuse_radius + 3.0 * pad;
                 self.bvh
-                    .triangles_in_aabb(
+                    .triangles_in_aabb_with_simd(
                         &Aabb3 {
                             min: sweep.min - margin,
                             max: sweep.max + margin,
                         },
                         &mut scratch.indices,
+                        scratch.simd,
                     )
                     .map_err(|_| invalid())?;
             }
