@@ -1,8 +1,8 @@
-//! Leaf-order bounding boxes. The tree and the exact segment slabs stay scalar.
+//! Leaf-order bounding boxes and exact candidate ordering.
 
 use pulp::{Arch, Simd, WithSimd};
 
-use super::{Bvh, Children, Primitive, SegmentBounds};
+use super::{Bvh, Children, Primitive, SegmentBounds, pack_slab::BranchSlabs};
 use crate::Aabb3;
 
 pub(super) enum BoundsQuery<'a> {
@@ -14,7 +14,7 @@ pub(super) enum BoundsQuery<'a> {
 }
 
 impl BoundsQuery<'_> {
-    fn bounds(&self) -> &Aabb3 {
+    pub(super) fn bounds(&self) -> &Aabb3 {
         match self {
             Self::Box(bounds) => bounds,
             Self::Segment { bounds, .. } => bounds,
@@ -23,7 +23,7 @@ impl BoundsQuery<'_> {
 
     #[inline]
     pub(super) fn overlaps(&self, bounds: &Aabb3) -> bool {
-        self.bounds().intersects(bounds) && self.refine(bounds)
+        overlaps_nonempty(self.bounds(), bounds) && self.refine(bounds)
     }
 
     #[inline]
@@ -33,6 +33,95 @@ impl BoundsQuery<'_> {
             Self::Segment { test, .. } => test.overlaps_slabs(bounds),
         }
     }
+}
+
+#[inline]
+pub(super) fn overlaps_nonempty(a: &Aabb3, b: &Aabb3) -> bool {
+    a.min.cmple(b.max).all() && b.min.cmple(a.max).all()
+}
+
+impl BoundsQuery<'_> {
+    fn aligned(&self) -> bool {
+        matches!(self, Self::Segment { test, .. } if test.aligned())
+    }
+
+    #[inline]
+    fn overlaps_node(&self, bounds: &Aabb3, aligned: bool) -> bool {
+        // An axis-aligned enclosing box is already tight, up to outward
+        // rounding. Refine the primitive boxes with the exact slabs.
+        overlaps_nonempty(self.bounds(), bounds) && (aligned || self.refine(bounds))
+    }
+}
+
+pub(super) fn visit_scalar(
+    bvh: &Bvh<'_>,
+    query: &BoundsQuery<'_>,
+    index: usize,
+    out: &mut Vec<u32>,
+) {
+    fn visit(
+        bvh: &Bvh<'_>,
+        query: &BoundsQuery<'_>,
+        index: usize,
+        aligned: bool,
+        out: &mut Vec<u32>,
+    ) {
+        let node = &bvh.data.nodes[index];
+        if !query.overlaps_node(&node.bounds, aligned) {
+            return;
+        }
+        match node.children {
+            Children::Branch { right } => {
+                visit(bvh, query, index + 1, aligned, out);
+                visit(bvh, query, right, aligned, out);
+            }
+            Children::Leaf { start, count } => {
+                for p in &bvh.data.primitives[start..start + count] {
+                    if query.overlaps(&p.bounds) {
+                        out.push(p.triangle);
+                    }
+                }
+            }
+        }
+    }
+
+    visit(bvh, query, index, query.aligned(), out);
+}
+
+pub(super) fn sort_candidates(out: &mut [u32]) {
+    // Sparse lists are cheaper to sort directly. Dense lists pass through
+    // a bitmap spanning only the source IDs present in this query.
+    if out.len() >= 128 {
+        let (mut lo, mut hi) = (u32::MAX, 0);
+        for &id in out.iter() {
+            lo = lo.min(id);
+            hi = hi.max(id);
+        }
+        let start = (lo / 64) as usize;
+        let words = (hi / 64) as usize - start + 1;
+        if words <= 2 * out.len() {
+            thread_local! {
+                static BITS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            BITS.with_borrow_mut(|bits| {
+                bits.resize(words, 0);
+                for &id in out.iter() {
+                    bits[(id / 64) as usize - start] |= 1_u64 << (id % 64);
+                }
+                let mut ids = out.iter_mut();
+                for (word, bits) in bits.iter_mut().enumerate() {
+                    while *bits != 0 {
+                        let bit = bits.trailing_zeros();
+                        *bits &= *bits - 1;
+                        *ids.next().expect("one bit per BVH primitive") =
+                            (64 * (start + word)) as u32 + bit;
+                    }
+                }
+            });
+            return;
+        }
+    }
+    out.sort_unstable();
 }
 
 pub(super) struct LeafBounds {
@@ -62,15 +151,28 @@ impl WithSimd for Visit<'_, '_> {
     fn with_simd<S: Simd>(self, simd: S) {
         let bounds = self
             .bvh
+            .data
             .leaf_bounds
-            .get_or_init(|| LeafBounds::new(&self.bvh.primitives));
+            .get_or_init(|| LeafBounds::new(&self.bvh.data.primitives));
+        let root = &self.bvh.data.nodes[0].bounds;
+        if S::F64_LANES >= 2
+            && let BoundsQuery::Segment { test, .. } = &self.query
+            && !test.aligned()
+            && let Some(slabs) = BranchSlabs::new(test, root)
+        {
+            if self.query.overlaps(root) {
+                visit_branch_packet(self.bvh, &self.query, bounds, &slabs, simd, 0, self.out);
+            }
+            return;
+        }
         // SAH is bounded to 48 splits, followed by median splits.
         let mut pending = [0; 48 + usize::BITS as usize];
         let mut depth = 0;
         let mut index = 0;
+        let aligned = self.query.aligned();
         loop {
-            let node = self.bvh.nodes[index];
-            if self.query.overlaps(&node.bounds) {
+            let node = self.bvh.data.nodes[index];
+            if self.query.overlaps_node(&node.bounds, aligned) {
                 match node.children {
                     Children::Branch { right } => {
                         pending[depth] = right;
@@ -95,6 +197,34 @@ impl WithSimd for Visit<'_, '_> {
             }
             depth -= 1;
             index = pending[depth];
+        }
+    }
+}
+
+#[inline(always)]
+fn visit_branch_packet<S: Simd>(
+    bvh: &Bvh<'_>,
+    query: &BoundsQuery<'_>,
+    bounds: &LeafBounds,
+    slabs: &BranchSlabs,
+    simd: S,
+    index: usize,
+    out: &mut Vec<u32>,
+) {
+    match bvh.data.nodes[index].children {
+        Children::Leaf { start, count } => {
+            visit_leaf(bvh, start..start + count, query, bounds, simd, out);
+        }
+        Children::Branch { right } => {
+            let left = index + 1;
+            let children = [&bvh.data.nodes[left].bounds, &bvh.data.nodes[right].bounds];
+            let keep = slabs.children(simd, query.bounds(), children);
+            if keep & 1 != 0 {
+                visit_branch_packet(bvh, query, bounds, slabs, simd, left, out);
+            }
+            if keep & 2 != 0 {
+                visit_branch_packet(bvh, query, bounds, slabs, simd, right, out);
+            }
         }
     }
 }
@@ -140,13 +270,13 @@ fn visit_leaf<S: Simd>(
             simd.select_f64s_m64s(keep, simd.splat_f64s(1.0), simd.splat_f64s(0.0)),
         );
         for (lane, flag) in flags[..lanes].iter().enumerate() {
-            let primitive = &bvh.primitives[start + lane];
+            let primitive = &bvh.data.primitives[start + lane];
             if *flag != 0.0 && query.refine(&primitive.bounds) {
                 out.push(primitive.triangle);
             }
         }
     }
-    for primitive in &bvh.primitives[end..range.end] {
+    for primitive in &bvh.data.primitives[end..range.end] {
         if query.overlaps(&primitive.bounds) {
             out.push(primitive.triangle);
         }

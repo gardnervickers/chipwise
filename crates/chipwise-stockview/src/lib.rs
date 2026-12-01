@@ -33,6 +33,7 @@ pub use chipwise_sim::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
+use rayon::prelude::*;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -421,7 +422,8 @@ impl<M: Model + Send> StockView for M {
         }
         match engagement::Prepared::cached(self, cutter, density) {
             Ok(prepared) => queries
-                .iter()
+                .par_iter()
+                .with_min_len(8)
                 .map(|&(pose, heading)| prepared.at(self, pose, heading))
                 .collect(),
             Err(error) => vec![Err(error); queries.len()],

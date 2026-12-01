@@ -16,10 +16,7 @@ use chipwise_ops_surface::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use super::{
-    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment::part_mesh,
-    input_error,
-};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, input_error};
 
 pub(super) struct FinishingPlanner;
 
@@ -181,8 +178,8 @@ impl NextPlanner for FinishingPlanner {
             };
             submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)
         } else {
-            let mesh = part_mesh(input.part).map_err(error)?;
-            let part = Bvh::new(&mesh).with_simd_candidates(
+            let mesh = input.part_mesh().map_err(error)?;
+            let part = Bvh::new(mesh).with_simd_candidates(
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
             );
             let pattern = Waterline {

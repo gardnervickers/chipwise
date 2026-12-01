@@ -1,6 +1,7 @@
 use chipwise_contact::{
-    ClearanceScene, ContactBackend, ContactError, LocateContact, LocateGrid, LocateQuery, Locator,
-    ObstacleKind, ToolPose, clearance_batch, gouge_batch,
+    CandidateCull, ClearanceReport, ClearanceScene, Contact, ContactBackend, ContactError,
+    GougeReport, LocateContact, LocateGrid, LocateQuery, Locator, ObstacleKind, RadialMatch,
+    RadialPacket, ToolPose, clearance_batch, gouge_batch,
 };
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{
@@ -62,9 +63,78 @@ fn same_bits(
             };
             assert_eq!(bits(a), bits(b));
         }
-        (Err(_), Err(_)) => same_bytes(expected, actual),
+        (Err(a), Err(b)) => same_errors(a, b),
         _ => panic!("{expected:?} != {actual:?}"),
     }
+}
+
+fn point_bits(point: Point3) -> [u64; 3] {
+    point.to_array().map(f64::to_bits)
+}
+
+fn same_errors(a: &ContactError, b: &ContactError) {
+    let bits = |error: &ContactError| {
+        let mut values = Vec::new();
+        let point = match *error {
+            ContactError::NonFinite { location, .. }
+            | ContactError::InvalidPushDirection { location } => location,
+            ContactError::InvalidInterval {
+                location,
+                t_min,
+                t_max,
+            } => {
+                values.extend([t_min.to_bits(), t_max.to_bits()]);
+                Some(location)
+            }
+            ContactError::InvalidAllowance(allowance) => {
+                values.push(allowance.to_bits());
+                None
+            }
+            ContactError::ZeroDirection { location, .. }
+            | ContactError::InvalidGrid { location, .. }
+            | ContactError::InvalidGuide { location, .. }
+            | ContactError::Unsupported { location, .. }
+            | ContactError::StartInCollision { location, .. }
+            | ContactError::Precision { location }
+            | ContactError::Clearance { location, .. } => Some(location),
+            _ => None,
+        };
+        values.extend(point.into_iter().flat_map(point_bits));
+        values
+    };
+    same_bytes(a, b);
+    assert_eq!(bits(a), bits(b));
+}
+
+fn witness_bits(contact: &Contact) -> impl Iterator<Item = u64> {
+    [contact.distance.to_bits(), contact.margin.to_bits()]
+        .into_iter()
+        .chain(point_bits(contact.witness_part_point))
+        .chain(point_bits(contact.witness_tool_point))
+}
+
+fn clearance_bits(report: &ClearanceReport) -> Vec<u64> {
+    [report.min_margin.to_bits(), report.lower_bound.to_bits()]
+        .into_iter()
+        .chain(report.worst.iter().flat_map(witness_bits))
+        .chain(report.per_obstacle.iter().flat_map(|obstacle| {
+            [
+                obstacle.min_margin.to_bits(),
+                obstacle.lower_bound.to_bits(),
+            ]
+            .into_iter()
+            .chain(obstacle.worst.iter().flat_map(witness_bits))
+        }))
+        .collect()
+}
+
+fn gouge_bits(report: &GougeReport) -> Vec<u64> {
+    [report.min_distance, report.lower_bound, report.depth]
+        .map(f64::to_bits)
+        .into_iter()
+        .chain(report.witness_part_point.into_iter().flat_map(point_bits))
+        .chain(report.witness_tool_point.into_iter().flat_map(point_bits))
+        .collect()
 }
 
 fn same_bytes<T: serde::Serialize>(expected: &T, actual: &T) {
@@ -266,7 +336,22 @@ fn clearance_gouge_and_bounds_batches_match_scalar() {
         };
         let expected = pools[0].install(|| run(&scalar));
         for pool in &pools {
-            same_bytes(&expected, &pool.install(|| run(&simd)));
+            let actual = pool.install(|| run(&simd));
+            same_bytes(&expected, &actual);
+            for (a, b) in expected.0.iter().zip(&actual.0) {
+                match (a, b) {
+                    (Ok(a), Ok(b)) => assert_eq!(clearance_bits(a), clearance_bits(b)),
+                    (Err(a), Err(b)) => same_errors(a, b),
+                    _ => panic!("{a:?} != {b:?}"),
+                }
+            }
+            for (a, b) in expected.1.iter().zip(&actual.1) {
+                match (a, b) {
+                    (Ok(a), Ok(b)) => assert_eq!(gouge_bits(a), gouge_bits(b)),
+                    (Err(a), Err(b)) => same_errors(a, b),
+                    _ => panic!("{a:?} != {b:?}"),
+                }
+            }
         }
     }
 
@@ -358,5 +443,72 @@ fn exact_grazing_tie_and_start_error_match_reference() {
         .zip(make(ContactBackend::Simd).locate_batch(&queries))
     {
         same_bits(a, &b);
+    }
+}
+
+#[test]
+fn grid_prunes_before_transform_and_replays_custom_candidates() {
+    struct KeepAll;
+    impl CandidateCull for KeepAll {
+        fn radial_candidates(&self, packet: RadialPacket<'_>, out: &mut Vec<RadialMatch>) {
+            out.clear();
+            for query in 0..packet.centers.len() {
+                for candidate in 0..packet.reach_squared.len() {
+                    out.push(RadialMatch {
+                        query: query as u32,
+                        candidate: candidate as u32,
+                        distance_squared: f64::from_bits(0x7ff8_0000_0000_0042),
+                    });
+                }
+            }
+        }
+    }
+
+    let mesh = mesh(
+        vec![
+            Vec3::new(-4.0, -2.0, -0.0),
+            Vec3::new(2.0, -2.0, 0.0),
+            Vec3::new(0.0, 3.0, -0.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ],
+        vec![[0, 1, 2], [1, 2, 3]],
+    );
+    let bvh = Bvh::new(&mesh);
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 2.0 }, 4.0).unwrap();
+    let make = |backend| {
+        Locator::new(&bvh, &cutter, 0.0, &ToleranceBudget::finishing())
+            .unwrap()
+            .with_backend(backend)
+    };
+    let grid = LocateGrid {
+        origin: Vec3::new(-3.0, -3.0, -0.0),
+        axis: Unit3::Z,
+        x_dir: Unit3::X,
+        nx: 33,
+        ny: 27,
+        step: 0.25,
+        t_min: -0.0,
+        t_max: 4.0,
+    };
+    let scalar = make(ContactBackend::Scalar);
+    let tilted = Unit3::new(Vec3::new(0.0, -0.25, 1.0)).unwrap();
+    for axis in [Unit3::Z, tilted] {
+        let grid = LocateGrid { axis, ..grid };
+        let y = axis.get().normalize().cross(Vec3::X);
+        for locator in [
+            make(ContactBackend::Simd),
+            make(ContactBackend::Simd).with_candidate_culler(&KeepAll),
+        ] {
+            let hits = locator.locate_grid(&grid).unwrap();
+            for (i, actual) in hits.iter().enumerate() {
+                let guide = grid.origin
+                    + Vec3::X * ((i % grid.nx) as f64 * grid.step)
+                    + y * ((i / grid.nx) as f64 * grid.step);
+                let expected = scalar.locate(&LocateQuery::axial(
+                    guide, grid.axis, grid.t_min, grid.t_max,
+                ));
+                same_bits(&expected, actual);
+            }
+        }
     }
 }

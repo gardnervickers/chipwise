@@ -628,7 +628,7 @@ fn plan_inner(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
-    let chain_geometry = std::cell::OnceCell::new();
+    let chain_geometry = engine::ChainGeometry::default();
     let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);

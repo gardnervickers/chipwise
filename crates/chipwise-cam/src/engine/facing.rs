@@ -81,14 +81,14 @@ impl NextPlanner for Planner {
             lead_off: diameter * 0.1,
             finish_depth: None,
         };
-        let part = environment::part_mesh(input.part).map_err(invalid)?;
+        let part = input.part_mesh().map_err(invalid)?;
         let fixtures =
             environment::fixture_meshes(input.resolved_setup, &[&op.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| &fixture.mesh).collect();
         let pattern = Facing {
             params,
             feed_mm_min: feed,
-            part: &part,
+            part,
             fixtures: &fixtures,
             blank: None,
         };

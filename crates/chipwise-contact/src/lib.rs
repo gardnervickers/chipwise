@@ -37,9 +37,10 @@ pub use {
     // `Contact` at the crate root is the clearance witness (WP-12); the
     // locate result is `locate::Contact`, also exported as `LocateContact`.
     locate::{
-        AdaptiveInterval, AdaptiveOptions, AdaptivePath, AdaptiveStats, Contact as LocateContact,
-        ContactFeature, Guide, GuideAxes, GuideProjection, LocateGrid, LocateQuery, LocatedSample,
-        Locator, PushFibre,
+        AdaptiveInterval, AdaptiveOptions, AdaptivePath, AdaptiveStats, CandidateCull,
+        Contact as LocateContact, ContactFeature, Guide, GuideAxes, GuideProjection, LocateGrid,
+        LocateQuery, LocatedSample, Locator, PushFibre, RadialMatch, RadialPacket, ScalarCull,
+        SimdCull,
     },
     pose::ToolPose,
 };

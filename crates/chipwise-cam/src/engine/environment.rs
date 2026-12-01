@@ -23,6 +23,14 @@ pub struct ProgramGeometry {
 
 impl ProgramGeometry {
     pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
+        Self::with_mesh(part, job, || part_mesh(part))
+    }
+
+    pub(super) fn with_mesh(
+        part: &Part,
+        job: &Job,
+        mesh: impl FnOnce() -> Result<TriMesh, String>,
+    ) -> Result<Self, String> {
         let tolerance = ToleranceBudget::finishing()
             .scaled_to(job.finish_tolerance_mm)
             .map_err(|e| e.to_string())?;
@@ -36,7 +44,7 @@ impl ProgramGeometry {
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
-            part: part_mesh(part)?,
+            part: mesh()?,
             stock,
             machine: machine_model(crate::catalogs::machine_profile(&job.machine)?)?,
             tolerance,

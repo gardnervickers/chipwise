@@ -6,15 +6,11 @@
 //! storage. Within each query, the CPU visits survivors in the original
 //! order and owns validation, witnesses, tie-breaking, and error reporting.
 //!
-//! A GPU backend can upload the geometry bounds and flat query components
-//! (guide/tip, axis, projection direction, interval) in separate buffers.
-//! It can return an ordered keep mask per query and candidate packet. Any
-//! float conversion and arithmetic must widen bounds, keeping uncertain
-//! lanes, including lanes whose validation could fail. Typical WGSL f32
-//! arithmetic cannot reproduce the f64 contact predicates. Even with f64,
-//! preserving expression order and rounding across devices is required.
-//! The CPU replays the exact filter and refinement on survivors, including
-//! the same state-dependent pruning, before it emits reports.
+//! A device implementation can implement [`crate::CandidateCull`], upload the
+//! flat geometry and query buffers, and return ordered candidate slots.
+//! The common CPU path rechecks surviving lanes in f64. Device arithmetic
+//! must keep uncertain lanes, including those affected by conversion or
+//! rounding. Exact searches and error reporting stay on the CPU.
 
 use pulp::Arch;
 

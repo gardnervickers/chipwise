@@ -231,6 +231,8 @@ pub struct TriMesh {
     vertex_use_offsets: Vec<usize>,
     #[serde(skip)]
     vertex_uses: Vec<u32>,
+    #[serde(skip)]
+    pub(crate) bvh_cache: crate::bvh::BvhCache,
 }
 
 #[derive(Deserialize)]
@@ -375,6 +377,7 @@ impl TriMesh {
             face_ranges,
             vertex_use_offsets,
             vertex_uses,
+            bvh_cache: Default::default(),
         })
     }
 

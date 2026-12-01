@@ -160,43 +160,46 @@ fn sample_contact_backend_timing() {
                 "parallel_finish" | "waterline_finish" | "outside_profile" | "facing"
             );
         }
-        let run = |backend| {
-            Planner::default()
-                .with_contact_backend(backend)
-                .plan_preview(&part, job.clone())
-                .unwrap()
-        };
-        let [scalar, simd] = [ContactBackend::Scalar, ContactBackend::Simd];
-        let reference = run(scalar);
-        let expected = serde_json::to_vec(&reference).unwrap();
-        assert!(
-            expected == serde_json::to_vec(&run(simd)).unwrap(),
-            "{name}"
-        );
-        let mut durations = [[0.0; 5]; 2];
+        let backends = [ContactBackend::Scalar, ContactBackend::Simd];
+        let baseline_dir = std::env::var_os("CHIPWISE_BASELINE_PLANS");
+        let mut expected = baseline_dir.map(|dir| {
+            std::fs::read(std::path::Path::new(&dir).join(format!("{name}.json"))).unwrap()
+        });
+        let mut durations = [[[0.0; 5]; 2]; 2];
         for trial in 0..5 {
-            for index in [trial % 2, 1 - trial % 2] {
-                let start = Instant::now();
-                let plan = run([scalar, simd][index]);
-                durations[index][trial] = start.elapsed().as_secs_f64() * 1000.0;
-                assert!(expected == serde_json::to_vec(&plan).unwrap(), "{name}");
+            for backend in [trial % 2, 1 - trial % 2] {
+                let mut planner = Planner::default().with_contact_backend(backends[backend]);
+                for (phase, times) in durations[backend].iter_mut().enumerate() {
+                    let start = Instant::now();
+                    let plan = planner.plan_preview(&part, job.clone()).unwrap();
+                    times[trial] = start.elapsed().as_secs_f64() * 1000.0;
+                    let bytes = serde_json::to_vec(&plan).unwrap();
+                    if let Some(expected) = &expected {
+                        let difference = expected.iter().zip(&bytes).position(|(a, b)| a != b);
+                        assert!(
+                            expected == &bytes,
+                            "{name} backend {backend} phase {phase}: first differing byte {difference:?}, lengths {} and {}",
+                            expected.len(),
+                            bytes.len()
+                        );
+                    } else {
+                        expected = Some(bytes);
+                    }
+                }
             }
         }
-        for trials in &mut durations {
-            trials.sort_by(f64::total_cmp);
-        }
-        let [scalar, simd] = durations.map(|trials| trials[2]);
-        let attempts: Vec<_> = reference
-            .job
-            .operations
-            .iter()
-            .filter(|op| op.enabled)
-            .map(|op| (op.kind.as_str(), op.status.as_deref()))
-            .collect();
+        let [[scalar_cold, scalar_warm], [simd_cold, simd_warm]] = durations.map(|phases| {
+            phases.map(|mut times| {
+                times.sort_by(f64::total_cmp);
+                times[2]
+            })
+        });
         println!(
-            "{name}: scalar {scalar:.3} ms, SIMD {simd:.3} ms, {:.3}x, {attempts:?}",
-            scalar / simd
+            "{name}: scalar {scalar_cold:.3} ms cold, {scalar_warm:.3} ms warm; SIMD {simd_cold:.3} ms cold, {simd_warm:.3} ms warm",
         );
-        println!("{name} plan SHA-256 {:x}", Sha256::digest(expected));
+        println!(
+            "{name} plan SHA-256 {:x}",
+            Sha256::digest(expected.unwrap())
+        );
     }
 }

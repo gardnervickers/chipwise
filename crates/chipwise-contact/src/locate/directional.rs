@@ -209,7 +209,6 @@ pub(super) fn bands(profile: &Profile) -> Vec<Band> {
 pub(super) struct Scratch {
     indices: Vec<u32>,
     simd: bool,
-    start_indices: Vec<u32>,
     spans: Vec<BandProjection>,
     space: Option<ProjectionSpace>,
     projections: Vec<ProjectedTriangle>,
@@ -443,10 +442,11 @@ impl Locator<'_> {
             what: "Directional locate bounds",
             location: Some(query.guide),
         };
-        self.bvh
-            .triangles_in_aabb_with_simd(&start_box, &mut scratch.start_indices, scratch.simd)
-            .map_err(|_| invalid())?;
-        if !scratch.start_indices.is_empty() {
+        if self
+            .bvh
+            .any_triangle_in_aabb(&start_box)
+            .map_err(|_| invalid())?
+        {
             let stationary =
                 self.locate_axial_with(&LocateQuery::axial(start, query.axis, 0.0, 0.0), axial)?;
             if stationary.touched {

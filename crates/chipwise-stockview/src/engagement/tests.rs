@@ -255,7 +255,7 @@ fn stock_batch_timing() {
     let blank = StockBlank::Box(BLANK);
     let axial_resolution = 0.25 / 2.0_f64.sqrt();
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+        .num_threads(rayon::current_num_threads())
         .build()
         .unwrap();
     pool.install(|| {
@@ -282,4 +282,54 @@ fn stock_batch_timing() {
             scalar_ms / batch_ms,
         );
     });
+}
+
+#[test]
+#[ignore = "release timing of stock snapshot pose queries"]
+fn stock_pose_backend_timing() {
+    let stock = DexelStock::new(StockBlank::Box(BLANK), settings(0.25)).unwrap();
+    let tool = flat(2.0, 4.0);
+    let profile = tool.cutter().profile();
+    let queries: Vec<_> = (0..600)
+        .map(|i| {
+            let angle = 3.0 * PI * f64::from(i) / 600.0;
+            let (sin, cos) = angle.sin_cos();
+            (
+                Pose {
+                    tip: p(8.2 * cos, 8.2 * sin, -0.25),
+                    axis: Unit3::Z,
+                },
+                Unit3::X,
+            )
+        })
+        .collect();
+    let scalar = || {
+        queries
+            .iter()
+            .map(|&(pose, heading)| stock.engagement(profile, pose, heading, DENSITY).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let batch = || {
+        stock
+            .engagement_batch(profile, &queries, DENSITY)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(scalar(), batch());
+    let mut trials = [[0.0; 7]; 2];
+    for trial in 0..trials[0].len() {
+        for index in [trial % 2, 1 - trial % 2] {
+            let start = Instant::now();
+            for _ in 0..4 {
+                black_box(if index == 0 { scalar() } else { batch() });
+            }
+            trials[index][trial] = start.elapsed().as_secs_f64() * 1000.0 / 4.0;
+        }
+    }
+    let [scalar, batch] = trials.map(|mut durations| {
+        durations.sort_unstable_by(f64::total_cmp);
+        durations[durations.len() / 2]
+    });
+    println!("stock snapshot engagement (600): scalar {scalar:.3} ms, batch {batch:.3} ms");
 }

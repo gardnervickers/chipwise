@@ -171,26 +171,11 @@ impl<'mesh> MeshSource<'mesh> {
     /// Reuses an existing BVH.
     pub fn from_bvh(bvh: Bvh<'mesh>) -> Self {
         let mesh = bvh.mesh();
-        let edges: Vec<_> = mesh
-            .edge_adjacency()
-            .into_iter()
-            .filter_map(|edge| {
-                let mut forward = 0_usize;
-                let mut reverse = 0_usize;
-                for usage in edge.uses {
-                    if mesh.triangle_normal(usage.triangle).is_some() {
-                        if usage.forward {
-                            forward += 1;
-                        } else {
-                            reverse += 1;
-                        }
-                    }
-                }
-                let multiplicity = forward.abs_diff(reverse);
-                if multiplicity == 0 {
-                    return None;
-                }
-                let [start, end] = edge.vertices.map(|i| mesh.vertices()[i as usize]);
+        let edges: Vec<_> = bvh
+            .oriented_boundary_edges()
+            .iter()
+            .filter_map(|&(edge, multiplicity)| {
+                let [start, end] = edge.map(|i| mesh.vertices()[i as usize]);
                 let delta = end - start;
                 let length = norm(delta);
                 (length > 0.0).then(|| BoundaryEdge {

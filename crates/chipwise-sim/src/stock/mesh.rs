@@ -24,6 +24,8 @@ pub(super) fn contour_bounded(
     canceled: &AtomicBool,
     max_triangles: usize,
 ) -> Option<StockMesh> {
+    // Vertices are emitted by cell and tetrahedron traversal. The table is
+    // only queried on edge insertion and never contributes iteration order.
     let mut mesh = Mesh::default();
     let dims = grid.dims.map(|dimension| dimension + 2);
     let id = |[x, y, z]: [usize; 3]| x + dims[0] * (y + dims[1] * z);
@@ -111,12 +113,22 @@ pub(super) fn contour_bounded(
     Some((mesh.positions, mesh.triangles, mesh.colors))
 }
 
-#[derive(Default)]
 struct Mesh {
-    vertices: HashMap<(usize, usize), u32>,
+    vertices: HashMap<(usize, usize), u32, ahash::RandomState>,
     positions: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
     colors: Vec<u8>,
+}
+
+impl Default for Mesh {
+    fn default() -> Self {
+        Self {
+            vertices: HashMap::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)),
+            positions: Vec::new(),
+            triangles: Vec::new(),
+            colors: Vec::new(),
+        }
+    }
 }
 
 impl Mesh {

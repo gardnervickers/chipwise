@@ -1,6 +1,7 @@
 //! Deterministic spatial queries over an immutable triangle mesh.
 
 mod build;
+mod pack_slab;
 mod packet;
 mod primitive;
 mod section;
@@ -12,7 +13,7 @@ use crate::mesh::{checked_range, norm};
 use crate::{Aabb3, FaceId, GeomError, Point3, TriMesh, Unit3};
 use rayon::prelude::*;
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use build::{Children, Node, Primitive, build_node};
 use packet::BoundsQuery;
@@ -87,29 +88,37 @@ impl ClosestHit {
 /// Batch methods use the current Rayon pool and collect in input order.
 pub struct Bvh<'mesh> {
     mesh: &'mesh TriMesh,
-    primitives: Vec<Primitive>,
-    nodes: Vec<Node>,
-    winding: Vec<winding::Expansion>,
-    leaf_bounds: OnceLock<packet::LeafBounds>,
+    data: Arc<BvhData>,
     simd_candidates: bool,
 }
 
-impl<'mesh> Bvh<'mesh> {
-    /// Default maximum number of triangles in a leaf.
-    pub const DEFAULT_LEAF_SIZE: usize = 4;
+// Clones of an immutable mesh can use the same spatial index. Cache
+// population has no bearing on mesh equality or serialized geometry.
+#[derive(Clone, Default)]
+pub(crate) struct BvhCache(Arc<OnceLock<Arc<BvhData>>>);
 
-    /// Builds the hierarchy with the default maximum leaf size.
-    pub fn new(mesh: &'mesh TriMesh) -> Self {
-        Self::build(mesh, Self::DEFAULT_LEAF_SIZE)
+impl std::fmt::Debug for BvhCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BvhCache")
     }
+}
 
-    /// Builds the hierarchy with a positive maximum leaf size.
-    pub fn with_leaf_size(mesh: &'mesh TriMesh, leaf_size: usize) -> Result<Self, GeomError> {
-        checked_range("BVH leaf size", leaf_size as f64, 1.0, usize::MAX as f64)?;
-        Ok(Self::build(mesh, leaf_size))
+impl PartialEq for BvhCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
+}
 
-    fn build(mesh: &'mesh TriMesh, leaf_size: usize) -> Self {
+struct BvhData {
+    primitives: Vec<Primitive>,
+    nodes: Vec<Node>,
+    winding: OnceLock<Vec<winding::Expansion>>,
+    leaf_bounds: OnceLock<packet::LeafBounds>,
+    oriented_boundary: OnceLock<Vec<([u32; 2], usize)>>,
+}
+
+impl BvhData {
+    fn build(mesh: &TriMesh, leaf_size: usize, parallel: bool) -> Self {
         let mut primitives: Vec<_> = mesh
             .triangles()
             .iter()
@@ -130,17 +139,65 @@ impl<'mesh> Bvh<'mesh> {
             .collect();
         let mut nodes = Vec::new();
         if !primitives.is_empty() {
-            build_node(&mut nodes, &mut primitives, 0, leaf_size, 0);
+            build_node(&mut nodes, &mut primitives, 0, leaf_size, 0, parallel);
         }
-        let winding = winding::build_moments(mesh, &nodes, &primitives);
         Self {
-            mesh,
             primitives,
             nodes,
-            winding,
+            winding: OnceLock::new(),
             leaf_bounds: OnceLock::new(),
+            oriented_boundary: OnceLock::new(),
+        }
+    }
+}
+
+impl<'mesh> Bvh<'mesh> {
+    /// Default maximum number of triangles in a leaf.
+    pub const DEFAULT_LEAF_SIZE: usize = 4;
+
+    /// Builds the hierarchy with the default maximum leaf size.
+    pub fn new(mesh: &'mesh TriMesh) -> Self {
+        let cache = &mesh.bvh_cache.0;
+        let data = if let Some(data) = cache.get() {
+            Arc::clone(data)
+        } else if mesh.triangles().len() >= 8_192
+            && rayon::current_thread_index().is_none()
+            && rayon::current_num_threads() > 1
+        {
+            // Build outside the cache lock when the build can enter Rayon.
+            // A caller that arrived on a worker may publish first. It builds
+            // serially and cannot wait on work stolen by other cache callers.
+            let built = Arc::new(BvhData::build(mesh, Self::DEFAULT_LEAF_SIZE, true));
+            Arc::clone(cache.get_or_init(|| built))
+        } else {
+            Arc::clone(
+                cache
+                    .get_or_init(|| Arc::new(BvhData::build(mesh, Self::DEFAULT_LEAF_SIZE, false))),
+            )
+        };
+        Self {
+            mesh,
+            data,
             simd_candidates: true,
         }
+    }
+
+    /// Builds the hierarchy with a positive maximum leaf size.
+    pub fn with_leaf_size(mesh: &'mesh TriMesh, leaf_size: usize) -> Result<Self, GeomError> {
+        checked_range("BVH leaf size", leaf_size as f64, 1.0, usize::MAX as f64)?;
+        if leaf_size == Self::DEFAULT_LEAF_SIZE {
+            return Ok(Self::new(mesh));
+        }
+        let data = Arc::new(BvhData::build(
+            mesh,
+            leaf_size,
+            rayon::current_num_threads() > 1,
+        ));
+        Ok(Self {
+            mesh,
+            data,
+            simd_candidates: true,
+        })
     }
 
     /// Selects whether batch candidate queries may use the detected vector ISA.
@@ -159,6 +216,36 @@ impl<'mesh> Bvh<'mesh> {
         self.mesh
     }
 
+    /// Edges with uncanceled winding incidence, ordered by vertex IDs.
+    ///
+    /// The multiplicity is the absolute difference between forward and
+    /// reverse incidences of nondegenerate triangles. Repeated users of the
+    /// immutable mesh share the cached list.
+    pub fn oriented_boundary_edges(&self) -> &[([u32; 2], usize)] {
+        self.data.oriented_boundary.get_or_init(|| {
+            self.mesh
+                .edge_adjacency()
+                .into_iter()
+                .filter_map(|edge| {
+                    let incidence = edge
+                        .uses
+                        .iter()
+                        .filter(|usage| self.mesh.triangle_normal(usage.triangle).is_some());
+                    let (mut forward, mut reverse) = (0_usize, 0_usize);
+                    for usage in incidence {
+                        if usage.forward {
+                            forward += 1;
+                        } else {
+                            reverse += 1;
+                        }
+                    }
+                    let multiplicity = forward.abs_diff(reverse);
+                    (multiplicity != 0).then_some((edge.vertices, multiplicity))
+                })
+                .collect()
+        })
+    }
+
     /// Casts a two-sided ray over the inclusive interval [0, max_t].
     ///
     /// Equal parameters favor the smallest triangle index. Coplanar triangles
@@ -167,14 +254,14 @@ impl<'mesh> Bvh<'mesh> {
     pub fn ray_cast(&self, origin: Point3, dir: Unit3, max_t: f64) -> Option<RayHit> {
         let ray = Ray::new(origin, dir, max_t)?;
         let mut best = None;
-        if !self.nodes.is_empty() {
+        if !self.data.nodes.is_empty() {
             self.ray_nearest(0, &ray, max_t, &mut best);
         }
         best
     }
 
     fn ray_nearest(&self, index: usize, ray: &Ray, max_t: f64, best: &mut Option<RayHit>) {
-        let node = self.nodes[index];
+        let node = self.data.nodes[index];
         if !ray_box(&node.bounds, ray, best.map_or(max_t, |hit| hit.t)) {
             return;
         }
@@ -184,7 +271,7 @@ impl<'mesh> Bvh<'mesh> {
                 self.ray_nearest(right, ray, max_t, best);
             }
             Children::Leaf { start, count } => {
-                for primitive in &self.primitives[start..start + count] {
+                for primitive in &self.data.primitives[start..start + count] {
                     if let Some(hit) =
                         self.hit(ray, primitive.triangle, best.map_or(max_t, |hit| hit.t))
                         && best.is_none_or(|previous| {
@@ -253,7 +340,7 @@ impl<'mesh> Bvh<'mesh> {
     /// point or negative/NaN limit yields no hit. Equal distances favor the
     /// smallest triangle index.
     pub fn closest_point(&self, p: Point3, max_dist: f64) -> Option<ClosestHit> {
-        if !p.is_finite() || max_dist.is_nan() || max_dist < 0.0 || self.nodes.is_empty() {
+        if !p.is_finite() || max_dist.is_nan() || max_dist < 0.0 || self.data.nodes.is_empty() {
             return None;
         }
         let limit_sq = max_dist * max_dist;
@@ -264,7 +351,7 @@ impl<'mesh> Bvh<'mesh> {
             hit: None,
             max_dist,
         };
-        let root_dist = box_distance_sq(&self.nodes[0].bounds, p);
+        let root_dist = box_distance_sq(&self.data.nodes[0].bounds, p);
         self.closest_node(0, root_dist, &mut query);
         let (triangle, point, feature) = query.hit?;
         Some(ClosestHit {
@@ -281,11 +368,11 @@ impl<'mesh> Bvh<'mesh> {
         if lower_sq > query.prune_sq {
             return;
         }
-        match self.nodes[index].children {
+        match self.data.nodes[index].children {
             Children::Branch { right } => {
                 let left = index + 1;
-                let a = box_distance_sq(&self.nodes[left].bounds, query.p);
-                let b = box_distance_sq(&self.nodes[right].bounds, query.p);
+                let a = box_distance_sq(&self.data.nodes[left].bounds, query.p);
+                let b = box_distance_sq(&self.data.nodes[right].bounds, query.p);
                 if a <= b {
                     self.closest_node(left, a, query);
                     self.closest_node(right, b, query);
@@ -295,7 +382,7 @@ impl<'mesh> Bvh<'mesh> {
                 }
             }
             Children::Leaf { start, count } => {
-                for primitive in &self.primitives[start..start + count] {
+                for primitive in &self.data.primitives[start..start + count] {
                     let i = primitive.triangle;
                     if box_distance_sq(&primitive.bounds, query.p) <= query.prune_sq
                         && let Some(normal) = self.mesh.triangle_normal(i)
@@ -340,6 +427,31 @@ impl<'mesh> Bvh<'mesh> {
         }
         self.collect_candidates(BoundsQuery::Box(bounds), out, simd);
         Ok(())
+    }
+
+    /// Tests whether any triangle's closed bounds intersect the query box.
+    pub fn any_triangle_in_aabb(&self, bounds: &Aabb3) -> Result<bool, GeomError> {
+        if !bounds.min.is_finite() || !bounds.max.is_finite() {
+            return Err(GeomError::NonFinite {
+                what: "BVH query box",
+            });
+        }
+        Ok(!self.data.nodes.is_empty() && !bounds.is_empty() && self.any_node_in_aabb(0, bounds))
+    }
+
+    fn any_node_in_aabb(&self, index: usize, bounds: &Aabb3) -> bool {
+        let node = &self.data.nodes[index];
+        if !packet::overlaps_nonempty(bounds, &node.bounds) {
+            return false;
+        }
+        match node.children {
+            Children::Branch { right } => {
+                self.any_node_in_aabb(index + 1, bounds) || self.any_node_in_aabb(right, bounds)
+            }
+            Children::Leaf { start, count } => self.data.primitives[start..start + count]
+                .iter()
+                .any(|p| packet::overlaps_nonempty(bounds, &p.bounds)),
+        }
     }
 
     /// Returns bounding-box candidates per query in input order.
@@ -442,7 +554,7 @@ impl<'mesh> Bvh<'mesh> {
     }
 
     fn collect_candidates(&self, query: BoundsQuery<'_>, out: &mut Vec<u32>, simd: bool) {
-        if self.nodes.is_empty() {
+        if self.data.nodes.is_empty() || query.bounds().is_empty() {
             return;
         }
         let arch = if simd {
@@ -451,7 +563,7 @@ impl<'mesh> Bvh<'mesh> {
             pulp::Arch::Scalar
         };
         if matches!(arch, pulp::Arch::Scalar) {
-            self.visit_node(0, &|bounds| query.overlaps(bounds), &mut |i| out.push(i));
+            packet::visit_scalar(self, &query, 0, out);
         } else {
             arch.dispatch(packet::Visit {
                 bvh: self,
@@ -459,7 +571,7 @@ impl<'mesh> Bvh<'mesh> {
                 out,
             });
         }
-        out.sort_unstable();
+        packet::sort_candidates(out);
     }
 
     /// Returns swept-segment candidates per (a, b, radius) in input order.
@@ -484,7 +596,7 @@ impl<'mesh> Bvh<'mesh> {
     }
 
     fn visit_candidates(&self, overlaps: impl Fn(&Aabb3) -> bool, mut visit: impl FnMut(u32)) {
-        if !self.nodes.is_empty() {
+        if !self.data.nodes.is_empty() {
             self.visit_node(0, &overlaps, &mut visit);
         }
     }
@@ -495,7 +607,7 @@ impl<'mesh> Bvh<'mesh> {
         overlaps: &impl Fn(&Aabb3) -> bool,
         visit: &mut impl FnMut(u32),
     ) {
-        let node = self.nodes[index];
+        let node = self.data.nodes[index];
         if !overlaps(&node.bounds) {
             return;
         }
@@ -505,7 +617,7 @@ impl<'mesh> Bvh<'mesh> {
                 self.visit_node(right, overlaps, visit);
             }
             Children::Leaf { start, count } => {
-                for primitive in &self.primitives[start..start + count] {
+                for primitive in &self.data.primitives[start..start + count] {
                     if overlaps(&primitive.bounds) {
                         visit(primitive.triangle);
                     }
@@ -570,5 +682,72 @@ impl Nearest {
             self.prune_sq = round_prune_limit(sq);
             self.hit = Some((triangle, point, feature));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_sah_preserves_serial_tree_bits_and_primitive_order() {
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..33_000 {
+            let x = f64::from((i * 47) % 507);
+            let y = f64::from((i * 23) % 389);
+            let z = f64::from((i * 31) % 233);
+            let id = vertices.len() as u32;
+            let z = if i % 7 == 0 { -0.0 } else { z };
+            let origin = Point3::new(x, y, z);
+            vertices.extend([origin, origin + Point3::X, origin + Point3::Y]);
+            triangles.push([id, id + 1, id + 2]);
+        }
+        let face = FaceId(0);
+        let mesh = TriMesh::new(
+            vertices,
+            triangles,
+            vec![face; 33_000],
+            vec![crate::FaceInfo {
+                id: face,
+                hint: crate::SurfaceHint::Freeform,
+            }],
+            Default::default(),
+        )
+        .unwrap();
+        let serial = BvhData::build(&mesh, Bvh::DEFAULT_LEAF_SIZE, false);
+        let parallel = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap()
+            .install(|| BvhData::build(&mesh, Bvh::DEFAULT_LEAF_SIZE, true));
+        let bits = |p: Point3| p.to_array().map(f64::to_bits);
+        let bounds = |b: Aabb3| (bits(b.min), bits(b.max));
+        assert_eq!(serial.nodes.len(), parallel.nodes.len());
+        for (a, b) in serial.nodes.iter().zip(&parallel.nodes) {
+            assert_eq!(
+                (bounds(a.bounds), a.children),
+                (bounds(b.bounds), b.children)
+            );
+        }
+        assert_eq!(serial.primitives.len(), parallel.primitives.len());
+        for (a, b) in serial.primitives.iter().zip(&parallel.primitives) {
+            assert_eq!(
+                (a.triangle, bounds(a.bounds), bits(a.center)),
+                (b.triangle, bounds(b.bounds), bits(b.center))
+            );
+        }
+
+        let hierarchy = Bvh::new(&mesh);
+        let cloned_mesh = mesh.clone();
+        let other = Bvh::new(&cloned_mesh).with_simd_candidates(false);
+        assert!(Arc::ptr_eq(&hierarchy.data, &other.data));
+        assert!(hierarchy.data.winding.get().is_none());
+        let point = Point3::new(-10.0, 0.0, 0.0);
+        assert_eq!(
+            hierarchy.winding_number(point).to_bits(),
+            other.winding_number(point).to_bits()
+        );
+        assert!(hierarchy.data.winding.get().is_some());
     }
 }

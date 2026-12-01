@@ -397,13 +397,8 @@ fn resolve_inner(
         |times| &mut times.contact_ms,
         |pass| context.locate(pass, locator.as_ref()),
     );
-    let mut located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
     env.progress(0.65, Stage::Clearance);
-    measure_stage(
-        &mut stats,
-        |times| &mut times.clearance_ms,
-        || context.prefetch_explicit_poses(&mut located),
-    );
     let checked = collect_stage(
         located,
         &mut stats,
@@ -736,7 +731,6 @@ impl WorkGuide {
 
 struct Located {
     samples: Vec<PoseSample>,
-    prefetched: Vec<PrefetchedChecks>,
     policy_normals: Vec<Option<Unit3>>,
     guide_parameters: Option<Vec<f64>>,
     splits: Vec<Option<SplitReason>>,
@@ -866,7 +860,6 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
-                    prefetched: Vec::new(),
                     policy_normals: Vec::new(),
                     guide_parameters: None,
                     tolerance: ToleranceUse::default(),
@@ -887,7 +880,6 @@ impl PassResolver<'_, '_, '_> {
                 Located {
                     splits: vec![None; samples.len().saturating_sub(1)],
                     samples,
-                    prefetched: Vec::new(),
                     policy_normals: Vec::new(),
                     guide_parameters: Some(guide_parameters),
                     tolerance,
@@ -1090,7 +1082,6 @@ impl PassResolver<'_, '_, '_> {
                     .collect();
                 Located {
                     samples,
-                    prefetched: Vec::new(),
                     policy_normals,
                     splits,
                     guide_parameters,
@@ -1168,7 +1159,7 @@ impl PassResolver<'_, '_, '_> {
                     && rayon::current_num_threads() > 1
             })
             .map(|guide| self.prefetch_checks(&located, guide))
-            .unwrap_or(located.prefetched)
+            .unwrap_or_default()
             .into_iter();
         let mut previous_index = None;
         for (i, mut sample) in located.samples.into_iter().enumerate() {
@@ -1501,39 +1492,6 @@ impl PassResolver<'_, '_, '_> {
         })
     }
 
-    fn prefetch_explicit_poses(&self, located: &mut [(WorkPass, Located)]) {
-        let ResolveCtx { job, env, .. } = self.context;
-        if !matches!(job.collision_response, CollisionResponse::Fail)
-            || env.cancellation.check(&job.op, Stage::Clearance).is_err()
-        {
-            return;
-        }
-        // Facing produces two samples per row. Batch across rows so each
-        // row's endpoints can share the same prepared checker call. Longer
-        // passes use the ordinary margin reuse loop.
-        const PASSES_PER_BATCH: usize = 64;
-        let endpoints = |pass: &Located| pass.explicit && pass.samples.len() == 2;
-        for passes in located.chunks_mut(PASSES_PER_BATCH) {
-            let poses: Vec<_> = passes
-                .iter()
-                .filter(|(_, pass)| endpoints(pass))
-                .flat_map(|(_, pass)| pass.samples.iter().map(pose))
-                .collect();
-            let mut reports = self.checker.pose_report_batch(&poses).into_iter();
-            for (_, pass) in passes.iter_mut().filter(|(_, pass)| endpoints(pass)) {
-                pass.prefetched = pass
-                    .samples
-                    .iter()
-                    .zip(reports.by_ref().take(pass.samples.len()))
-                    .map(|(sample, report)| PrefetchedChecks {
-                        pose: self.prefetched_pose(sample, report),
-                        sweep: None,
-                    })
-                    .collect();
-            }
-        }
-    }
-
     fn prefetched_pose(
         &self,
         sample: &PoseSample,
@@ -1562,21 +1520,28 @@ impl PassResolver<'_, '_, '_> {
     fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
         let ResolveCtx { job, env, sweep } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();
-        if env.cancellation.check(&job.op, Stage::Clearance).is_err() {
-            return Vec::new();
+        const PACKET: usize = 16;
+        let canceled = || env.cancellation.check(&job.op, Stage::Clearance).is_err();
+        let mut reports = Vec::with_capacity(located.samples.len());
+        let mut poses = Vec::with_capacity(PACKET);
+        for samples in located.samples.chunks(PACKET) {
+            if canceled() {
+                return Vec::new();
+            }
+            poses.clear();
+            poses.extend(samples.iter().map(pose));
+            reports.extend(self.checker.pose_report_batch(&poses));
         }
-        let poses: Vec<_> = located.samples.iter().map(pose).collect();
         let mut pending = Vec::new();
-        let mut results: Vec<_> = self
-            .checker
-            .pose_report_batch(&poses)
+        let mut results: Vec<_> = reports
             .into_iter()
             .zip(&located.samples)
             .enumerate()
             .map(|(i, (report, to))| {
                 let pose_check = self.prefetched_pose(to, report);
                 let sweep = i.checked_sub(1).and_then(|prior| {
-                    if located.splits[prior].is_some()
+                    if canceled()
+                        || located.splits[prior].is_some()
                         || !pose_check
                             .0
                             .as_ref()
@@ -1621,29 +1586,34 @@ impl PassResolver<'_, '_, '_> {
                 }
             })
             .collect();
-        let curves: Vec<_> = pending.iter().map(|(_, motion)| motion.curve()).collect();
-        let checked = scene_sweeps(
-            env.scene,
-            env.assembly,
-            &curves,
-            sweep,
-            env.tolerance.total(),
-        );
-        for ((i, _), (result, work)) in pending.into_iter().zip(checked) {
-            let error = |error| {
-                PlanError::contact(
-                    &job.op,
-                    Stage::Clearance,
-                    Some(located.samples[i].tip),
-                    error,
-                )
-            };
-            results[i].sweep = Some((
-                result
-                    .map(|block| block.map(|b| b.parameter()))
-                    .map_err(error),
-                work,
-            ));
+        for packet in pending.chunks(PACKET) {
+            if canceled() {
+                return Vec::new();
+            }
+            let curves: Vec<_> = packet.iter().map(|(_, motion)| motion.curve()).collect();
+            let checked = scene_sweeps(
+                env.scene,
+                env.assembly,
+                &curves,
+                sweep,
+                env.tolerance.total(),
+            );
+            for (&(i, _), (result, work)) in packet.iter().zip(checked) {
+                let error = |error| {
+                    PlanError::contact(
+                        &job.op,
+                        Stage::Clearance,
+                        Some(located.samples[i].tip),
+                        error,
+                    )
+                };
+                results[i].sweep = Some((
+                    result
+                        .map(|block| block.map(|b| b.parameter()))
+                        .map_err(error),
+                    work,
+                ));
+            }
         }
         results
     }
