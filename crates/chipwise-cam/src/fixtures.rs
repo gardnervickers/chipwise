@@ -594,6 +594,11 @@ pub(crate) fn limit_side_depth(
     geometry: &Value,
     operation: &mut Value,
 ) -> Option<f64> {
+    // Wall finishing clips the actual fixed-axis path against named jaw
+    // meshes. A global vise floor would also raise clear interior wall passes.
+    if geometry["kind"] == "wall_finish" {
+        return None;
+    }
     let minimum = lowest_side_depth(setup)?;
     let cuts_side = matches!(
         operation["kind"].as_str(),

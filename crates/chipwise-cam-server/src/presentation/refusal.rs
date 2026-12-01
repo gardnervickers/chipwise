@@ -76,6 +76,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "Fixture blocks drill breakthrough"
         }
         "finish_stock" => "Too much stock for finishing",
+        "wall_corner_fit" => {
+            actions.push(field("Review cutter…", "toolId"));
+            "Cutter cannot reach the selected wall"
+        }
         "wear_lead" => {
             let exit = detail.contains("linear lead-out");
             detail = if exit {
@@ -128,7 +132,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "No strategy available yet"
         }
         _ => {
-            if matches!(kind, "parallel" | "waterline" | "contour" | "facing") {
+            if matches!(
+                kind,
+                "parallel" | "waterline" | "contour" | "facing" | "wallFinish"
+            ) {
                 actions.push(field("Review selection…", "targets"));
             }
             "No toolpath generated"

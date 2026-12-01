@@ -11,6 +11,7 @@ pub mod scallop;
 mod sphere;
 mod stepped;
 pub mod swarf;
+pub mod wall;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,6 +54,10 @@ pub fn cases() -> Vec<Case> {
         swarf::cylinder().expect("built-in swarf cylinder is valid"),
         swarf::cone().expect("built-in swarf cone is valid"),
         swarf::twisted().expect("built-in twisted ruled wall is valid"),
+        wall::coupon(wall::Coupon::PocketIsland)
+            .expect("built-in pocket and island walls are valid"),
+        wall::coupon(wall::Coupon::SteppedShoulder).expect("built-in stepped shoulder is valid"),
+        wall::coupon(wall::Coupon::SharpPocket).expect("built-in sharp pocket is valid"),
     ]
 }
 

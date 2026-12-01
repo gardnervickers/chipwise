@@ -25,16 +25,25 @@ test('the inspector surfaces the planner’s regional fit and reach refusal', ()
 });
 
 test('an operation without a strategy is marked unavailable before it can be enabled', () => {
-  for (const kind of ['flatFinish','flat_finish','wall_finish']) {
+  for (const kind of ['slot']) {
     const op = {...makeOp(1,kind),kind,enabled:false,status:'disabled'};
     const state = {...jobState(op),operationKinds:[
-      {id:'flatFinish',available:false,reason:'No strategy available yet.'},
-      {id:'wallFinish',available:false,reason:'No strategy available yet.'}]};
+      {id:'slot',available:false,reason:'No strategy available yet.'}]};
     const panel = opPanel(state);
     assert.match(panel,/op-status off">Unavailable/);
     assert.match(panel,/No strategy available yet\. This operation cannot be enabled\./);
     assert.doesNotMatch(panel,/Cutting parameters|Feeds &amp; speeds|data-bind/);
   }
+});
+
+test('wall finishing shows the planned levels and stock limit', () => {
+  const op = makeOp(1,'wallFinish');
+  op.readouts.wallFinish = {bands:[{depthsMm:[-2,-4,-5.95],passes:7}],
+    floorClearanceMm:0.05,radialStockLimitMm:0.3};
+  const html = opPanel(jobState(op));
+  assert.match(html,/Wall levels.*-5\.95 mm · 7 passes/);
+  assert.match(html,/Floor clearance.*0\.05 mm/);
+  assert.match(html,/Finishing radial stock limit.*0\.3 mm/);
 });
 
 test('refusals show the supplied cause with the original planner message folded', () => {

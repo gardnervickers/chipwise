@@ -2498,16 +2498,25 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .find(|kind| kind["id"] == "flatFinish")
         .unwrap();
     assert_ne!(flat["available"], false, "flatFinish has a strategy");
-    for id in ["wallFinish", "slot"] {
-        let entry = kinds
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|kind| kind["id"] == id)
-            .unwrap();
-        assert_eq!(entry["available"], false, "{id} has no strategy");
-        assert_eq!(entry["reason"], "No strategy available yet.");
+    let wall = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "wallFinish")
+        .unwrap();
+    assert_ne!(wall["available"], false, "wallFinish has a strategy");
+    let fields = wall["editableParams"].as_array().unwrap();
+    for key in ["cutDirection", "leaveWalls", "leaveFloors", "springPasses"] {
+        assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
     }
+    let slot = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "slot")
+        .unwrap();
+    assert_eq!(slot["available"], false);
+    assert_eq!(slot["reason"], "No strategy available yet.");
     let profile = kinds
         .as_array()
         .unwrap()
@@ -2687,7 +2696,7 @@ fn cli_post_refuses_operations_without_a_strategy() {
     job.operations.push(chipwise_cam::Operation {
         id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
         setup: job.setups[0].id.clone(),
-        kind: "wall_finish".into(),
+        kind: "slot".into(),
         targets: Some(Default::default()),
         ..Default::default()
     });
@@ -2733,7 +2742,7 @@ async fn readiness_names_operations_without_a_strategy_until_disabled() {
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"wallFinish","setup":initial["setups"][0]["id"],"enabled":false}),
+            json!({"kind":"slot","setup":initial["setups"][0]["id"],"enabled":false}),
             rev(&initial),
         )
         .await;

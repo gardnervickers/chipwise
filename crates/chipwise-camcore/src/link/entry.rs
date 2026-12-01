@@ -228,7 +228,15 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
             }
         }
     }
-    if !wear {
+    let split = if incoming {
+        pass.split_before
+    } else {
+        pass.split_after
+    };
+    if !wear
+        && (!checks.options.require_lateral_leads
+            || split == Some(crate::pipeline::SplitReason::FixtureAvoid))
+    {
         candidates.push(Lead {
             outer: at(sample),
             motion: None,

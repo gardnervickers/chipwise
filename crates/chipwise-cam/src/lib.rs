@@ -155,6 +155,15 @@ impl OperationOutcome {
             .flatten()
             .filter_map(Value::as_str)
     }
+
+    /// Named wall leftovers from the published cutting path.
+    pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
+        self.value["wall_leftovers"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+    }
 }
 
 impl std::ops::Deref for OperationOutcome {
@@ -502,6 +511,7 @@ pub fn operation_catalog() -> Value {
                 "radial_allowance_mm",
                 "bottom_allowance_mm",
                 "cut_direction",
+                "spring_passes",
                 "surface_finish_ra",
             ],
         ),
@@ -802,7 +812,7 @@ fn plan_with_assemblies(
         .setups
         .first()
         .map_or_else(|| "top".to_owned(), |setup| setup.side.clone());
-    let plastic_finish = job.prefs.plastic_finish.unwrap_or(job.material == "acetal");
+    let plastic_finish = job.prefs.full_depth_finish(&job.material);
     let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, &rough_from);
     let primary_frame = plan::setup_coordinates(
         part.bbox,
@@ -1294,6 +1304,13 @@ fn plan_with_assemblies(
             if let Some(planned) = planned {
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
+                        if let Some(leftovers) = readouts.get("wallFinish").and_then(|wall| {
+                            wall["leftovers"]
+                                .as_array()
+                                .filter(|items| !items.is_empty())
+                        }) {
+                            outcome["wall_leftovers"] = json!(leftovers);
+                        }
                         for (key, value) in readouts {
                             operation.readouts[key] = value;
                         }
@@ -1425,6 +1442,7 @@ fn plan_with_assemblies(
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
         if let Some(fields) = outcome.value.as_object_mut() {
             fields.shift_remove("fixture_leftovers");
+            fields.shift_remove("wall_leftovers");
         }
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
@@ -1569,7 +1587,12 @@ fn plan_with_assemblies(
                 "text":verification::fixture_leftover_message(fixture),
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
             })
-        })
+        }).chain(outcome.wall_leftovers().map(|leftover| {
+            json!({
+                "kind":"left", "severity":"note", "text":leftover["text"],
+                "target":{"op":outcome["id"], "setup":outcome["setup"], "wallLeftover":leftover["name"]},
+            })
+        }))
     }));
     let mut readiness = json!({
         "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
@@ -1920,6 +1943,7 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
     features.sort_unstable();
     let target = geometry
         .get("edge_ids")
+        .or_else(|| geometry.get("identity_faces"))
         .or_else(|| geometry.get("faces"))
         .or_else(|| {
             if kind == "spot" {
