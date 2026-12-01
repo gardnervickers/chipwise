@@ -538,6 +538,28 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         let off: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == false).collect();
         assert!(!off.is_empty(), "{name}");
         for op in &off {
+            // A refused suggestion also appears disabled. Default hole suggestions
+            // may be disabled when preceding operations already cleared the stock.
+            if matches!(
+                op["kind"].as_str(),
+                Some(
+                    "spot"
+                        | "drill"
+                        | "peck"
+                        | "reaming"
+                        | "bore"
+                        | "counterbore"
+                        | "tap"
+                        | "threadMill"
+                )
+            ) {
+                let notes = op["readouts"]["holeNotes"].as_array();
+                assert!(
+                    notes.is_some_and(|notes| !notes.is_empty()
+                        && notes.iter().all(|note| note["kind"] == "already_cleared")),
+                    "{name}: {op}"
+                );
+            }
             let reason = op["switchedOff"].as_str().unwrap_or_default();
             assert!(!reason.is_empty(), "{name}: {op}");
             assert!(!reason.contains(op["name"].as_str().unwrap()), "{reason}");
@@ -559,6 +581,12 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
         if name == "bracket" {
             assert!(spots.iter().any(|op| op["toolId"] == "spot-long"), "{name}");
+            for tool in ["drill6", "drill9"] {
+                assert!(
+                    enabled.iter().any(|op| op["toolId"] == tool),
+                    "{name}: {tool}"
+                );
+            }
             let drill = enabled
                 .iter()
                 .find(|op| op["toolId"] == "drill4.2")
@@ -587,7 +615,17 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
         } else {
             assert!(threads.is_empty(), "{name}: {threads:?}");
         }
-        assert_simulation_available(&job.verify(1).await);
+        let verification = job.verify(1).await;
+        assert_simulation_available(&verification);
+        if expected_thread.is_some() {
+            let blockers: Vec<_> = verification["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|problem| problem["severity"] == "error" || problem["blocksPost"] == true)
+                .collect();
+            assert!(blockers.is_empty(), "{name}: {blockers:?}");
+        }
     }
 }
 

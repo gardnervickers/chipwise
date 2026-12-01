@@ -249,10 +249,15 @@ impl App {
         self: &Arc<Self>,
         filename: &str,
         bytes: Vec<u8>,
+        initial_fixtures: Option<Value>,
     ) -> Result<Arc<Session>, ApiError> {
         let sha = format!("{:x}", Sha256::digest(&bytes));
         self.store_step(&sha, &bytes)?;
-        self.create_session(Draft::new(filename, &sha), bytes, "import")
+        let mut draft = Draft::new(filename, &sha);
+        if let Some(fixtures) = initial_fixtures {
+            draft.fixtures = fixtures;
+        }
+        self.create_session(draft, bytes, "import")
     }
 
     pub fn reopen(
@@ -1487,7 +1492,7 @@ mod tests {
         let app = App::open(None, None, None).unwrap();
         let permit = app.planners.acquire().await.unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = app.create("cube.step", cube.to_vec(), None).unwrap();
         let (mut events, mut live) = {
             let (past, live) = job.subscribe().unwrap();
             (Vec::from(past), live)
@@ -1559,7 +1564,7 @@ mod tests {
     async fn an_edit_stops_the_running_plan_and_only_the_latest_is_published() {
         let app = App::open(None, None, None).unwrap();
         let bytes = include_bytes!("../../../cam/samples/bracket.step");
-        let job = app.create("bracket.step", bytes.to_vec()).unwrap();
+        let job = app.create("bracket.step", bytes.to_vec(), None).unwrap();
         let (past, mut live) = job.subscribe().unwrap();
         let mut events = Vec::from(past);
         while !events.iter().any(|event| event["op"].is_string()) {
