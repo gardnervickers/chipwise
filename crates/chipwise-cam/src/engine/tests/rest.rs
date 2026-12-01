@@ -1,5 +1,6 @@
 //! Exercise generated rest paths against real stock and independent posted replay.
 
+mod oblique;
 mod selection;
 
 use std::{sync::Mutex, time::Instant};
@@ -17,7 +18,7 @@ use chipwise_camcore::{
     select::{Selection, Target},
 };
 use chipwise_contact::ClearanceScene;
-use chipwise_geom::{Aabb3, Bvh, Point3, Rigid, Unit3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Bvh, Point3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_ops_surface::{
     pencil::Pencil,
     rest::{FinishPattern, ReferenceTool, RestFinish, RestSettings, RestSource},
@@ -86,8 +87,43 @@ fn coupon_selection(kind: &str) -> Selection {
 }
 
 fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection) -> Toolpath {
-    let StockShape::Box { min, max } = case.stock else {
-        panic!("expected a box blank");
+    plan_coupon_with(case, kind, source, selected, CouponOptions::default())
+}
+
+#[derive(Clone, Copy)]
+struct CouponOptions {
+    rotation: DQuat,
+    stock_margin: f64,
+    rough_floor_offset: f64,
+}
+
+impl Default for CouponOptions {
+    fn default() -> Self {
+        Self {
+            rotation: DQuat::IDENTITY,
+            stock_margin: LinkOptions::default().stock_margin,
+            rough_floor_offset: 0.0,
+        }
+    }
+}
+
+fn plan_coupon_with(
+    case: &Case,
+    kind: &str,
+    source: RestSource,
+    selected: &Selection,
+    options: CouponOptions,
+) -> Toolpath {
+    let blank = match case.stock {
+        StockShape::Box { min, max } => StockBlank::Box(Aabb3 {
+            min: Point3::from_array(min),
+            max: Point3::from_array(max),
+        }),
+        StockShape::Cylinder { start, end, radius } => StockBlank::Cylinder {
+            start: Point3::from_array(start),
+            end: Point3::from_array(end),
+            radius,
+        },
     };
     let mut tools = ToolTable::new();
     for tool in &case.tools {
@@ -97,10 +133,7 @@ fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection
         );
     }
     let mut stock = DexelStock::new(
-        StockBlank::Box(Aabb3 {
-            min: Point3::from_array(min),
-            max: Point3::from_array(max),
-        }),
+        blank,
         DexelSettings {
             spacing: Some(0.08),
             finish_tolerance: case.tolerance_mm,
@@ -115,7 +148,9 @@ fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection
         .unwrap();
     assert!(stock.last_commit().unwrap().collisions.is_empty());
     let assembly = tools.get(&target.tool).unwrap();
-    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 1e-9).unwrap());
+    let axis = Unit3::new(options.rotation * Point3::Z).unwrap();
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(options.rotation, Point3::ZERO).unwrap());
     let tolerance = ToleranceBudget::finishing()
         .scaled_to(case.tolerance_mm)
         .unwrap();
@@ -167,20 +202,24 @@ fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection
         scene: &scene,
         pose_obstacles: None,
         assembly,
-        admissible: &Admissible::Single(Unit3::Z),
+        admissible: &Admissible::Single(axis),
         tolerance,
         stock: Some(&stock),
         cancellation: Default::default(),
         progress: None,
     };
-    let floor = if kind == "rest_rough" { allowance } else { 0.0 };
+    let floor = if kind == "rest_rough" {
+        allowance + options.rough_floor_offset
+    } else {
+        0.0
+    };
     let job = OpInput {
         op: target.op.clone(),
         tool: target.tool.clone(),
         chart: &chart,
         region: None,
         pattern: &*pattern,
-        policy: &Fixed(Unit3::Z),
+        policy: &Fixed(axis),
         projection: Projection::ToolAxis,
         fit_located_arcs: false,
         collision_response: CollisionResponse::Trim,
@@ -201,6 +240,7 @@ fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection
     let ramp_angle = 8.0_f64.to_radians();
     let links = LinkOptions {
         ordering: OrderingMode::ByRegion,
+        stock_margin: options.stock_margin,
         local_stock_clearance: true,
         stock_linking: if kind == "rest_rough" {
             StockLinking::Rolling
@@ -232,8 +272,9 @@ fn plan_coupon(case: &Case, kind: &str, source: RestSource, selected: &Selection
     let elapsed = start.elapsed().as_secs_f64();
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!(
-        "{} ({kind}, {} avoid zones) {elapsed:.3}s {:?} SHA-256 {:x}, load {}",
+        "{} ({kind}, axis {:?}, {} avoid zones) {elapsed:.3}s {:?} SHA-256 {:x}, load {}",
         case.id,
+        axis.get(),
         selected.avoid.len(),
         stats.timings,
         Sha256::digest(serde_json::to_vec(&path).unwrap()),
@@ -264,7 +305,13 @@ fn coupon_replay(case: &Case, options: L4Options<'_>) -> chipwise_camcheck::Case
 }
 
 fn checked_replay(case: &Case, options: L4Options<'_>) -> chipwise_camcheck::metrics::Metrics {
-    let report = coupon_replay(case, options);
+    require_passing_report(case, coupon_replay(case, options))
+}
+
+fn require_passing_report(
+    case: &Case,
+    report: chipwise_camcheck::CaseReport,
+) -> chipwise_camcheck::metrics::Metrics {
     assert!(
         report.passed,
         "{} failed: {:?}",

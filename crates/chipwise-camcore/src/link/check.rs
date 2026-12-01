@@ -366,7 +366,10 @@ impl<'a> Checks<'a, '_, '_> {
                     .and_then(|stock| stock.entry_support_height(pose.axis))
             })
             .map_or(box_height, |support| {
-                box_height.min(support - pose.tip.dot(pose.axis.get()))
+                // The lower proposal lies close to the stock boundary. Give
+                // the existing air-station certificate a contact-scale reserve.
+                let reserve = self.env.tolerance.share(ToleranceStage::Contact);
+                box_height.min(support - pose.tip.dot(pose.axis.get()) + reserve)
             })
     }
 
