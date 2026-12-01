@@ -220,7 +220,7 @@ fn blade_lead_lean_wrap_passes_posted_stock_replay() {
                 || gate.name.starts_with("leftover-mean/")
                 || (gate.name.starts_with("cusp/")
                     && (gate.name.ends_with("/height") || gate.name.ends_with("/coverage")))
-                || gate.name == "cycle-time/nominal";
+                || gate.name == "cycle-time/achievable";
             assert!(gate.pass || full_blade, "{machine}: {gate:?}");
         }
     }
