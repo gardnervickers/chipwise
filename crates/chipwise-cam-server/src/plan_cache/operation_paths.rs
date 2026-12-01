@@ -116,9 +116,10 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The default manifold produces two facings, one roughing operation,
-        // one profile, six hole-making paths and one thread mill.
-        const EXPECTED_PATHS: usize = 11;
+        // The top setup has facing, stock roughing, two spot groups, two hole
+        // groups, one thread mill and the outside profile. The bottom setup
+        // has facing, pocket roughing, one spot group and one hole group.
+        const EXPECTED_PATHS: usize = 12;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -141,6 +142,7 @@ mod tests {
                 ("top", "roughing"),
                 ("top", "outside_profile"),
                 ("bottom", "facing"),
+                ("bottom", "roughing"),
             ] {
                 assert!(plan.job.operations.iter().any(|operation| {
                     operation.setup == setup
@@ -148,6 +150,28 @@ mod tests {
                         && operation.status.as_deref() == Some("planned")
                 }));
             }
+            let bottom_roughing = plan
+                .programs
+                .iter()
+                .find(|program| program.setup == "bottom")
+                .unwrap()
+                .toolpaths
+                .iter()
+                .find(|path| path.op.0.starts_with("bottom-roughing-"))
+                .unwrap();
+            assert!(bottom_roughing.spans.iter().any(|span| {
+                let Span::ConstantAxis { axis, moves } = span else {
+                    return false;
+                };
+                *axis == -Unit3::Z
+                    && moves.iter().any(|movement| {
+                        let point = movement.curve.end();
+                        movement.kind == MoveKind::Cut
+                            && point.x.abs() < 25.0
+                            && point.y.abs() < 15.0
+                            && (7.5..=8.0).contains(&(point.z - part.bbox.min[2]))
+                    })
+            }));
             let threaded: Vec<_> = plan
                 .programs
                 .iter()
