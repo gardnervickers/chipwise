@@ -60,3 +60,76 @@ Worktree here, `robo-git commit` in reviewable steps, `CARGO_BUILD_JOBS=8`,
 (another check may be running; that is fine). Do not push. Append
 `## Status` (what changed, shared-crate changes, measured costs) and
 `## Upstream gaps`.
+
+## Status
+
+Machine profiles now define named collision solids as boxes, cylinders, or
+profile-relative STL files. Schema validation reports typed errors for bad
+mounts, geometry, and exclusions. All six generic profiles migrated from
+`lab_bodies`; the two AC profiles share the same schematic geometry.
+Workbench reads local profiles from `CHIPWISE_MACHINE_PROFILES`, and camcheck
+accepts a profile path on `--machine`. The Lab renders the validated meshes
+with the same joint attachments. [Profile schema and example](../../../crates/chipwise-kinematics/README.md).
+
+`chipwise-kinematics` evaluates the actual TCP commands. It checks machine
+bodies against other links, the tool assembly, and carried obstacles.
+Reposition expansion retries with higher retracts before reporting a
+localized failure. The sweep skips rigid pairs and uses per-pair bounds for
+relative translation and rotary travel before refining an interval. It
+refuses when the subdivision budget leaves clearance unresolved. Profiles
+without bodies bypass the machine sweep.
+
+`chipwise-contact` provides the prepared mesh and assembly clearance queries
+used by lowering and replay. Its workspace rank now places it below
+kinematics. The camcore clearance adapter supplies the active assembly and
+obstacles. Posted camcheck independently sweeps decoded commands and reports
+the blocking pair, operation, physical NC line, and part-frame location.
+
+The steep-A oracle hits the spindle nose at the low retract. Lowering raises
+the retract or refuses with the trunnion name under a restricted lift. The
+zero-pose mutation misses that collision. The head-head oracle needs both
+rotaries to bring the housing into the fixture. The pure XYZ oracle catches a
+collision between clear endpoints. The file-profile oracle loads an inch STL
+and the posted pocket and sphere samples produce identical TCP paths when
+the clear bodies are removed. The indexed bracket produced byte-identical
+NC with both profile variants. The Lab browser checks passed for the helical
+groove, pocket box, and turbine blade.
+
+### Cost
+
+`CHIPWISE_CAM_TIMINGS=1` reports aggregate machine-body query time per
+lowering or replay. The indexed bracket Workbench run used 0.35–0.61 ms per
+machine sweep. It posted 4,560 bytes and passed replay with zero measured
+collisions, gouge, and rapids through stock. A four-flat run spent 4.07 ms in
+lowering body queries and 3.96 ms in posted body queries against 3,575 ms to
+plan and commit stock. Fixed XYZ coupon checks took roughly 0.2–2.1 ms per
+program. The AC coupon checks with wider stands took roughly 24–71 ms in
+the concurrent test run. These are wall-clock observations. Budget
+enforcement in the sample tests remains opt-in.
+
+The STEP facing-plan benchmark measured the following warm planning times
+against matched XYZ profiles while other builds were running. The facing
+benchmark measures canonical planning. The indexed bracket above also
+exercises lowering, posting, and replay.
+
+| Sample | Without bodies | With bodies |
+| --- | ---: | ---: |
+| Bracket | 100.5 ms | 105.8 ms |
+| Manifold | 135.8 ms | 98.4 ms |
+| Mold | 120.4 ms | 80.7 ms |
+
+Use `CHIPWISE_SAMPLE_MACHINE` with the ignored `sample_stock_plan_timings`
+or `indexed_bracket_workbench_job` test to reproduce the comparisons.
+Load a matching bodyless profile under a distinct name through
+`CHIPWISE_MACHINE_PROFILES`.
+
+## Upstream gaps
+
+- Posted machine-body replay checks against the initial blank as an envelope
+  for the remaining stock. Indexed lowering uses the available
+  operation-boundary snapshots. Exact machine-body checks against evolving
+  replay stock would avoid conservative refusals in already cleared space.
+- Collision fidelity depends on the authored body envelopes, setup mounting,
+  gauge lengths, and work datum. The bundled geometry is schematic. Live
+  geometry calibration, controller blending, and tool-change motion remain
+  outside the software replay.
