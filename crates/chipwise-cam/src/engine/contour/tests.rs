@@ -125,6 +125,47 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
 }
 
 #[test]
+fn indexed_contour_refuses_wear_before_planning_motion() {
+    let part = analyse_step(CUBE).unwrap();
+    let job = serde_json::from_value(json!({
+        "machine":"xyza-table",
+        "workholding":"none",
+        "setups":[{"id":"top","side":"top"}],
+        "operations":[{
+            "id":"5398e9d8-8381-4ff9-9f6e-8cbf390cfa96",
+            "setup":"top",
+            "kind":"outside_profile",
+            "orientation":{"kind":"rotary","a":37.},
+            "overrides":{"compensation":"wear"},
+            "geometry":{"floor_z":0.}
+        }]
+    }))
+    .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == "5398e9d8-8381-4ff9-9f6e-8cbf390cfa96")
+        .unwrap();
+    assert_eq!(operation.status.as_deref(), Some("refused"));
+    assert!(
+        operation
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("requires a rotated work plane")
+    );
+    assert!(
+        planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .all(|path| path.op.0 != operation.id)
+    );
+}
+
+#[test]
 #[ignore = "STEP sample import and full posted contour replay"]
 fn samples_profile_through_the_app() {
     let directory = std::env::var_os("CHIPWISE_CONTOUR_SAMPLE_OUT");

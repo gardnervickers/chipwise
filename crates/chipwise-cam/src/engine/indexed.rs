@@ -1,0 +1,175 @@
+//! Resolve an operation's planning coordinates independently of the physical mount.
+
+use chipwise_geom::{Point3, PointIn, Unit3};
+use chipwise_kinematics::{Joints, MachineModel, Setup};
+use chipwise_ops_rotary::indexed::{self, Index};
+use serde_json::{Value, json};
+
+use super::{ChainGeometry, NextPlanError, environment, input_error};
+use crate::{Bounds, Job, Operation, Part, plan};
+
+pub(crate) fn resolve(
+    machine: &MachineModel,
+    mount: &Setup,
+    operation: &Operation,
+    near: Joints,
+) -> Result<Index, NextPlanError> {
+    indexed::resolve(machine, mount, operation.orientation, near).map_err(|error| {
+        NextPlanError::Strategy {
+            operation: operation.id.clone(),
+            stage: "Orientation".into(),
+            location: None,
+            message: error.to_string(),
+        }
+    })
+}
+
+// Geometry explicitly drawn for an index uses that chart. Generated planar
+// levels are recalculated and generated outside loops are sectioned anew.
+pub(crate) fn prepare(
+    index: Index,
+    mount: &Setup,
+    physical_setup: &Value,
+    operation: &Operation,
+    target: &mut Value,
+    part: &Part,
+    job: &Job,
+    stock: Bounds,
+    library: &Value,
+    chain_geometry: &ChainGeometry,
+) -> Result<Option<Value>, NextPlanError> {
+    let invalid = |message| input_error(operation, message);
+    let base_axis = Unit3::new(Point3::from_array([
+        mount.work_from_part[8],
+        mount.work_from_part[9],
+        mount.work_from_part[10],
+    ]))
+    .ok_or_else(|| invalid("Invalid setup axis".to_owned()))?;
+    if index.axis.angle_to(&base_axis) <= 1e-9 {
+        return Ok(None);
+    }
+    if operation
+        .overrides
+        .get("compensation")
+        .is_some_and(|value| value == "wear")
+    {
+        return Err(invalid(
+            "Indexed wear compensation requires a rotated work plane".into(),
+        ));
+    }
+    let mut setup = physical_setup.clone();
+    let rotation = index.frame.to_matrix().to_cols_array_2d();
+    setup["rotation"] = json!(
+        rotation[..3]
+            .iter()
+            .map(|col| &col[..3])
+            .collect::<Vec<_>>()
+    );
+    setup["stock"] = json!(
+        plan::stock_bounds(stock, &setup, false)
+            .ok_or_else(|| { invalid("Missing indexed stock bounds".into()) })?
+    );
+    // The side-depth shortcut is specific to the nominal setup axis.
+    // Checked links and cuts still see the original part-frame fixture meshes.
+    setup["vise_lowest_side_z"] = Value::Null;
+    let (env, _) = chain_geometry
+        .get_or_init(|| {
+            Ok((
+                environment::ProgramGeometry::new(part, job)?,
+                environment::import_library(library)?,
+            ))
+        })
+        .as_ref()
+        .map_err(|error| invalid(error.clone()))?;
+    let to_chart = index.frame.inverse();
+    let (bottom, top) =
+        env.part
+            .vertices()
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(bottom, top), &p| {
+                let z = to_chart.apply_point(PointIn::new(p)).into_inner().z;
+                (bottom.min(z), top.max(z))
+            });
+    let direct = operation.geometry.is_some()
+        && operation.targets.is_none()
+        && operation
+            .geometry
+            .as_ref()
+            .is_some_and(|geometry| geometry.get("template").is_none());
+    if !direct {
+        match operation.kind.as_str() {
+            "facing" => {
+                target["floor_z"] = json!(top);
+                target["target_faces"] = json!([]);
+            }
+            "outside_profile" => {
+                if operation.targets.is_some()
+                    || operation.geometry.is_some()
+                    || operation
+                        .overrides
+                        .contains_key(crate::operation_targets::WORKBENCH_TARGETS)
+                {
+                    return Err(invalid(
+                        "Supply an authored contour in the indexed chart for this selection".into(),
+                    ));
+                }
+                let floor = operation
+                    .overrides
+                    .get("floor_z_mm")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(|| (bottom + 0.5).min(top));
+                let profile = plan::indexed_profile(part, &setup, floor)
+                    .map_err(invalid)?
+                    .ok_or_else(|| {
+                        invalid("The indexed section has no resolved outside contour".into())
+                    })?;
+                for (key, value) in profile.as_object().expect("resolved outside profile") {
+                    if key != "kind" {
+                        target[key] = value.clone();
+                    }
+                }
+                target["top_z"] = json!(top);
+                target["full_depth_z"] = setup["stock"]["min"][2].clone();
+            }
+            "parallel_finish" | "waterline_finish" => {
+                target["top_z"] = setup["stock"]["max"][2].clone();
+                target["floor_z"] = json!(bottom);
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(setup))
+}
+
+pub(crate) fn words(machine: &MachineModel, joints: Joints) -> Value {
+    Value::Object(
+        machine
+            .rotaries()
+            .iter()
+            .map(|rotary| {
+                (
+                    rotary.name.as_str().to_ascii_uppercase(),
+                    json!(joints[rotary.name.index()]),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_rotary_profiles_keep_xyz_lowering_for_existing_jobs() {
+        let pm728 = crate::catalogs::machine_profile("pm728vt").unwrap();
+        assert!(!pm728.rotary_axes().is_empty());
+        assert!(pm728.tcp.is_none());
+        assert!(
+            environment::machine_model(pm728)
+                .unwrap()
+                .rotaries()
+                .is_empty()
+        );
+    }
+}

@@ -414,6 +414,7 @@ impl Default for Op {
 pub struct Readouts {
     pub power_pct: Option<f64>,
     pub feed_reduction_pct: Option<f64>,
+    pub rotary_index: BTreeMap<String, f64>,
     pub notes: Vec<Note>,
     pub z_bottom: Option<f64>,
     #[serde(flatten)]

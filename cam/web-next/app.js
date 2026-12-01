@@ -4,7 +4,7 @@ import { Viewport } from './viewport.js';
 import { atTime, jointsAt, loadSimulationManifest, loadSimulationVolume } from './simulation.js';
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
-import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
+import { bulkFeedsDialog, featuresPanel, fillAddDialog, indexAtAngle, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
 import { canDownload, dock, postPanel, readiness, readinessDetails, simPanel, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
@@ -1343,6 +1343,7 @@ const actions = {
   },
   containment:containmentDialog,
   'clear-containment':() => editOp(s.op,{reset:['containment']},'Clear containment'),
+  'clear-index':(id) => editOp(id,{orientation:null},'Use setup orientation'),
   'reset-op':() => editOp(s.op,{reset:'all'},'Reset operation overrides'),
   'reset-param':(key) => editOp(s.op,{reset:[key]},`Reset ${titleCase(key).toLowerCase()}`),
   'fix-param':(key) => {
@@ -1562,6 +1563,12 @@ function handleBinding(el, typing = false) {
       bound[Number(second)] = value;
       return {[first]:bound};
     });
+  } else if (type === 'index-angle') {
+    model.enqueue(`Change ${second} index`,(jobId,job) => {
+      const op = allOps(job).find(({id}) => id === first);
+      if (!op) return {rev:job.rev,job};
+      return api.editOp(jobId,first,{orientation:indexAtAngle(op,second,value)});
+    });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
   else if (type === 'param') {
     const reset = second === 'tabPlacement' && value !== 'auto' ? ['tabCount'] : undefined;
@@ -1641,7 +1648,7 @@ function handleBinding(el, typing = false) {
 
 function commitBinding(el) {
   const key = el.dataset.bind;
-  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:)/;
+  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:|index-angle:)/;
   if (key && el.matches('input[type=text],input[type=number],select') && persisted.test(key)) {
     if (el.type === 'number' && (el.value === '' || el.validity.badInput)) {
       el.value = submittedFields.get(key) ?? el.defaultValue;
