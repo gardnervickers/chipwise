@@ -140,90 +140,88 @@ fn time_samples(registry: &NextRegistry) {
 
 #[test]
 #[ignore = "cold mold rest planning budget"]
-fn mold_rest_plan_timings() {
+fn mold_rest_rough_plan_timings() {
+    mold_rest_plan_timing("rest_rough", "em3", 3.0);
+}
+
+#[test]
+#[ignore = "cold mold rest planning budget"]
+fn mold_rest_finish_plan_timings() {
+    mold_rest_plan_timing("rest", "bm3", 3.0);
+}
+
+#[test]
+#[ignore = "cold mold rest planning budget"]
+fn mold_rest_pencil_plan_timings() {
+    mold_rest_plan_timing("pencil", "bm3", 2.0);
+}
+
+fn mold_rest_plan_timing(kind: &str, tool: &str, budget: f64) {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
     let registry = NextRegistry::production();
     MEASURE_REST.set(true);
     let (job, first) = mold_rest_prefix(&part);
-    let mut plans = Vec::new();
-    for (kind, tool, budget) in [
-        ("rest_rough", "em3", 3.0),
-        ("rest", "bm3", 3.0),
-        ("pencil", "bm3", 2.0),
-    ] {
-        let (mut job, first) = if kind == "pencil" {
-            mold_pencil_prefix(&job)
-        } else {
-            (job.clone(), first.clone())
-        };
-        let id = add_mold_rest(&mut job, &first, kind, tool);
-        if kind == "pencil" {
-            let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
-            op.overrides.extend([
-                ("floor_z_mm".into(), json!(-11.005)),
-                (
-                    "containment".into(),
-                    json!({"minX":50.0,"maxX":58.0,"minY":65.0,"maxY":80.0}),
-                ),
-            ]);
-        }
-        let start = Instant::now();
-        let plan = Planner::default().plan_preview(&part, job).unwrap();
-        let elapsed = start.elapsed().as_secs_f64();
-        let first_op = plan
-            .job
-            .operations
-            .iter()
-            .find(|op| op.id == first)
-            .unwrap();
-        let rest_op = plan.job.operations.iter().find(|op| op.id == id).unwrap();
-        let timing = plan
-            .operation_outcomes
-            .iter()
-            .find(|op| op["id"] == id)
-            .unwrap()
-            .planning;
-        let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let (mut job, first) = if kind == "pencil" {
+        mold_pencil_prefix(&job)
+    } else {
+        (job, first)
+    };
+    let id = add_mold_rest(&mut job, &first, kind, tool);
+    if kind == "pencil" {
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        op.overrides.extend([
+            ("floor_z_mm".into(), json!(-11.005)),
+            (
+                "containment".into(),
+                json!({"minX":50.0,"maxX":58.0,"minY":65.0,"maxY":80.0}),
+            ),
+        ]);
+    }
+    let start = Instant::now();
+    let plan = Planner::default().plan_preview(&part, job).unwrap();
+    let elapsed = start.elapsed().as_secs_f64();
+    let first_op = plan
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == first)
+        .unwrap();
+    let rest_op = plan.job.operations.iter().find(|op| op.id == id).unwrap();
+    let timing = plan
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap()
+        .planning;
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    eprintln!(
+        "mold {kind}: cold {elapsed:.3}s, operation {timing:?}, first {:?}, rest {:?} {:?}, load {}",
+        first_op.status,
+        rest_op.status,
+        rest_op.reason,
+        load.trim()
+    );
+    if rest_op.status.as_deref() == Some("refused") {
         eprintln!(
-            "mold {kind}: cold {elapsed:.3}s, operation {timing:?}, first {:?}, rest {:?} {:?}, load {}",
-            first_op.status,
-            rest_op.status,
-            rest_op.reason,
-            load.trim()
+            "  cutting inputs {:?}",
+            rest_op.calculated.as_ref().map(|v| &v["notes"])
         );
-        if rest_op.status.as_deref() == Some("refused") {
-            eprintln!(
-                "  cutting inputs {:?}",
-                rest_op.calculated.as_ref().map(|v| &v["notes"])
-            );
-        }
-        let operation_s = timing.map_or(f64::INFINITY, |timing| timing.time_ms / 1000.0);
-        plans.push((
-            kind,
-            budget,
-            operation_s,
-            first_op.status.as_deref() == Some("planned"),
-            registry
-                .plan_operation(&plan, &id)
-                .map(|path| path.cutting_length())
-                .map_err(|e| e.to_string()),
-        ));
     }
     if std::env::var("CHIPWISE_ENFORCE_PLAN_BUDGET").as_deref() == Ok("1") {
-        for (kind, budget, elapsed, prefix_planned, result) in plans {
-            assert!(
-                prefix_planned,
-                "{kind}: the large-tool predecessor did not plan"
-            );
-            assert!(
-                elapsed <= budget,
-                "{kind}: {elapsed:.3}s exceeds {budget:.3}s"
-            );
-            assert!(
-                matches!(result, Ok(length) if length > 0.0),
-                "{kind}: {result:?}"
-            );
-        }
+        let operation_s = timing.map_or(f64::INFINITY, |timing| timing.time_ms / 1000.0);
+        let length = registry
+            .plan_operation(&plan, &id)
+            .map(|path| path.cutting_length());
+        assert_eq!(
+            first_op.status.as_deref(),
+            Some("planned"),
+            "{kind}: the large-tool predecessor did not plan"
+        );
+        assert!(
+            operation_s <= budget,
+            "{kind}: {operation_s:.3}s exceeds {budget:.3}s"
+        );
+        assert!(matches!(length, Ok(mm) if mm > 0.0), "{kind}: {length:?}");
     }
 }
 
