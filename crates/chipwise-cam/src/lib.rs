@@ -1883,6 +1883,7 @@ fn normalize_operations(
     if auto && let Some(offset) = settings::setup_offset_override(job, true) {
         used_offsets.insert(offset.code().into());
     }
+    let standalone_bottom = setups.len() == 1 && setups[0]["side"] == "bottom";
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -1978,6 +1979,7 @@ fn normalize_operations(
             .ok_or("setup has no operations")?;
         let surface = operation_targets::SurfaceTargets::new(part, document);
         let roughing = templates.iter().find(|op| op["kind"] == "roughing");
+        let facing = templates.iter().find(|op| op["kind"] == "facing");
         let mut entries = Vec::new();
         let mut auto_deburr = job
             .prefs
@@ -2041,7 +2043,14 @@ fn normalize_operations(
             if saved.is_none() {
                 suggestions.insert(template_id.clone());
             }
-            let mut operation = saved.unwrap_or_default();
+            let mut operation = saved.unwrap_or_else(|| Operation {
+                // A standalone bottom setup faces to size by default. Offer
+                // a separate finish of that plane as an opt-in operation.
+                enabled: !(standalone_bottom
+                    && kind == "flat_finish"
+                    && facing.is_some_and(|target| job::facing_covers_finish(target, &geometry))),
+                ..Operation::default()
+            });
             operation.id = template_id;
             operation.setup = id.clone();
             operation.kind = kind;

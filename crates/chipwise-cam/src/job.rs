@@ -762,6 +762,14 @@ pub(crate) fn facing_handoffs<'a>(
     handoffs
 }
 
+pub(crate) fn facing_covers_finish(facing: &Value, finish: &Value) -> bool {
+    let Some(z) = facing["floor_z"].as_f64() else {
+        return false;
+    };
+    let faces = finish_faces(finish, z);
+    !faces.is_empty() && faces.is_subset(&finish_faces(facing, z))
+}
+
 fn finish_faces(target: &Value, face_z: f64) -> BTreeSet<u64> {
     let regions = target["regions"]
         .as_array()
