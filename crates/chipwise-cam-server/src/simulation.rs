@@ -236,7 +236,7 @@ impl SetupSimulation {
         let started = Instant::now();
         let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
         log_timing(rev, "simulation lowering", started);
-        let part = geometry::simulation_mesh(part, planned, setup_id)?;
+        let simulation_mesh = geometry::simulation_mesh(part, planned, setup_id)?;
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = geometry::display_frame(planned, Some(setup_id))?;
@@ -318,7 +318,7 @@ impl SetupSimulation {
             &motion.moves,
             StockShape::Box { min, max },
             &tools,
-            Some(&part),
+            Some(&simulation_mesh),
             Settings {
                 finish_tolerance: tolerance,
                 ..Settings::default()
@@ -332,8 +332,8 @@ impl SetupSimulation {
             Some(flip_stock::review(
                 &stock,
                 setup,
-                &planned.plan,
-                tolerance,
+                part,
+                planned,
                 canceled,
                 &mut issues,
             )?)

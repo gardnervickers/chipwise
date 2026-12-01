@@ -968,8 +968,9 @@ async fn assert_default_flip(job: Job, name: &str) {
         );
     }
     let reported_residual = coverage["predecessorResidualMm3"].as_f64().unwrap();
+    let suppressed = coverage["predecessorSuppressedMm3"].as_f64().unwrap();
     assert!(
-        (reported_residual - residual_volume).abs() < 1e-6,
+        (reported_residual - residual_volume - suppressed).abs() < 1e-6,
         "{report}"
     );
     let mut summaries = Vec::new();
@@ -1075,6 +1076,74 @@ async fn bracket_default_bore_skips_after_adaptive_clears_it() {
     assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
     let plan = job.plan(rev(&result)).await;
     assert_bracket_flip_plans_after_skip(&job, &plan, &bore["id"]).await;
+}
+
+#[tokio::test]
+async fn bracket_adaptive_bore_stock_warnings_are_grouped() {
+    let (job, initial) = bracket().await;
+    let bore = ops(&initial)
+        .find(|op| op["name"] == "Machine 1 × Ø20 mm")
+        .unwrap();
+    // Keep the adaptive allowance in the bore so replay sees its rough skin.
+    let disabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", bore["id"].as_str().unwrap()),
+            json!({"enabled":false}),
+            rev(&initial),
+        )
+        .await;
+    let result = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind":"adaptive", "setup":initial["setups"][0]["id"],
+                "targets":{"features":["holes:20"]}
+            }),
+            rev(&disabled),
+        )
+        .await;
+    assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
+    let report = job.verify(rev(&result)).await;
+    assert_verification_passed(&report);
+    let coverage = &report["finalStock"];
+    assert_eq!(coverage["setup"], initial["setups"][1]["id"]);
+    assert_eq!(coverage["flipLeftoverMaxMm"], 0.0);
+
+    let mut features = std::collections::BTreeSet::new();
+    let mut warned_volume = 0.0;
+    for warning in report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["code"] == "predecessor_residual")
+    {
+        assert_eq!(warning["severity"], "warning");
+        let feature = warning["nearestFeature"]["id"].as_str().unwrap();
+        assert!(features.insert(feature), "duplicate warning for {feature}");
+        assert!(warning["regionCount"].as_u64().unwrap() >= 1);
+        warned_volume += warning["volumeMm3"].as_f64().unwrap();
+    }
+    assert!(
+        warned_volume > 0.0,
+        "no genuine predecessor stock warnings: {coverage}"
+    );
+    let suppressed = coverage["predecessorSuppressedMm3"].as_f64().unwrap();
+    assert!(
+        suppressed > 0.0,
+        "no isolated bore-pick specks removed: {coverage}"
+    );
+    let raw_volume = coverage["predecessorResidualMm3"].as_f64().unwrap();
+    assert!((raw_volume - warned_volume - suppressed).abs() < 1e-6);
+    let raw_regions = coverage["predecessorResidualRegions"].as_u64().unwrap();
+    assert!(features.len() < raw_regions as usize, "{coverage}");
+    eprintln!(
+        "Bracket bore pick: {raw_regions} raw regions, {} stock warning groups, {:.3} mm³ of specks suppressed, {:.3} mm³ warned",
+        features.len(),
+        suppressed,
+        warned_volume
+    );
 }
 
 async fn assert_bracket_flip_plans_after_skip(job: &Job, plan: &Value, skipped: &Value) {
