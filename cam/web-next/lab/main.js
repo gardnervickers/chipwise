@@ -260,7 +260,10 @@ function setupMachineControls() {
   machineButton.disabled = !scene.machine;
   node('machine-view-help').title = scene.machine ? '' : bundle.machine_error || 'Machine replay is unavailable for this case.';
   node('machine-controls').hidden = true;
-  node('machine-profile').textContent = machine?.profile ?? '';
+  const jerkTime = machine?.cycle_time_jerk_s;
+  node('machine-profile').textContent = !machine ? '' : Number.isFinite(jerkTime)
+    ? machine.profile + ' · Jerk-limited estimate ' + jerkTime.toFixed(3) + ' s'
+    : machine.profile;
   jointOutputs = jointNames.map((name) => {
     const label = document.createElement('span');
     label.textContent = name + '  —';

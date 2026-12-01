@@ -221,6 +221,19 @@ impl Simulation {
     /// the normalized `direction`. For an individual native dexel's exact
     /// intervals use [Self::dexel_intervals].
     pub fn ray_intervals(&self, origin: Point, direction: Point) -> Result<Vec<[f64; 2]>, String> {
+        self.collect_ray_intervals::<false>(origin, direction)
+    }
+
+    pub(super) fn ray_top(&self, origin: Point, direction: Point) -> Result<Option<f64>, String> {
+        self.collect_ray_intervals::<true>(origin, direction)
+            .map(|ranges| ranges.last().map(|range| range[1]))
+    }
+
+    fn collect_ray_intervals<const TOP_ONLY: bool>(
+        &self,
+        origin: Point,
+        direction: Point,
+    ) -> Result<Vec<[f64; 2]>, String> {
         let direction = normalize(direction).ok_or("Invalid stock query direction")?;
         if !origin.into_iter().all(f64::is_finite) {
             return Err("Invalid stock query origin".into());
@@ -261,8 +274,10 @@ impl Simulation {
         boundaries.dedup();
         let mut events = Vec::new();
         let mut result = Vec::new();
-        for pair in boundaries.windows(2) {
-            let limits = Range::new(pair[0], pair[1]);
+        let cells = boundaries.len() - 1;
+        for cell in 0..cells {
+            let i = if TOP_ONLY { cells - 1 - cell } else { cell };
+            let limits = Range::new(boundaries[i], boundaries[i + 1]);
             let index = grid.coord_index(add(
                 origin,
                 scale(direction, limits.low.midpoint(limits.high)),
@@ -313,6 +328,11 @@ impl Simulation {
                 stock += event.stock;
                 removed += event.removed;
                 start = event.s;
+            }
+            // The highest occupied cell contains the final interval's upper
+            // endpoint, even when that interval extends into lower cells.
+            if TOP_ONLY && !result.is_empty() {
+                break;
             }
         }
         Ok(result)

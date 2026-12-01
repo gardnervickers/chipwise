@@ -172,6 +172,8 @@ pub struct L4Options<'a> {
     pub dialect: &'a str,
     /// Named case transform to use as the initial part-to-work mounting.
     pub setup: Option<&'a str>,
+    /// Enable native spline output on a capable post and machine.
+    pub native_splines: bool,
 }
 
 impl<'a> L4Options<'a> {
@@ -181,6 +183,7 @@ impl<'a> L4Options<'a> {
             machine,
             dialect: "iso-tcp",
             setup: None,
+            native_splines: false,
         }
     }
 }
@@ -212,7 +215,10 @@ pub(crate) fn post_with_setup(
         case,
         machine,
         options.dialect,
-        &tcp::Options::default(),
+        &tcp::Options {
+            native_splines: options.native_splines,
+            ..tcp::Options::default()
+        },
         rigid,
     )
 }
@@ -326,6 +332,9 @@ fn lower_case_with_machine(
                 || !moves[0].kind.is_cutting()
         }
         Span::Simultaneous { samples, .. } => !samples[0].kind.is_cutting(),
+        Span::Spline { kind, .. } => {
+            *kind == chipwise_toolpath::MoveKind::Lead || !kind.is_cutting()
+        }
         Span::Cycle { .. } | Span::Reposition { .. } => true,
         Span::Event(_) => false,
     });

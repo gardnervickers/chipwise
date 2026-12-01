@@ -225,6 +225,7 @@ fn blade_barrel_posted_comparison() {
                         machine,
                         dialect,
                         setup: None,
+                        native_splines: false,
                     },
                     geometry,
                 ));

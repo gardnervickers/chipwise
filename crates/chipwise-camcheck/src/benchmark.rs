@@ -9,6 +9,18 @@ use crate::{
     metrics::Metrics,
 };
 
+/// Cycle-time observation selected by a finishing benchmark gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CycleTimeModel {
+    /// The canonical L3 clock, available in both L3 and L4 reports.
+    #[default]
+    Nominal,
+    /// The decoded exact-stop clock, gated only at L4.
+    Achievable,
+    /// The L4 scalar path estimate, requiring a machine profile with jerk.
+    JerkLimited,
+}
+
 /// Whether this run should enforce wall-clock planning budgets.
 pub fn enforce_plan_budget() -> bool {
     std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1")
@@ -39,8 +51,10 @@ pub struct Limits {
     pub cut_rotary_step_deg: f64,
     /// Maximum number of rewind repositions in the lowered program.
     pub rewind_count: usize,
-    /// Maximum achievable program duration, including dwell and event gaps, at L4.
+    /// Maximum program duration in seconds, including dwell and event gaps.
     pub cycle_time_s: f64,
+    /// Selects the measurement to which the cycle-time threshold applies.
+    pub cycle_time_model: CycleTimeModel,
 }
 
 impl Limits {
@@ -81,11 +95,33 @@ pub(crate) fn gates(case: &Case, metrics: &Metrics, limits: Limits) -> Vec<Gate>
         case.tolerance_mm,
         metrics.gouge_location.clone(),
     )];
-    if metrics.nominal_cycle_time_s.is_some() {
+    let cycle = match limits.cycle_time_model {
+        CycleTimeModel::Nominal => {
+            let (metric, seconds) = metrics
+                .nominal_cycle_time_s
+                .map_or(("cycle_time_s", metrics.cycle_time_s), |seconds| {
+                    ("nominal_cycle_time_s", seconds)
+                });
+            Some(("cycle-time/nominal", metric, Some(seconds)))
+        }
+        CycleTimeModel::Achievable => metrics.nominal_cycle_time_s.map(|_| {
+            (
+                "cycle-time/achievable",
+                "cycle_time_s",
+                Some(metrics.cycle_time_s),
+            )
+        }),
+        CycleTimeModel::JerkLimited => Some((
+            "cycle-time/jerk-limited",
+            "cycle_time_jerk_s",
+            metrics.cycle_time_jerk_s,
+        )),
+    };
+    if let Some((name, metric, seconds)) = cycle {
         gates.push(Gate::at_most(
-            "cycle-time/achievable",
-            "cycle_time_s",
-            Some(metrics.cycle_time_s),
+            name,
+            metric,
+            seconds,
             limits.cycle_time_s,
             None,
         ));

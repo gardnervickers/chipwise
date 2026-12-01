@@ -22,7 +22,7 @@ use chipwise_tools::ToolKind;
 use super::{MeshBuilder, taper_barrel, tool};
 use crate::{
     Case, Error, Fixture, NamedTransform, Operation,
-    benchmark::Limits,
+    benchmark::{CycleTimeModel, Limits},
     case::geom_error,
     cusp::{CuspSpec, CuspTarget},
     gate::Threshold,
@@ -411,6 +411,7 @@ pub(super) fn build() -> Result<Case, Error> {
         cut_rotary_step_deg: 35.0,
         rewind_count: 0,
         cycle_time_s: 1800.0,
+        cycle_time_model: CycleTimeModel::Achievable,
     });
     case.cusp = [
         (AIRFOIL_FACES[0], Unit3::NEG_Y),

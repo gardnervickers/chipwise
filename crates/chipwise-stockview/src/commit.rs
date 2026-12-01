@@ -635,6 +635,28 @@ fn lower(
                     )?;
                 }
             }
+            Span::Spline {
+                axis,
+                curve,
+                kind,
+                feed,
+                ..
+            } => {
+                let polyline = curve
+                    .linearize(chord)
+                    .map_err(|error| StockError::Geometry(error.to_string()))?;
+                replay.chord_bound = replay.chord_bound.max(polyline.deviation_mm);
+                for pair in polyline.points.windows(2) {
+                    let [from, to] = [pair[0], pair[1]];
+                    items(0).push(
+                        &mut replay,
+                        [fixed(from, *axis), fixed(to, *axis)],
+                        *kind,
+                        *feed,
+                        from.distance(to),
+                    )?;
+                }
+            }
             Span::Cycle { axis, cycle, holes } => {
                 let mut previous: Option<Point3> = None;
                 for (index, hole) in holes.iter().enumerate() {
