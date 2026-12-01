@@ -85,13 +85,15 @@ impl NextPlanner for Planner {
             },
             link_options(),
         )?;
-        planned.path.spans.insert(
-            0,
-            Span::Event(MachineEvent::Spindle {
-                rpm,
-                direction: SpindleDirection::Cw,
-            }),
-        );
+        if let Some(path) = &mut planned.path {
+            path.spans.insert(
+                0,
+                Span::Event(MachineEvent::Spindle {
+                    rpm,
+                    direction: SpindleDirection::Cw,
+                }),
+            );
+        }
         Ok(planned)
     }
 }

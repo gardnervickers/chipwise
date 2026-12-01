@@ -70,40 +70,45 @@ kernels use plain add, subtract, multiply, and comparisons, with no fused
 operations. AArch64 uses baseline NEON. Scalar traversal handles other
 targets and machines without the dispatched instruction set.
 
-Candidate packets store triangle bounds as separate coordinate columns in
-BVH leaf order. Axial grid blocks also share planar bounds. Box and radial
-reach filters consume those columns and emit ordered candidate IDs.
-Tilted clearance applies the clipped axial band box during the segment
-traversal. Segment slabs, contact witnesses, and pruning against an
-evolving best hit use the exact scalar predicates. For GPU integration and
-the conservative mask contract, see [the backend module](src/backend.rs).
+BVH leaf packets filter triangle bounds in leaf order. Oblique segment
+traversal tests siblings together with conservative slabs and applies the
+exact slab predicate at leaves. Candidate IDs are returned in ascending
+order. Axial grids share one expanded gather per block. Upright blocks
+use exact translated radial and axial bounds. Tilted blocks use inflated
+projected bounds and transform surviving points with the original
+subtract-then-rotate expression. The CPU solves witnesses and tie-breaks.
+[`CandidateCull`](src/locate/grid_filter.rs) is the device extension point
+for conservative radial packets.
 
-The mold fixture was profiled on the scalar source before SIMD changes.
-macOS `sample` could not attach in the sandbox, so the profile used
-instrumented elapsed counters and the existing clearance and planning
-stage timings. In a one-worker axial run, the first 131,072 queries spent
-about 1.02 s of 2.10 s gathering candidates, with 0.39 s in the separate
-grid filter. For the 45° directional workload, the first 131,072 queries
-took 21.57 s, and the first 32,768 candidate projections took 2.18 s.
-Moving-axis clearance replay averaged 8,453 candidate triangles per
-sweep. That scan included about 1.28 ms of narrow work and 1.26 ms of
-candidate overhead per sweep under instrumentation. The mold STEP
-parallel planning run spent 1.12 s in Contact and 1.14 s in Clearance.
-Waterline spent 0.83 s in Pattern, 3.37 s in Clearance, and 1.74 s in
-Linking. These counters guided the choice of filters. Sweep subdivision,
-witness solving, and connector searches retain their scalar evaluation order.
+Immutable meshes share BVH data across planners. Parallel construction
+preserves serial node and primitive order, and winding moments are built
+on demand. Adaptive guide sampling processes small packets sequentially
+on its guide worker. Stock snapshot engagement also uses point probes
+and distributes independent poses across workers. Chronological replay
+retains ring packets.
 
-Reproduce alternating scalar and SIMD release medians with the same
-Rayon worker count for each backend:
+On Apple Silicon, the mold fixture gave these release medians in
+milliseconds (scalar / NEON).
+
+| Workload | 1 Rayon worker | 8 Rayon workers |
+|---|---:|---:|
+| Axial grid | 2,168 / 2,206 | 327 / 339 |
+| Directional locate | 2,729 / 2,443 | 387 / 355 |
+| Push fibres | 655 / 657 | 97.8 / 99.2 |
+| Pose clearance | 572 / 544 | 75.1 / 69.9 |
+
+For 600 snapshot engagement poses, the new batch took 3.54 ms with one
+worker and 0.60 ms with eight. Main at `f49af44` took 3.74 and 3.72 ms
+using the per-pose API in input order.
+
+The release timing tests report alternating medians and check equivalent
+outputs. Repeat with `RAYON_NUM_THREADS=1` and `8`.
 
 ```sh
-RAYON_NUM_THREADS=4 cargo test --locked --release -p chipwise-contact --test locate_mold mold_contact_backend_timing -- --ignored --nocapture
-RAYON_NUM_THREADS=4 cargo test --locked --release -p chipwise-stockview --lib stock_batch_timing -- --ignored --nocapture
-RAYON_NUM_THREADS=4 cargo test --locked --release -p chipwise-cam --lib sample_contact_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-contact --test locate_mold mold_contact_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-stockview --lib stock_pose_backend_timing -- --ignored --nocapture
+cargo test --locked --release -p chipwise-cam --lib sample_contact_backend_timing -- --ignored --nocapture
 ```
-
-The sample plan benchmark prints the operation outcomes alongside
-timings, including entry refusals on the default stock and fixture.
 
 ## Axial solver
 

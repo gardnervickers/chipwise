@@ -264,12 +264,9 @@ fn visit_leaf<S: Simd>(
             )
         };
         let keep = simd.and_m64s(test(0), simd.and_m64s(test(1), test(2)));
-        let mut flags = [0.0; 4];
-        simd.partial_store_f64s(
-            &mut flags[..lanes],
-            simd.select_f64s_m64s(keep, simd.splat_f64s(1.0), simd.splat_f64s(0.0)),
-        );
-        for (lane, flag) in flags[..lanes].iter().enumerate() {
+        let flags = simd.select_f64s_m64s(keep, simd.splat_f64s(1.0), simd.splat_f64s(0.0));
+        let flags: &[f64] = pulp::bytemuck::cast_slice(std::slice::from_ref(&flags));
+        for (lane, flag) in flags.iter().enumerate() {
             let primitive = &bvh.data.primitives[start + lane];
             if *flag != 0.0 && query.refine(&primitive.bounds) {
                 out.push(primitive.triangle);

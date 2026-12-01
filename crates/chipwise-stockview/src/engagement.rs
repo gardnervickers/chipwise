@@ -157,7 +157,7 @@ impl Prepared {
     }
 
     pub(crate) fn at(&self, model: &impl Model, pose: Pose, heading: Unit3) -> Result<Engagement> {
-        self.evaluate(
+        self.evaluate::<false>(
             pose,
             heading.get(),
             Vec3::ZERO,
@@ -165,10 +165,7 @@ impl Prepared {
             model
                 .dexel_blank()
                 .map(|blank| (model.pitch() / 2.0_f64.sqrt(), blank)),
-            Probes::new(
-                |point| model.contains(point),
-                |points: &[Point3], flags: &mut [bool]| model.contains_batch(points, flags),
-            ),
+            Probes::scalar(|point| model.contains(point)),
         )
     }
 
@@ -204,7 +201,7 @@ impl Prepared {
         })
     }
 
-    fn evaluate(
+    fn evaluate<const BATCH: bool>(
         &self,
         pose: Pose,
         velocity: Vec3,
@@ -256,7 +253,12 @@ impl Prepared {
         let mut resolved = [0.0_f64; 2]; // coverage, equivalent width
         let mut unresolved = [0.0_f64; 2];
         let occupied = &probes.point;
-        let mut ring_masks = vec![0; self.angles.len().div_ceil(64)];
+        let mut ring_masks = if BATCH {
+            vec![0; self.angles.len().div_ceil(64)]
+        } else {
+            Vec::new()
+        };
+        let mut ring_scratch = BATCH.then(probes::Scratch::default);
         for &ring in &self.rings {
             let center = pose.tip + axis * ring.z;
             // Normal of r(z) is (radial - r'(z)*axis). Rotation also
@@ -310,27 +312,26 @@ impl Prepared {
                 let mut result = Vec::new();
                 let step = TAU / self.angles.len() as f64;
                 let inside = |sin, cos| forward_test(sin, cos) && occupied(on_ring(sin, cos));
-                if let Some(batch) = &probes.batch {
-                    probes::sampled_angles(
+                if BATCH {
+                    ring_scratch.as_mut().unwrap().sampled_angles(
                         &mut ring_masks,
                         &self.angles,
                         |sin, cos| forward_test(sin, cos).then(|| on_ring(sin, cos)),
-                        batch,
+                        probes.batch.as_ref().unwrap(),
                     );
                 }
-                let sample_inside = |i: usize| {
-                    if probes.batch.is_some() {
+                let sample_inside = |i: usize, sin, cos| {
+                    if BATCH {
                         ring_masks[i / 64] & (1 << (i % 64)) != 0
                     } else {
-                        let (_, sin, cos) = self.angles[i];
                         inside(sin, cos)
                     }
                 };
                 let last_index = self.angles.len() - 1;
-                let first_angle = self.angles[0].0;
-                let last_angle = self.angles[last_index].0;
-                let first = sample_inside(0);
-                let last = sample_inside(last_index);
+                let (first_angle, first_sin, first_cos) = self.angles[0];
+                let (last_angle, last_sin, last_cos) = self.angles[last_index];
+                let first = sample_inside(0, first_sin, first_cos);
+                let last = sample_inside(last_index, last_sin, last_cos);
                 let seam = (first != last)
                     .then(|| refine_angle(last_angle, first_angle + TAU, last, &inside));
                 let mut previous = first;
@@ -341,8 +342,8 @@ impl Prepared {
                     }
                     start = boundary - TAU;
                 }
-                for (i, &(angle, _, _)) in self.angles.iter().enumerate().skip(1) {
-                    let current = sample_inside(i);
+                for (i, &(angle, sin, cos)) in self.angles.iter().enumerate().skip(1) {
+                    let current = sample_inside(i, sin, cos);
                     if previous != current {
                         let boundary = refine_angle(angle - step, angle, previous, &inside);
                         if previous {
@@ -604,7 +605,7 @@ fn along_with<const BATCH: bool>(
                             axis,
                         };
                         let time_s = m.t0 + (m.t1 - m.t0) * f;
-                        let engagement = prepared.evaluate(
+                        let engagement = prepared.evaluate::<BATCH>(
                             pose,
                             translation / travel,
                             omega.cross(axis.get()) / travel,

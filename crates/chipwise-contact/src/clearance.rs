@@ -123,6 +123,7 @@ mod checker;
 mod extended;
 mod narrow;
 mod pose_query;
+mod removal;
 mod scene;
 mod solid;
 mod support;

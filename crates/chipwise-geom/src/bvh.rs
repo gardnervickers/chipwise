@@ -7,6 +7,9 @@ mod primitive;
 mod section;
 mod winding;
 
+#[cfg(test)]
+mod candidate_tests;
+
 pub use section::SectionLoop;
 
 use crate::mesh::{checked_range, norm};
@@ -112,6 +115,8 @@ impl PartialEq for BvhCache {
 struct BvhData {
     primitives: Vec<Primitive>,
     nodes: Vec<Node>,
+    // These lazy initializers run on Rayon workers. They must finish
+    // serially, without waiting for work from any other worker.
     winding: OnceLock<Vec<winding::Expansion>>,
     leaf_bounds: OnceLock<packet::LeafBounds>,
     oriented_boundary: OnceLock<Vec<([u32; 2], usize)>>,

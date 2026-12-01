@@ -192,12 +192,9 @@ impl WithSimd for Filter<'_> {
                 };
                 let distance = simd.add_f64s(square_delta(0), square_delta(1));
                 let keep = simd.less_than_or_equal_f64s(distance, load(self.packet.reach_squared));
-                let mut values = [0.0; 4];
-                simd.partial_store_f64s(
-                    &mut values[..lanes],
-                    simd.select_f64s_m64s(keep, distance, simd.splat_f64s(-1.0)),
-                );
-                for (lane, &distance_squared) in values[..lanes].iter().enumerate() {
+                let values = simd.select_f64s_m64s(keep, distance, simd.splat_f64s(-1.0));
+                let values: &[f64] = pulp::bytemuck::cast_slice(std::slice::from_ref(&values));
+                for (lane, &distance_squared) in values.iter().enumerate() {
                     if distance_squared >= 0.0 {
                         self.matches.push(RadialMatch {
                             query: query as u32,

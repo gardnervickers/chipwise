@@ -1,4 +1,8 @@
 //! Stock adapter for part-frame clearance scenes.
+mod sweep;
+
+pub use sweep::swept_stock_clear;
+
 use crate::{
     Model, Result, StockBlank, StockError,
     section::{circle_segments, corners},

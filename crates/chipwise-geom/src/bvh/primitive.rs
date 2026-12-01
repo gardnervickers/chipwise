@@ -228,7 +228,7 @@ impl SegmentBounds {
     }
 }
 
-fn slabs(
+pub(super) fn slabs(
     min: Point3,
     max: Point3,
     origin: Point3,

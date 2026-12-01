@@ -512,3 +512,185 @@ fn grid_prunes_before_transform_and_replays_custom_candidates() {
         }
     }
 }
+
+#[test]
+fn seeded_grids_match_scalar_points_across_blocks_and_scales() {
+    let mut rng = Random(0x8b84_1392_b91a_5be1);
+    let pools = [1, 2, 8].map(|n| ThreadPoolBuilder::new().num_threads(n).build().unwrap());
+    let budget = ToleranceBudget::finishing();
+    for scale in [1e-9_f64, 1.0, 1e6, 1e100, 0.75e140, 1.25e140, 1e145] {
+        for trial in 0..5 {
+            let center = rng.vector() * scale;
+            let mut vertices = Vec::new();
+            let mut triangles = Vec::new();
+            for i in 0..36 {
+                let anchor = center + rng.vector() * (scale * 3.0);
+                let extent = if i % 3 == 0 {
+                    scale * 0.8
+                } else {
+                    scale * 0.05
+                };
+                let index = vertices.len() as u32;
+                vertices.extend((0..3).map(|_| anchor + rng.vector() * extent));
+                triangles.push([index, index + 1, index + 2]);
+            }
+            if trial % 2 == 0 {
+                let index = vertices.len() as u32;
+                let far = 2e140;
+                vertices.extend([
+                    Vec3::splat(far),
+                    Vec3::new(far, far, -far),
+                    Vec3::new(far, -far, far),
+                ]);
+                triangles.push([index, index + 1, index + 2]);
+            }
+            let mesh = mesh(vertices, triangles);
+            let bvh = Bvh::new(&mesh);
+            let shape = if trial % 2 == 0 {
+                CutterShape::Flat {
+                    diameter: 2.0 * scale,
+                }
+            } else {
+                CutterShape::Ball {
+                    diameter: 2.0 * scale,
+                }
+            };
+            let cutter = Cutter::new(shape, 3.0 * scale).unwrap();
+            let point = Locator::new(&bvh, &cutter, 0.0, &budget)
+                .unwrap()
+                .with_backend(ContactBackend::Scalar);
+            let simd = Locator::new(&bvh, &cutter, 0.0, &budget).unwrap();
+            let tilted = Unit3::new(Vec3::Z + rng.vector() * 0.75).unwrap();
+            for axis in [Unit3::Z, tilted] {
+                let x_dir = if axis == Unit3::Z {
+                    Unit3::X
+                } else {
+                    Unit3::new(axis.get().cross(Vec3::Y)).unwrap()
+                };
+                let z = axis.get().normalize();
+                let x = x_dir.get().normalize();
+                let x = (x - z * x.dot(z)).normalize();
+                let y = z.cross(x);
+                for width in 1..=8 {
+                    let grid = LocateGrid {
+                        origin: center + rng.vector() * (0.3 * scale),
+                        axis,
+                        x_dir,
+                        nx: width * 2 + 1,
+                        ny: 3,
+                        step: scale / (width as f64 + 0.375),
+                        t_min: -3.5 * scale,
+                        t_max: (if trial % 2 == 0 { 1.2 } else { 4.8 }) * scale,
+                    };
+                    assert_eq!(
+                        ((cutter.profile().max_radius() / grid.step) as usize).clamp(1, 8),
+                        width
+                    );
+                    let expected: Vec<_> = (0..grid.nx * grid.ny)
+                        .map(|i| {
+                            let guide = grid.origin
+                                + x * ((i % grid.nx) as f64 * grid.step)
+                                + y * ((i / grid.nx) as f64 * grid.step);
+                            point.locate(&LocateQuery::axial(guide, axis, grid.t_min, grid.t_max))
+                        })
+                        .collect();
+                    for (n, pool) in pools.iter().enumerate() {
+                        for locator in [&point, &simd] {
+                            let actual = pool.install(|| locator.locate_grid(&grid).unwrap());
+                            assert_eq!(expected.len(), actual.len());
+                            for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
+                                assert_eq!(
+                                    serde_json::to_vec(a).unwrap(),
+                                    serde_json::to_vec(b).unwrap(),
+                                    "scale {scale}, trial {trial}, block {width}, pool {}, index {i}, grid {grid:?}: {a:?} vs {b:?}",
+                                    [1, 2, 8][n],
+                                );
+                                same_bits(a, b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn batched_gouge_and_sweeps_keep_authorized_removal() {
+    use chipwise_contact::{
+        LinearMove, SweepOptions, SweepStatus, gouge, swept_gouge, swept_gouge_batch,
+    };
+    use chipwise_geom::removal::{RemovalPlane, RemovalVolume, RemovalVolumes};
+
+    let floor = mesh(
+        vec![
+            Point3::new(-4.0, -4.0, 0.0),
+            Point3::new(4.0, -4.0, 0.0),
+            Point3::new(4.0, 4.0, 0.0),
+            Point3::new(-4.0, 4.0, 0.0),
+        ],
+        vec![[0, 1, 2], [0, 2, 3]],
+    );
+    let tool = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 1.0 }, 2.0).unwrap(),
+        AssemblyGeometry {
+            stickout: 5.0,
+            shank_diameter: 1.0,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let pose = |x| ToolPose {
+        tip: Point3::new(x, 0.0, -0.25),
+        axis: Unit3::Z,
+    };
+    let poses = [pose(-1.0), pose(1.0)];
+    let motions = [LinearMove::new(poses[0], poses[1], &tool).unwrap()];
+    let options = SweepOptions::default();
+    let volume = RemovalVolume::new(
+        Aabb3 {
+            min: Point3::splat(-3.0),
+            max: Point3::splat(3.0),
+        },
+        vec![RemovalPlane {
+            at: Point3::new(0.0, 0.0, 3.0),
+            normal: Unit3::Z,
+        }],
+    )
+    .unwrap();
+
+    for backend in [ContactBackend::Scalar, ContactBackend::Simd] {
+        let mut scene = ClearanceScene::with_backend(backend);
+        scene.add_part("floor", &floor, 0.0, 0.0).unwrap();
+        let forbidden = gouge(&scene, &tool, poses[0], options.tolerance).unwrap();
+        assert!(forbidden.gouging);
+        assert!(!matches!(
+            swept_gouge(&scene, &tool, &motions[0], options)
+                .unwrap()
+                .status,
+            SweepStatus::Clear
+        ));
+
+        scene.set_authorized_removal(RemovalVolumes::new(vec![volume.clone()]));
+        let batch = gouge_batch(&scene, &tool, &poses, options.tolerance);
+        for (&pose, report) in poses.iter().zip(batch) {
+            let expected = gouge(&scene, &tool, pose, options.tolerance).unwrap();
+            assert!(!expected.gouging);
+            let actual = report.unwrap();
+            assert_eq!(expected, actual);
+            assert_eq!(gouge_bits(&expected), gouge_bits(&actual));
+        }
+        let sweep = swept_gouge(&scene, &tool, &motions[0], options).unwrap();
+        let batch = swept_gouge_batch(&scene, &tool, &motions, options)
+            .pop()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(sweep.status, SweepStatus::Clear));
+        assert_eq!(sweep, batch);
+        assert_eq!(sweep.min_sampled.to_bits(), batch.min_sampled.to_bits());
+        assert_eq!(sweep.lower_bound.to_bits(), batch.lower_bound.to_bits());
+    }
+}

@@ -148,7 +148,7 @@ fn engagement_batches_match_point_probes() {
         let results = view.engagement_batch(profile, &queries, density);
         assert_eq!(results.len(), queries.len());
         for ((pose, heading), batched) in queries.iter().zip(results) {
-            let scalar = prepared.evaluate(
+            let scalar = prepared.evaluate::<false>(
                 *pose,
                 heading.get(),
                 Vec3::ZERO,

@@ -189,7 +189,17 @@ fn resolve_inner(
             "Supply a positive mesh-normal crease angle at most pi radians.",
         ));
     }
-    let stock_bounds = env.stock_bounds(&job.op, Stage::Clearance)?;
+    let local_bounds = options
+        .local_stock_bounds
+        .then(|| {
+            env.stock
+                .and_then(chipwise_stockview::StockView::local_clearance_bounds)
+        })
+        .flatten();
+    let stock_bounds = match local_bounds {
+        Some(bounds) => Some(bounds),
+        None => env.stock_bounds(&job.op, Stage::Clearance)?,
+    };
     if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,
@@ -1154,7 +1164,10 @@ impl PassResolver<'_, '_, '_> {
         let mut prefetched = guide
             .filter(|_| {
                 check_only
-                    && matches!(job.collision_response, CollisionResponse::Fail)
+                    && matches!(
+                        job.collision_response,
+                        CollisionResponse::Fail | CollisionResponse::Trim
+                    )
                     && located.samples.len() >= 8
                     && rayon::current_num_threads() > 1
             })
@@ -1496,6 +1509,7 @@ impl PassResolver<'_, '_, '_> {
         &self,
         sample: &PoseSample,
         report: Result<PoseReport, chipwise_contact::ContactError>,
+        measure: bool,
     ) -> (Result<PoseReport, PlanError>, PlanWork) {
         (
             report.map_err(|error| {
@@ -1507,19 +1521,20 @@ impl PassResolver<'_, '_, '_> {
                 )
             }),
             PlanWork {
-                pose_clearance_checks: 1,
-                pose_gouge_checks: 1,
+                pose_clearance_checks: usize::from(measure),
+                pose_gouge_checks: usize::from(measure),
                 ..PlanWork::default()
             },
         )
     }
 
-    // Fail-only check passes keep the input poses. Selection and avoid predicates
-    // still run at their original sites. Only merge work for the queries the
-    // ordered loop consumes, and check any changed adjacency there.
+    // Fail and Trim preserve each accepted pose. Selection and avoid
+    // predicates still run in order. Consume cached chords only when both
+    // poses are adjacent in the current piece after trimming.
     fn prefetch_checks(&self, located: &Located, guide: &WorkGuide) -> Vec<PrefetchedChecks> {
         let ResolveCtx { job, env, sweep } = self.context;
         let parameters = located.guide_parameters.as_deref().unwrap_or_default();
+        let measure = stats::enabled();
         const PACKET: usize = 16;
         let canceled = || env.cancellation.check(&job.op, Stage::Clearance).is_err();
         let mut reports = Vec::with_capacity(located.samples.len());
@@ -1538,7 +1553,7 @@ impl PassResolver<'_, '_, '_> {
             .zip(&located.samples)
             .enumerate()
             .map(|(i, (report, to))| {
-                let pose_check = self.prefetched_pose(to, report);
+                let pose_check = self.prefetched_pose(to, report, measure);
                 let sweep = i.checked_sub(1).and_then(|prior| {
                     if canceled()
                         || located.splits[prior].is_some()
@@ -1572,7 +1587,7 @@ impl PassResolver<'_, '_, '_> {
                         return Some((
                             Ok(None),
                             PlanWork {
-                                bounded_path_checks: 1,
+                                bounded_path_checks: usize::from(measure),
                                 ..PlanWork::default()
                             },
                         ));
@@ -1591,6 +1606,8 @@ impl PassResolver<'_, '_, '_> {
                 return Vec::new();
             }
             let curves: Vec<_> = packet.iter().map(|(_, motion)| motion.curve()).collect();
+            // Match check_sweep: record evaluations from completed queries,
+            // and check cutting gouge only once assembly clearance succeeds.
             let checked = scene_sweeps(
                 env.scene,
                 env.assembly,
@@ -1611,7 +1628,7 @@ impl PassResolver<'_, '_, '_> {
                     result
                         .map(|block| block.map(|b| b.parameter()))
                         .map_err(error),
-                    work,
+                    if measure { work } else { PlanWork::default() },
                 ));
             }
         }

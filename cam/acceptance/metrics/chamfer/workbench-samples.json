@@ -1,0 +1,84 @@
+{
+  "samples": [
+    {
+      "sample": "bracket",
+      "status": "planned",
+      "cold_plan_ms": 468.59477,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 2,
+      "replay": {
+        "chamfer_cut_arcs": 4,
+        "chamfer_posted_cut_arcs": 4,
+        "posted_arcs": 10,
+        "gouge_mm": 0.0,
+        "collisions": 0,
+        "spacing_mm": 0.25,
+        "posted_bytes": 3135,
+        "width_error_mm": 0.040000000000489415,
+        "width_limit_mm": 0.1,
+        "width_probes": 172,
+        "sharp_width_probes": 0
+      }
+    },
+    {
+      "sample": "manifold",
+      "status": "planned",
+      "cold_plan_ms": 853.43057,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 34,
+      "replay": {
+        "chamfer_cut_arcs": 2,
+        "chamfer_posted_cut_arcs": 2,
+        "posted_arcs": 6,
+        "gouge_mm": 0.0,
+        "collisions": 0,
+        "spacing_mm": 0.25,
+        "posted_bytes": 1796,
+        "width_error_mm": 0.09249306736209917,
+        "width_limit_mm": 0.1,
+        "width_probes": 12,
+        "sharp_width_probes": 12
+      }
+    },
+    {
+      "sample": "mold",
+      "status": "planned",
+      "cold_plan_ms": 252.125915,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 14,
+      "replay": {
+        "chamfer_cut_arcs": 2,
+        "chamfer_posted_cut_arcs": 2,
+        "posted_arcs": 6,
+        "gouge_mm": 0.0,
+        "collisions": 0,
+        "spacing_mm": 0.25,
+        "posted_bytes": 2017,
+        "width_error_mm": 0.09371125246489953,
+        "width_limit_mm": 0.1,
+        "width_probes": 12,
+        "sharp_width_probes": 12
+      }
+    },
+    {
+      "sample": "bracket-bottom",
+      "status": "planned",
+      "cold_plan_ms": 17.538626,
+      "job_tolerance_mm": 0.1,
+      "skip_notes": 2,
+      "replay": {
+        "chamfer_cut_arcs": 0,
+        "chamfer_posted_cut_arcs": 0,
+        "posted_arcs": 2,
+        "gouge_mm": 0.0,
+        "collisions": 0,
+        "spacing_mm": 0.25,
+        "posted_bytes": 2016,
+        "width_error_mm": 0.04000000000001373,
+        "width_limit_mm": 0.1,
+        "width_probes": 63,
+        "sharp_width_probes": 63
+      }
+    }
+  ]
+}

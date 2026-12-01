@@ -93,6 +93,9 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
+    let (face_ids, edges) = plan::chamfer_edge_data(&loaded, &mesh["edges"]);
+    mesh["edge_face_ids"] = json!(face_ids);
+    mesh["chamfer_edges"] = json!(edges);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
@@ -111,6 +114,8 @@ pub struct SetupProgram {
     pub toolpaths: Vec<Toolpath>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub allowances: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_removal: BTreeMap<String, chipwise_geom::removal::RemovalVolumes>,
     /// Fixed physical index by operation, in unwrapped XYZABC notation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotary_indexes: BTreeMap<String, chipwise_kinematics::Joints>,
@@ -651,6 +656,7 @@ fn plan_inner(
         });
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
+        let mut authorized_removal = BTreeMap::new();
         let mut rotary_indexes = BTreeMap::new();
         let mut incoming_stock = BTreeMap::new();
         let mut near = [0.0; 6];
@@ -787,8 +793,21 @@ fn plan_inner(
                     planning = Some(activity);
                     match result {
                         Ok(result) => {
-                            outcome["status"] = json!("planned");
-                            allowances.insert(id.clone(), result.allowance);
+                            if !result.chamfer_notes.is_empty() {
+                                outcome["chamfer_notes"] =
+                                    engine::chamfer::notes_json(&result.chamfer_notes);
+                            }
+                            if result.path.is_some() {
+                                outcome["status"] = json!("planned");
+                                allowances.insert(id.clone(), result.allowance);
+                            } else {
+                                outcome["status"] = json!("skipped");
+                                outcome["reason"] =
+                                    outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
+                                        || json!("No eligible chamfer edges"),
+                                        |message| json!(message),
+                                    );
+                            }
                             Some(result)
                         }
                         Err(error) => {
@@ -801,7 +820,6 @@ fn plan_inner(
             };
             let operation = &mut job.operations[operation_index];
             if let Some(planned) = planned {
-                let path = planned.path;
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
                         for (key, value) in readouts {
@@ -812,21 +830,30 @@ fn plan_inner(
                         operation.readouts["operationNotes"] = json!(execution.notes);
                     }
                 }
-                operation.tool_ids.push(path.tool.0.clone());
-                if let Some(index) = index {
-                    near = index.joints;
-                    rotary_indexes.insert(id.clone(), near);
-                    operation.readouts["rotaryIndex"] = engine::indexed::words(&kinematics, near);
-                    if let Some(snapshot) = job_stock.query_view() {
-                        incoming_stock.insert(id.clone(), snapshot);
+                if let Some(path) = planned.path {
+                    if !planned.authorized_removal.is_empty() {
+                        authorized_removal.insert(id.clone(), planned.authorized_removal);
                     }
+                    operation.tool_ids.push(path.tool.0.clone());
+                    if let Some(index) = index {
+                        near = index.joints;
+                        rotary_indexes.insert(id.clone(), near);
+                        operation.readouts["rotaryIndex"] =
+                            engine::indexed::words(&kinematics, near);
+                        if let Some(snapshot) = job_stock.query_view() {
+                            incoming_stock.insert(id.clone(), snapshot);
+                        }
+                    }
+                    if path.cutting_length() > 0. {
+                        cutting_operations.insert(id.clone());
+                    }
+                    toolpaths.push(path);
                 }
-                if path.cutting_length() > 0. {
-                    cutting_operations.insert(id.clone());
-                }
-                toolpaths.push(path);
             }
             publish_operation(operation, &outcome);
+            if let Some(notes) = outcome.get("chamfer_notes") {
+                operation.readouts["chamferNotes"] = notes.clone();
+            }
             if !registry.supports(&operation.kind) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
             }
@@ -855,6 +882,7 @@ fn plan_inner(
             work_offset: offset,
             toolpaths,
             allowances,
+            authorized_removal,
             rotary_indexes,
             incoming_stock,
         });
@@ -926,6 +954,7 @@ fn plan_inner(
         {
             program.toolpaths.retain(|path| path.op.0 != id);
             program.allowances.remove(&id);
+            program.authorized_removal.remove(&id);
             program.rotary_indexes.remove(&id);
             program.incoming_stock.remove(&id);
         }

@@ -1,0 +1,232 @@
+{
+  "case_id": "chamfer/through-hole",
+  "gates": [
+    {
+      "limit": 0.0,
+      "location": null,
+      "metric": "validation_error_count",
+      "name": "validation",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.18,
+      "location": null,
+      "metric": "gouge_max_mm",
+      "name": "gouge",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.0,
+      "location": null,
+      "metric": "collision_count",
+      "name": "collisions",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.0,
+      "location": null,
+      "metric": "rapid_through_stock_count",
+      "name": "rapid_through_stock",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.18,
+      "location": null,
+      "metric": "leftover_max_mm",
+      "name": "leftover/chamfer/bevel",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.1,
+      "location": null,
+      "metric": "absolute_error",
+      "name": "chamfer-width",
+      "pass": true,
+      "value": 0.042573
+    },
+    {
+      "limit": 0.01,
+      "location": null,
+      "metric": "tip_deviation_mm",
+      "name": "l5/tip",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.01,
+      "location": null,
+      "metric": "axis_lever_deviation_mm",
+      "name": "l5/axis",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 0.005,
+      "location": null,
+      "metric": "axis_deviation_rad",
+      "name": "l5/axis_angle",
+      "pass": true,
+      "value": 0.0
+    },
+    {
+      "limit": 5.227588,
+      "location": null,
+      "metric": "removed_volume_mm3",
+      "name": "l5/removed_volume_mm3",
+      "pass": true,
+      "value": 0.032321
+    },
+    {
+      "limit": 5.227588,
+      "location": null,
+      "metric": "leftover_volume_mm3",
+      "name": "l5/leftover_volume_mm3",
+      "pass": true,
+      "value": 0.037565
+    },
+    {
+      "limit": 0.09,
+      "location": null,
+      "metric": "leftover_max_mm",
+      "name": "l5/leftover_max_mm",
+      "pass": true,
+      "value": 0.013601
+    }
+  ],
+  "level": "l4",
+  "metrics": {
+    "air_cut_fraction": null,
+    "axial_engagement_max_mm": null,
+    "collisions": [],
+    "cusp_height_mm": {},
+    "cycle_time_s": 10.566603,
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "expectations": {
+      "chamfer-width": {
+        "location": {
+          "item": null,
+          "op_id": "chamfer",
+          "point_mm": [
+            0.954594,
+            0.954594,
+            -0.16
+          ],
+          "span": null
+        },
+        "value": 0.042573
+      }
+    },
+    "faces": {
+      "bevel": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_location": null,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.009483,
+        "leftover_volume_mm3": 0.0
+      }
+    },
+    "gouge_location": null,
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "joint_limit_margin": 481.86,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.004788,
+    "leftover_volume_mm3": 0.0,
+    "per_operation": {
+      "chamfer": {
+        "allowance_mm": 0.0,
+        "collision_count": 0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_location": null,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.004788,
+          "leftover_volume_mm3": 0.0
+        },
+        "faces": {
+          "bevel": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_location": null,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.009483,
+            "leftover_volume_mm3": 0.0
+          }
+        },
+        "motion_window_s": 8.25927
+      },
+      "prepare-hole": {
+        "allowance_mm": 0.0,
+        "collision_count": 0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_location": {
+            "item": null,
+            "op_id": "prepare-hole",
+            "point_mm": [
+              1.172323,
+              0.675767,
+              0.0
+            ],
+            "span": null
+          },
+          "leftover_max_mm": 0.211998,
+          "leftover_p95_mm": 0.05408,
+          "leftover_volume_mm3": 0.467562
+        },
+        "faces": {},
+        "motion_window_s": 2.307333
+      }
+    },
+    "point_count": null,
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "removed_volume_mm3": 5.621287,
+    "rotary_rate_max": 0.0,
+    "sim_spacing_mm": 0.04,
+    "sweep_move_count": 647,
+    "tolerance_used": {
+      "chamfer": {
+        "used": {
+          "contact": 0.0,
+          "fitting": 0.0,
+          "orientation": 0.0,
+          "post": 0.0,
+          "tessellation": 0.019855
+        }
+      },
+      "prepare-hole": {
+        "used": {
+          "contact": 0.0,
+          "fitting": 0.0,
+          "orientation": 0.0,
+          "post": 0.0,
+          "tessellation": 0.0
+        }
+      }
+    },
+    "validation": []
+  },
+  "mutations": [],
+  "passed": true,
+  "posted_cut_arcs": 4,
+  "schema_version": 1,
+  "spacing_mm": 0.04,
+  "tier": "fast",
+  "transforms": [],
+  "validation": []
+}

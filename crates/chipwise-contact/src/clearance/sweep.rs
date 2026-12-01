@@ -1,5 +1,5 @@
 use chipwise_cutter::{Assembly, Profile};
-use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,11 @@ pub trait PoseCurve: Send + Sync {
         None
     }
 
+    /// An exact part-frame tip curve for a fixed tool axis, when available.
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        None
+    }
+
     /// Conservative bounds on the entire tip motion and its fixed axis, if known.
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
         None
@@ -51,6 +56,10 @@ impl<T: PoseCurve + ?Sized> PoseCurve for &T {
 
     fn covered_radius(&self) -> Option<f64> {
         (**self).covered_radius()
+    }
+
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        (**self).fixed_curve()
     }
 
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
@@ -145,6 +154,16 @@ impl PoseCurve for LinearMove {
 
     fn covered_radius(&self) -> Option<f64> {
         Some(self.radius)
+    }
+
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        (self.start.axis == self.end.axis)
+            .then(|| {
+                Curve3::line(self.start.tip, self.end.tip)
+                    .ok()
+                    .map(|curve| (curve, self.start.axis))
+            })
+            .flatten()
     }
 
     fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
@@ -419,6 +438,9 @@ fn sweep_cutting(
     curve: &dyn PoseCurve,
     options: SweepOptions,
 ) -> Result<SweptGouge, ContactError> {
+    if let Some(report) = authorized_sweep(scene, solids, curve, options) {
+        return Ok(report);
+    }
     sweep(curve, options, radius, |pose, cartesian| {
         let evaluated = evaluate(
             scene,
@@ -434,6 +456,78 @@ fn sweep_cutting(
             evaluated.gouge,
             evaluated.certificate,
         ))
+    })
+}
+
+fn authorized_sweep(
+    scene: &ClearanceScene<'_>,
+    tool: &Prepared,
+    path: &dyn PoseCurve,
+    options: SweepOptions,
+) -> Option<SweptGouge> {
+    if scene.authorized_removal.is_empty() || options.validate().is_err() {
+        return None;
+    }
+    let (curve, axis) = path.fixed_curve()?;
+    let chord = (options.tolerance / 20.0).min(0.005);
+    let count = curve.segments_for_chord_error(chord);
+    if count == 0 || count >= options.max_evaluations {
+        return None;
+    }
+    let points = curve.flatten(chord);
+    if points.len() < 2 || points.len() > options.max_evaluations {
+        return None;
+    }
+    // Prove the entire untranslated assembly part by part against the
+    // original design. Clearance here applies only to cutting solids.
+    let margin = scene
+        .obstacles
+        .iter()
+        .filter(|obstacle| obstacle.kind == super::scene::ObstacleKind::Part)
+        .map(|obstacle| obstacle.allowance)
+        .fold(0.0, f64::max);
+    let reserve = chord + options.required_margin + margin;
+    let remaining = points.len() - 1;
+    for (i, endpoints) in points.windows(2).enumerate() {
+        let from = ToolPose {
+            tip: endpoints[0],
+            axis,
+        };
+        if scene
+            .obstacles
+            .iter()
+            .filter(|obstacle| obstacle.kind == super::scene::ObstacleKind::Part)
+            .any(|obstacle| {
+                tool.cutting.iter().any(|solid| {
+                    !super::removal::chord_clear(
+                        obstacle.source.as_ref(),
+                        &scene.authorized_removal,
+                        solid,
+                        from,
+                        endpoints[1],
+                        reserve,
+                    )
+                })
+            })
+        {
+            return Some(SweptReport {
+                status: SweepStatus::Unknown {
+                    s_range: [
+                        i as f64 / remaining as f64,
+                        (i + 1) as f64 / remaining as f64,
+                    ],
+                },
+                lower_bound: f64::NEG_INFINITY,
+                min_sampled: f64::INFINITY,
+                evaluations: i + 1,
+            });
+        }
+    }
+    Some(SweptReport {
+        status: SweepStatus::Clear,
+        lower_bound: options.tolerance + options.required_margin,
+        min_sampled: f64::INFINITY,
+        evaluations: remaining,
     })
 }
 

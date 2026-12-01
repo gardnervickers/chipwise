@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     extended,
     narrow::{self, OpenProbe, Precision, Witness},
+    removal,
     scene::{ClearanceScene, Obstacle, ObstacleKind},
     solid::{
         Exclusion, Feature, MAX_COORDINATE, PlacedTool, Prepared, Solid, prepare_assembly,
@@ -364,16 +365,27 @@ pub(super) fn evaluate(
                 cutoff: threshold + motion_margin.unwrap_or(0.0),
                 motion: motion_margin.is_some(),
             };
-            let distance = narrow::query_distance(
-                source,
-                &placed,
-                solid,
-                exclusion,
-                precision,
-                axial.as_ref(),
-                cartesian,
-                scene.backend() == crate::ContactBackend::Simd,
-            )?;
+            let distance = if is_gouge && !scene.authorized_removal.is_empty() && {
+                let bounds = placed.bounds(solid).expanded(tol);
+                scene
+                    .authorized_removal
+                    .cells()
+                    .iter()
+                    .any(|cell| cell.bounds().intersects(&bounds))
+            } {
+                removal::distance(source, &scene.authorized_removal, &placed, solid, precision)
+            } else {
+                narrow::query_distance(
+                    source,
+                    &placed,
+                    solid,
+                    exclusion,
+                    precision,
+                    axial.as_ref(),
+                    cartesian,
+                    scene.backend() == crate::ContactBackend::Simd,
+                )?
+            };
             let lower = distance.lower - debit;
             let sampled = distance
                 .witness

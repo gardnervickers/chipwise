@@ -59,6 +59,9 @@ impl BranchSlabs {
     /// enclosing box also handles stationary axes.
     #[inline(always)]
     pub(super) fn children<S: Simd>(&self, simd: S, coarse: &Aabb3, children: [&Aabb3; 2]) -> u8 {
+        // Pulp loads/stores only the two supplied lanes, including when
+        // the dispatched vector is wider. Traversal never calls this for Scalar.
+        assert!(S::F64_LANES >= 2);
         let mut enter = simd.splat_f64s(0.0);
         let mut exit = simd.splat_f64s(1.0);
         let mut keep = simd.equal_f64s(enter, enter);
