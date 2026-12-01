@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { viewportMenu } from './browser.mjs';
 
 const button = (page,name) => page.getByRole('button',{name,exact:true});
 const colourModes = ['Operation','Plain','Deviation'];
@@ -95,20 +96,18 @@ export async function checkCoincidentSurfaces(page,regions,screens) {
     const {viewport} = window.playbackWorkbench;
     return viewport.layers.Part.children.length && viewport.fitted;
   });
-  await page.locator('#view-display > summary').click();
-  await page.locator('#view-display [data-action="sim-layer"][data-value="tool"]').click();
-  await page.locator('#view-display > summary').click();
-  const settings = page.locator('#verification-settings');
-  await settings.locator('summary').click();
-  const modes = settings.getByRole('radiogroup',{name:'Colour stock by'});
+  // Isolate the two surfaces from the path and tool overlays for pixel comparisons.
+  await button(await viewportMenu(page,'layers'),'Toolpaths').click();
+  await button(await viewportMenu(page,'display'),'Tool + holder').click();
   await mkdir(screens,{recursive:true});
   const failures = [];
   const partMatrices = [];
   for (const view of ['machine','part']) {
-    await button(page,view === 'machine' ? 'Machine view' : 'Part view').click();
+    await button(await viewportMenu(page,'camera'),view === 'machine' ? 'Machine view' : 'Part view').click();
     partMatrices.push(await page.evaluate(() => window.playbackWorkbench.viewport.partFrame.matrix.toArray()));
     for (const mode of colourModes) {
-      await modes.getByRole('radio',{name:mode,exact:true}).click();
+      const display = await viewportMenu(page,'display');
+      await display.getByRole('radio',{name:mode,exact:true}).click();
       const {partShown,volumeShown,surfaces} = await sampleFrames(page,regions);
       const stats = Object.fromEntries(Object.entries(surfaces).map(([name,pixels]) => [name,rates(pixels)]));
       const problems = [];

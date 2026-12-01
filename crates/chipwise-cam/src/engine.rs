@@ -28,7 +28,9 @@ pub mod environment;
 mod facing;
 pub(crate) mod indexed;
 mod next_surface;
+mod next_swarf;
 pub(crate) mod operation_cache;
+pub(crate) mod refusal;
 mod roughing;
 pub(crate) mod stock;
 mod trace;
@@ -78,6 +80,16 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    Index {
+        operation: String,
+        source: std::sync::Arc<chipwise_ops_rotary::indexed::IndexError>,
+    },
+    Pipeline {
+        linear_lead_proven: bool,
+        source: Box<chipwise_camcore::pipeline::PlanError>,
+        stage: String,
+        message: String,
+    },
     Strategy {
         operation: String,
         stage: String,
@@ -94,6 +106,13 @@ impl fmt::Display for NextPlanError {
                 write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::Index { operation, source } => write!(f, "{operation} (Orientation): {source}"),
+            Self::Pipeline {
+                source,
+                stage,
+                message,
+                ..
+            } => write!(f, "{} ({stage}): {message}", source.op.0),
             Self::Strategy {
                 operation,
                 stage,
@@ -185,6 +204,7 @@ impl NextRegistry {
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("roughing", roughing::Planner::default());
             registry.register("scallop_finish", next_surface::FinishingPlanner);
+            registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
             registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
@@ -253,6 +273,12 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
         operation: operation.id.clone(),
         message: message.into(),
     }
+}
+
+fn uses_swarf(job: &Job) -> bool {
+    job.operations
+        .iter()
+        .any(|operation| operation.enabled && operation.kind == "swarf_finish")
 }
 
 pub(crate) type ChainGeometry =

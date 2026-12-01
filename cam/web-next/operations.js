@@ -1,4 +1,8 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, directions, displayNumber, featureLabel, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+
+import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary } from './geometry-panels.js';
+import { wearControls, wearPatch, wearSummary } from './wear.js';
+import { isTargetPanel, matchesFilter, targetControls, targetDraft, targetPatch, targetRow, targetSummary } from './target-panel.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -16,6 +20,7 @@ const passAngle = num('passAngle','Pass angle','°');
 const stepover = num('stepover','Stepover','mm');
 const stepoverPct = num('stepoverPct','Stepover %','%');
 const stepdown = num('stepdown','Stepdown','mm');
+const floorZ = num('floorZ','Depth limit Z','mm');
 const walls = num('leaveWalls','Leave on walls','mm');
 const floors = num('leaveFloors','Leave on floors','mm');
 const engagement = num('radialEngagementPct','Radial engagement','%');
@@ -35,13 +40,13 @@ const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('p
 const bore = [num('depth','Depth','mm'),stepdown,stepover];
 
 const strategies = {
-  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),pattern,passAngle,linking,direction],
+  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),floorZ,pattern,passAngle,linking,direction],
   adaptive:pocket, pocket, rest:pocket, slot:pocket,
   rough3d:rough, restRough:rough,
   contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
     num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
-    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,num('breakthrough','Breakthrough','mm'),
+    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,floorZ,num('breakthrough','Breakthrough','mm'),
     select('compensation','Compensation',options('computer','wear')),
     select('leadInType','Lead in',profileLeads),num('leadInSize','Lead-in length or radius','mm'),
     select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
@@ -57,7 +62,7 @@ const aliases = {
   face:'facing', 'flat-finish':'flatFinish', flat_finish:'flatFinish', finish:'flatFinish',
   roughing:'rough3d', '3d-rough':'rough3d', rough_3d:'rough3d', 'rest-rough':'restRough', rest_rough:'restRough',
   parallel_finish:'parallel', waterline_finish:'waterline', scallop_finish:'scallop',
-  wall_finish:'wallFinish', outside_profile:'contour', edge_chamfer:'chamfer', holes:'drill',
+  wall_finish:'wallFinish', outside_profile:'contour', profile:'contour', edge_chamfer:'chamfer', holes:'drill',
   'thread-mill':'threadMill', thread_mill:'threadMill', 'peck-drill':'peck', deburr:'chamfer',
 };
 const knownFields = [...new Map(Object.values(strategies).flat().map((definition) => [definition[0],definition])).values()];
@@ -67,32 +72,62 @@ const common = [
   select('coolant','Coolant',choices(['job','Job setting'],...coolantModes)),
 ];
 const advancedProfile = new Set(['breakthrough','compensation','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
-const indexedKinds = new Set(['facing','contour','trace','parallel','waterline']);
 
-export function indexAtAngle(op, joint, angle) {
-  const previous = op.orientation?.kind === 'rotary' ? op.orientation : Object.fromEntries(
-    Object.entries(op.readouts?.rotaryIndex || {}).map(([axis,value]) => [axis.toLowerCase(),value]),
-  );
-  return { ...previous, kind:'rotary', [joint.toLowerCase()]:angle };
+export function selectionRows(s, op) {
+  const kind = aliases[op.kind] || op.kind;
+  const rows = [targetRow(s,op,kind),...geometryRows(s,op,kind)];
+  if (kind === 'contour') {
+    rows.splice(rows.findIndex(({key}) => key === 'axis'),0,{
+      key:'compensation',label:'Compensation',value:wearSummary(s,op),
+      changed:op.params?.compensation?.value === 'wear',editable:true,
+    });
+  }
+  return rows;
 }
 
-function rotaryIndexControls(op, kind, joints) {
-  if (!joints?.length || !indexedKinds.has(kind)) return '';
-  const authored = op.orientation;
-  const rotary = authored?.kind === 'rotary';
-  const resolved = op.readouts?.rotaryIndex;
-  const value = (joint) => rotary ? authored[joint.toLowerCase()] ?? 0 : resolved?.[joint];
-  const fields = joints.map((joint) => field(`index-${joint}`,`${joint} angle`,value(joint),{
-    type:'number',unit:'°',bind:`index-angle:${op.id}:${joint}`,
-  })).join('');
-  const positions = joints.filter((joint) => Number.isFinite(resolved?.[joint]));
-  const planned = rotary && positions.some((joint) => Math.abs(resolved[joint] - value(joint)) > 1e-6)
-    ? hint(`Planned ${positions.map((joint) => joint + fmt(resolved[joint],'°')).join(', ')}`) : '';
-  const vector = authored?.kind === 'tool_axis' ? hint(
-    `Tool axis [${authored.axis.map((part) => displayNumber(part,4)).join(', ')}]. Editing an angle replaces the vector.`,
-  ) : '';
-  const clear = authored ? link('Use setup orientation','clear-index',{value:op.id}) : '';
-  return section('Rotary index', fields + planned + vector + clear);
+export function startPanel(s, op, row, bounds) {
+  const {key} = row;
+  const targets = isTargetPanel(key);
+  const draft = targets ? targetDraft(s,op,key) : key === 'compensation'
+    ? {mode:op.params?.compensation?.value ?? 'computer'} : geometryDraft(s,op,key,bounds);
+  const mode = draft.features?.length ? 'Features' : draft.edges?.length || op.kind === 'chamfer' ||
+    key === 'walls' && !draft.faces?.length ? 'Edges' : 'Faces';
+  return {...row,opId:op.id,rev:s.job.rev,draft,initial:structuredClone(draft),mode,
+    filter:mode.toLowerCase(),query:''};
+}
+
+export function panelPatch(s, op, panel) {
+  const {key,draft,initial} = panel;
+  if (isTargetPanel(key)) return targetPatch(panel);
+  if (key === 'compensation') return initial.mode === draft.mode ? null : wearPatch(draft.mode);
+  return geometryPatch(s,op,key,draft);
+}
+
+export function panelFooter(s, op, panel) {
+  const {key,draft} = panel;
+  const change = panelPatch(s,op,panel);
+  const before = key === 'boundary' ? geometrySummary(s,op,key,panel.initial) : panel.value;
+  let updated;
+  if (isTargetPanel(key)) updated = change ? targetSummary(key,draft) : before;
+  else if (key === 'compensation') updated = wearSummary(s,op,draft.mode);
+  else updated = geometrySummary(s,op,key,draft);
+  return `<p>${h(before)} → <strong>${h(updated)}</strong></p><div class="actions">
+    ${button('Cancel','cancel-panel')}${button('Apply and plan','apply-panel',{style:'primary',disabled:!change || s.pending})}</div>`;
+}
+
+function focusedPanel(s, op, panel) {
+  const {key,draft} = panel;
+  const controls = isTargetPanel(key) ? targetControls(s,op,panel) : key === 'compensation'
+    ? wearControls(s,op,draft.mode) : geometryControls(s,op,key,draft);
+  return `<header class="op-heading">${link('‹ '+op.name,'cancel-panel')}<h2>${h(panel.label)}</h2></header>
+    <div class="pbody op-inspector focused-panel">${controls}</div>
+    <footer class="panel-footer">${panelFooter(s,op,panel)}</footer>`;
+}
+
+function rowMarkup(row, disabled) {
+  const contents = `<span>${h(row.label)}</span><span class="row-value${row.changed ? ' changed' : ''}">${h(row.value)}</span>`;
+  return row.editable ? `<button type="button" class="selection-row" data-action="open-panel" data-value="${h(row.key)}" ${disabled ? 'disabled' : ''}>
+    ${contents}<span aria-hidden="true">›</span></button>` : `<div class="selection-row">${contents}</div>`;
 }
 
 function operationKind(s, kind) {
@@ -130,8 +165,6 @@ function booleanParameter(op, key, label, id = `param-${key}`) {
   return check(id,label,Boolean(p?.value),`param:${op.id}:${key}`) +
     (p?.source === 'override' ? resetControl(key,label,p.calc) : '');
 }
-
-const hasTargets = (targets) => targets?.filter || ['faces','edges','features'].some((type) => targets?.[type]?.length);
 
 function tabs(op) {
   const enabled = Boolean(op.params?.holdingTabs?.value);
@@ -181,10 +214,35 @@ function cycleTime(op) {
   </details>`;
 }
 
+function refusalPanel(s, op, color) {
+  const {title,detail,code,actions = []} = op.refusal;
+  const buttons = [];
+  const xyz = refusalSetupPoint(op);
+  if (xyz) buttons.push(button(code === 'entry_blocked' ? 'Show entry' : 'Show location','refusal-location'));
+  for (const [i,action] of actions.entries()) {
+    if (action.patch) buttons.push(button(action.label,'refusal-patch',{value:i,style:i === 0 ? 'primary' : 'small',disabled:s.pending}));
+    else if (action.field) buttons.push(button(action.label,'refusal-field',{value:action.field}));
+  }
+  const lead = actions.find(({patch}) => patch?.params?.leadInType)?.patch.params;
+  const oldLead = op.params?.leadInType?.value;
+  const leadName = (type) => profileLeads.find(([key]) => key === type)?.[1] || type;
+  const change = oldLead && lead && Number.isFinite(lead.leadInSize)
+    ? `Lead in ${leadName(oldLead)} → ${leadName(lead.leadInType)} ${lead.leadInSize.toFixed(2)} mm` : '';
+  return `<section class="op-refusal note ${color}">
+    <strong>${h(title)}</strong>${detail ? `<p>${h(detail)}</p>` : ''}
+    ${xyz ? `<p class="mono">Setup ${xyz.map((v,i) => 'XYZ'[i] + v.toFixed(2)).join(' ')}</p>` : ''}
+    ${buttons.length ? `<div class="actions">${buttons.join('')}</div>` : ''}
+    ${change ? `<p>${h(change)}</p>` : ''}
+    ${op.reason && op.reason !== detail && op.reason !== title ? `<details id="refusal-${h(op.id)}"><summary>Planner message</summary><p>${h(op.reason)}</p></details>` : ''}
+  </section>`;
+}
+
 export function opPanel(s) {
   const op = activeOp(s);
   if (!op) return `<header class="phead"><h2>Operations</h2></header><div class="sect">${note('Select an operation to inspect its geometry, tool and parameters.')}
     <p>${button('+ Add operation…','add-op')} ${button('Choose geometry…','choose-targets')}</p></div>`;
+  if (s.panel?.opId === op.id) return focusedPanel(s,op,s.panel);
+  const rows = selectionRows(s,op);
   const [status, color, reason] = opState(op,s.planning);
   const kind = aliases[op.kind] || op.kind;
   const catalog = operationKind(s,kind);
@@ -217,17 +275,11 @@ export function opPanel(s) {
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
   const machine = s.machines.find((m) => m.id === s.job.settings.machine?.profileId);
   const power = s.job.settings.machine?.powerKw ?? machine?.powerKw;
-  const selectedFilters = targetFilters(op.targets?.filter);
-  const geometry = [
-    ...selectedFilters.map((id) => filters.find(([key]) => key === id)?.[1] || id),
-    ...['faces','edges','features'].flatMap((key) => {
-      const count = op.targets?.[key]?.length || 0;
-      return count ? [`${count} ${count === 1 ? key.slice(0,-1) : key}`] : [];
-    }),
-  ].join(' · ');
-  const limit = op.params?.containment?.value;
+  const panelFields = new Set();
+  if (rows.some(({key}) => key === 'limits')) ['floorZ','slopeMin','slopeMax'].forEach((key) => panelFields.add(key));
+  if (kind === 'contour') ['floorZ','breakthrough','compensation'].forEach((key) => panelFields.add(key));
   const allowance = finishAllowances(s.job.settings.prefs?.finishAllowance);
-  const visibleStrategy = strategy.filter(([key]) => key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value');
+  const visibleStrategy = strategy.filter(([key]) => !panelFields.has(key) && (key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value'));
   const essentialKeys = {
     facing:['totalDepth','stepoverPct','stepover','stepdown'],
     contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
@@ -250,7 +302,7 @@ export function opPanel(s) {
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
   const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
-    ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
+    ? hint('Every pass runs in the same direction, with retracts between passes.') : '') +
     (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
@@ -275,19 +327,20 @@ export function opPanel(s) {
     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
     (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
+  const findings = s.step === 'paths' ? selectionProblems(s).filter((p) => !(op.refusal && p.source === 'operationOutcome')) : [];
+  const openFindings = findings.filter((p) => !p.accepted);
   return `<header class="op-heading">
-      <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>
+      <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${openFindings.some(blocksPosting) ? 'bad' : color}">${h(statusText)}${openFindings.length ? ` · ${openFindings.length} problem${openFindings.length === 1 ? '' : 's'}` : ''}</span></div>
       <h2>${h(op.name)}</h2>
     </header>
     <div class="pbody op-inspector">
-      ${status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
+      ${op.refusal && !s.planning && op.enabled !== false ? refusalPanel(s,op,color) :
+        status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
         op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
+      ${findings.length ? section('Problems',problemList(s,'focus',findings)) : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
-      <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
-        ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
-        ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
-      ${rotaryIndexControls(op,kind,machine?.rotaryAxes)}
+      <section class="selection-rows" aria-label="Operation geometry">${rows.map((row) => rowMarkup(row,s.pending || s.planning)).join('')}</section>
       ${op.edgeNotes?.length ? section('Edges to review',`<ul>${op.edgeNotes.map(({id,reason}) => {
         const edge = s.features.find((feature) => feature.id === id);
         return `<li>${h(edge ? `${featureLabel(edge)} · ${id}` : id)}. ${h(reason)}</li>`;
@@ -297,21 +350,18 @@ export function opPanel(s) {
       ${section('Feeds & speeds',feedFields.map(param).join('') + contourCutReadouts(contourPasses) +
         feedReadouts(readouts) + [...powerNotes,...(readouts.operationNotes || [])].map(hint).join(''),
         {extra:link('Bulk edit…','bulk-feeds')})}
-      ${cycleTime(op)}
+      ${s.planning || s.job.planRevision === null ? '' : cycleTime(op)}
       <details class="op-more" id="more-${h(op.id)}" ${invalidAdvanced ? 'open' : ''}>
         <summary>More parameters</summary>
         ${section('Operation',field('op-name','Operation name',op.name,{bind:`op:${op.id}:name`}) +
           (op.skippedFeatures || []).map(({feature,reason}) => note(feature ? `${feature} · ${reason}` : reason,'warn')).join(''))}
-        ${section('Geometry & containment',`
-          <p>Job fixtures &amp; keep-outs · ${s.job.fixtures?.items?.length || 0}</p>
-          <p class="actions">${h(limit ? Object.values(limit).map((v) => fmt(v,' mm')).join(' · ') : 'Whole part')}
-          ${button(limit ? 'Edit region…' : 'Limit to region…','containment',{name:'Edit containment region'})}${limit ? button('Clear region','clear-containment') : ''}</p>` +
-          (kind === 'chamfer' ? `<fieldset><legend>Edges</legend>
+        ${section('Geometry',`<p>Job fixtures &amp; keep-outs · ${s.job.fixtures?.items?.length || 0}</p>` +
+          (kind === 'chamfer' ? `<fieldset><legend>Edge filters</legend>
             ${filters.slice(1).reverse().map(([filter,label]) => {
               const edges = s.features.filter((feature) => matchesFilter(feature,filter));
               return check(`chamfer-${filter}`,`${filter === 'allOuterTopEdges' ? 'All top outer profile edges' : label} (${edges.length})`,
-                selectedFilters.includes(filter) || (edges.length > 0 && edges.every((f) => op.targets?.edges?.includes(f.id))),`chamfer:${filter}`);
-            }).join('')}${button('Selected edges…','edit-targets')}</fieldset>` : ''))}
+                targetFilters(op.targets?.filter).includes(filter) || (edges.length > 0 && edges.every((f) => op.targets?.edges?.includes(f.id))),`chamfer:${filter}`);
+            }).join('')}</fieldset>` : ''))}
         ${regions(s,op)}
         ${kind === 'contour' ? section('Workholding',tabs(op)) : ''}
         ${advancedStrategy || finishNote ? section('Strategy',advancedStrategy + finishNote) : ''}
@@ -370,28 +420,6 @@ export function bulkFeedsDialog(s, material) {
       ['chipLoad','Chip load (mm/tooth)'],['scaleSpeeds','Scale spindle and feeds (%)'])}) +
     field('bulk-value','Value',material ? 100 : '',{type:'number',min:1e-9,extra:'required'}) +
     `<p id="bulk-scale-help" class="hint"${material ? '' : ' hidden'}>100% keeps the current rates. Relative edits use the planned cutting values.</p>`;
-}
-
-export function matchesFilter(feature, filter) {
-  const tags = feature.tags || [];
-  return (filter === 'allTopFaces' && feature.kind === 'face' && tags.includes('top')) ||
-    (filter === 'allHoleEdges' && feature.kind === 'edge' && tags.includes('hole-edge')) ||
-    (filter === 'allOuterTopEdges' && feature.kind === 'edge' && tags.includes('outer'));
-}
-
-export function featuresPanel(s, draft, filter, query) {
-  const list = s.features.filter((feature) => {
-    const category = featureTargets(feature);
-    return (!filter || (filter === 'holes' ? feature.kind === 'hole' : filter === 'faces' || filter === 'edges' || filter === 'features' ? category === filter : matchesFilter(feature,filter))) &&
-      `${feature.id} ${featureLabel(feature)} ${feature.tags?.join(' ') || ''}`.toLowerCase().includes(query.toLowerCase());
-  });
-  const count = Object.values(draft).flat().length;
-  return field('target-filter','Show geometry',filter,{options:choices(['','All geometry'],['faces','Faces'],['edges','Edges'],['features','Features'],...filters,['holes','All holes']),bind:'target-filter'}) +
-    field('target-search','Find by ID, size, or hole diameter',query,{bind:'target-search'}) +
-    `<p class="actions">${button('Select all shown','all-targets')}${button('Clear checked','clear-targets')} <span>${count} selected</span></p>
-    <div class="target-list">${list.map((feature) => check(`geometry-${feature.id}`,
-      `${featureLabel(feature)} · ${feature.id}`,draft[featureTargets(feature)]?.includes(feature.id),
-      `target-row:${feature.id}`)).join('') || hint('No matching geometry.')}</div>`;
 }
 
 export function setupForOp(job, id) {

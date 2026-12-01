@@ -3,8 +3,12 @@ const base = new URL(document.querySelector('meta[name="chipwise-api"]')?.conten
 const url = (path) => new URL(path, base).href;
 const jobPath = (id, tail = '') => `/api/jobs/${encodeURIComponent(id)}${tail}`;
 const opPath = (id, op) => jobPath(id, `/ops/${encodeURIComponent(op)}`);
-const withSetup = (path, setup) => setup == null ? path :
-  `${path}${path.includes('?') ? '&' : '?'}setup=${encodeURIComponent(setup)}`;
+function withSetup(path, setup, rev) {
+  const query = new URLSearchParams();
+  if (setup != null) query.set('setup',setup);
+  if (rev != null) query.set('rev',rev);
+  return query.size ? path + (path.includes('?') ? '&' : '?') + query : path;
+}
 const revisions = new Map();
 
 export class ApiError extends Error {
@@ -85,15 +89,14 @@ export const api = {
   },
   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
   job: (id) => request(jobPath(id)),
-  mesh: (id, what, setup, signal) => request(withSetup(jobPath(id, `/mesh?what=${what}`),setup), {format:'arrayBuffer',signal}),
+  mesh: (id, what, setup, signal, rev) => request(withSetup(jobPath(id, `/mesh?what=${what}`),setup,rev), {format:'arrayBuffer',signal}),
   simulationUrl(id, rev, setup, resolution) {
     const query = new URLSearchParams({rev,setup,resolution});
     return url(jobPath(id, `/sim?${query}`));
   },
-  finalStock: (id, rev, setup, signal) => request(withSetup(jobPath(id, `/verify/stock?rev=${rev}`),setup), {format:'arrayBuffer',signal}),
-  features: (id, setup, signal) => request(withSetup(jobPath(id, '/features'),setup), {signal}),
-  async paths(id, ops, signal, setup) {
-    return readToolpaths(await request(withSetup(jobPath(id, `/toolpaths?ops=${ops.join(',')}`),setup), {signal}));
+  features: (id, setup, signal, rev) => request(withSetup(jobPath(id, '/features'),setup,rev), {signal}),
+  async paths(id, ops, signal, setup, rev) {
+    return readToolpaths(await request(withSetup(jobPath(id, `/toolpaths?ops=${ops.join(',')}`),setup,rev), {signal}));
   },
   settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
   saveTool: (id, tool, body) => request(jobPath(id, `/tools/${encodeURIComponent(tool)}`), { method:'PUT', body }),

@@ -134,6 +134,83 @@ fn plan_files(workspace: &Path) -> Vec<PathBuf> {
 }
 
 #[tokio::test]
+async fn saved_contour_region_refuses_only_that_operation_on_restore_and_reopen() {
+    let workspace = tempfile::tempdir().unwrap();
+    let app = router(Some(workspace.path().to_owned())).unwrap();
+    let job = route(&upload(&app, CUBE, None, StatusCode::ACCEPTED).await);
+    let planned = wait_for_plan(&app, &job).await;
+    let ops = planned["setups"][0]["ops"].as_array().unwrap();
+    let contour = ops.iter().find(|op| op["kind"] == "contour").unwrap();
+    let id = contour["id"].as_str().unwrap();
+    let file = format!("{job}/file");
+    let mut saved = json_request(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    let bounds = json!({"minX":0, "maxX":10, "minY":0, "maxY":10});
+    saved["ops"][id]["params"]["containment"] = bounds.clone();
+    let restored = json_request(&app, "PUT", &file, saved.clone(), StatusCode::OK).await;
+
+    // Older jobs can also store the region directly on the native operation.
+    saved["ops"][id]["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("containment");
+    let native = saved["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    native["overrides"]["containment"] = bounds.clone();
+    let reopened = json_request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"saved":saved}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let reopened = route(&reopened);
+    for (route, job) in [
+        (&job, restored["job"].clone()),
+        (&reopened, wait_for_plan(&app, &reopened).await),
+    ] {
+        let ops = job["setups"][0]["ops"].as_array().unwrap();
+        let refused = ops.iter().find(|op| op["id"] == id).unwrap();
+        assert!(refused["refusal"].is_object());
+        assert!(
+            refused["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Contour containment")
+        );
+        assert_eq!(refused["params"]["containment"]["value"], bounds);
+        assert!(
+            ops.iter()
+                .any(|op| op["kind"] == "facing" && op["status"] == "generated")
+        );
+        let path = format!("{route}/ops/{id}");
+        json_request(
+            &app,
+            "POST",
+            &format!("{path}/duplicate"),
+            json!({}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        let cleared = json_request(
+            &app,
+            "PATCH",
+            &path,
+            json!({"reset":["containment"]}),
+            StatusCode::OK,
+        )
+        .await;
+        assert!(cleared["op"]["params"]["containment"].is_null());
+        assert_eq!(cleared["op"]["status"], contour["status"]);
+        wait_for_verification(&app, route).await;
+    }
+}
+
+#[tokio::test]
 async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input() {
     let workspace = tempfile::tempdir().unwrap();
     let new_app = || router(Some(workspace.path().to_owned())).unwrap();

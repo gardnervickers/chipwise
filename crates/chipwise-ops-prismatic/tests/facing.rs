@@ -627,7 +627,7 @@ fn facing_finishing_depth_and_invalid_stepover() {
 }
 
 #[test]
-fn facing_uses_the_open_end_or_refuses_the_row() {
+fn facing_one_way_refuses_a_row_that_would_have_to_reverse() {
     let mut case = fixture::plate();
     case.fixtures.push(
         Fixture::box_from_bounds(
@@ -638,17 +638,34 @@ fn facing_uses_the_open_end_or_refuses_the_row() {
         .unwrap(),
     );
     let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
-    let params = FacingParams {
+    let conventional = FacingParams {
         direction: LineDirection::OneWay,
         cut_direction: CutDirection::Conventional,
         ..PARAMS
     };
     let chart = plane();
     let fixtures = [&case.fixtures[0].mesh];
+    let error = build(
+        &case,
+        &chart,
+        &face(&case, conventional, &fixtures),
+        &stock,
+        Rigid::identity(),
+        0.0,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry);
+    assert!(error.location.is_some());
+    assert!(error.message.contains("Facing row 1"));
+
+    let climb = FacingParams {
+        cut_direction: CutDirection::Climb,
+        ..conventional
+    };
     let path = build(
         &case,
         &chart,
-        &face(&case, params, &fixtures),
+        &face(&case, climb, &fixtures),
         &stock,
         Rigid::identity(),
         0.0,
@@ -668,7 +685,7 @@ fn facing_uses_the_open_end_or_refuses_the_row() {
     let error = build(
         &case,
         &chart,
-        &face(&case, params, &fixtures),
+        &face(&case, climb, &fixtures),
         &stock,
         Rigid::identity(),
         0.0,

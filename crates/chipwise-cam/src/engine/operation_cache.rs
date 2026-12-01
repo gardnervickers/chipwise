@@ -50,7 +50,15 @@ pub(crate) fn scope(
     if let Some(prefs) = settings.get_mut("prefs").and_then(Value::as_object_mut) {
         prefs.remove("keepOperationOrder");
     }
-    digest((&part.sha256, settings, inputs, machine, registry_revision))
+    // A swarf job can use a different machine model for the entire setup.
+    digest((
+        &part.sha256,
+        settings,
+        inputs,
+        machine,
+        registry_revision,
+        super::uses_swarf(job),
+    ))
 }
 
 struct Lru<K, V> {
@@ -196,8 +204,35 @@ impl OperationCache {
             (Ok(cached), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
-            let result = run(planner, operation, target, inputs, stock)
-                .and_then(|planned| CachedOperation::new(planned, &inputs, operation));
+            let mut result = run(planner, operation, target, inputs, stock);
+            if let Err(NextPlanError::Pipeline {
+                source,
+                linear_lead_proven,
+                ..
+            }) = &mut result
+                && source
+                    .message
+                    .starts_with("Wear compensation needs a checked linear lead-in")
+                && operation
+                    .overrides
+                    .get("lead_in_type")
+                    .is_some_and(|kind| kind == "arc")
+            {
+                let mut candidate = operation.clone();
+                candidate
+                    .overrides
+                    .insert("lead_in_type".into(), "line".into());
+                candidate.overrides.insert("lead_in_mm".into(), 2.0.into());
+                *linear_lead_proven =
+                    run(planner, &candidate, target, inputs, stock).is_ok_and(|planned| {
+                        planned.path.as_ref().is_some_and(|path| {
+                            prepare_sweep(&inputs, &candidate, path)
+                                .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
+                        })
+                    });
+            }
+            let result =
+                result.and_then(|planned| CachedOperation::new(planned, &inputs, operation));
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result) {
                 store.store(key, &cached.planned);

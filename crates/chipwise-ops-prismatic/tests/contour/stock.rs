@@ -1,7 +1,7 @@
 use chipwise_camcheck::{Case, Tier};
 use chipwise_camcore::{axis::Fixed, link::EntryStyle};
 use chipwise_geom::{Curve3, Point3, Unit3};
-use chipwise_ops_prismatic::contour::StockCutting;
+use chipwise_ops_prismatic::contour::{StockCutting, TabPlacement, TabShape, Tabs};
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{
     CommitOptions, DexelSettings, DexelStock, EngagementDensity, StockBlank, ToolTable,
@@ -36,6 +36,29 @@ fn stock_roughing_caps_engagement_and_preserves_the_wall_and_floor() {
     let error = engagement_gate(&case, &finish_only).expect_err("skipping roughing must fail");
     assert!(error.contains("slot depth"), "{error}");
     eprintln!("stock-roughing mutation: {error}");
+}
+
+#[test]
+fn stock_entry_ramp_preserves_short_tab_transitions() {
+    let (case, mut contour) = coupons::roughing_boss(5.0);
+    let tab_height = 1.7;
+    contour.tabs = Some(Tabs {
+        placement: TabPlacement::Count(6),
+        shape: TabShape::Rectangle,
+        width: 2.0,
+        height: tab_height,
+        corner_clearance: 0.0,
+        on_finishing: true,
+    });
+    let (path, _) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &Run::xyz()).unwrap();
+    let has_cut_at = |depth: f64| {
+        cuts(&path).any(|movement| {
+            (movement.curve.start().z - depth).abs() < 1e-8
+                && (movement.curve.end().z - depth).abs() < 1e-8
+        })
+    };
+    assert!(has_cut_at(contour.floor));
+    assert!(has_cut_at(contour.floor + tab_height));
 }
 
 #[test]

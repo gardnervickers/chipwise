@@ -46,7 +46,7 @@ pub fn authorized_removal(
 ) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
     let selection = job.selection();
     let selected = (selection.has_filters() || !selection.avoid.is_empty())
-        .then(|| crate::select::derive_region(job, env, job.depth))
+        .then(|| crate::select::derive_region(job, env, job.depth, false))
         .transpose()?;
     job.pattern.authorized_removal(&crate::pattern::PatternCtx {
         op: &job.op,
@@ -221,3 +221,10 @@ pub(crate) fn validation_options(env: &PlanEnv<'_>) -> ValidateOptions {
 pub(crate) use linker::{FixedAxisCurve, resolved_curve, resolved_spans, validate_resolved_curves};
 
 pub use env::Projection;
+
+/// Run a strategy's direct gouge-at-a-pose query and include it in the
+/// current planning work counters when statistics are enabled.
+pub fn measure_pose_gouge<T>(query: impl FnOnce() -> T) -> T {
+    stats::record(|work| work.pose_gouge_checks += 1);
+    query()
+}

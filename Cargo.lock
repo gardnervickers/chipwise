@@ -260,6 +260,7 @@ dependencies = [
  "chipwise-gate",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-ops-multiaxis",
  "chipwise-ops-prismatic",
  "chipwise-ops-rotary",
  "chipwise-ops-surface",
@@ -386,11 +387,13 @@ dependencies = [
  "chipwise-cutter",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-ops-multiaxis",
  "chipwise-post",
  "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "serde_json",
 ]
 
 [[package]]
@@ -463,6 +466,11 @@ version = "0.1.0"
 dependencies = [
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-toolpath",
+ "serde",
 ]
 
 [[package]]
