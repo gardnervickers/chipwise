@@ -134,8 +134,8 @@ impl RunGrid {
     fn build(
         grid: Grid,
         canceled: &AtomicBool,
-        write_row: impl Fn(usize, &mut RowWriter<'_>) + Sync,
-    ) -> Result<Self, String> {
+        write_row: impl Fn(usize, &mut RowWriter<'_>, &mut Samples) + Sync,
+    ) -> Result<(Self, Samples), String> {
         let [nx, ny, nz] = grid.dims;
         let count = std::sync::atomic::AtomicUsize::new(0);
         let chunks = (0..(ny * nz).div_ceil(64))
@@ -143,6 +143,7 @@ impl RunGrid {
             .map(|chunk| {
                 let first = chunk * 64;
                 let mut runs: Vec<Run> = Vec::new();
+                let mut samples = Samples::default();
                 for row in first..(first + 64).min(ny * nz) {
                     check_canceled(canceled)?;
                     let start = runs.len();
@@ -151,7 +152,7 @@ impl RunGrid {
                         row: row as u32,
                         x: 0,
                     };
-                    write_row(row, &mut writer);
+                    write_row(row, &mut writer, &mut samples);
                     writer.push(nx as u16, Cell::default());
                     let added = runs.len() - start;
                     if count.fetch_add(added, Ordering::Relaxed) + added > MAX_RUNS {
@@ -160,19 +161,23 @@ impl RunGrid {
                         ));
                     }
                 }
-                Ok(runs)
+                Ok((runs, samples))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut runs = Vec::with_capacity(count.into_inner());
         let mut rows = Vec::with_capacity(ny * nz + 1);
-        for run in chunks.into_iter().flatten() {
-            if run.start == 0 {
-                rows.push(runs.len() as u32);
+        let mut samples = Samples::default();
+        for (chunk, observations) in chunks {
+            samples.merge(observations);
+            for run in chunk {
+                if run.start == 0 {
+                    rows.push(runs.len() as u32);
+                }
+                runs.push(run);
             }
-            runs.push(run);
         }
         rows.push(runs.len() as u32);
-        Ok(Self { nx, rows, runs })
+        Ok((Self { nx, rows, runs }, samples))
     }
 
     fn row(&self, row: usize) -> std::ops::Range<usize> {
@@ -192,10 +197,37 @@ impl RunGrid {
         canceled: &AtomicBool,
     ) -> Result<Vec<Region>, String> {
         let grid = sim.grid;
+        let nx = grid.dims[0];
+        let mut regions = Vec::new();
+        self.visit_components(
+            grid,
+            |index| part.distance(grid.point(grid.xyz(index))) as f32,
+            canceled,
+            |kind, component, members| {
+                members.sort_unstable();
+                regions.push(sim.region(
+                    kind,
+                    component,
+                    members.iter().flat_map(|&id| self.runs[id].indices(nx)),
+                    sim.moves.last().map_or(0.0, RecordedMove::end_time),
+                    canceled,
+                )?);
+                Ok(())
+            },
+        )?;
+        Ok(regions)
+    }
+
+    fn visit_components(
+        &self,
+        grid: Grid,
+        distance_at: impl Fn(usize) -> f32,
+        canceled: &AtomicBool,
+        mut visit: impl FnMut(RegionKind, RegionCells, &mut [usize]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let [nx, ny, nz] = grid.dims;
         let mut seen = vec![false; self.runs.len()];
         let mut members = Vec::new();
-        let mut regions = Vec::new();
         for (id, root) in self.runs.iter().enumerate() {
             if id % 2048 == 0 {
                 check_canceled(canceled)?;
@@ -269,12 +301,11 @@ impl RunGrid {
                     }
                 }
             }
-            members.sort_unstable();
             let run = self.runs[deepest];
             let deepest = if tied {
                 self.first_deepest(
                     grid,
-                    part,
+                    &distance_at,
                     kind,
                     root.indices(nx).start,
                     run.distance,
@@ -283,7 +314,7 @@ impl RunGrid {
             } else {
                 run.row as usize * nx + run.deepest as usize
             };
-            regions.push(sim.region(
+            visit(
                 kind,
                 RegionCells {
                     min: std::array::from_fn(|axis| {
@@ -296,12 +327,10 @@ impl RunGrid {
                     distance: run.distance,
                     count,
                 },
-                members.iter().flat_map(|&id| self.runs[id].indices(nx)),
-                sim.moves.last().map_or(0.0, RecordedMove::end_time),
-                canceled,
-            )?);
+                &mut members,
+            )?;
         }
-        Ok(regions)
+        Ok(())
     }
 
     /// The dense review picks the first deepest cell in voxel BFS order.
@@ -309,7 +338,7 @@ impl RunGrid {
     fn first_deepest(
         &self,
         grid: Grid,
-        part: &PartMesh,
+        distance_at: impl Fn(usize) -> f32,
         kind: RegionKind,
         root: usize,
         max: f32,
@@ -329,8 +358,7 @@ impl RunGrid {
             let indices = grid.xyz(index);
             let run = self.runs[self.at(index)];
             if run.distance == max
-                && (indices[0] == run.deepest as usize
-                    || run.tied && part.distance(grid.point(indices)) as f32 == max)
+                && (indices[0] == run.deepest as usize || run.tied && distance_at(index) == max)
             {
                 return Ok(index);
             }
@@ -360,6 +388,56 @@ impl RunGrid {
 }
 
 impl Simulation {
+    pub(super) fn scoped_leftover_witness_runs(
+        &self,
+        distance_at: impl Fn(usize) -> Option<f32> + Sync,
+        canceled: &AtomicBool,
+    ) -> Result<Option<Point>, String> {
+        let Classes::Runs(source) = &self.classes else {
+            return Ok(None);
+        };
+        let grid = self.grid;
+        let nx = grid.dims[0];
+        let started = std::time::Instant::now();
+        let (runs, _) = RunGrid::build(grid, canceled, |row, writer, _| {
+            for run in &source.runs[source.row(row)] {
+                if run.class != LEFTOVER {
+                    continue;
+                }
+                for x in run.start..run.end {
+                    if let Some(distance) = distance_at(row * nx + usize::from(x)) {
+                        writer.push(x, Cell::default());
+                        writer.push(
+                            x + 1,
+                            Cell {
+                                class: LEFTOVER,
+                                distance,
+                            },
+                        );
+                    }
+                }
+            }
+        })?;
+        profile_phase("leftover review classification", started);
+        let started = std::time::Instant::now();
+        let mut witness = None;
+        runs.visit_components(
+            grid,
+            |index| distance_at(index).unwrap_or_default(),
+            canceled,
+            |_, component, _| {
+                if witness.is_none_or(|(distance, _): (f32, usize)| {
+                    !component.distance.total_cmp(&distance).is_lt()
+                }) {
+                    witness = Some((component.distance, component.deepest));
+                }
+                Ok(())
+            },
+        )?;
+        profile_phase("leftover review grouping", started);
+        Ok(witness.map(|(_, index)| grid.point(grid.xyz(index))))
+    }
+
     pub(super) fn classify_runs(
         &mut self,
         part: &PartMesh,
@@ -369,7 +447,8 @@ impl Simulation {
     ) -> Result<(), String> {
         let grid = self.grid;
         let [nx, ny, _] = grid.dims;
-        let runs = RunGrid::build(grid, canceled, |row, writer| {
+        let started = std::time::Instant::now();
+        let (runs, samples) = RunGrid::build(grid, canceled, |row, writer, samples| {
             let y = row % ny;
             let z = row / ny;
             let py = grid.coordinate(1, y);
@@ -381,13 +460,18 @@ impl Simulation {
                     point,
                     Some((part, &crossings[x + y * nx])),
                     tolerance,
+                    |gouge, distance| samples.observe(gouge, distance),
                 );
                 writer.push((x + 1) as u16, cell);
             }
         })?;
+        profile_phase("part classification", started);
+        let started = std::time::Instant::now();
         self.regions = runs.regions(self, part, canceled)?;
+        profile_phase("region grouping", started);
         self.summarize_regions();
         self.classes = Classes::Runs(runs);
+        self.final_deviation = samples;
         Ok(())
     }
 
@@ -404,7 +488,8 @@ impl Simulation {
         let Classes::Runs(source) = &self.classes else {
             return Ok(LeftoverReview::default());
         };
-        let runs = RunGrid::build(grid, canceled, |row, writer| {
+        let started = std::time::Instant::now();
+        let (runs, _) = RunGrid::build(grid, canceled, |row, writer, _| {
             let mut row_max = 0.0f64;
             for run in &source.runs[source.row(row)] {
                 if run.class != LEFTOVER {
@@ -435,9 +520,13 @@ impl Simulation {
                 maximum.fetch_max(row_max.to_bits(), Ordering::Relaxed);
             }
         })?;
+        profile_phase("leftover review classification", started);
+        let started = std::time::Instant::now();
+        let regions = runs.regions(self, part, canceled)?;
+        profile_phase("leftover review grouping", started);
         Ok(LeftoverReview {
             max_mm: f64::from_bits(maximum.into_inner()),
-            regions: runs.regions(self, part, canceled)?,
+            regions,
         })
     }
 }

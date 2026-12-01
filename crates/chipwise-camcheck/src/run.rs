@@ -203,7 +203,14 @@ fn run(case: &Case, options: &RunOptions, l4: Option<L4Options<'_>>) -> Result<C
         transforms,
         timing: None,
     };
+    let serialize_start = Instant::now();
     let mut report = quantize(&report)?;
+    if std::env::var_os("CHIPWISE_PREVIEW_PROFILE").is_some_and(|value| value == "1") {
+        eprintln!(
+            "preview report serialization: {:.3} ms",
+            serialize_start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     if options.include_timing || options.plan_time_s.is_some() {
         report.timing = Some(quantize(&Timing {
             plan_time_s: options.plan_time_s,
@@ -242,6 +249,12 @@ fn evaluate(
     }
     let replay = sweep(case, options.level, spacing)?;
     let sim_time_s = Some(sim_start.elapsed().as_secs_f64());
+    if std::env::var_os("CHIPWISE_PREVIEW_PROFILE").is_some_and(|value| value == "1") {
+        eprintln!(
+            "preview oracle replay: {:.3} ms",
+            sim_start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let metrics = metrics::measure(case, &replay, spacing, options.point_count)?;
     let gates = standard_gates(case, &metrics);
     Ok(Evaluation {

@@ -655,6 +655,25 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
                 serde_json::to_vec(&a.regions).unwrap(),
                 serde_json::to_vec(&b.regions).unwrap()
             );
+            let witness = a
+                .regions
+                .iter()
+                .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm))
+                .map(|region| region.location);
+            assert!(witness.is_some());
+            let distance_at = |index| {
+                let point = dense.grid.point(dense.grid.xyz(index));
+                part.nearest_surface(point)
+                    .filter(|hit| hit.face >= 6 && !(point[0] > 2.7 && point[0] < 3.2))
+                    .map(|hit| hit.distance as f32)
+            };
+            for sim in [&dense, &encoded] {
+                assert_eq!(
+                    sim.scoped_leftover_witness(distance_at, &NEVER_CANCELED)
+                        .unwrap(),
+                    witness
+                );
+            }
         });
     }
 }

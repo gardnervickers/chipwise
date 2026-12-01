@@ -2,10 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use chipwise_kinematics::Point;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{LEFTOVER, Material, NEVER_CANCELED, Simulation, part_crossings};
+use super::{LEFTOVER, Material, NEVER_CANCELED, Simulation, profile_phase};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -25,23 +26,100 @@ pub struct DeviationMetrics {
     pub gouge_volume_mm3: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DeviationQuery<'a> {
+    pub scope: DeviationScope<'a>,
+    /// Additional threshold for leftover volume and the final-stock witness.
+    pub allowance_mm: f64,
+    /// Resolve the connected-region witness for filtered final stock.
+    pub witness: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeviationMeasurement {
+    pub raw: DeviationMetrics,
+    pub leftover_above_allowance_mm3: f64,
+    /// Worst qualifying final-stock location, with connected region tie order.
+    pub leftover_witness: Option<Point>,
+}
+
 #[derive(Clone, Copy, Default)]
-struct Samples {
+pub(super) struct Samples {
     leftover_count: usize,
     leftover_max_mm: f64,
     gouge_count: usize,
     gouge_max_mm: f64,
+    allowance_count: usize,
+    witness: Witness,
 }
 
 impl Samples {
-    fn merge(self, other: Self) -> Self {
-        Self {
-            leftover_count: self.leftover_count + other.leftover_count,
-            leftover_max_mm: self.leftover_max_mm.max(other.leftover_max_mm),
-            gouge_count: self.gouge_count + other.gouge_count,
-            gouge_max_mm: self.gouge_max_mm.max(other.gouge_max_mm),
+    pub(super) fn observe(&mut self, gouge: bool, distance: f64) {
+        if gouge {
+            self.gouge_count += 1;
+            self.gouge_max_mm = self.gouge_max_mm.max(distance);
+        } else {
+            self.leftover_count += 1;
+            self.leftover_max_mm = self.leftover_max_mm.max(distance);
         }
     }
+
+    fn metrics(self, voxel_volume: f64) -> DeviationMetrics {
+        DeviationMetrics {
+            leftover_max_mm: self.leftover_max_mm,
+            leftover_volume_mm3: self.leftover_count as f64 * voxel_volume,
+            gouge_max_mm: self.gouge_max_mm,
+            gouge_volume_mm3: self.gouge_count as f64 * voxel_volume,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Witness {
+    distance: f32,
+    index: Option<usize>,
+    tied: bool,
+}
+
+impl Witness {
+    fn merge(self, other: Self) -> Self {
+        match (self.index, other.index) {
+            (None, _) => other,
+            (_, None) => self,
+            _ if self.distance < other.distance => other,
+            _ if self.distance == other.distance => Self { tied: true, ..self },
+            _ => self,
+        }
+    }
+}
+
+impl Samples {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.leftover_count += other.leftover_count;
+        self.leftover_max_mm = self.leftover_max_mm.max(other.leftover_max_mm);
+        self.gouge_count += other.gouge_count;
+        self.gouge_max_mm = self.gouge_max_mm.max(other.gouge_max_mm);
+        self.allowance_count += other.allowance_count;
+        self.witness = self.witness.merge(other.witness);
+    }
+}
+
+// Bound the scratch cache independently of the native grid budget. Larger
+// replays can do the same scoped review directly from their classified voxels.
+const MAX_CACHED_LEFTOVER_VOXELS: usize = 4_000_000;
+const MAX_CACHED_ROWS: usize = 250_000;
+
+struct ScopedSample {
+    distance: f64,
+    face: usize,
+    x: usize,
+}
+
+struct Query<'a> {
+    filter: DeviationQuery<'a>,
+    last_move: Option<usize>,
+    final_stock: bool,
+    witness: bool,
 }
 
 impl Simulation {
@@ -52,135 +130,235 @@ impl Simulation {
     /// Without an operation, use final stock and include all removal sources.
     /// Authorized cutting is excluded from gouge in either scope.
     pub fn deviation_metrics(&self, scope: DeviationScope<'_>) -> Result<DeviationMetrics, String> {
+        Ok(self.deviation_metrics_batch(&[DeviationQuery {
+            scope,
+            allowance_mm: 0.0,
+            witness: false,
+        }])?[0]
+            .raw)
+    }
+
+    /// Measure several face and operation scopes in one native-grid pass.
+    pub fn deviation_metrics_batch(
+        &self,
+        filters: &[DeviationQuery<'_>],
+    ) -> Result<Vec<DeviationMeasurement>, String> {
+        if filters.is_empty() {
+            return Ok(Vec::new());
+        }
         let part = self
             .part
             .as_ref()
             .ok_or("Deviation metrics require a part mesh")?;
-        let last_move = scope
-            .operation
-            .map(|op| {
-                self.moves
-                    .iter()
-                    .rposition(|movement| movement.op == Some(op))
-                    .ok_or_else(|| format!("No stock moves for operation {op}"))
-            })
-            .transpose()?;
+        let cached = |filter: &DeviationQuery<'_>| {
+            filter.scope.operation.is_none()
+                && filter.scope.faces.is_none()
+                && filter.allowance_mm == 0.0
+                && !filter.witness
+        };
         let grid = self.grid;
+        let volume = grid.pitch.into_iter().product::<f64>();
+        let whole = self.final_deviation.metrics(volume);
+        let queries = filters
+            .iter()
+            .filter(|filter| !cached(filter))
+            .map(|&filter| {
+                let last_move = filter
+                    .scope
+                    .operation
+                    .map(|op| {
+                        self.moves
+                            .iter()
+                            .rposition(|m| m.op == Some(op))
+                            .ok_or_else(|| format!("No stock moves for operation {op}"))
+                    })
+                    .transpose()?;
+                let final_stock = last_move.is_none_or(|last| last + 1 == self.moves.len());
+                Ok(Query {
+                    filter,
+                    last_move,
+                    final_stock,
+                    witness: final_stock && filter.witness,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let whole = DeviationMeasurement {
+            raw: whole,
+            leftover_above_allowance_mm3: whole.leftover_volume_mm3,
+            leftover_witness: None,
+        };
+        if queries.is_empty() {
+            return Ok(vec![whole; filters.len()]);
+        }
+        let historical = queries.iter().any(|query| !query.final_stock);
+        let attributed_gouges =
+            self.removal.is_some() || queries.iter().any(|query| query.last_move.is_some());
+        let earliest = queries.iter().filter_map(|query| query.last_move).min();
         let [nx, ny, nz] = grid.dims;
-        let samples = if last_move.is_none_or(|last| last + 1 == self.moves.len()) {
-            self.final_deviations(part, scope)
-        } else {
-            let crossings = part_crossings(grid, part, &NEVER_CANCELED)?;
-            (0..nz)
-                .into_par_iter()
-                .map(|z| {
-                    let mut samples = Samples::default();
-                    for y in 0..ny {
-                        for x in 0..nx {
-                            let indices = [x, y, z];
-                            let point = grid.point(indices);
-                            let Some(inside) =
-                                part.contains_with_vertical(point, &crossings[x + nx * y])
-                            else {
-                                continue;
-                            };
-                            let (material, gouge) = match self.material(point, indices) {
-                                Material::Air => continue,
-                                Material::Stock => (true, false),
-                                Material::Removed { source, .. } => {
-                                    let sweep = &self.sweeps[source as usize];
-                                    let motion = sweep.motion;
-                                    if last_move.is_some_and(|last| motion > last) {
-                                        (true, false)
-                                    } else {
-                                        (
-                                            false,
-                                            inside
-                                                && scope.operation.is_none_or(|op| {
-                                                    self.moves[motion].op == Some(op)
-                                                })
-                                                && !self.removal_is_authorized(sweep, point),
-                                        )
-                                    }
-                                }
-                            };
-                            if material == inside || inside && !gouge {
-                                continue;
+        let started = std::time::Instant::now();
+        let mut cache = (queries.iter().any(|query| query.witness)
+            && self.final_deviation.leftover_count <= MAX_CACHED_LEFTOVER_VOXELS
+            && ny * nz <= MAX_CACHED_ROWS)
+            .then(|| (0..ny * nz).map(|_| Vec::new()).collect::<Vec<_>>());
+        let scan = |mut samples: Vec<Samples>, row, mut cache: Option<&mut Vec<ScopedSample>>| {
+            let y = row % ny;
+            let z = row / ny;
+            let mut visit = |x: usize, point: Point, inside: bool, motion: Option<usize>| {
+                let (distance, face) = part.distance_and_face(point);
+                if distance <= self.finish_tolerance {
+                    return;
+                }
+                if !inside
+                    && motion.is_none()
+                    && let Some(row) = &mut cache
+                {
+                    row.push(ScopedSample { distance, face, x });
+                }
+                for (query, sample) in queries.iter().zip(&mut samples) {
+                    if query
+                        .filter
+                        .scope
+                        .faces
+                        .is_some_and(|faces| !faces.contains(&face))
+                    {
+                        continue;
+                    }
+                    if inside {
+                        if query.filter.scope.operation.is_none_or(|op| {
+                            motion.is_some_and(|m: usize| self.moves[m].op == Some(op))
+                        }) {
+                            sample.observe(true, distance);
+                        }
+                    } else if motion.is_none_or(|m| query.last_move.is_some_and(|last| m > last)) {
+                        sample.observe(false, distance);
+                        if distance > query.filter.allowance_mm {
+                            sample.allowance_count += 1;
+                            if query.witness {
+                                sample.witness = sample.witness.merge(Witness {
+                                    distance: distance as f32,
+                                    index: Some(row * nx + x),
+                                    tied: false,
+                                });
                             }
-                            self.add_deviation(&mut samples, part, scope, point, inside);
                         }
                     }
-                    samples
-                })
-                .reduce(Samples::default, Samples::merge)
-        };
-        let volume = grid.pitch.into_iter().product::<f64>();
-        Ok(DeviationMetrics {
-            leftover_max_mm: samples.leftover_max_mm,
-            leftover_volume_mm3: samples.leftover_count as f64 * volume,
-            gouge_max_mm: samples.gouge_max_mm,
-            gouge_volume_mm3: samples.gouge_count as f64 * volume,
-        })
-    }
-
-    fn final_deviations(&self, part: &super::PartMesh, scope: DeviationScope<'_>) -> Samples {
-        let grid = self.grid;
-        let [nx, ny, nz] = grid.dims;
-        (0..ny * nz)
-            .into_par_iter()
-            .fold(Samples::default, |mut samples, row| {
+                }
+            };
+            if historical {
+                for x in 0..nx {
+                    let indices = [x, y, z];
+                    let point = grid.point(indices);
+                    let material = self.material(point, indices);
+                    let sweep = match material {
+                        Material::Air => continue,
+                        Material::Stock => None,
+                        Material::Removed { source, .. } => Some(&self.sweeps[source as usize]),
+                    };
+                    let Some(inside) =
+                        part.contains_with_vertical(point, &self.part_columns[x + nx * y])
+                    else {
+                        continue;
+                    };
+                    // An interior voxel can only be a gouge of the
+                    // operation that removed it. An exterior voxel
+                    // contributes through checkpoints before removal.
+                    if inside {
+                        if sweep.is_none_or(|sweep| self.removal_is_authorized(sweep, point)) {
+                            continue;
+                        }
+                    } else if sweep
+                        .is_some_and(|sweep| earliest.is_none_or(|last| sweep.motion <= last))
+                    {
+                        continue;
+                    }
+                    visit(x, point, inside, sweep.map(|sweep| sweep.motion));
+                }
+            } else {
                 self.classes.deviation_candidates(row, nx, |x, class| {
-                    let indices = [x, row % ny, row / ny];
+                    let indices = [x, y, z];
                     let point = grid.point(indices);
                     let inside = class != LEFTOVER;
-                    if inside && (scope.operation.is_some() || self.removal.is_some()) {
+                    let motion = if inside && attributed_gouges {
                         let Material::Removed { source, .. } = self.material(point, indices) else {
                             return;
                         };
                         let sweep = &self.sweeps[source as usize];
-                        if scope
-                            .operation
-                            .is_some_and(|op| self.moves[sweep.motion].op != Some(op))
-                            || self.removal_is_authorized(sweep, point)
-                        {
+                        if self.removal_is_authorized(sweep, point) {
                             return;
                         }
-                    }
-                    self.add_deviation(&mut samples, part, scope, point, inside);
+                        Some(sweep.motion)
+                    } else {
+                        None
+                    };
+                    visit(x, point, inside, motion);
                 });
-                samples
-            })
-            .reduce(Samples::default, Samples::merge)
-    }
-
-    fn add_deviation(
-        &self,
-        samples: &mut Samples,
-        part: &super::PartMesh,
-        scope: DeviationScope<'_>,
-        point: chipwise_kinematics::Point,
-        inside: bool,
-    ) {
-        let distance = if let Some(faces) = scope.faces {
-            let Some(hit) = part
-                .nearest_surface(point)
-                .filter(|hit| faces.contains(&hit.face))
-            else {
-                return;
-            };
-            hit.distance
-        } else {
-            part.distance(point)
+            }
+            samples
         };
-        if distance <= self.finish_tolerance {
-            return;
-        }
-        if inside {
-            samples.gouge_count += 1;
-            samples.gouge_max_mm = samples.gouge_max_mm.max(distance);
+        let empty = || vec![Samples::default(); queries.len()];
+        let merge = |mut left: Vec<Samples>, right| {
+            for (left, right) in left.iter_mut().zip(right) {
+                left.merge(right);
+            }
+            left
+        };
+        let samples = if let Some(rows) = &mut cache {
+            rows.par_iter_mut()
+                .enumerate()
+                .fold(empty, |samples, (row, cache)| {
+                    scan(samples, row, Some(cache))
+                })
+                .reduce(empty, merge)
         } else {
-            samples.leftover_count += 1;
-            samples.leftover_max_mm = samples.leftover_max_mm.max(distance);
-        }
+            (0..ny * nz)
+                .into_par_iter()
+                .fold(empty, |samples, row| scan(samples, row, None))
+                .reduce(empty, merge)
+        };
+        profile_phase("batched voxel deviations", started);
+        let mut measured = samples.into_iter().zip(queries);
+        filters
+            .iter()
+            .map(|filter| {
+                if cached(filter) {
+                    return Ok(whole);
+                }
+                let (sample, query) = measured.next().unwrap();
+                let leftover_witness = if sample.witness.tied {
+                    let filter = query.filter;
+                    let distance_at = |index: usize| {
+                        let (distance, face) = if let Some(rows) = &cache {
+                            let x = index % nx;
+                            let row = &rows[index / nx];
+                            let found = row.binary_search_by_key(&x, |voxel| voxel.x).ok()?;
+                            let voxel = &row[found];
+                            (voxel.distance, voxel.face)
+                        } else {
+                            part.distance_and_face(grid.point(grid.xyz(index)))
+                        };
+                        (distance > filter.allowance_mm
+                            && filter.scope.faces.is_none_or(|faces| faces.contains(&face)))
+                        .then_some(distance as f32)
+                    };
+                    let started = std::time::Instant::now();
+                    let witness = self.scoped_leftover_witness(distance_at, &NEVER_CANCELED)?;
+                    if std::env::var_os("CHIPWISE_PREVIEW_PROFILE").is_some_and(|value| value == "1") {
+                        eprintln!(
+                            "preview leftover_review_where op={:?} faces={:?} allowance={}: {:.3} ms",
+                            filter.scope.operation, filter.scope.faces, filter.allowance_mm,
+                            started.elapsed().as_secs_f64() * 1000.0
+                        );
+                    }
+                    witness
+                } else {
+                    sample.witness.index.map(|index| grid.point(grid.xyz(index)))
+                };
+                Ok(DeviationMeasurement {
+                    raw: sample.metrics(volume),
+                    leftover_above_allowance_mm3: sample.allowance_count as f64 * volume,
+                    leftover_witness,
+                })
+            })
+            .collect()
     }
 }

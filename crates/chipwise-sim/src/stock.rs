@@ -11,6 +11,7 @@ use crate::{
 use archive::Archive;
 use chipwise_kinematics::{Kinematics, Point, Pose, Transform, add, dot, norm, scale, sub};
 use classes::Classes;
+use metrics::Samples;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +24,15 @@ use std::{
 
 const TILE: usize = 16;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
+
+fn profile_phase(label: &str, started: std::time::Instant) {
+    if std::env::var_os("CHIPWISE_PREVIEW_PROFILE").is_some_and(|value| value == "1") {
+        eprintln!(
+            "preview {label}: {:.3} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
 
 fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
     if canceled.load(Ordering::Relaxed) {
@@ -224,7 +234,8 @@ pub struct Simulation {
     sweeps: Vec<RecordedSweep>,
     moves: Vec<RecordedMove>,
     classes: Classes,
-    part_columns: Vec<Option<[f64; 2]>>,
+    part_columns: Vec<Vec<f64>>,
+    final_deviation: Samples,
     part: Option<PartMesh>,
     finish_tolerance: f64,
     removal: Option<RemovalAuthorization>,
@@ -937,6 +948,7 @@ fn simulate_input(
     let mut remaining_mm3 = 0.0;
     let mut collisions = BTreeMap::new();
     let intervals = AtomicUsize::new(0);
+    let sweep_started = std::time::Instant::now();
     for axis in 0..3 {
         let (u, v) = axes(axis);
         let limits = Range::new(min[axis], max[axis]);
@@ -990,6 +1002,7 @@ fn simulate_input(
         }
         rays[axis] = grid_rays;
     }
+    profile_phase("replay sweep grids", sweep_started);
     let collisions: Vec<_> = collisions.into_values().collect();
     let mut result = Simulation {
         summary: Summary {
@@ -1005,6 +1018,7 @@ fn simulate_input(
         moves,
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
+        final_deviation: Samples::default(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
         removal,
@@ -1155,6 +1169,12 @@ fn sweep_grid(
             }
         })
         .collect();
+    let coordinates = [u, v].map(|axis| {
+        (0..grid.dims[axis])
+            .map(|index| grid.coordinate(axis, index))
+            .collect::<Vec<_>>()
+    });
+    let mut footprints = Vec::with_capacity(sweeps.len());
     let mut references = 0usize;
     for (index, record) in sweeps.iter().enumerate() {
         if index % 128 == 0 {
@@ -1162,18 +1182,42 @@ fn sweep_grid(
         }
         let min = grid.coord_index(record.sweep.min);
         let max = grid.coord_index(record.sweep.max);
-        for b in min[v] / TILE..=max[v] / TILE {
-            for a in min[u] / TILE..=max[u] / TILE {
-                references += 1;
-                if references > 64_000_000 {
-                    return Err(
-                        "Program needs more than 64000000 sweep references in one dexel axis"
-                            .into(),
-                    );
+        let broad = [u, v].map(|axis| min[axis] / TILE..max[axis] / TILE + 1);
+        references += broad[0].len() * broad[1].len();
+        if references > 64_000_000 {
+            return Err(
+                "Program needs more than 64000000 sweep references in one dexel axis".into(),
+            );
+        }
+        // The broad bin includes cells whose centers can lie outside the
+        // sweep bounds. Trim them once, with the same comparisons as the ray
+        // loop, before adding the sweep to the tiles it can actually reach.
+        let [columns, rows] = [0, 1].map(|direction| {
+            let axis = [u, v][direction];
+            let begin = min[axis];
+            let end = max[axis] + 1;
+            let Some(centers) = coordinates[direction].get(begin..end) else {
+                return begin..begin;
+            };
+            let inside = |&center: &f64| {
+                center >= record.sweep.min[axis] && center <= record.sweep.max[axis]
+            };
+            centers
+                .iter()
+                .position(inside)
+                .zip(centers.iter().rposition(inside))
+                .map_or(begin..begin, |(first, last)| {
+                    begin + first..begin + last + 1
+                })
+        });
+        if !columns.is_empty() && !rows.is_empty() {
+            for b in rows.start / TILE..rows.end.div_ceil(TILE) {
+                for a in columns.start / TILE..columns.end.div_ceil(TILE) {
+                    tiles[a + b * ntu].sweeps.push(index as u32);
                 }
-                tiles[a + b * ntu].sweeps.push(index as u32);
             }
         }
+        footprints.push([columns, rows]);
     }
     let empty = Ray::default();
     let compact = interval_budget.is_some() && grid.count() > DENSE_CLASS_LIMIT;
@@ -1229,31 +1273,32 @@ fn sweep_grid(
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
-            let swept = sweeps[source as usize].sweep;
-            let min = grid.coord_index(swept.min);
-            let max = grid.coord_index(swept.max);
-            for b in b0.max(min[v])..b1.min(max[v] + 1) {
-                for a in a0.max(min[u])..a1.min(max[u] + 1) {
+            let swept = &sweeps[source as usize].sweep;
+            let [columns, rows] = &footprints[source as usize];
+            let caps = Range::new(swept.min[axis], swept.max[axis]);
+            let mut intersection = None;
+            for b in b0.max(rows.start)..b1.min(rows.end) {
+                let mut point = [0.0; 3];
+                point[v] = coordinates[1][b];
+                for a in a0.max(columns.start)..a1.min(columns.end) {
                     let index = (a - a0) + (b - b0) * width;
                     let original = &rays[index];
                     let ray = &mut changed[index];
                     let material = ray.as_ref().map_or(original.material, |ray| ray.material);
-                    let Some(limits) = material.and_then(|range| {
-                        range.intersect(Range::new(swept.min[axis], swept.max[axis]))
-                    }) else {
+                    let Some(limits) = material.and_then(|range| range.intersect(caps)) else {
                         continue;
                     };
-                    let p = ray_point(grid, axis, a, b);
-                    if p[u] >= swept.min[u]
-                        && p[u] <= swept.max[u]
-                        && p[v] >= swept.min[v]
-                        && p[v] <= swept.max[v]
-                        && ray.as_ref().map_or_else(
-                            || original.has_material(limits),
-                            |ray| ray.has_material(limits),
-                        )
-                        && let Some(removed) = swept.ray(p, axis, limits)
-                    {
+                    if ray.as_ref().map_or_else(
+                        || original.has_material(limits),
+                        |ray| ray.has_material(limits),
+                    ) {
+                        point[u] = coordinates[0][a];
+                        let Some(removed) = intersection
+                            .get_or_insert_with(|| swept.along(axis))
+                            .at(point, limits)
+                        else {
+                            continue;
+                        };
                         let updated = ray.get_or_insert_with(|| {
                             // Keep the archived allocation charged while a
                             // changed ray is being rebuilt.
@@ -1487,7 +1532,12 @@ impl Simulation {
         let index = self.grid.coord_index(point);
         if point == self.grid.point(index) && self.classes.at(self.grid.index(index)) == LEFTOVER {
             let [x, y, _] = index;
-            let [lowest, highest] = self.part_columns[x + self.grid.dims[0] * y]?;
+            let column = &self.part_columns[x + self.grid.dims[0] * y];
+            if !column.len().is_multiple_of(2) {
+                return None;
+            }
+            let lowest = column.first().copied().unwrap_or(f64::INFINITY);
+            let highest = column.last().copied().unwrap_or(f64::NEG_INFINITY);
             return Some([point[2] >= highest, point[2] < lowest]);
         }
         part.vertical_exposure(point)
@@ -1544,6 +1594,7 @@ impl Simulation {
             return self.review_runs(part, in_scope, represented, canceled);
         };
         let grid = self.grid;
+        let started = std::time::Instant::now();
         let mut cells = vec![Cell::default(); grid.count()];
         let xy = grid.dims[0] * grid.dims[1];
         let max_mm = cells
@@ -1577,9 +1628,58 @@ impl Simulation {
                 Ok::<f64, String>(maximum)
             })
             .try_reduce(|| 0.0, |a, b| Ok(f64::max(a, b)))?;
+        profile_phase("leftover review classification", started);
+        let started = std::time::Instant::now();
         let final_time = self.moves.last().map_or(0.0, RecordedMove::end_time);
         let regions = self.group_cells(&cells, final_time, canceled)?;
+        profile_phase("leftover review grouping", started);
         Ok(LeftoverReview { max_mm, regions })
+    }
+
+    /// Locate the maximum scoped final-stock excess at region precision.
+    /// The callback takes an X-fast native-grid index and returns the
+    /// distance of an included leftover cell, or `None` to exclude it. It
+    /// must return the same answer for each index throughout the review.
+    /// Equal maxima use the same component and voxel order as a full review.
+    fn scoped_leftover_witness(
+        &self,
+        distance_at: impl Fn(usize) -> Option<f32> + Sync,
+        canceled: &AtomicBool,
+    ) -> Result<Option<Point>, String> {
+        check_canceled(canceled)?;
+        let Classes::Dense(classes) = &self.classes else {
+            return self.scoped_leftover_witness_runs(distance_at, canceled);
+        };
+        let started = std::time::Instant::now();
+        let mut cells = vec![Cell::default(); classes.len()];
+        cells
+            .par_chunks_mut(1024)
+            .zip(classes.par_chunks(1024))
+            .enumerate()
+            .try_for_each(|(chunk, (cells, classes))| {
+                check_canceled(canceled)?;
+                for (index, (cell, &class)) in cells.iter_mut().zip(classes).enumerate() {
+                    if class == LEFTOVER
+                        && let Some(distance) = distance_at(chunk * 1024 + index)
+                    {
+                        *cell = Cell { class, distance };
+                    }
+                }
+                Ok::<_, String>(())
+            })?;
+        profile_phase("leftover review classification", started);
+        let started = std::time::Instant::now();
+        let mut witness = None;
+        self.visit_cell_groups(&cells, canceled, |_, component, _| {
+            if witness.is_none_or(|(distance, _): (f32, usize)| {
+                !component.distance.total_cmp(&distance).is_lt()
+            }) {
+                witness = Some((component.distance, component.deepest));
+            }
+            Ok(())
+        })?;
+        profile_phase("leftover review grouping", started);
+        Ok(witness.map(|(_, index)| self.grid.point(self.grid.xyz(index))))
     }
 
     /// Topmost remaining material on the nearest vertical dexel.
@@ -1716,32 +1816,26 @@ impl Simulation {
     ) -> Result<(), String> {
         let grid = self.grid;
         let xy = grid.dims[0] * grid.dims[1];
+        let started = std::time::Instant::now();
         let crossings = part
             .map(|part| part_crossings(grid, part, canceled))
             .transpose()?
             .unwrap_or_default();
-        self.part_columns = crossings
-            .iter()
-            .map(|column| {
-                column.len().is_multiple_of(2).then(|| {
-                    [
-                        column.first().copied().unwrap_or(f64::INFINITY),
-                        column.last().copied().unwrap_or(f64::NEG_INFINITY),
-                    ]
-                })
-            })
-            .collect();
+        profile_phase("part crossings", started);
         if grid.count() > DENSE_CLASS_LIMIT {
             if let Some(part) = part {
                 self.classify_runs(part, &crossings, tolerance, canceled)?;
             }
+            self.part_columns = crossings;
             return Ok(());
         }
+        let started = std::time::Instant::now();
         let mut cells = vec![Cell::default(); grid.count()];
-        cells
+        self.final_deviation = cells
             .par_chunks_mut(xy)
             .enumerate()
-            .try_for_each(|(z, layer)| {
+            .map(|(z, layer)| {
+                let mut samples = Samples::default();
                 for (index, cell) in layer.iter_mut().enumerate() {
                     if index % 1024 == 0 {
                         check_canceled(canceled)?;
@@ -1753,16 +1847,25 @@ impl Simulation {
                         point,
                         part.map(|part| (part, crossings[index].as_slice())),
                         tolerance,
+                        |gouge, distance| samples.observe(gouge, distance),
                     );
                 }
-                Ok::<(), String>(())
+                Ok::<_, String>(samples)
+            })
+            .try_reduce(Samples::default, |mut a, b| {
+                a.merge(b);
+                Ok(a)
             })?;
         self.classes = Classes::Dense(cells.iter().map(|cell| cell.class).collect());
+        profile_phase("part classification", started);
+        let started = std::time::Instant::now();
         self.regions = self.group_cells(
             &cells,
             self.moves.last().map_or(0.0, RecordedMove::end_time),
             canceled,
         )?;
+        profile_phase("region grouping", started);
+        self.part_columns = crossings;
         self.summarize_regions();
         Ok(())
     }
@@ -1773,6 +1876,7 @@ impl Simulation {
         point: Point,
         target: Option<(&PartMesh, &[f64])>,
         tolerance: f64,
+        observe: impl FnOnce(bool, f64),
     ) -> Cell {
         let (inside, ordinary, beyond, sweep) = match self.material(point, indices) {
             Material::Air => return Cell::default(),
@@ -1792,6 +1896,7 @@ impl Simulation {
         {
             let distance = part.distance(point);
             if distance > tolerance {
+                observe(inside, distance);
                 return Cell {
                     class: beyond,
                     distance: distance as f32,
@@ -1820,8 +1925,28 @@ impl Simulation {
         leftover_time: f64,
         canceled: &AtomicBool,
     ) -> Result<Vec<Region>, String> {
-        let grid = self.grid;
         let mut regions = Vec::new();
+        self.visit_cell_groups(cells, canceled, |kind, component, queue| {
+            queue.sort_unstable();
+            regions.push(self.region(
+                kind,
+                component,
+                queue.iter().copied(),
+                leftover_time,
+                canceled,
+            )?);
+            Ok(())
+        })?;
+        Ok(regions)
+    }
+
+    fn visit_cell_groups(
+        &self,
+        cells: &[Cell],
+        canceled: &AtomicBool,
+        mut visit: impl FnMut(RegionKind, RegionCells, &mut [usize]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let grid = self.grid;
         let mut visited = vec![false; cells.len()];
         let mut queue = Vec::new();
         for index in 0..cells.len() {
@@ -1871,8 +1996,7 @@ impl Simulation {
                     }
                 }
             }
-            queue.sort_unstable();
-            regions.push(self.region(
+            visit(
                 kind,
                 RegionCells {
                     min,
@@ -1881,12 +2005,10 @@ impl Simulation {
                     distance: cells[deepest].distance,
                     count: queue.len(),
                 },
-                queue.iter().copied(),
-                leftover_time,
-                canceled,
-            )?);
+                &mut queue,
+            )?;
         }
-        Ok(regions)
+        Ok(())
     }
 
     fn region(
@@ -1963,7 +2085,7 @@ impl Simulation {
             |index| {
                 if matches!(self.classes, Classes::Unclassified) {
                     let indices = self.grid.xyz(index);
-                    self.classify_cell(indices, self.grid.point(indices), None, 0.0)
+                    self.classify_cell(indices, self.grid.point(indices), None, 0.0, |_, _| {})
                         .class
                 } else {
                     match self.classes.at(index) {
@@ -2091,7 +2213,7 @@ mod metrics;
 pub mod planning;
 mod pose;
 mod query;
-pub use metrics::{DeviationMetrics, DeviationScope};
+pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
 pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 
 #[cfg(test)]
