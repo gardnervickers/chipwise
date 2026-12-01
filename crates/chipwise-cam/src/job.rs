@@ -135,19 +135,23 @@ use serde_json::json;
 
 impl<'a> Library<'a> {
     fn drilling_depth(
-        &self,
         target: &Value,
         tool: &Value,
         stock_bottom: f64,
+        part_bottom: Option<f64>,
+        breakthrough: f64,
     ) -> Result<(f64, &'static str), String> {
         let bottom = num(target, "bottom_z")?;
         let tip = cutting::drill_tip_length(tool)?;
-        if target["bottom"] == "through" {
-            let room = target["exit_clear_mm"]
-                .as_f64()
-                .map_or(f64::INFINITY, |clear| clear - 0.2);
+        if target["bottom"] == "through" || target["through"] == true {
+            let room = cutting::through_drill_room(
+                bottom,
+                target["exit_clear_mm"].as_f64(),
+                stock_bottom,
+                part_bottom,
+            );
             return Ok(if room >= tip {
-                (bottom - self.breakthrough.min(room - tip), "full_diameter")
+                (bottom - breakthrough.min(room - tip), "full_diameter")
             } else {
                 (bottom - room.max(0.), "tip")
             });
@@ -674,6 +678,9 @@ impl CutContext<'_> {
         let stock_bottom = self.setup["stock"]["min"][2]
             .as_f64()
             .ok_or("missing setup stock bottom")?;
+        let breakthrough = wanted["breakthrough_mm"]
+            .as_f64()
+            .unwrap_or(self.tools.breakthrough);
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
         let floor = target["selected_floor_z"]
             .as_f64()
@@ -701,7 +708,13 @@ impl CutContext<'_> {
             let half_angle = num(tool, "point_angle")?.to_radians() / 2.;
             (Some(top - width / 2. / half_angle.tan()), "tip")
         } else if kind == "drilling" {
-            let (z, reference) = self.tools.drilling_depth(target, tool, stock_bottom)?;
+            let (z, reference) = Library::drilling_depth(
+                target,
+                tool,
+                stock_bottom,
+                self.setup["part_bounds"]["min"][2].as_f64(),
+                breakthrough,
+            )?;
             (Some(z), reference)
         } else if matches!(kind, "reaming" | "boring_cycle" | "tapping") {
             (floor, "tip")
@@ -741,6 +754,14 @@ impl CutContext<'_> {
         let mut vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
         let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
+        if kind == "drilling" {
+            settings.resolve(
+                "breakthrough_mm",
+                wanted,
+                &Value::Null,
+                json!(self.tools.breakthrough),
+            );
+        }
         if let Some(requested) = wanted["floor_z_mm"].as_f64() {
             cut["floor_z_mm"] = json!(requested);
             cut["bottom_z_mm"] = json!(requested);

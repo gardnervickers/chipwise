@@ -62,6 +62,7 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
             &parameters,
             HoleKind::Drilling,
             -20.,
+            Some(-19.),
             4.,
             Some(120_f64.to_radians()),
             1.,
@@ -74,6 +75,28 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
     let through = drill(json!({"diameter":4.0,"top_z":0.0,"bottom_z":-10.0,
         "bottom":"through","exit_clear_mm":0.5}));
     assert_eq!(through.tip_depth, Some(10.3));
+}
+
+#[test]
+fn through_drill_extends_from_the_exit_instead_of_the_stock_floor() {
+    let drill = |exit| {
+        Dimensions::read(
+            &json!({"diameter": 9., "top_z": -1., "bottom_z": exit, "bottom": "through"}),
+            &Operation::default(),
+            HoleKind::Drilling,
+            -27.,
+            Some(-26.),
+            9.,
+            Some(118_f64.to_radians()),
+            1.,
+        )
+        .unwrap()
+        .tip_depth
+        .unwrap()
+    };
+    assert!(((-1. - drill(-18.)) - (-21.703872785624)).abs() < 1e-9);
+    assert_eq!(-1. - drill(-25.), -27.);
+    assert!(((-1. - drill(-26.)) - (-29.703872785624)).abs() < 1e-9);
 }
 
 #[test]
@@ -117,7 +140,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     let location = &result["diagnostic"]["at"];
     assert_eq!(location["frame"], "setup", "{result:?}");
     let tip_z = location["xyz"][2].as_f64().unwrap();
-    assert!(tip_z < -27., "{result:?}");
+    assert!((tip_z - (-29.703872785624)).abs() < 1e-9, "{result:?}");
 
     let [x, y, _]: [f64; 3] = serde_json::from_value(location["xyz"].clone()).unwrap();
     let with_parallels = |y: f64| {

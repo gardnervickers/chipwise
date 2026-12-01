@@ -118,6 +118,22 @@ pub(crate) fn drill_tip_length(tool: &Value) -> Result<f64, String> {
     Ok(radius / half_angle.tan())
 }
 
+pub(crate) fn through_drill_room(
+    exit: f64,
+    exit_clearance: Option<f64>,
+    stock_bottom: f64,
+    part_bottom: Option<f64>,
+) -> f64 {
+    let room = exit_clearance.map_or(f64::INFINITY, |clear| (clear - 0.2).max(0.));
+    // Only an exit at the underside can require travel into workholding.
+    // A drill tip extending from an interior exit stays inside the blank.
+    if part_bottom.is_some_and(|bottom| exit > bottom + 1e-4) {
+        room.min((exit - stock_bottom).max(0.))
+    } else {
+        room
+    }
+}
+
 pub(crate) fn chamfer_slope(tool: &Value) -> Result<f64, String> {
     let field = match tool["type"].as_str() {
         Some("chamfer_mill") => "angle",
