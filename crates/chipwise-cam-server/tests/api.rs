@@ -2334,6 +2334,11 @@ async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
     let status = &snapshot["settings"]["coolantStatus"];
     assert_eq!(status["value"], "off");
     assert_eq!(status["recommended"], "air");
+    assert!(
+        status["unsupported"]["air"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("post does not declare air blast"))
+    );
     let reason = status["reason"].as_str().unwrap();
     assert!(reason.contains("LinuxCNC TCP (switchkins) post does not declare air blast"));
     assert!(
@@ -2377,6 +2382,7 @@ async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
     let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
     let snapshot = job.plan(rev(&restored)).await;
     assert_eq!(snapshot["settings"]["coolantStatus"]["value"], "air");
+    assert!(snapshot["settings"]["coolantStatus"]["unsupported"]["air"].is_null());
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["export"]["eligible"], true, "{posted}");
     let url = posted["files"][0]["url"].as_str().unwrap();
@@ -2398,6 +2404,9 @@ async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operatio
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let snapshot = job.settings(json!({"coolant":"air"}), rev(&initial)).await;
+    let status = &snapshot["settings"]["coolantStatus"];
+    assert_eq!(status["value"], "air");
+    assert!(status["unsupported"]["air"].is_string(), "{status}");
     let face = facing(&snapshot);
     assert_eq!(face["params"]["coolant"]["value"], "air");
     let finding = snapshot["readiness"]["blockers"]
