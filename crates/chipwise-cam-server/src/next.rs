@@ -1,11 +1,12 @@
 //! Read-only canonical previews for workbench jobs.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use chipwise_cam::{
@@ -18,7 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{check_rev, expected};
-use crate::{ApiError, sessions::App};
+use crate::{
+    ApiError,
+    sessions::{App, OperationPreviewGates, log_timing},
+};
 
 #[path = "next/oracle.rs"]
 mod oracle;
@@ -119,11 +123,11 @@ async fn plan_operation(
     State(app): State<Arc<App>>,
     Path((id, op)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<Preview>, ApiError> {
+) -> Result<Response, ApiError> {
     let requested_rev = expected(&headers, &mut Value::Null)?;
     let job = app.find(&id)?;
-    let (rev, part, planned, run) = {
-        let state = job.lock()?;
+    let (rev, part, planned, run, gates) = {
+        let mut state = job.lock()?;
         check_rev(&state, requested_rev)?;
         let operation = state
             .draft
@@ -143,19 +147,38 @@ async fn plan_operation(
             .part
             .clone()
             .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
-        (state.rev, part, planned, state.verification_run())
+        (
+            state.rev,
+            part,
+            planned,
+            state.verification_run(),
+            state.operation_preview_gates(&op),
+        )
     };
-    let registry = app.clone();
-    let result = app
-        .run_simulation_work(&run, move || {
-            preview(rev, &part, &planned, &op, registry.registry())
+    let result = if gates.get().is_some() {
+        Ok(Some(preview(
+            rev,
+            &part,
+            &planned,
+            &op,
+            app.registry(),
+            &gates,
+        )))
+    } else {
+        let registry = app.clone();
+        app.run_simulation_work(&run, move || {
+            preview(rev, &part, &planned, &op, registry.registry(), &gates)
         })
-        .await;
+        .await
+    };
     check_rev(&*job.lock()?, Some(rev))?;
     let response = result
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Preview revision was superseded"))??;
-    Ok(Json(response))
+    let started = Instant::now();
+    let bytes = serde_json::to_vec(&response).map_err(ApiError::internal_json)?;
+    log_timing(rev, "operation preview serialization", started);
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
 fn preview(
@@ -164,6 +187,7 @@ fn preview(
     planned: &Planned,
     id: &str,
     registry: &NextRegistry,
+    gates: &OperationPreviewGates,
 ) -> Result<Preview, ApiError> {
     let path = registry
         .plan_operation(planned, id)
@@ -174,9 +198,14 @@ fn preview(
         .iter()
         .find(|op| op.id == id)
         .ok_or_else(|| missing_operation(id))?;
-    let (gates, gates_reason) = match oracle::evaluate(part, planned, operation, path) {
-        Ok(gates) => (Some(gates), None),
-        Err(reason) => (None, Some(reason)),
+    let (gates, gates_reason) = match gates.get_or_init(|| {
+        let started = Instant::now();
+        let result = oracle::evaluate(part, planned, operation, path);
+        log_timing(rev, &format!("{id} operation preview oracle"), started);
+        result
+    }) {
+        Ok(gates) => (Some(gates.clone()), None),
+        Err(reason) => (None, Some(reason.clone())),
     };
     Ok(Preview {
         rev,

@@ -6,7 +6,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -14,6 +14,7 @@ use std::{
 
 use axum::http::StatusCode;
 use chipwise_cam::{Part, Planned, Planner, analyse_step, engine::NextRegistry};
+use chipwise_camcheck::gate::Gate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -61,13 +62,14 @@ pub(crate) struct App {
 }
 
 type SimulationKey = (String, u64);
+pub(crate) type OperationPreviewGates = OnceLock<Result<Vec<Gate>, String>>;
 
 #[derive(Default)]
 struct SimulationCache {
     // A request keeps its work reachable even if another job evicts the
     // corresponding entry from the completed-results cache.
     active: HashMap<SimulationKey, Weak<Simulations>>,
-    retained: VecDeque<(SimulationKey, Arc<Simulations>)>,
+    retained: VecDeque<(SimulationKey, Weak<Planned>, Arc<Simulations>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,17 +164,31 @@ impl App {
         id: &str,
         rev: u64,
         run: &VerificationRun,
+        plan: &Arc<Planned>,
     ) -> Arc<Simulations> {
         let mut cache = self.simulations.lock().expect("simulation cache");
         let key = (id.to_owned(), rev);
+        let plan_key = Arc::downgrade(plan);
         let result = cache
             .active
             .get(&key)
             .and_then(Weak::upgrade)
-            .unwrap_or_else(|| Arc::new(Simulations::new(run.canceled.clone())));
+            .unwrap_or_else(|| {
+                let mut simulations = Simulations::new(run.canceled.clone());
+                if let Some((_, _, previous)) = cache
+                    .retained
+                    .iter()
+                    .find(|((job, _), prior, _)| job == id && prior.ptr_eq(&plan_key))
+                {
+                    simulations.reuse_completed(previous, plan);
+                }
+                Arc::new(simulations)
+            });
         cache.active.insert(key.clone(), Arc::downgrade(&result));
-        cache.retained.retain(|((cached_id, _), _)| cached_id != id);
-        cache.retained.push_front((key, result.clone()));
+        cache
+            .retained
+            .retain(|((cached_id, _), _, _)| cached_id != id);
+        cache.retained.push_front((key, plan_key, result.clone()));
         cache.retained.truncate(RETAINED_SIMULATION_JOBS);
         cache.active.retain(|_, entry| entry.strong_count() != 0);
         result
@@ -579,6 +595,7 @@ impl App {
             state.plan_revision = Some(rev);
         }
         if !reused {
+            state.operation_previews.clear();
             state.plan_cache_keys = cache_key.filter(|_| !reused_disk).map(|input| {
                 let reconciled = state
                     .input
@@ -639,7 +656,7 @@ impl App {
         job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":0}));
         let draft = state.draft.clone();
         let run = state.verification_run();
-        let simulations = self.simulation_cache(&job.id, rev, &run);
+        let simulations = self.simulation_cache(&job.id, rev, &run, &plan);
         let cache = self.plan_cache.clone();
         drop(state);
 
@@ -663,17 +680,12 @@ impl App {
                     let started = Instant::now();
                     let progress = |pct| progress_job.verify_progress(rev, pct);
                     progress(5);
-                    let evidence = output::simulation_evidence(
-                        &part,
-                        &plan,
-                        &draft,
-                        &simulations,
-                        rev,
-                        progress,
-                    )?;
+                    let evidence =
+                        output::simulation_evidence(&part, &plan, &simulations, rev, progress)?;
                     if !worker_run.is_current() {
                         return None;
                     }
+                    let formatting = Instant::now();
                     let result = output::format_verification(
                         &part,
                         &plan,
@@ -682,6 +694,7 @@ impl App {
                         &progress_job.deviation_url(rev),
                         &evidence,
                     );
+                    log_timing(rev, "verification report formatting", formatting);
                     log_timing(rev, "verification", started);
                     if let Some((cache, keys)) = cache_write
                         && worker_run.is_current()
@@ -828,6 +841,8 @@ pub(crate) struct JobState {
     pub part: Option<Arc<Part>>,
     analyzed: Option<Analyzed>,
     pub plan: Option<Arc<Planned>>,
+    // Kept when planning reuses the same immutable plan.
+    operation_previews: HashMap<String, Arc<OperationPreviewGates>>,
     plan_revision: Option<u64>,
     reused_plan: bool,
     motion_summary: presentation::MotionSummary,
@@ -849,6 +864,13 @@ pub(crate) struct JobState {
 }
 
 impl JobState {
+    pub(crate) fn operation_preview_gates(
+        &mut self,
+        operation: &str,
+    ) -> Arc<OperationPreviewGates> {
+        Arc::clone(self.operation_previews.entry(operation.into()).or_default())
+    }
+
     pub(crate) fn verification_run(&self) -> VerificationRun {
         self.verification_run.clone()
     }
@@ -1049,6 +1071,7 @@ impl Session {
                 part: None,
                 analyzed: None,
                 plan: None,
+                operation_previews: HashMap::new(),
                 plan_revision: None,
                 reused_plan: false,
                 motion_summary: presentation::MotionSummary::default(),
@@ -1411,14 +1434,41 @@ mod tests {
     fn in_flight_simulation_is_shared_after_results_cache_eviction() {
         let app = App::open_with_registry(None, None).unwrap();
         let run = VerificationRun::default();
-        let first = app.simulation_cache("first", 1, &run);
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let plan = Arc::new(
+            Planner::default()
+                .plan_preview(&part, chipwise_cam::Job::default())
+                .unwrap(),
+        );
+        let first = app.simulation_cache("first", 1, &run, &plan);
         for index in 0..RETAINED_SIMULATION_JOBS {
-            app.simulation_cache(&format!("other-{index}"), 1, &VerificationRun::default());
+            app.simulation_cache(
+                &format!("other-{index}"),
+                1,
+                &VerificationRun::default(),
+                &plan,
+            );
         }
-        assert!(Arc::ptr_eq(&first, &app.simulation_cache("first", 1, &run)));
-        assert!(!Arc::ptr_eq(
+        assert!(Arc::ptr_eq(
             &first,
-            &app.simulation_cache("first", 2, &VerificationRun::default())
+            &app.simulation_cache("first", 1, &run, &plan)
+        ));
+
+        let setup = plan
+            .programs
+            .iter()
+            .find(|setup| !setup.toolpaths.is_empty())
+            .unwrap();
+        let completed = first.get(1, &setup.setup, &part, &plan).unwrap();
+        run.supersede();
+        let next = app.simulation_cache("first", 2, &VerificationRun::default(), &plan);
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert!(Arc::ptr_eq(
+            &completed,
+            &next.get(2, &setup.setup, &part, &plan).unwrap()
         ));
     }
 

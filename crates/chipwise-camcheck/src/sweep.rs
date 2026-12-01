@@ -122,7 +122,6 @@ pub struct Sweep {
     /// Non-cutting assembly intersections with the finished part, or
     /// uncertified part clearance, when the case enables benchmark checks.
     pub part_collisions: Vec<PartCollision>,
-    pub(crate) incoming: Option<Box<Simulation>>,
     /// First blocking machine-body finding from independently decoded posted motion, if any.
     pub machine_collision: Option<MachineBodyCollision>,
 }
@@ -270,7 +269,6 @@ pub(crate) fn sweep_motion(
         simulation,
         fixture_collisions,
         part_collisions,
-        incoming,
         machine_collision: None,
     })
 }
