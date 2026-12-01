@@ -5,8 +5,9 @@ use chipwise_camcheck::coupon::{
     scallop::{self, BALL_RADIUS_MM, CUSP_MM, FACE, RIM_MM, Surface},
 };
 use chipwise_camcore::{
+    axis::{AxisCtx, AxisRequest, PassPoint},
     chart::{ChartGeometry, ChartPoint, LiftedPolyline, Metric2},
-    link::StockLinking,
+    link::{LeadStyle, StockLinking},
     select::Target,
 };
 use chipwise_geom::{GeomError, Vec2};
@@ -555,18 +556,28 @@ impl Chart for BladeChart {
     }
 }
 
+// The analytic chart is the coupon's normal reference. Contact location
+// and collision checks still run against the full tessellated part.
+struct ChartLeadLean(LeadLean);
+
+impl AxisPolicy for ChartLeadLean {
+    fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
+        self.0.axis(at, ctx)
+    }
+}
+
 #[test]
-#[ignore = "prepared blade cycle-time gate under investigation"]
+#[ignore = "prepared finish takes 2353.62 s against the 1800 s achievable cycle-time limit"]
 fn scallop_blade_lead_lean_posts_and_replays() {
     let mut case = prepared_ball_case().unwrap();
     // The authored Ball4 finish is replaced by the scallop under test.
     let (_, preparation) = case.operations.split_last().unwrap();
     case.cusp.clear();
     let chart = BladeChart(BladeParams::default());
-    let policy = LeadLean {
+    let policy = ChartLeadLean(LeadLean {
         lead: 2.0_f64.to_radians(),
         lean: -5.0_f64.to_radians(),
-    };
+    });
     // The framework's chart silhouette requires orthogonal chart metrics.
     // The twisted blade supplies a part-frame airfoil patch directly while
     // the full solid remains in the framework's contact and clearance scene.
@@ -577,13 +588,20 @@ fn scallop_blade_lead_lean_posts_and_replays() {
     let airfoil = chipwise_geom::region::restrict_faces(&case.part, &faces)
         .materialize(&case.part)
         .unwrap();
-    let pattern = Scallop::new(&airfoil, 0.08).with_cusp_metric(&policy, None);
+    let pattern = Scallop::new(&airfoil, 0.08)
+        .with_cusp_metric(&policy, None)
+        .with_smoothed_contact_guides();
     let mut op = operation(&case, "scallop-blade", &chart, &pattern, &policy, 0.0);
     op.allowance = 0.015;
     op.feeds.cut = 600.0;
     op.collision_response = CollisionResponse::TiltAway {
         max_tilt: 20.0_f64.to_radians(),
         directions: 8,
+    };
+    // Enter and leave the remaining finishing allowance on fed ramps.
+    let ramp = LeadStyle::Ramp {
+        length: 1.5,
+        angle: 35.0_f64.to_radians(),
     };
     let report = GateRun::run(&Slice {
         preparation,
@@ -596,8 +614,10 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         spacing_mm: 0.22,
         link_options: LinkOptions {
             stock_linking: StockLinking::Incoming,
-            local_stock_clearance: true,
             allow_rapids_inside_stock_bound: true,
+            cutting_leads: true,
+            lead_in: vec![ramp, LeadStyle::None],
+            lead_out: vec![ramp, LeadStyle::None],
             ..links(OrderingMode::AsGiven)
         },
         assembly: None,

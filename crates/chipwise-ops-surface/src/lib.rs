@@ -7,4 +7,5 @@
 
 pub mod parallel;
 pub mod scallop;
+mod smooth_guide;
 pub mod waterline;
