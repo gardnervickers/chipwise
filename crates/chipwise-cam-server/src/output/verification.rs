@@ -323,7 +323,7 @@ pub(crate) fn format_verification(
             .as_str()
             .unwrap_or("Operation verification was incomplete");
         problems.push(json!({
-            "id":problems.len() + 1, "kind":"limit", "severity":"error",
+            "id":problems.len() + 1, "kind":"limit", "severity":"error", "source":"operationOutcome",
             "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
             "accepted":false,
             "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},

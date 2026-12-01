@@ -58,6 +58,14 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, NextPlanError> {
     chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend).map_err(|failure| {
+        if let Some(source) = failure.plan_error {
+            return NextPlanError::Pipeline {
+                linear_lead_proven: false,
+                source,
+                stage: format!("{:?}", failure.stage),
+                message: failure.detail,
+            };
+        }
         NextPlanError::Strategy {
             operation: operation.op.0.clone(),
             stage: format!("{:?}", failure.stage),

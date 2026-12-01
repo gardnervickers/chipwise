@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Refusal with a known fix</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:6, vp:'vp-lead', total:'15:17', ready:'Posting blocked · 4 operations · 4 notes',
+ ops:{6:{g:'!',why:'Wear needs a straight lead-in',time:'0:00'}},
+ review:'one-click only with a server patch',
+ inspector: heading(6,'Mill outside profile','Blocked','bad')+`<div class="pbody op-inspector">
+ <div class="refusal"><h3>Wear needs a straight lead-in</h3><p>An arc alone gives the control no line to turn G41 on.</p>
+  <div class="actions"><button class="btn small primary">Use line, 2 mm ${'' }</button><button class="btn small">Back to computer</button></div>
+  <div class="why"><span>Lead in Arc → Line 2.00 mm</span>${need('server')}</div></div>
+ <div class="sel-rows">${row('Walls','4 faces · outside')}${row('Depth','To Z −30.00','def')}${row('Compensation','Wear · D7')}${row('Tool axis','Setup Z','def')}</div>
+ <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T7 · 12 mm 3-flute flat end mill · 40 mm flute')}
+ ${field('Roughing stepdown','','mm','13.36')}${field('Roughing WOC','','mm','1.95')}</section>
+ <section class="sect"><h3>Feeds &amp; speeds<button class="btn link">Bulk edit…</button></h3>${field('Spindle','','rpm','20818')}${field('Finish feed','','mm/min','5000')}</section></div>`});
+</script></body></html>

@@ -15,11 +15,9 @@ pub(crate) fn resolve(
     near: Joints,
 ) -> Result<Index, NextPlanError> {
     indexed::resolve(machine, mount, operation.orientation, near).map_err(|error| {
-        NextPlanError::Strategy {
+        NextPlanError::Index {
             operation: operation.id.clone(),
-            stage: "Orientation".into(),
-            location: None,
-            message: error.to_string(),
+            source: error.into(),
         }
     })
 }

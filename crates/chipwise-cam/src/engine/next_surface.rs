@@ -157,15 +157,16 @@ impl NextPlanner for FinishingPlanner {
                 tests::ENTRY_PROBE_REFUSALS.set(tests::ENTRY_PROBE_REFUSALS.get() + 1);
             }
             let result = if probe.refused()
-                || matches!(&attempt, Err(NextPlanError::Strategy { message, .. })
-                    if message.rsplit_once(" — ")
-                        .is_some_and(|(_, detail)| detail.contains(STOCK_BOUNDARY_LIMIT)))
+                || matches!(&attempt, Err(NextPlanError::Pipeline { source, .. })
+                    if source.message.contains(STOCK_BOUNDARY_LIMIT))
             {
                 attempt
             } else {
                 run(pattern, options)
             };
-            result.map_err(|error| finishing_error(error, input.stock_bounds, kind, frame))
+            result.map_err(|error| {
+                finishing_error(error, input.stock_bounds, kind, input.resolved_setup)
+            })
         };
 
         let mut planned = if kind == FinishKind::Scallop {
@@ -229,8 +230,9 @@ impl NextPlanner for FinishingPlanner {
                     ..LinkOptions::default()
                 },
             );
-            let mut planned =
-                result.map_err(|err| finishing_error(err, input.stock_bounds, kind, frame))?;
+            let mut planned = result.map_err(|err| {
+                finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+            })?;
             if let Some(diagnostics) = pattern.diagnostics() {
                 planned.execution = Some(OperationExecution {
                     readouts: json!({
@@ -365,13 +367,15 @@ fn finishing_error(
     mut error: NextPlanError,
     stock: crate::Bounds,
     kind: FinishKind,
-    frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
+    setup: &Value,
 ) -> NextPlanError {
-    let NextPlanError::Strategy { message, .. } = &mut error else {
+    let NextPlanError::Pipeline {
+        source, message, ..
+    } = &mut error
+    else {
         return error;
     };
-    // The app chain passes the rendered camcore error through this boundary.
-    let (context, detail) = message.rsplit_once(" — ").unwrap_or(("", message));
+    let detail = &source.message;
     let advice = if let Some((_, budget)) = detail.split_once(STOCK_BOUNDARY_LIMIT) {
         let tolerance = budget
             .strip_suffix(" lattice points")
@@ -403,26 +407,15 @@ fn finishing_error(
     } else {
         return error;
     };
-    *message = if let Some(point) = failure_point(context) {
-        let [x, y, z] = frame
-            .inverse()
-            .apply_point(PointIn::new(point))
-            .into_inner()
-            .to_array();
+    *message = if let Some(point) = source.location
+        && let Ok(transform) = crate::plan::setup_transform(setup)
+    {
+        let [x, y, z] = transform(point.to_array());
         format!("{advice} Check near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm.")
     } else {
         advice
     };
     error
-}
-
-fn failure_point(context: &str) -> Option<Point3> {
-    let (_, coordinates) = context.rsplit_once(") at [")?;
-    let mut coordinates = coordinates.strip_suffix("] mm")?.split(", ");
-    let x = coordinates.next()?.parse().ok()?;
-    let y = coordinates.next()?.parse().ok()?;
-    let z = coordinates.next()?.parse().ok()?;
-    Some(Point3::new(x, y, z))
 }
 
 fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
