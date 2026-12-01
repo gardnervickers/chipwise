@@ -106,6 +106,90 @@ async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value
 }
 
 #[tokio::test]
+async fn contour_setup_sheet_uses_posted_spindle_speed() {
+    let app = super::super::router(None).unwrap();
+    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let file = format!("{job}/file");
+    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
+    draft["settings"]["workholding"] = json!("plate");
+    let mut contour = None;
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
+        match op["kind"].as_str() {
+            Some("outside_profile") => {
+                contour = op["id"].as_str().map(str::to_owned);
+                op["enabled"] = json!(true);
+                op["overrides"]["floor_z_mm"] = json!(-25.5);
+            }
+            _ => op["enabled"] = json!(false),
+        }
+    }
+    let contour = contour.unwrap();
+    let updated = call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    let plan = &updated["job"];
+    let row = plan["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == contour)
+        .unwrap();
+    assert_eq!(row["status"], "generated", "{row}");
+    let finishing_rpm = row["params"]["rpm"]["value"].as_f64().unwrap();
+
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert_eq!(posted["sections"][0]["op"], contour);
+    let text = request(
+        &app,
+        "GET",
+        posted["files"][0]["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let commanded_rpm = std::str::from_utf8(&text)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix('S')?
+                .split_whitespace()
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .expect("spindle speed command");
+    assert!(
+        commanded_rpm < finishing_rpm,
+        "{commanded_rpm} vs {finishing_rpm}"
+    );
+    assert_eq!(
+        posted["sections"][0]["spindleSpeedsRpm"],
+        json!([commanded_rpm])
+    );
+    let sheet = call(
+        &app,
+        "GET",
+        &format!("{job}/setup-sheet.json"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        sheet["setups"][0]["ops"][0]["rpm"]["text"],
+        format!("{commanded_rpm:.0}"),
+        "{sheet}"
+    );
+}
+
+#[tokio::test]
 async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
     let app = super::super::router(None).unwrap();
     assert_eq!(
