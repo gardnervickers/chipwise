@@ -15,7 +15,7 @@ use chipwise_toolpath::CompensationChange;
 use super::{
     Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
     curve::{Curve, arc_error_bound, plane_axes},
-    emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error},
+    emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error, move_semantic},
     joints, xyz,
 };
 
@@ -174,6 +174,7 @@ pub(super) fn verify(
             move_index: piece.move_index,
             start_fraction: piece.fraction[0],
             end_fraction: piece.fraction[1],
+            spline: piece.spline.is_some(),
         });
     }
     if let Some(segment) = motions.next() {
@@ -213,6 +214,7 @@ fn compare_events(
                 EventKind::ProgramStop
                 | EventKind::ToolLengthOffsetChange
                 | EventKind::TcpModeChange => true,
+                EventKind::PathControl => plan.posted.checks.splines > 0,
                 _ => false,
             }
     });
@@ -374,9 +376,15 @@ fn check_piece(
     if segment.cycle.as_deref() != piece.cycle_code
         || segment.is_rapid() != matches!(piece.rate, Rate::Rapid)
         || segment.arc.as_ref().map(|arc| arc.plane) != piece.arc_plane
+        || segment.spline.is_some() != piece.spline.is_some()
     {
         return Err(fail(
-            "Motion type, cycle or arc plane differs from lowered intent".into(),
+            "Motion type, spline, cycle or arc plane differs from lowered intent".into(),
+        ));
+    }
+    if piece.spline.is_some() && segment.semantic != Some(move_semantic(motion.semantic).0) {
+        return Err(fail(
+            "Decoded spline move intent differs from lowered intent".into(),
         ));
     }
     if let Some(rpm) = motion.spindle_rpm
@@ -452,31 +460,35 @@ fn check_piece(
             piece.move_index
         )));
     }
-    if (piece.arc_plane.is_some() || piece.cycle_code.is_some())
+    if (piece.arc_plane.is_some() || piece.cycle_code.is_some() || piece.spline.is_some())
         && actual_angles[0] != actual_angles[1]
     {
         return Err(fail(
-            "Decoded rotaries move in an arc or canned cycle".into(),
+            "Decoded rotaries move in an arc, spline or canned cycle".into(),
         ));
     }
     checks.max_rotary_error_deg = checks.max_rotary_error_deg.max(max_delta_deg);
     checks.max_axis_error_rad = checks.max_axis_error_rad.max(angle_bound);
 
     let mut maximum: f64 = 0.0;
-    for (actual, fraction) in actual.into_iter().zip(piece.fraction) {
-        let expected = expected_curve.map_or_else(
-            || {
-                plan.frame.work_point(add(
-                    xyz(motion.from),
-                    scale(sub(xyz(motion.to), xyz(motion.from)), fraction),
-                ))
-            },
-            |curve| curve.at(fraction),
-        );
-        maximum = maximum.max(norm(sub(
-            plan.frame.part_point(actual),
-            plan.frame.part_point(expected),
-        )));
+    if let (Some(expected), Some(actual)) = (piece.spline, segment.spline) {
+        maximum = actual.deviation_bound(&expected);
+    } else {
+        for (actual, fraction) in actual.into_iter().zip(piece.fraction) {
+            let expected = expected_curve.map_or_else(
+                || {
+                    plan.frame.work_point(add(
+                        xyz(motion.from),
+                        scale(sub(xyz(motion.to), xyz(motion.from)), fraction),
+                    ))
+                },
+                |curve| curve.at(fraction),
+            );
+            maximum = maximum.max(norm(sub(
+                plan.frame.part_point(actual),
+                plan.frame.part_point(expected),
+            )));
+        }
     }
     let arc = segment.arc.as_ref().map(|arc| actual_arc(segment, arc));
     if let (Some(expected), Some((actual, radius))) = (expected_curve, arc) {
@@ -489,7 +501,7 @@ fn check_piece(
     }
     if maximum + angle_bound * plan.lever > checks.rounding_mm + NUMERIC {
         return Err(fail(format!(
-            "Tip, arc geometry or helix rise differs by {maximum:.8} mm"
+            "Tip or curve geometry differs by {maximum:.8} mm"
         )));
     }
     if let (Some(curve), None) = (expected_curve, arc) {
@@ -582,21 +594,29 @@ fn check_travel(
     // their radii. The 2*A*v term covers the rotating Cartesian velocity.
     let curvature =
         bend + 2.0 * angular * speed + angular.powi(2) * (radius + 2.0 * pivots + length);
+    let curvature = segment
+        .spline
+        .map_or(curvature, |curve| 8.0 * curve.chord_error_bound());
     let position = |f| {
-        let tip = arc.map_or_else(
-            || add(from, scale(delta, f)),
-            |(curve, end_radius)| {
-                let start_radius = curve.radius();
-                let radial = rotate(sub(curve.from, curve.center), curve.normal, curve.sweep * f);
-                add(
+        let tip = if let Some(spline) = segment.spline {
+            spline.point(f)
+        } else {
+            arc.map_or_else(
+                || add(from, scale(delta, f)),
+                |(curve, end_radius)| {
+                    let start_radius = curve.radius();
+                    let radial =
+                        rotate(sub(curve.from, curve.center), curve.normal, curve.sweep * f);
                     add(
-                        curve.center,
-                        scale(radial, 1.0 + (end_radius / start_radius - 1.0) * f),
-                    ),
-                    scale(curve.normal, dot(delta, curve.normal) * f),
-                )
-            },
-        );
+                        add(
+                            curve.center,
+                            scale(radial, 1.0 + (end_radius / start_radius - 1.0) * f),
+                        ),
+                        scale(curve.normal, dot(delta, curve.normal) * f),
+                    )
+                },
+            )
+        };
         let angles = add(a, scale(sub(b, a), f));
         let carriage = xyz(plan.kin.joints_for_tip(tip, joints(tip, angles), length));
         (tip, add(add(carriage, offset), [0.0, 0.0, length]))
