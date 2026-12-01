@@ -2,8 +2,8 @@
 
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
-    Aabb3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3,
-    tolerance::ToleranceBudget,
+    Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, Rigid,
+    SurfaceHint, TriMesh, Unit3, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{MachineModel, Setup};
 use chipwise_stockview::{AnalyticStock, StockBlank};
@@ -36,21 +36,24 @@ impl ProgramGeometry {
         )
         .map_err(|e| e.to_string())?;
         let swarf = super::uses_swarf(job);
-        let catalog = swarf
-            .then(|| crate::catalogs::machine_profile(&job.machine))
-            .transpose()?;
-        let machine = match catalog.filter(|profile| profile.tcp.is_some()) {
-            Some(profile) => MachineModel::from_machine(profile),
-            None => chipwise_kinematics::profiles::named("xyz"),
-        }
-        .map_err(|error| error.to_string())?;
         Ok(Self {
             part: mesh_from_step(part, swarf)?,
             stock,
-            machine,
+            machine: machine_model(crate::catalogs::machine_profile(&job.machine)?)?,
             tolerance,
         })
     }
+}
+
+pub(crate) fn machine_model(definition: &chipwise_tools::Machine) -> Result<MachineModel, String> {
+    if definition.rotary_axes().is_empty() || definition.tcp.is_none() {
+        // Some profiles describe an offline rotary fixture without TCP.
+        // Their existing Workbench jobs continue to use XYZ lowering.
+        chipwise_kinematics::profiles::named("xyz")
+    } else {
+        MachineModel::from_machine(definition)
+    }
+    .map_err(|error| error.to_string())
 }
 
 pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
@@ -64,6 +67,17 @@ pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
         ],
         ..Setup::default()
     })
+}
+
+/// Planning chart at the resolved operation origin and axes.
+pub(crate) fn operation_frame(setup: &Value) -> Result<(Rigid<Chart, PartFrame>, Unit3), String> {
+    let rows: [[f64; 3]; 3] = read(&setup["rotation"], "setup rotation")?;
+    let [Some(x), Some(y), Some(z)] = rows.map(|row| Unit3::new(Point3::from_array(row))) else {
+        return Err("Invalid operation frame axes".into());
+    };
+    let origin = Point3::from_array(read(&setup["origin_model"], "setup origin")?);
+    let frame = Rigid::from_axes(origin, x, y, 1e-9).map_err(|error| error.to_string())?;
+    Ok((frame, z))
 }
 
 pub fn import_library(library: &Value) -> Result<chipwise_tools::Library, String> {
@@ -100,6 +114,23 @@ pub fn assembly(
     Assembly::from_tool(tool, library.holder_for(tool))
         .map(|mapped| mapped.assembly)
         .map_err(|e| format!("Tool {}: {e}", tool.id))
+}
+
+/// Map the catalog assembly with an optional spindle envelope from the selected machine.
+pub fn assembly_for_machine(
+    library: &chipwise_tools::Library,
+    tool: &chipwise_tools::Tool,
+    machine: &chipwise_kinematics::MachineModel,
+) -> Result<Assembly, String> {
+    let Some(nose) = machine.machine().additional_fields.get("spindle_nose") else {
+        return assembly(library, tool);
+    };
+    let nose = serde_json::to_value(nose)
+        .and_then(serde_json::from_value)
+        .map_err(|error| format!("Invalid machine spindle_nose: {error}"))?;
+    Assembly::from_tool_with_spindle(tool, library.holder_for(tool), Some(nose))
+        .map(|mapped| mapped.assembly)
+        .map_err(|error| format!("Tool {}: {error}", tool.id))
 }
 
 pub struct ResolvedFixture {

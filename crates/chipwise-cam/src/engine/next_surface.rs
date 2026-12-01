@@ -8,15 +8,13 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
 };
-use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid, Unit3, plane2d::Region2};
+use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid, plane2d::Region2};
 use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
     waterline::Waterline,
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
-
-use crate::plan::setup_coordinates;
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment::part_mesh,
@@ -75,17 +73,8 @@ impl NextPlanner for FinishingPlanner {
             .unwrap_or(0.0);
         let selection = selection(&input)?;
 
-        let mut setup = input.setup.clone();
-        setup.origin = input.job.origin.unwrap_or(setup.origin);
-        let setup = setup_coordinates(input.part.bbox, input.stock, &setup).map_err(error)?;
-        let axes = setup
-            .rotation
-            .map(|row| Unit3::new(Point3::from_array(row)));
-        let [Some(x), Some(y), Some(z)] = axes else {
-            return Err(error("Invalid setup tool frame".into()));
-        };
-        let frame = Rigid::from_axes(Point3::from_array(setup.origin_model), x, y, 1e-9)
-            .map_err(|err| error(err.to_string()))?;
+        let (frame, axis) =
+            super::environment::operation_frame(input.operation_setup).map_err(error)?;
         let bounds = bounds_in_chart(input.part.bbox, frame);
         let chart = PlaneChart::new(frame)
             .with_domain(Aabb2 {
@@ -93,7 +82,7 @@ impl NextPlanner for FinishingPlanner {
                 max: bounds.max.truncate(),
             })
             .map_err(|err| error(err.to_string()))?;
-        let axis = Fixed(z);
+        let axis = Fixed(axis);
         let depth = cut["params"]["floor_z_mm"]["value"]
             .as_f64()
             .or(wanted("floor_z_mm")?)
@@ -204,8 +193,10 @@ impl NextPlanner for FinishingPlanner {
                 max_scallop: None,
             };
             submit(
-                &pattern.fixed(z, feed),
-                &pattern.fixed(z, feed).prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                &pattern.fixed(axis.0, feed),
+                &pattern
+                    .fixed(axis.0, feed)
+                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
                 WATERLINE_ENTRY_PROBE_PASSES,
                 LinkOptions {
                     ordering: OrderingMode::ByRegion,

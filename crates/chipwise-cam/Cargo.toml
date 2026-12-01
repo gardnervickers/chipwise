@@ -16,6 +16,7 @@ chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }
 chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
+chipwise-ops-rotary = { path = "../chipwise-ops-rotary" }
 chipwise-ops-surface = { path = "../chipwise-ops-surface" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-stockview = { path = "../chipwise-stockview" }
@@ -28,6 +29,7 @@ specify-core = { path = "../../cam/vendor/specify-core", default-features = fals
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+rayon.workspace = true
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-sim = { path = "../chipwise-sim" }

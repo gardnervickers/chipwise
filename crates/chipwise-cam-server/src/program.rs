@@ -1,14 +1,12 @@
 //! Shared mounting, tool assignments and lowering for job playback and output.
 //!
-//! Swarf jobs with a TCP-capable catalog machine use its kinematic model
-//! throughout planning and lowering.
-
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 use chipwise_cam::{
     NO_TOOLPATHS, Part, Planned, SetupProgram, chain, effective_tool_library,
     engine::environment::{
-        ProgramGeometry, assembly, fixture_meshes, import_library, setup_mount, tool_definition,
+        ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
+        tool_definition,
     },
 };
 use chipwise_kinematics::lower::LowerControl;
@@ -51,7 +49,7 @@ impl LoweredSetup {
                 .find(|operation| operation.id == path.op.0)
                 .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
             let definition = tool_definition(&library, operation, id)?;
-            let assembly = assembly(&library, &definition)?;
+            let assembly = assembly_for_machine(&library, &definition, &env.machine)?;
             if let Some(previous) = assemblies.get(id)
                 && previous != &assembly
             {
@@ -121,21 +119,29 @@ impl LoweredSetup {
                 )
             })
             .collect();
-        let lowering = chain::lower(
-            chain::LowerInput {
-                paths: &program.toolpaths,
-                machine: &env.machine,
-                setup: &setup,
-                tolerance: env.tolerance,
-                scene: &scene,
-                stock: &env.stock,
-                tools: &tools,
-            },
-            &LowerControl {
-                cancel: canceled,
-                progress: None,
-            },
-        )?;
+        let input = chain::LowerInput {
+            paths: &program.toolpaths,
+            machine: &env.machine,
+            setup: &setup,
+            tolerance: env.tolerance,
+            scene: &scene,
+            stock: &env.stock,
+            tools: &tools,
+        };
+        let control = LowerControl {
+            cancel: canceled,
+            progress: None,
+        };
+        let lowering = if program.rotary_indexes.is_empty() {
+            chain::lower(input, &control)
+        } else {
+            chain::lower_indexed(
+                input,
+                &control,
+                &program.rotary_indexes,
+                &program.incoming_stock,
+            )
+        }?;
         Ok(Self {
             lowering,
             definitions,

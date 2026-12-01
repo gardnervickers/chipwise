@@ -10,9 +10,19 @@ const DEFAULT_LIBRARY: &str = include_str!("../../../cam/tools/default-library.j
 pub(crate) fn machines() -> &'static BTreeMap<String, Machine> {
     static MACHINES: OnceLock<BTreeMap<String, Machine>> = OnceLock::new();
     MACHINES.get_or_init(|| {
-        chipwise_tools::bundled_machines()
-            .expect("valid bundled machine profiles")
+        let machines = chipwise_tools::bundled_machines().expect("valid bundled machine profiles");
+        let test_profiles = chipwise_kinematics::profiles::NAMES
+            .iter()
+            .filter(|name| **name != "xyz")
+            .map(|name| {
+                chipwise_kinematics::profiles::named(name)
+                    .expect("valid bundled kinematics profile")
+                    .machine()
+                    .clone()
+            });
+        machines
             .into_iter()
+            .chain(test_profiles)
             .map(|machine| (machine.name.clone(), machine))
             .collect()
     })

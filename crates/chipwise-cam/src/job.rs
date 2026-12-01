@@ -270,6 +270,9 @@ impl<'a> Library<'a> {
                 "flat_finish" if matches!(shape, "end_mill" | "bull_mill") && finish(tool) => {
                     Some("flat")
                 }
+                "trace" if matches!(shape, "end_mill" | "bull_mill" | "ball_mill") => {
+                    Some("contour")
+                }
                 "wall_finish" | "outside_profile"
                     if matches!(shape, "end_mill" | "bull_mill") && finish(tool) =>
                 {
@@ -318,6 +321,7 @@ impl<'a> Library<'a> {
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
                 "roughing" => self.preferred(&["end_mill"], |_| true),
+                "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "slot" => self.preferred(&["end_mill"], slot),
                 "flat_finish" | "wall_finish" | "outside_profile" => {
                     self.preferred(&["end_mill", "bull_mill"], finish)
