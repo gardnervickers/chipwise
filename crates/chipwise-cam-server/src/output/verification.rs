@@ -13,7 +13,7 @@ use crate::{
     draft::Draft,
     geometry::{self, Vec3},
     presentation::{DiagnosticLabels, rounded},
-    simulation::Simulations,
+    simulation::{SimulationError, Simulations},
 };
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
@@ -74,13 +74,21 @@ pub(crate) fn simulation_evidence(
                 json!({
                     "setup":setup.setup, "problems":problems,
                     "leftover":{"tolerance_mm":simulation.tolerance},
+                    "finalStock":simulation.flip_stock,
                 })
             }
-            Err(message) => {
-                problems.push(json!({
-                    "kind":"limit", "severity":"error", "t":0.,
-                    "message":format!("Simulation unavailable: {message}"),
-                }));
+            Err(error) => {
+                problems.push(match &error {
+                    SimulationError::MissingPredecessorStock { predecessor } => json!({
+                        "kind":"missing_predecessor_stock", "severity":"error", "t":0.,
+                        "code":"missing_predecessor_stock", "predecessor":predecessor,
+                        "message":error.to_string(),
+                    }),
+                    SimulationError::Unavailable(message) => json!({
+                        "kind":"limit", "severity":"error", "t":0.,
+                        "message":format!("Simulation unavailable: {message}"),
+                    }),
+                });
                 json!({"setup":setup.setup, "problems":problems})
             }
         };
@@ -90,6 +98,35 @@ pub(crate) fn simulation_evidence(
     simulations
         .is_current()
         .then_some(json!({"setups": setups}))
+}
+
+#[cfg(test)]
+#[test]
+fn automatic_flip_requires_its_predecessor_stock() {
+    use chipwise_cam::{Planner, analyse_step};
+
+    let bracket = include_bytes!("../../../../cam/samples/bracket.step");
+    let part = analyse_step(bracket).unwrap();
+    let draft = Draft::new("bracket.step", "");
+    let mut planned = Planner::default()
+        .plan_preview(&part, draft.prepare(&part).unwrap())
+        .unwrap();
+    let primary = planned.programs[0].setup.clone();
+    let flip = planned.programs[1].setup.clone();
+    assert!(!planned.programs[1].toolpaths.is_empty());
+    planned.programs[0].toolpaths.clear();
+
+    let simulations = Simulations::default();
+    let evidence = simulation_evidence(&part, &planned, &simulations, 1, |_| {}).unwrap();
+    let report = format_verification(&part, &planned, &draft, 1, "", &evidence);
+    let problems = report["problems"].as_array().unwrap();
+    let problem = problems
+        .iter()
+        .find(|problem| problem["code"] == "missing_predecessor_stock")
+        .expect("mandatory transfer has a typed finding");
+    assert_eq!(problem["setup"], flip);
+    assert_eq!(problem["predecessor"], primary);
+    assert!(blocks_post(problem));
 }
 
 #[cfg(test)]
@@ -179,11 +216,15 @@ pub(crate) fn format_verification(
     let faces = face_anchors(part, planned);
     let display_setup = planned.plan["setups"].get(0).map(|setup| &setup["id"]);
     let mut deviation_tolerance = None;
+    let mut final_stock = None;
     let mut problems = Vec::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
         if Some(&setup["setup"]) == display_setup {
             deviation_tolerance = setup["leftover"]["tolerance_mm"].as_f64();
+        }
+        if setup["finalStock"].is_object() {
+            final_stock = Some(&setup["finalStock"]);
         }
         for issue in values(&setup["problems"]) {
             let kind = issue["kind"].as_str().unwrap_or("limit");
@@ -289,6 +330,7 @@ pub(crate) fn format_verification(
                 "regionCount",
                 "volumeMm3",
                 "code",
+                "predecessor",
                 "source",
                 "fixture",
             ] {
@@ -359,10 +401,14 @@ pub(crate) fn format_verification(
             "setup":target["setup"], "op":op, "text":labels.for_operation(op, text), "accepted":false,
         }));
     }
-    json!({
+    let mut report = json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
-    })
+    });
+    if let Some(final_stock) = final_stock {
+        report["finalStock"] = final_stock.clone();
+    }
+    report
 }
 
 fn display_problem_bounds(planned: &Planned, setup_id: &str, issue: &Value) -> Option<Bounds> {
@@ -566,9 +612,13 @@ pub(crate) fn verification_response(report: &Value) -> Value {
     for items in [&mut summaries, &mut groups] {
         items.sort_by_key(|item| item["id"].as_u64());
     }
-    json!({
+    let mut response = json!({
         "rev":report["rev"], "current":report["current"], "pct":report["pct"], "deviationMesh":report["deviationMesh"],
         "deviationTolerance":report["deviationTolerance"],
         "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
-    })
+    });
+    if let Some(final_stock) = report.get("finalStock") {
+        response["finalStock"] = final_stock.clone();
+    }
+    response
 }

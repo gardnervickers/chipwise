@@ -1190,7 +1190,7 @@ async fn with_simulation<T: Send + 'static>(
             };
             let simulation = cache
                 .get(rev, &setup, &part, &planned)
-                .map_err(ApiError::invalid)?;
+                .map_err(|error| ApiError::invalid(error.to_string()))?;
             let presentation = if let Some(report) = report {
                 let response = output::verification_response(&report);
                 let mut problems: Vec<_> = response["problems"]

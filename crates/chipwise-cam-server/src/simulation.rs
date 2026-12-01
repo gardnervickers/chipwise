@@ -32,10 +32,36 @@ use crate::{
     geometry, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
 };
 
+mod flip_stock;
+
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
-type SetupResult = Result<Arc<SetupSimulation>, String>;
+type SetupResult = Result<Arc<SetupSimulation>, SimulationError>;
 type SetupCell = Arc<OnceLock<SetupResult>>;
+
+#[derive(Clone, Debug)]
+pub(crate) enum SimulationError {
+    Unavailable(String),
+    MissingPredecessorStock { predecessor: String },
+}
+
+impl From<String> for SimulationError {
+    fn from(message: String) -> Self {
+        Self::Unavailable(message)
+    }
+}
+
+impl std::fmt::Display for SimulationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(message) => formatter.write_str(message),
+            Self::MissingPredecessorStock { predecessor } => write!(
+                formatter,
+                "The flip requires checked stock from setup {predecessor}. Resolve that setup and verify again."
+            ),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Simulations {
@@ -87,7 +113,9 @@ impl Simulations {
         planned: &Planned,
     ) -> SetupResult {
         if !self.is_current() {
-            return Err("Simulation revision was superseded".into());
+            return Err(SimulationError::Unavailable(
+                "Simulation revision was superseded".into(),
+            ));
         }
         let entry = self
             .setups
@@ -99,6 +127,8 @@ impl Simulations {
         entry
             .get_or_init(|| {
                 let started = Instant::now();
+                let setup = geometry::display_setup(planned, Some(setup_id))?;
+                let required_predecessor = setup["automatic_flip"]["predecessor"].as_str();
                 let previous_id = planned.plan["setups"]
                     .as_array()
                     .into_iter()
@@ -107,25 +137,53 @@ impl Simulations {
                     .last()
                     .and_then(|setup| setup["id"].as_str());
                 let previous = previous_id.and_then(|id| {
+                    if let Some(required) = required_predecessor {
+                        if id != required
+                            || planned.operation_outcomes.iter().any(|outcome| {
+                                outcome["setup"] == id
+                                    && matches!(
+                                        outcome["status"].as_str(),
+                                        Some(
+                                            "refused"
+                                                | "unavailable"
+                                                | "uncertain"
+                                                | "pending"
+                                                | "noTool"
+                                        )
+                                    )
+                            })
+                        {
+                            return None;
+                        }
+                    }
                     let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    (!result
-                        .issues
-                        .iter()
-                        .any(|issue| issue["kind"] == "limit" && issue["severity"] == "error"))
+                    (!result.issues.iter().any(|issue| {
+                        issue["severity"] == "error"
+                            && (required_predecessor.is_some() || issue["kind"] == "limit")
+                    }))
                     .then(|| (result, this.transform_into(other)))
                 });
                 let transfer = previous
                     .as_ref()
                     .and_then(|(result, transform)| StockTransfer::new(&result.stock, *transform));
                 if !self.is_current() {
-                    return Err("Simulation revision was superseded".into());
+                    return Err(SimulationError::Unavailable(
+                        "Simulation revision was superseded".into(),
+                    ));
+                }
+                if let Some(predecessor) = required_predecessor
+                    && transfer.is_none()
+                {
+                    return Err(SimulationError::MissingPredecessorStock {
+                        predecessor: predecessor.to_owned(),
+                    });
                 }
                 let result =
                     SetupSimulation::build(setup_id, part, planned, transfer, rev, self.canceled());
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
-                result.map(Arc::new)
+                Ok(Arc::new(result?))
             })
             .clone()
     }
@@ -135,6 +193,8 @@ pub(crate) struct SetupSimulation {
     pub(crate) stock: Simulation,
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
+    pub(crate) flip_stock: Option<flip_stock::Coverage>,
+    transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
@@ -268,6 +328,18 @@ impl SetupSimulation {
             canceled,
         )?;
         log_timing(rev, "simulation stock replay", started);
+        let flip_stock = if setup["automatic_flip"].is_object() {
+            Some(flip_stock::review(
+                &stock,
+                setup,
+                &planned.plan,
+                tolerance,
+                canceled,
+                &mut issues,
+            )?)
+        } else {
+            None
+        };
         for collision in &stock.collisions {
             let component = collision.component;
             let kind = if component == Component::Cutter {
@@ -334,6 +406,8 @@ impl SetupSimulation {
             stock,
             tolerance,
             issues,
+            flip_stock,
+            transferred,
             motion,
             machine,
             tools,
@@ -373,6 +447,7 @@ impl SetupSimulation {
             "summary":{
                 "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
                 "gougeMaxMm":spec.gouge_max_mm, "collisions":spec.collisions,
+                "stockTransferred":self.transferred,
                 "maxTipFeedRatio":self.motion.max_tip_feed_ratio, "windingTurns":self.motion.winding_turns,
                 "windingTurnsByAxis":self.motion.winding_turns_by_axis,
             },

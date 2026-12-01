@@ -1613,6 +1613,9 @@ fn setup_page(
     let finished = setup
         .finished_faces
         .unwrap_or(index > 0 && change.is_some());
+    let generated_vise = setup.flip_vise_jaws.is_some();
+    let soft_jaws = finished && !generated_vise;
+    let flip_jaw_top = setup.flip_vise_jaws.map(|jaws| jaws[0].max[2]);
     let parallels = setup.parallels.unwrap_or(vise.is_some());
     let grip = vise.and_then(|v| v.grip_depth);
     let jaw_width = vise.and_then(|v| v.jaw_width);
@@ -1632,7 +1635,10 @@ fn setup_page(
         setup_piece(job, setup, index, axis)
     };
     let stock_size = setup.stock_size.or_else(|| piece.stock.map(size));
-    let proud = stock_size.zip(grip).map(|(size, grip)| size[2] - grip);
+    let proud = flip_jaw_top
+        .zip(piece.stock)
+        .map(|(jaw_top, stock)| stock.max[2] - jaw_top)
+        .or_else(|| stock_size.zip(grip).map(|(size, grip)| size[2] - grip));
     let origin = origin_words(
         setup.origin.as_ref().unwrap_or(&job.settings.origin),
         piece,
@@ -1645,11 +1651,13 @@ fn setup_page(
         .zip(origin.zero[2])
         .map(|(stock, z0)| stock.min[2] - z0);
     // Grip depth measures up from the stock underside to the jaw top.
-    let grip_limit = stock_bottom
-        .zip(grip)
-        .zip(piece.stock.map(size))
-        .filter(|((_, grip), size)| *grip > 0.0 && *grip <= size[2])
-        .map(|((bottom, grip), _)| bottom + grip);
+    let grip_limit = flip_jaw_top.or_else(|| {
+        stock_bottom
+            .zip(grip)
+            .zip(piece.stock.map(size))
+            .filter(|((_, grip), size)| *grip > 0.0 && *grip <= size[2])
+            .map(|((bottom, grip), _)| bottom + grip)
+    });
     let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
     let mut cut = None::<(f64, u32, &Op, String)>;
     let mut posted_cut = None;
@@ -1786,7 +1794,7 @@ fn setup_page(
             || "Vise".into(),
             |grip| format!("Vise, grip {} mm", compact(grip)),
         );
-        if finished && vise.is_some() {
+        if soft_jaws && vise.is_some() {
             text.push_str(", soft jaws");
         }
         text
@@ -1824,7 +1832,7 @@ fn setup_page(
     let mut vise_detail = if has_vise && grip.is_none() && jaw_width.is_none() {
         "Vise (grip depth and jaw width not set in the job)".into()
     } else if has_vise {
-        let jaws = if finished { "Soft jaws" } else { "Jaws" };
+        let jaws = if soft_jaws { "Soft jaws" } else { "Jaws" };
         let direction = axis
             .as_ref()
             .map_or_else(String::new, |axis| format!(" along {axis}"));
@@ -1894,7 +1902,15 @@ fn setup_page(
             "",
         ),
         Fact::new("Vise", vise_detail, ""),
-        Fact::new("Clamps", fixture_list(&fixtures.items, false), ""),
+        Fact::new(
+            if generated_vise {
+                "Supports and stop"
+            } else {
+                "Clamps"
+            },
+            fixture_list(&fixtures.items, false),
+            "",
+        ),
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
         Fact::new(
             "Clearance",
@@ -1940,7 +1956,9 @@ fn setup_page(
     } else {
         if let Some((_, toward, turn)) = &change {
             steps_title = format!("Flip from setup {index}");
-            if let Some(previous) = previous {
+            if let Some(previous) = previous
+                && !generated_vise
+            {
                 steps.push(format!(
                     "Remove the part and deburr. The finished {} face goes {toward}.",
                     previous.name()
@@ -1957,10 +1975,12 @@ fn setup_page(
                 "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()
             });
         }
-        if let Some(grip) = grip {
+        if let Some(grip) = grip
+            && !generated_vise
+        {
             steps.push(format!(
                 "Use {}{parallels_words}. Grip the bottom {} mm{}.",
-                if finished { "soft jaws" } else { "the vise" },
+                if soft_jaws { "soft jaws" } else { "the vise" },
                 length(grip),
                 if finished {
                     " of the finished walls"
@@ -1974,12 +1994,13 @@ fn setup_page(
             ));
         }
     }
-    if !setup.touch_off.is_empty() && wcs != MISSING {
+    if !generated_vise && !setup.touch_off.is_empty() && wcs != MISSING {
         steps.push(format!("Set {wcs}. {}.", setup.touch_off));
         if !origin.stock_top.is_empty() {
             steps.push(origin.stock_top.clone());
         }
-    } else if wcs != MISSING
+    } else if !generated_vise
+        && wcs != MISSING
         && (!origin.custom.is_empty()
             || [&origin.x, &origin.y, &origin.z]
                 .into_iter()
@@ -2041,6 +2062,11 @@ fn setup_page(
                 size: item.size?,
                 height: fixture_height(item),
                 keep_out: item.kind == "keepout",
+                mounted_z: item
+                    .z_min
+                    .zip(item.z_max)
+                    .filter(|_| generated_vise)
+                    .map(|(low, high)| [low, high]),
             })
         })
         .collect();
@@ -2061,7 +2087,8 @@ fn setup_page(
                 axis: axis.chars().next()?,
                 jaw_width: vise?.jaw_width?,
                 grip,
-                soft_jaws: finished,
+                soft_jaws,
+                flip_jaws: setup.flip_vise_jaws.map(|jaws| jaws.map(to_wcs)),
             })
         }),
         parallels,

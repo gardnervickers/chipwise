@@ -1,6 +1,7 @@
 //! The checked work frame and stock envelope, displayed on posted artifacts.
 
 use chipwise_cam::{Bounds, Origin, OriginAxis, OriginXY, OriginZ, Planned, Reference};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(crate) struct SetupContext {
@@ -14,6 +15,9 @@ pub(crate) struct SetupContext {
     pub stock_size: [f64; 3],
     stock: Bounds,
     part: Bounds,
+    flip_note: Option<String>,
+    flip_touch_off: Option<String>,
+    flip_jaws: Option<[Bounds; 2]>,
 }
 
 impl SetupContext {
@@ -30,8 +34,29 @@ impl SetupContext {
             .find(|setup| setup["id"] == id)?;
         let stock: Bounds = serde_json::from_value(geometry["incoming_stock"].clone()).ok()?;
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
+        let flip = &geometry["automatic_flip"];
+        let touch = &flip["touch_off"];
+        let flip_touch_off = touch["x"]
+            .as_str()
+            .zip(touch["y"].as_str())
+            .zip(touch["z"].as_str())
+            .map(|((x, y), z)| format!("X0 = {x}, Y0 = {y}, Z0 = {z}"));
+        let flip_jaws = flip["predecessor"].as_str().and_then(|_| {
+            let jaws = geometry["fixtures"]
+                .as_array()?
+                .iter()
+                .filter(|fixture| fixture["kind"] == "vise")
+                .map(Bounds::deserialize)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            jaws.try_into().ok()
+        });
         Some(Self {
-            origin: planned.job.origin.unwrap_or(setup.origin),
+            origin: if flip["predecessor"].is_string() {
+                setup.origin
+            } else {
+                planned.job.origin.unwrap_or(setup.origin)
+            },
             origin_model: serde_json::from_value(geometry["origin_model"].clone()).ok()?,
             rotation: serde_json::from_value(geometry["rotation"].clone()).ok()?,
             index,
@@ -43,10 +68,16 @@ impl SetupContext {
             stock_size: std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]),
             stock,
             part,
+            flip_note: flip["operator_note"].as_str().map(str::to_owned),
+            flip_touch_off,
+            flip_jaws,
         })
     }
 
     pub(crate) fn operator_note(&self, wcs: &str) -> Option<String> {
+        if let Some(note) = &self.flip_note {
+            return Some(format!("Use {wcs} for this setup. {note}"));
+        }
         let previous = self.previous_side.as_deref()?;
         let orientation = if matches!(
             (previous, self.side.as_str()),
@@ -96,6 +127,9 @@ impl SetupContext {
     }
 
     pub(crate) fn touch_off(&self) -> String {
+        if let Some(touch_off) = &self.flip_touch_off {
+            return touch_off.clone();
+        }
         if let Some([x, y, z]) = self.origin.custom {
             return format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
         }
@@ -152,6 +186,9 @@ impl SetupContext {
         setup["touchOff"] = json!(self.touch_off());
         if let Some(note) = self.operator_note(&self.wcs) {
             setup["operatorNote"] = json!(note);
+        }
+        if let Some(jaws) = self.flip_jaws {
+            setup["flipViseJaws"] = json!(jaws);
         }
     }
 }

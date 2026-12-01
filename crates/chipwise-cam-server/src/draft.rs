@@ -73,7 +73,7 @@ impl Draft {
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
-                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"autoFlip":true,"plasticFinish":false,"keepOperationOrder":false,
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
@@ -962,7 +962,12 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
         ("machine", &["rigidTap"][..]),
         (
             "prefs",
-            &["autoChamfer", "plasticFinish", "keepOperationOrder"][..],
+            &[
+                "autoChamfer",
+                "autoFlip",
+                "plasticFinish",
+                "keepOperationOrder",
+            ][..],
         ),
         ("tools", &["restrict", "shortestStickout"][..]),
     ] {

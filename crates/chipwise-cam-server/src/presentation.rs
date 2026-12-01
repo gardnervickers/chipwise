@@ -348,6 +348,16 @@ pub(crate) fn snapshot(
 
     if !working {
         if let Some(plan) = planned {
+            blockers.extend(
+                rows(&plan.readiness["blockers"])
+                    .filter(|blocker| {
+                        matches!(
+                            blocker["kind"].as_str(),
+                            Some("missing_predecessor_stock" | "flip_workholding_refused")
+                        )
+                    })
+                    .cloned(),
+            );
             for outcome in plan
                 .operation_outcomes
                 .iter()
@@ -494,6 +504,14 @@ pub(crate) fn snapshot(
                     continue;
                 }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
+                let missing_stock = kind == "missing_predecessor_stock";
+                if missing_stock
+                    && blockers.iter().any(|issue| {
+                        issue["kind"] == kind && issue["target"]["setup"] == problem["setup"]
+                    })
+                {
+                    continue;
+                }
                 let message = ["message", "text", "what"]
                     .into_iter()
                     .find_map(|field| problem[field].as_str().filter(|value| !value.is_empty()))
@@ -508,6 +526,15 @@ pub(crate) fn snapshot(
                 if let Some(fixture) = problem.get("fixture") {
                     target.insert("fixture".into(), fixture.clone());
                     target.insert("setup".into(), problem["setup"].clone());
+                }
+                if missing_stock
+                    || kind == "flip_leftover"
+                    || problem["code"] == "predecessor_residual"
+                {
+                    target.insert("setup".into(), problem["setup"].clone());
+                }
+                if missing_stock {
+                    target.insert("predecessor".into(), problem["predecessor"].clone());
                 }
                 if let Some(fix) = problem
                     .get("fix")
@@ -535,7 +562,15 @@ pub(crate) fn snapshot(
         let kind = blocker["kind"].as_str().unwrap_or_default();
         let critical = matches!(
             kind,
-            "collision" | "fixture" | "holder" | "rapid_into_stock" | "gouge" | "limit"
+            "collision"
+                | "fixture"
+                | "holder"
+                | "rapid_into_stock"
+                | "gouge"
+                | "limit"
+                | "missing_predecessor_stock"
+                | "flip_workholding_refused"
+                | "flip_leftover"
         );
         let problem_id = &blocker["target"]["problem"];
         let operation_refused = blocker["target"]["op"]

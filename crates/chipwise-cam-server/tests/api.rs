@@ -875,9 +875,104 @@ async fn manifold_verifies_with_top_roughing_enabled() {
 }
 
 #[tokio::test]
-async fn default_bracket_surfaces_flip_detection_in_readiness() {
+async fn default_bracket_flip_posts_and_replays_both_setups() {
     let job = Job::sample("bracket").await;
     let plan = job.plan(1).await;
+    let setups = plan["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
+    let [primary, flip] = setups.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(primary["side"], "top");
+    assert_eq!(primary["wcs"], "G54");
+    assert_eq!(flip["side"], "bottom");
+    assert_eq!(flip["wcs"], "G55");
+    assert_eq!(flip["fixture"], "vise");
+    let flip_ops = flip["ops"].as_array().unwrap();
+    for kind in ["facing", "contour"] {
+        assert!(
+            flip_ops
+                .iter()
+                .any(|op| op["kind"] == kind && op["status"] == "generated"),
+            "{flip_ops:#?}",
+        );
+    }
+    let report = job.verify(1).await;
+    assert_verification_passed(&report);
+    let coverage = &report["finalStock"];
+    assert_eq!(coverage["setup"], flip["id"]);
+    assert_eq!(coverage["toleranceMm"], 0.1);
+    assert_eq!(coverage["flipLeftoverMaxMm"], 0.0, "{report}");
+    let mut residual_volume = 0.0_f64;
+    for problem in report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["code"] == "predecessor_residual")
+    {
+        assert_eq!(problem["severity"], "warning");
+        assert!(problem["xyz"].is_array(), "{problem}");
+        assert!(problem["depth"].as_f64().unwrap() > 0.1, "{problem}");
+        residual_volume += problem["volumeMm3"].as_f64().unwrap();
+    }
+    let reported_residual = coverage["predecessorResidualMm3"].as_f64().unwrap();
+    assert!(
+        (reported_residual - residual_volume).abs() < 1e-6,
+        "{report}"
+    );
+    let mut summaries = Vec::new();
+    for (index, setup) in setups.iter().enumerate() {
+        let id = setup["id"].as_str().unwrap();
+        let manifest = get(&job.path(&format!("/sim?rev=1&setup={id}&resolution=32"))).await;
+        assert_eq!(manifest["setup"], id);
+        assert_eq!(manifest["summary"]["stockTransferred"], index > 0);
+        assert_eq!(manifest["summary"]["collisions"], 0);
+        assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
+        summaries.push(manifest["summary"].clone());
+    }
+    eprintln!("Bracket server replay summaries {summaries:#?}\nFinal stock {coverage:#?}");
+    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(post["export"]["eligible"], true, "{post}");
+    let files = post["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{post}");
+    for (index, file) in files.iter().enumerate() {
+        assert_eq!(file["setup"], setups[index]["id"]);
+        assert_eq!(post["checks"][index]["status"], "pass", "{post}");
+        let response = request(
+            "GET",
+            file["url"].as_str().unwrap(),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await;
+        let nc = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        let wcs = setups[index]["wcs"].as_str().unwrap();
+        assert!(
+            nc.lines().any(|line| {
+                let code = line.split(['(', ';']).next().unwrap_or_default();
+                code.split_whitespace().any(|word| word == wcs)
+            }),
+            "Setup {} output is missing {wcs}",
+            index + 1
+        );
+    }
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    let holding = sheet["setups"][1]["holding"].as_str().unwrap();
+    assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
+    let sheet = sheet.to_string().to_lowercase();
+    for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
+        assert!(sheet.contains(text), "Setup sheet is missing {text}");
+    }
+}
+
+#[tokio::test]
+async fn bracket_flip_preference_can_be_disabled_and_reenabled() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let plan = job.settings(json!({"prefs":{"autoFlip":false}}), 1).await;
+    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["setups"][0]["id"], initial["setups"][0]["id"]);
     let notes = plan["readiness"]["notes"].as_array().unwrap();
     let note = notes
         .iter()
@@ -891,18 +986,28 @@ async fn default_bracket_surfaces_flip_detection_in_readiness() {
             .unwrap()
             .contains("lower outside profile")
     );
+    let plan = job
+        .settings(json!({"prefs":{"autoFlip":true}}), rev(&plan))
+        .await;
+    assert_eq!(plan["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(plan["setups"][1]["id"], initial["setups"][1]["id"]);
+    assert_eq!(plan["setups"][1]["wcs"], "G55");
 }
 
 #[tokio::test]
 async fn manifold_bottom_pocket_targets() {
     let job = Job::sample("manifold").await;
     let initial = job.plan(1).await;
+    assert_eq!(initial["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["setups"][0]["wcs"], "G54");
     let bottom = initial["setups"]
         .as_array()
         .unwrap()
         .iter()
         .find(|setup| setup["side"] == "bottom")
         .expect("bottom setup");
+    assert_eq!(bottom["wcs"], "G55");
+    assert!(bottom["flipViseJaws"].is_null());
     let setup = bottom["id"].as_str().unwrap();
     let seed = bottom["ops"]
         .as_array()

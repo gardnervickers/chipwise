@@ -54,6 +54,7 @@ pub(crate) struct Vise {
     pub jaw_width: f64,
     pub grip: Option<f64>,
     pub soft_jaws: bool,
+    pub flip_jaws: Option<[Bounds; 2]>,
 }
 
 pub(crate) struct Fixture<'a> {
@@ -62,6 +63,7 @@ pub(crate) struct Fixture<'a> {
     pub size: [f64; 2],
     pub height: Option<f64>,
     pub keep_out: bool,
+    pub mounted_z: Option<[f64; 2]>,
 }
 
 pub(crate) struct Feature {
@@ -243,7 +245,13 @@ impl<'a> Scene<'a> {
         let vise = input.vise.filter(|vise| {
             matches!(vise.axis, 'X' | 'Y') && vise.jaw_width.is_finite() && vise.jaw_width > 0.0
         });
-        let jaws = vise.map(|vise| jaw_rects(envelope.xy(), vise));
+        let flip_jaws = vise.and_then(|vise| vise.flip_jaws);
+        let jaws = vise.map(|vise| {
+            flip_jaws.map_or_else(
+                || jaw_rects(envelope.xy(), vise),
+                |jaws| jaws.map(Bounds::xy),
+            )
+        });
         let fixtures: Vec<_> = input
             .fixtures
             .iter()
@@ -260,14 +268,20 @@ impl<'a> Scene<'a> {
         }
         if let Some(jaws) = jaws {
             xy = xy.union(jaws[0]).union(jaws[1]);
-            z = z.union(Span::new(
-                envelope.min[2] - BASE_BELOW_STOCK,
-                envelope.max[2],
-            ));
+            if let Some(jaws) = flip_jaws {
+                z = z.union(jaws[0].xz().y).union(jaws[1].xz().y);
+            } else {
+                z = z.union(Span::new(
+                    envelope.min[2] - BASE_BELOW_STOCK,
+                    envelope.max[2],
+                ));
+            }
         }
         for (item, rect) in &fixtures {
             xy = xy.union(*rect);
-            if let Some(height) = clamp_height(item) {
+            if let Some([low, high]) = item.mounted_z {
+                z = z.union(Span::new(low, high));
+            } else if let Some(height) = clamp_height(item) {
                 z = z.union(Span::new(envelope.max[2], envelope.max[2] + height));
             }
         }
@@ -631,7 +645,12 @@ fn draw_front(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
         .vise
         .and_then(|vise| vise.grip)
         .filter(|&grip| grip.is_finite() && grip >= 0.0 && grip <= stock_height);
-    let underneath = front_sentence(scene.parallels, grip, stock_height);
+    let flip_jaws = scene.vise.and_then(|vise| vise.flip_jaws);
+    let jaw_top =
+        flip_jaws.map_or_else(|| stock.y.min + grip.unwrap_or(0.0), |jaws| jaws[0].max[2]);
+    let support_height =
+        flip_jaws.map_or(stock_height, |_| stock.y.max - jaw_top + grip.unwrap_or(0.));
+    let underneath = front_sentence(scene.parallels, grip, support_height);
     let mut aria = format!(
         "Front view of setup {} looking along positive Y. Height {} mm.",
         input.setup,
@@ -650,7 +669,16 @@ fn draw_front(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
         write!(aria, " Lowest side cut Z {} mm (grip limit).", length(z)).unwrap();
     }
     for (item, _) in &scene.fixtures {
-        if let Some(height) = clamp_height(item) {
+        if let Some([low, high]) = item.mounted_z {
+            write!(
+                aria,
+                " Fixture {} Z {}–{} mm.",
+                item.id,
+                compact(low),
+                compact(high)
+            )
+            .unwrap();
+        } else if let Some(height) = clamp_height(item) {
             write!(aria, " Clamp {} h{} mm.", item.id, compact(height)).unwrap();
         }
     }
@@ -659,7 +687,7 @@ fn draw_front(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
     }
     let mut svg = open_svg(150, &aria);
     defs(&mut svg, &id);
-    if scene.parallels {
+    if scene.parallels && flip_jaws.is_none() {
         let parallel_width = (stock.x.width() / 5.0).min(10.0);
         for end in [stock.x.min, stock.x.max - parallel_width] {
             let margin =
@@ -678,12 +706,16 @@ fn draw_front(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
         view.rect(&mut svg, part.xz(), PART_STYLE);
     }
     if let Some((vise, jaws)) = scene.vise.zip(scene.jaws) {
-        for jaw in jaws.iter().take(if vise.axis == 'Y' { 2 } else { 1 }) {
+        for (index, jaw) in jaws
+            .iter()
+            .take(if vise.axis == 'Y' { 2 } else { 1 })
+            .enumerate()
+        {
             let jaw = Rect {
                 x: jaw.x,
-                y: Span::new(
-                    stock.y.min - BASE_BELOW_STOCK,
-                    stock.y.min + grip.unwrap_or(0.0),
+                y: flip_jaws.map_or_else(
+                    || Span::new(stock.y.min - BASE_BELOW_STOCK, jaw_top),
+                    |jaws| jaws[index].xz().y,
                 ),
             };
             view.rect(
@@ -697,7 +729,7 @@ fn draw_front(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
         label(
             &mut svg,
             392.0,
-            view.y(stock.y.min + grip) + 8.0,
+            view.y(jaw_top) + 8.0,
             &format!("grip {}", length(grip)),
             &format!(r#"{MONO} text-anchor="end""#),
         );
@@ -741,11 +773,12 @@ fn front_clamps(
 ) {
     let mut projected: Vec<(Rect, String)> = Vec::new();
     for (item, rect) in fixtures {
-        if let Some(height) = clamp_height(item) {
-            let clamp = Rect {
-                x: rect.x,
-                y: Span::new(stock_top, stock_top + height),
-            };
+        if let Some(span) = item
+            .mounted_z
+            .map(|[low, high]| Span::new(low, high))
+            .or_else(|| clamp_height(item).map(|height| Span::new(stock_top, stock_top + height)))
+        {
+            let clamp = Rect { x: rect.x, y: span };
             // Opposing clamps can occupy the same silhouette when looking along Y.
             if let Some((_, ids)) = projected.iter_mut().find(|(shape, _)| *shape == clamp) {
                 write!(ids, "/{}", item.id).unwrap();
