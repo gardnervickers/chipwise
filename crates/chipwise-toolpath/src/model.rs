@@ -175,6 +175,24 @@ pub struct MoveTag {
     /// Cutter compensation requested of the controller.
     #[serde(default, skip_serializing_if = "CompensationSide::is_off")]
     pub compensation: CompensationSide,
+    /// Controller wear compensation transition executed on this lead move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<CompensationChange>,
+}
+
+/// Maximum absolute radial wear correction supported by checked contour leads, in mm.
+pub const MAX_WEAR_RADIUS_MM: f64 = 0.1;
+
+/// Controller wear compensation commanded on a fixed-axis linear lead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompensationChange {
+    /// Start compensation to the left of travel as viewed from the spindle.
+    Left,
+    /// Start compensation to the right of travel as viewed from the spindle.
+    Right,
+    /// Cancel compensation on the exit lead.
+    Off,
 }
 
 /// Cutter compensation side relative to part-frame travel, seen from the
@@ -448,6 +466,19 @@ impl PoseSample {
 }
 
 impl Toolpath {
+    /// Whether the operation commands a controller wear correction.
+    pub fn uses_wear_compensation(&self) -> bool {
+        self.spans.iter().any(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
+                matches!(
+                    motion.tag.wear,
+                    Some(CompensationChange::Left | CompensationChange::Right)
+                )
+            }),
+            _ => false,
+        })
+    }
+
     /// First specified part-frame pose in execution order, if any.
     pub fn start_pose(&self) -> Option<Pose> {
         self.spans.iter().find_map(Span::start_pose)

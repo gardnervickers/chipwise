@@ -107,6 +107,13 @@ pub enum LeadStyle {
         /// Use the tangent/axis plane with the lead endpoint above the cut.
         vertical: bool,
     },
+    /// Horizontal tangent quarter-circle with a line extending its outer tangent.
+    TangentArcWithLine {
+        /// Nominal arc radius.
+        radius: f64,
+        /// Nominal length of the outer straight segment.
+        length: f64,
+    },
     /// Tip line continuing the cut tangent.
     TangentLine {
         /// Nominal length.
@@ -287,6 +294,9 @@ impl LinkOptions {
                 .chain(&self.lead_out)
                 .all(|style| match *style {
                     LeadStyle::TangentArc { radius, .. } => positive(radius),
+                    LeadStyle::TangentArcWithLine { radius, length } => {
+                        positive(radius) && positive(length)
+                    }
                     LeadStyle::TangentLine { length } | LeadStyle::PerpendicularLine { length } => {
                         positive(length)
                     }

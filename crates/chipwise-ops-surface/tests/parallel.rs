@@ -36,9 +36,6 @@ fn parallel_uses_the_chart_metric_and_preserves_travel_direction() {
             angle: 0.0,
             stepover: 1.0,
             direction,
-            slope: None,
-            part: None,
-            allowance: 0.0,
         }
         .generate(&ctx)
         .unwrap();

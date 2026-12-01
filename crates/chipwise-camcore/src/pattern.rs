@@ -7,7 +7,7 @@ use chipwise_geom::{
     tolerance::ToleranceBudget,
 };
 use chipwise_stockview::StockView;
-use chipwise_toolpath::{MoveKind, OpId, PoseSample};
+use chipwise_toolpath::{CompensationSide, MoveKind, OpId, PoseSample};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -47,6 +47,9 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Controller wear side for a cutting piece with checked linear lead-in and lead-out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<CompensationSide>,
 }
 
 impl PassInfo {
@@ -58,6 +61,7 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            wear: None,
         }
     }
 }
@@ -151,6 +155,18 @@ pub trait Pattern: Send + Sync {
         _ctx: &PatternCtx<'_>,
     ) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
         Ok(Default::default())
+    }
+
+    /// Generate passes that can supply contact witnesses when selection needs
+    /// them. The resolver applies the selection to the resulting motion.
+    /// `region` is the caller's explicit region before selection derivation.
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _selection: &Selection,
+        _region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.generate(ctx)
     }
 
     /// Append this pattern's stable identity and all generation parameters.

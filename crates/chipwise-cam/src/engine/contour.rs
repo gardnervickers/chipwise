@@ -5,7 +5,7 @@
 //! The strategy supports full-depth radial finishing and one optional spring
 //! pass. A separate finish stepdown and repeated spring passes are refused. An
 //! authored start applies to a single resolved loop. Containment needs the
-//! shared Selection API. Wear compensation needs support in the TCP post.
+//! shared Selection API.
 
 use chipwise_camcore::{
     axis::Fixed,
@@ -108,16 +108,12 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        match settings["compensation"].as_str() {
-            None if settings["compensation"].is_null() => {}
-            Some("computer") => {}
-            Some("wear") => {
-                return Err(invalid(
-                    "Wear compensation is unavailable in the TCP post".into(),
-                ));
-            }
+        let compensation = match settings["compensation"].as_str() {
+            None if settings["compensation"].is_null() => Compensation::Computer,
+            Some("computer") => Compensation::Computer,
+            Some("wear") => Compensation::Wear,
             _ => return Err(invalid("Choose computer or wear compensation".into())),
-        }
+        };
         if !settings["containment"].is_null() {
             return Err(invalid(
                 "Contour containment requires the shared Selection API".into(),
@@ -192,11 +188,12 @@ impl NextPlanner for Planner {
             spring_pass,
             tabs,
             ordering,
-            compensation: Compensation::Computer,
+            compensation,
         };
+        let wear = compensation == Compensation::Wear;
         let mut links = pattern.link_options(
-            lead(&settings, profile_entry, "lead_in").map_err(invalid)?,
-            lead(&settings, profile_entry, "lead_out").map_err(invalid)?,
+            lead(&settings, profile_entry, "lead_in", wear).map_err(invalid)?,
+            lead(&settings, profile_entry, "lead_out", wear).map_err(invalid)?,
         );
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
@@ -460,7 +457,7 @@ fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, 
     }))
 }
 
-fn lead(settings: &Value, entry: &Value, name: &str) -> Result<Lead, String> {
+fn lead(settings: &Value, entry: &Value, name: &str, wear: bool) -> Result<Lead, String> {
     let kind = settings
         .get(format!("{name}_type"))
         .or_else(|| entry[name].get("kind"))
@@ -471,7 +468,7 @@ fn lead(settings: &Value, entry: &Value, name: &str) -> Result<Lead, String> {
         .or_else(|| entry[name].get("size_mm"))
         .map(|value| number(value, "lead size"))
         .transpose()?;
-    let default = if size.is_none_or(|size| size == 0.) {
+    let default = if (!wear && size.is_none()) || size == Some(0.) {
         "none"
     } else {
         "line"
@@ -479,10 +476,11 @@ fn lead(settings: &Value, entry: &Value, name: &str) -> Result<Lead, String> {
     let size = size.unwrap_or(2.);
     match kind.unwrap_or(default) {
         "arc" if size > 0. => Ok(Lead::Arc(size)),
+        "arc_with_line" if size > 0. => Ok(Lead::ArcWithLine(size)),
         "line" if size > 0. => Ok(Lead::Line(size)),
-        "arc" | "line" => Err("Arc and line leads need a positive size".into()),
+        "arc" | "arc_with_line" | "line" => Err("Arc and line leads need a positive size".into()),
         "none" => Ok(Lead::None),
-        _ => Err("Choose arc, line, or none for the contour lead".into()),
+        _ => Err("Choose line, arc, arc with line, or none for the contour lead".into()),
     }
 }
 

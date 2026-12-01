@@ -226,6 +226,9 @@ fn resolve_inner(
         || {
             if let Some(region) = region.filter(|region| !region.on.is_empty()) {
                 job.pattern.generate_on(&pattern_ctx, &region.on)
+            } else if has_selection {
+                job.pattern
+                    .generate_selected(&pattern_ctx, selection, job.region)
             } else {
                 job.pattern.generate(&pattern_ctx)
             }

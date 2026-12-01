@@ -397,7 +397,7 @@ impl Draft {
                 if has_explicit_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, &id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, &id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -408,7 +408,7 @@ impl Draft {
                 if has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
-                    plan.validate_target_edit(self.prepare(part)?, id, part.bbox)?;
+                    plan.validate_target_edit(self.prepare(part)?, id, part)?;
                 }
                 json!({"opId":id})
             }
@@ -1322,6 +1322,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("fullDiameterDepth", "full_diameter_depth_mm"),
     ("depthReference", "depth_reference"),
     ("breakthrough", "breakthrough_mm"),
+    ("compensation", "compensation"),
     ("leadInType", "lead_in_type"),
     ("leadInSize", "lead_in_mm"),
     ("leadOutType", "lead_out_type"),
@@ -1375,9 +1376,10 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         "finishStrategy" => Some(&["parallel", "waterline", "scallop"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),
         "cutDirection" => Some(&["climb", "conventional"]),
+        "compensation" => Some(&["computer", "wear"]),
         "linking" => Some(&["one-way", "oneWay", "zigzag"]),
         "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
-        "leadInType" | "leadOutType" => Some(&["arc", "line", "none"]),
+        "leadInType" | "leadOutType" => Some(&["arc", "arc_with_line", "line", "none"]),
         _ => None,
     };
     if let Some(choices) = choices {
@@ -1393,6 +1395,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             return Some("Each tab position must contain X and Y.".into());
         }
         return None;
+    }
+    if matches!(key, "slopeMin" | "slopeMax") {
+        return (!value.is_null()
+            && !value
+                .as_f64()
+                .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
+        .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
     }
     if key == "containment" {
         if value.is_null() {
