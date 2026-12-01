@@ -110,6 +110,7 @@ impl Simulations {
                     planned,
                     draft,
                     transfer,
+                    rev,
                     self.canceled(),
                 );
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
@@ -148,6 +149,7 @@ impl SetupSimulation {
         planned: &Planned,
         draft: &Draft,
         transfer: Option<StockTransfer<'_>>,
+        rev: u64,
         canceled: &AtomicBool,
     ) -> Result<Self, String> {
         // /mesh with this setup already expresses the part in its A=0 work frame.
@@ -164,7 +166,9 @@ impl SetupSimulation {
             .iter()
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
+        let started = Instant::now();
         let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
+        log_timing(rev, "simulation lowering", started);
         let part = geometry::simulation_mesh(part, planned, setup_id)?;
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
@@ -218,6 +222,7 @@ impl SetupSimulation {
         let ops = operations(program, &motion, draft, planned);
         let mut issues = Vec::new();
         let transferred = transfer.is_some();
+        let started = Instant::now();
         let stock = simulate_with_transfer_until(
             machine.as_ref(),
             &motion.moves,
@@ -231,6 +236,7 @@ impl SetupSimulation {
             transfer,
             canceled,
         )?;
+        log_timing(rev, "simulation stock replay", started);
         for collision in &stock.collisions {
             let component = collision.component;
             let kind = if component == Component::Cutter {

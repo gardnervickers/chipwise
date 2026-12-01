@@ -317,6 +317,68 @@ fn combined_open_probe_matches_separate_mold_queries_across_threads() {
 }
 
 #[test]
+fn straight_translation_skips_narrow_phase_above_open_mesh() {
+    let mesh = mold();
+    let top = mesh.bounds().max.z;
+    let source = MeshSource::new(&mesh);
+    assert!(!source.signed_distance_is_lipschitz());
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_source("mold", ObstacleKind::Fixture, source, JAW_CLEARANCE, 0.0)
+        .unwrap();
+    let tool = with_holder();
+    let checker = ClearanceChecker::new(&scene, &tool, OPTIONS).unwrap();
+    let from = Point3::new(38.0, 27.0, top + 1.0);
+    let to = Point3::new(42.0, 20.0, top + 1.0);
+
+    let (work, clear) =
+        super::profile::profile(|| checker.translation_is_clear(from, to, Unit3::Z));
+    assert!(clear);
+    assert_eq!(work.poses, 0);
+    assert!(checker.translation_is_clear(from, from, Unit3::Z));
+    assert!(!checker.translation_is_clear(from, to, Unit3::NEG_Z));
+    assert!(!checker.translation_is_clear(from, to - Vec3::Z * 2.0, Unit3::Z));
+}
+
+#[test]
+fn separated_open_mesh_can_still_classify_a_probe_as_inside() {
+    use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, SurfaceHint, TriMesh};
+
+    // Two similarly oriented open sheets give an exterior point a combined
+    // winding number above the occupancy threshold.
+    let vertices = [-1.0, 0.0]
+        .into_iter()
+        .flat_map(|z| {
+            [(-500., -500.), (-500., 500.), (500., 500.), (500., -500.)]
+                .map(|(x, y)| Point3::new(x, y, z))
+        })
+        .collect();
+    let mesh = TriMesh::new(
+        vertices,
+        vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+        vec![FaceId(0); 4],
+        vec![FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let tip = Point3::Z;
+    let source = MeshSource::new(&mesh);
+    assert!(source.contains(tip));
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_source("sheets", ObstacleKind::Fixture, source, 0.0, 0.0)
+        .unwrap();
+    let tool = with_holder();
+    let checker = ClearanceChecker::new(&scene, &tool, OPTIONS).unwrap();
+    assert!(checker.pose_margin(tip, Unit3::Z) < 0.0);
+    assert!(!checker.translation_is_clear(tip, tip, Unit3::Z));
+    assert!(!checker.translation_is_clear(tip, tip + Vec3::X, Unit3::Z));
+}
+
+#[test]
 fn loose_travel_bound_keeps_an_unresolved_legacy_span_unresolved() {
     struct Stationary {
         pose: ToolPose,

@@ -149,6 +149,14 @@ impl PoseClearance for ContactPoseClearance<'_> {
         fixed.min(stock) - self.options.required_margin
     }
 
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.fixed.translation_is_clear(from, to, axis)
+            && self.stock.as_ref().is_none_or(|scene| {
+                ClearanceChecker::new(scene, self.assembly, self.options)
+                    .is_ok_and(|checker| checker.translation_is_clear(from, to, axis))
+            })
+    }
+
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         let fixed = self.fixed.path_clear(poses, bounds);
         let stock = self.stock.as_ref().map_or(Ok(()), |scene| {

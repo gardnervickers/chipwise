@@ -169,8 +169,9 @@ impl Context<'_> {
 
         let sample = |joints, f| {
             let pose = (tip(joints), self.orientation(joints)?);
-            let margin = provider.pose_margin(pose.0, pose.1);
-            (margin >= 0.0).then_some(Sample { f, pose })
+            (provider.translation_is_clear(pose.0, pose.0, pose.1)
+                || provider.pose_margin(pose.0, pose.1) >= 0.0)
+                .then_some(Sample { f, pose })
         };
 
         let Some(mut first) = sample(start, 0.0) else {
@@ -186,6 +187,12 @@ impl Context<'_> {
             let Some(last) = sample(to, 1.0) else {
                 return Ok(false);
             };
+            if from[3..] == to[3..]
+                && provider.translation_is_clear(first.pose.0, last.pose.0, first.pose.1)
+            {
+                first = Sample { f: 0.0, ..last };
+                continue;
+            }
             let angular_travel = self.angular_span(from, to);
             let tip_travel = first.pose.0.distance(last.pose.0);
             let position_scale = first.pose.0.abs().max(last.pose.0.abs()).max_element();

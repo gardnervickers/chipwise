@@ -110,6 +110,11 @@ impl LowerControl<'_> {
 pub trait PoseClearance: Send + Sync {
     /// Conservative signed margin in mm at a part-frame pose.
     fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64;
+    /// Optionally certify a straight translation at a constant axis, including
+    /// both endpoints. A false result leaves the motion to the usual checks.
+    fn translation_is_clear(&self, _from: Point3, _to: Point3, _axis: Unit3) -> bool {
+        false
+    }
     /// Certify each adjacent pair using its supplied material travel bound
     /// in mm. Return the index of the first unproved interval.
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize>;
