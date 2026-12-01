@@ -370,6 +370,58 @@ set to 900 s. The optional isolated bulk-edit retry was stopped after
 workspace import, passed in separate Nix runs. The fast command and
 these continuations recorded 1,072 passing Rust tests.
 
+### Pass 3 Workbench API
+
+Ran `readiness_names_operations_without_a_strategy_until_disabled` alone
+in an `eeae19c` scratch worktree, on `6916bf4`, and with the fix. Each run
+used the Nix `ci` profile and the default 300 s test wait. Times exclude
+compilation. The shared host was under load throughout the comparison.
+
+| Wall time | Pre-WP-23 (`eeae19c`) | Pass 2 (`6916bf4`) | Pass 3 |
+| --- | ---: | ---: | ---: |
+| First revision native planning | 1.692 s | 5.583 s | 4.660 s |
+| First revision motion summary | 0.027 s | 324.846 s | 0.568 s |
+| First revision background verification | 0.719 s | — | 0.634 s |
+| **Isolated test** | **17.92 s, passed** | **331.59 s, timed out** | **36.53 s, passed** |
+
+The Pass 2 run hit the plan-publish wait at 300 s. Its runtime waited for
+the blocking worker to return before reporting the failure. The baseline
+checked 20 revisions and Pass 3 checked 10 because more operations have
+planners. In the Pass 3 first-revision verification, lowering took 167 ms
+and stock replay took 465 ms.
+
+The motion summary and verifier both lower inter-operation repositions.
+Adding hole paths exposed repeated narrow-phase distance queries over all
+assemblies in the setup. `chipwise-kinematics` now allows a clearance
+provider to certify a stationary pose or a straight, fixed-axis segment
+before the adaptive sweep. `chipwise-contact` uses the union of the end
+boxes to check the full swept solid against each obstacle and its required
+margin. It covers open-mesh probe travel with certified exterior radii.
+`chipwise-camcore` checks both the fixed scene and the stock, and the app
+and gate apply that check to every assembly. Inconclusive checks and rotary
+travel still use the adaptive sweep. The server timing spans now report
+verification lowering and stock replay separately.
+
+For a bracket job with facing and a spot cycle, the complete plan JSON and
+LinuxCNC program were byte-identical before and after the change. The
+focused clearance tests also cover open-mesh winding outside the boundary
+box and a translation with an enclosure too close to certify.
+
+The standalone `chipwise-cam-server` package run passed all 46 tests. The
+final fast run also passed all 16 API tests in 85.64 s with the existing
+waits. This includes plan publication and revision-specific verification.
+`scripts/check.sh --fast` passed 1,078 Rust tests and 2,072 Python tests.
+The six CAM acceptance cases passed with zero failing baseline changes.
+All eight hole tests passed, including the 50 ms cold pocket-floor
+planning gate and the five mutations above.
+
+The isolated cold sample rerun passed all 13 operation gates at 0.10 mm
+tolerance. The slowest bracket and manifold operations took 764.2 ms and
+616.2 ms against the 1,000 ms limit. The mold planned zero holes. All
+posted replay metrics matched the Pass 2 baseline. In the earlier run
+alongside the fast suite, the manifold bore took 1,323.1 ms and failed its
+timing gate. Both runs used the existing gate and four Rayon threads.
+
 ## Upstream gaps
 
 - **Cosmetic threads.** The sample STEP files model the M5 and M8 threads
@@ -388,10 +440,9 @@ these continuations recorded 1,072 passing Rust tests.
   Interpolated bores spend their planning time resolving and checking
   the curved cuts. Sweeping those paths into the next operation's stock
   can also dominate the cold job wall time.
-- **Workbench motion summary.** In a separate server trace, the default
-  bracket job spent 3.85 s in native planning and 232.47 s producing the
-  post-plan motion summary. Its background canonical verification took
-  another 342.69 s. The planning gate excludes those stages.
+- **Close-clearance repositioning.** The Workbench uses adaptive clearance
+  for rotary moves and straight segments whose enclosure cannot certify
+  the margin. Close moves can still require detailed geometry queries.
 - **Tap controller support.** LinuxCNC G33.1 uses the mounted positive Z
   axis with TCP disengaged. Posted replay measures nominal synchronized
   motion and reports the controller-dependent spindle reversal overtravel.
