@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod adaptive;
+pub mod chamfer;
 pub mod contour;
 pub mod facing;
 pub mod pocket;

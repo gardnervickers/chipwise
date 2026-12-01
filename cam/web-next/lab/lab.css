@@ -35,6 +35,14 @@
 .lab-playback input[type="range"] { min-width:64px; flex:1; accent-color:var(--accent); }
 .lab-playback .seg span { border-left:1px solid var(--line-strong); }
 .lab-playback .seg span button:disabled { pointer-events:none; }
+#lab-machine-controls { padding:7px 10px; border-bottom:1px solid var(--line); }
+#lab-joints, .lab-machine-events { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+#lab-joints span { min-width:86px; background:var(--sunk); padding:3px 6px; border:1px solid var(--line); border-radius:4px; }
+#lab-joints .near-limit { color:var(--warn); border-color:currentColor; }
+.lab-machine-events { margin-top:6px; font-size:11.5px; }
+#lab-motion-event { min-width:14em; }
+#lab-motion-event.rewind { color:#f3b4e6; }
+#lab-jump-event { margin-left:auto; max-width:100%; }
 #lab-play { min-width:59px; justify-content:center; }
 #lab-source { padding:6px 10px; margin:0; border-top:1px solid var(--line); overflow-wrap:anywhere; color:var(--muted); font-size:11.5px; }
 #lab-report > .note { margin:0 0 12px; }

@@ -224,6 +224,7 @@ impl Draft {
         job.operations.retain(|op| {
             !op.enabled
                 || is_authored(op)
+                || op.orientation.is_some()
                 || !op.overrides.is_empty()
                 || self
                     .ops
@@ -566,6 +567,11 @@ impl Draft {
     }
 
     fn edit_op(&mut self, id: &str, body: &Value) -> Result<(), String> {
+        let orientation = body
+            .get("orientation")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| format!("Invalid operation orientation: {error}"))?;
         let index = self.operation_index(id)?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
@@ -624,6 +630,9 @@ impl Draft {
                 }
             }
         }
+        if let Some(orientation) = orientation {
+            op.orientation = orientation;
+        }
         Ok(())
     }
 
@@ -647,13 +656,15 @@ impl Draft {
             if keep_edited {
                 return true;
             }
-            let edited = self.ops.remove(&op.id).is_some() || !op.enabled;
+            let edited =
+                self.ops.remove(&op.id).is_some() || !op.enabled || op.orientation.is_some();
             if is_authored(op) {
                 removed.push(op.id.clone());
                 false
             } else {
                 op.enabled = true;
                 op.overrides.clear();
+                op.orientation = None;
                 op.order = None;
                 if edited {
                     changed.push(op.id.clone());

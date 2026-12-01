@@ -285,8 +285,16 @@ impl State {
         }
         if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
             for (index, style) in checks.options.entry.iter().enumerate() {
-                if pass.split_before.is_some()
-                    && matches!(style, EntryStyle::FromOutsideStock { .. })
+                // Orientation splits change the pose, so validate a fresh
+                // approach at the new axis. Keep outside extrapolation
+                // disabled at geometric splits such as a containment edge.
+                if matches!(style, EntryStyle::FromOutsideStock { .. })
+                    && pass.split_before.is_some_and(|reason| {
+                        !matches!(
+                            reason,
+                            SplitReason::AxisCorner | SplitReason::PolicyDiscontinuity
+                        )
+                    })
                 {
                     continue;
                 }
@@ -653,6 +661,17 @@ fn valid_lead(
     cutting: bool,
 ) -> Result<bool, PlanError> {
     stats::link_candidate();
+    if checks.options.cutting_leads {
+        if lead.motion.is_some() && !entry::air(checks, lead.outer)? {
+            return Ok(false);
+        }
+        for motion in lead.motions(incoming) {
+            if !checks.checked(motion, true, 0.0)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
     for motion in lead.motions(incoming) {
         if !checks.checked(motion, cutting, checks.options.stock_margin)? {
             return Ok(false);

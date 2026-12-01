@@ -132,7 +132,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 2.746718,
+      "value": 2.260272,
       "limit": 3.0,
       "pass": true,
       "location": null
@@ -192,35 +192,35 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 2.746718,
-    "operation_ms": 2529.392565,
+    "elapsed_s": 2.260272,
+    "operation_ms": 2106.042903,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "0366bd3d77aaf04e6b5511cdff6253f4b794cff4093f177e825a12a5d11bd0ac",
+    "plan_sha256": "df15b53c0de4111ec4d232f6dd0cbd19110cfc35ed60c5c80f2ea0d6646e00ce",
     "sections_per_level_ms": [
-      100.008,
-      76.477,
-      501.354,
-      408.509,
-      548.241
+      92.437,
+      47.44,
+      285.858,
+      224.894,
+      357.76
     ],
     "kernel_per_level_ms": [
-      1216.889,
-      1131.664,
-      423.155,
-      643.609,
-      694.22
+      909.797,
+      796.997,
+      236.394,
+      487.816,
+      566.303
     ],
     "pipeline_wall_ms": {
-      "pattern_ms": 1845.25542,
-      "axis_ms": 8.369044,
-      "contact_ms": 0.102904,
-      "clearance_ms": 448.939004,
+      "pattern_ms": 1447.679599,
+      "axis_ms": 7.088897,
+      "contact_ms": 0.058451,
+      "clearance_ms": 439.964868,
       "selection_ms": 0.0,
-      "smoothing_ms": 38.143746,
-      "linking_ms": 114.639916,
-      "validation_ms": 6.866362
+      "smoothing_ms": 74.716416,
+      "linking_ms": 63.687883,
+      "validation_ms": 7.261053
     },
     "pipeline_work": {
       "passes": 15,

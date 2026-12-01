@@ -6,4 +6,5 @@
 #![warn(missing_docs)]
 
 pub mod parallel;
+pub mod scallop;
 pub mod waterline;

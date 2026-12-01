@@ -108,7 +108,7 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let setup = environment::setup_mount(input.resolved_setup).map_err(invalid)?;
+        let setup = environment::setup_mount(input.operation_setup).map_err(invalid)?;
         let [xx, xy, xz, tx, yx, yy, yz, ty, zx, zy, zz, tz, ..] = setup.work_from_part;
         let x = Vec3::new(xx, xy, xz);
         let y = Vec3::new(yx, yy, yz);
@@ -180,7 +180,11 @@ impl NextPlanner for Planner {
             Some("air") => CoolantMode::Air,
             _ => CoolantMode::Off,
         };
-        planned.path.spans.splice(
+        let path = planned
+            .path
+            .as_mut()
+            .ok_or_else(|| invalid("Roughing did not produce a toolpath.".into()))?;
+        path.spans.splice(
             ..0,
             [
                 Span::Event(MachineEvent::Spindle {

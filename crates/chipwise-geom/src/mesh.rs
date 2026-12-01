@@ -2,6 +2,7 @@
 
 pub mod io;
 pub mod sample;
+pub mod subdivide;
 
 use crate::{Aabb3, Frame, GeomError, Point3, PointIn, Rigid, Unit3, UnitIn, Vec3};
 use robust::{Coord, orient2d};

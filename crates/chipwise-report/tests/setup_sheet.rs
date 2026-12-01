@@ -53,6 +53,34 @@ fn read_input(path: &Path) -> ReportInput {
     serde_json::from_value(input).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+#[test]
+fn setup_sheet_lists_physical_rotary_positions_per_operation() {
+    let input: ReportInput = serde_json::from_value(json!({
+        "job": {"setups": [{"ops": [
+            {"name": "Top", "readouts": {"rotaryIndex": {"A": 0.0, "C": 0.0}}},
+            {"name": "Side", "readouts": {"rotaryIndex": {"C": 370.25, "A": -37.5}}},
+            {"name": "Unindexed"}
+        ]}]}
+    }))
+    .unwrap();
+    let sheet = build_model(&input);
+    let view: Value = serde_json::from_str(&render_json(&sheet)).unwrap();
+    let operations = view["setups"][0]["ops"].as_array().unwrap();
+    assert_eq!(operations[0]["rotary_index"], json!({"A": 0.0, "C": 0.0}));
+    assert_eq!(
+        operations[1]["rotary_index"],
+        json!({"A": -37.5, "C": 370.25})
+    );
+    assert!(operations[2].get("rotary_index").is_none());
+    let html = render_html(&sheet);
+    assert!(html.contains("A0°, C0°"));
+    assert!(html.contains("A-37.5°, C370.25°"));
+    let text = render_text(&sheet);
+    assert!(text.contains("A0 deg, C0 deg"));
+    assert!(text.contains("A-37.5 deg, C370.25 deg"));
+    assert_text_contract("rotary indexes", &text);
+}
+
 fn program_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     path.read_dir()
         .unwrap()
