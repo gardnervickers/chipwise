@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drill the two Ø6 holes · Pocket field · Chipwise</title>
+  <link rel="stylesheet" href="../../../web-next/chipwise.css">
+  <link rel="stylesheet" href="../../../web-next/workbench.css">
+  <link rel="stylesheet" href="../../../web-next/inspector.css">
+  <link rel="stylesheet" href="../../../web-next/simulate.css">
+  <link rel="stylesheet" href="../selection.css">
+</head>
+<body>
+  <div class="app" data-step="paths">
+    <header class="topbar">
+      <div class="identity"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong class="brand">Chipwise</strong>
+        <span class="file-name">bracket.step</span><span class="btn small link">Lab</span></div>
+      <nav class="stepper" aria-label="Workflow steps"><button>Job setup</button><button aria-current="step">Toolpaths</button><button>Post</button></nav>
+      <div class="job-tools"><div role="group" aria-label="Edit history"><button class="btn small" disabled>Undo</button><button class="btn small" disabled>Redo</button></div>
+        <details class="popover job-menu"><summary>Job menu</summary></details></div>
+    </header>
+    <div class="ready" data-state="ready" role="status"><span class="readiness-mark"></span><span>Ready to post · 4 notes to review</span><button class="btn text-action">Readiness details</button></div>
+    <aside class="panel tree" aria-label="Job tree">
+      <header class="list-head"><h1>Toolpaths</h1><p>21 operations · <span class="tree-duration">74:21 + 1:20 tool changes</span></p></header>
+      <div class="pbody op-list"><ul class="ops">
+        <li><button class="op setup-row"><span class="name">Setup 1 <span>· Top (vise)</span></span><span class="time">74:21</span></button></li>
+        <li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Face stock</span><span class="time">1:02</span>
+        <span class="meta">T31 · 25 mm aluminum face mill</span></button></li><li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Rough stock</span><span class="time">69:05 <span class="time-share">91%</span></span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op sel"><span class="row-status">+</span>
+        <span class="name">Drill</span><span class="time">Draft</span>
+        <span class="meta">2 holes</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish top face Z-1</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish floor Z-11</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish open pocket floor Z-11</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish floor Z-18</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish stepped shoulder Z-11</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish stepped shoulder Z-18</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Spot drill 3 holes</span><span class="time">0:02</span>
+        <span class="meta">T35 · 6 mm long-reach 90° spot drill</span></button></li><li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Spot drill 2 holes</span><span class="time">0:02</span>
+        <span class="meta">T35 · 6 mm long-reach 90° spot drill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Spot drill 2 holes</span><span class="time">—</span>
+        <span class="meta">T13 · 6 mm 90° spot drill</span></button></li>
+      </ul></div>
+      <div class="tree-foot"><button class="btn small">+ Add operation…</button><button class="btn text-action">Operation actions</button></div>
+    </aside>
+    <main class="view" aria-label="Bracket in isometric view">
+      <div id="scene" data-state="secondary"></div>
+      <div class="scene-toolbar">
+        <div class="scene-tools"><details class="popover"><summary>Display</summary></details><details class="popover"><summary>Layers</summary></details></div>
+        <div class="scene-tools"><details class="popover"><summary>View · Iso</summary></details></div>
+      </div>
+      <div class="scene-caption">Part · Top (vise)</div>
+    </main>
+    <aside class="panel insp op-inspector" aria-label="Drill inspector">
+      <header class="op-heading"><div class="op-caption"><span>New operation</span><span class="op-status">Draft</span></div><h2>Drill</h2></header>
+      <div class="pbody"><section class="geometry">
+        <h3>Holes to drill<span class="quantity">2 holes</span></h3>
+        <div class="pick-field filled">
+        <svg class="feature-symbol" viewBox="0 0 42 36" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="34" height="20" rx="3"/><circle class="cut" cx="13" cy="18" r="3.8"/><circle class="cut" cx="29" cy="18" r="3.8"/></svg><span><strong>Ø6 mm holes</strong><small>2 holes · 8 mm through</small></span>
+        <button class="remove" aria-label="Remove Ø6 mm holes">×</button>
+      </div><label class="check same-size"><input type="checkbox" checked> Include all holes of this size</label>
+        <div class="commit-row"><button class="btn primary" >Add operation</button><button class="btn text-action">Cancel</button></div>
+      </section></div>
+    </aside>
+    <section class="dock" aria-label="Playback">
+      <div class="transport"><button class="btn small" id="play" disabled aria-label="Play">▶</button>
+        <div class="step-moves"><button disabled aria-label="Previous move">‹</button><button disabled aria-label="Next move">›</button></div>
+        <div class="sim-scrubber"><div class="sim-track"><div class="op-bands"></div></div><span class="transport-status">No toolpath yet</span></div>
+        <select disabled id="speed" aria-label="Playback speed"><option>1×</option></select>
+      </div>
+    </section>
+  </div>
+  <script src="../bracket.js"></script>
+  <script>
+    const scene = document.getElementById("scene");
+    scene.innerHTML = window.bracketSVG(scene.dataset.state);
+  </script>
+</body>
+</html>
