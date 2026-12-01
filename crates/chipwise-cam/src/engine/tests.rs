@@ -314,6 +314,88 @@ fn production_registry_plans_swarf_for_a_selected_step_wall() {
 }
 
 #[test]
+fn swarf_finish_plans_with_its_limits_and_refuses_a_boundary() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "plane" && face["direction"] == json!([-1., 0., 0.]))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let limits = json!({
+        "containment":{"minX":-500.,"maxX":500.,"minY":-500.,"maxY":500.},
+        "avoid":[],
+        "height":{"bottom":-500.,"top":500.},
+        "slope_from_deg":0.,
+        "slope_to_deg":90.,
+    });
+    let boundary = json!({
+        "boundary":{"source":{"kind":"silhouette"},"mode":"center"},
+    });
+    for (settings, refused) in [(&limits, false), (&boundary, true)] {
+        let mut overrides = json!({"tool":"em10","max_segment_mm":2.0});
+        for (key, value) in settings.as_object().unwrap() {
+            overrides[key] = value.clone();
+        }
+        let mut planner = Planner::default();
+        let mut job = planner
+            .plan_preview_with_registry(
+                &part,
+                Job {
+                    machine: "generic-tcp-trunnion".into(),
+                    workholding: Some(crate::Workholding::None),
+                    setups: vec![Setup::default()],
+                    stock: Stock::Offsets {
+                        min: [0.0; 3],
+                        max: [0.0; 3],
+                    },
+                    ..Job::default()
+                },
+                &NextRegistry::default(),
+            )
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled = false;
+        }
+        let id = job
+            .add_operation(
+                "swarf",
+                "top",
+                OperationTargets {
+                    faces: vec![wall],
+                    ..Default::default()
+                },
+                None,
+                serde_json::from_value(overrides).unwrap(),
+            )
+            .unwrap();
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id.as_str())
+            .unwrap();
+        if refused {
+            assert_eq!(outcome["status"], "refused", "{outcome:?}");
+            assert_eq!(outcome["diagnostic"]["code"], "invalid_selection");
+            assert!(outcome["diagnostic"]["settings"]["boundary"].is_string());
+        } else {
+            assert_ne!(
+                outcome["diagnostic"]["code"], "invalid_selection",
+                "{outcome:?}"
+            );
+            let path = NextRegistry::production()
+                .plan_operation(&planned, &id)
+                .unwrap();
+            assert!(path.cutting_length() > 20.0);
+        }
+    }
+}
+
+#[test]
 fn parallel_finish_replays_only_the_authored_mold_dome_faces() {
     let part = analyse_step(MOLD).unwrap();
     let mesh = environment::part_mesh(&part).unwrap();

@@ -67,19 +67,20 @@ async function checkFixtureEdits(page) {
     releaseAdd();
     const center = page.getByRole('spinbutton',{name:'C1 centre Y (mm)',exact:true});
     await center.waitFor();
-    await settled(page);
+    // Natively the new clamp sits on the profile, so planning refuses those paths until it moves clear.
+    await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
     assert.equal(writes.length,1,'rapid repeated clicks must not queue another clamp');
     assert.equal(writes[0].items.length,1);
 
-    await center.fill('-7.5');
+    await center.fill('-107.5');
     await center.press('Enter');
-    assert.equal(await center.inputValue(),'-7.5','submitted value should stay visible while the write is pending');
+    assert.equal(await center.inputValue(),'-107.5','submitted value should stay visible while the write is pending');
     assert.ok((await center.boundingBox()).width >= 64,'fixture coordinates need room for signed decimals');
     releaseEdit();
     await settled(page);
     assert.equal(writes.length,2);
-    assert.equal(writes[1].items[0].center[1],-7.5);
-    assert.equal(await center.inputValue(),'-7.5','fixture coordinate should show the applied value');
+    assert.equal(writes[1].items[0].center[1],-107.5);
+    assert.equal(await center.inputValue(),'-107.5','fixture coordinate should show the applied value');
   } finally {
     releaseAdd();
     releaseEdit();
@@ -212,7 +213,7 @@ export async function checkSetupWorkflow(context, url) {
     assert.deepEqual(await openSections.evaluateAll((sections) => sections.map((section) => section.id)),
       ['setup-stock','setup-fixtures']);
     assert.equal(await workholding.inputValue(),'clamps');
-    assert.equal(await page.getByRole('spinbutton',{name:'C1 centre Y (mm)',exact:true}).inputValue(),'-7.5');
+    assert.equal(await page.getByRole('spinbutton',{name:'C1 centre Y (mm)',exact:true}).inputValue(),'-107.5');
     await checkSavedReopen(page,path);
   } finally {
     await page.close();

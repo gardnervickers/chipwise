@@ -129,22 +129,30 @@ async function checkPostedPathCache() {
     page.waitForResponse(isPaths),
     page.reload(),
   ]);
-  assert.ok((await postedPaths.json()).ops.some(({lineMap}) => lineMap.some((line) => line != null)));
+  // Display paths come from the canonical toolpath, so they carry no posted line numbers, even after posting.
+  const unattributed = ({ops}) => ops.every(({kinds,lineMap}) => lineMap.length === kinds.length && lineMap.every((line) => line === null));
+  const posted = await postedPaths.json();
+  assert.ok(posted.ops.some(({kinds}) => kinds.length));
+  assert.ok(unattributed(posted));
   // Let the viewport apply the posted paths before making a display-only edit.
   await page.locator('#program-position:enabled').waitFor();
   const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
   const path = new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url()).href;
   const job = await (await page.request.get(path)).json();
   const op = job.setups[0].ops[0];
-  const [freshPaths, edited] = await Promise.all([
-    page.waitForResponse(isPaths),
-    page.request.patch(`${path}/ops/${encodeURIComponent(op.id)}`,{
-      data:{rev:job.rev,name:op.name + ' reviewed'},
-    }),
-  ]);
+  // A display-only edit keeps the plan, and without line numbers to expire the cached paths stay current.
+  let refetched = false;
+  const onResponse = (response) => { if (isPaths(response)) refetched = true; };
+  page.on('response',onResponse);
+  const edited = await page.request.patch(`${path}/ops/${encodeURIComponent(op.id)}`,{
+    data:{rev:job.rev,name:op.name + ' reviewed'},
+  });
   assert.equal(edited.status(),200);
   assert.equal((await edited.json()).job.planRevision,job.planRevision);
-  assert.ok((await freshPaths.json()).ops.every(({lineMap}) => lineMap.every((line) => line == null)));
+  await page.locator('#tree').getByText(op.name + ' reviewed').first().waitFor();
+  await page.locator('#program-position:enabled').waitFor();
+  page.off('response',onResponse);
+  assert.equal(refetched,false);
 }
 
 async function checkSpindlePower() {
@@ -257,7 +265,28 @@ async function run() {
   await corner.getByRole('spinbutton',{name:'Size Y (mm)'}).fill('16');
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
-  await page.locator('#readiness:is([data-state=ready], [data-state=blocked])').waitFor();
+  await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
+  if (native && await page.locator('#readiness').getAttribute('data-state') === 'idle') {
+    // The K1 corner covers part of the profile. Planning refuses those paths instead of cutting into it.
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    const job = await (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
+    assert.equal(job.programEmpty,true);
+    const refused = job.setups.flatMap(({ops}) => ops).filter(({status}) => status === 'refused');
+    assert.ok(refused.length);
+    assert.ok(refused.every(({refusal}) => refusal.stage === 'Clearance'),JSON.stringify(refused.map(({refusal}) => refusal)));
+    await page.locator('#step-post').click();
+    await page.locator('#download:disabled').waitFor();
+    assert.equal(await page.locator('#post-anyway').count(),0);
+    await setupSection('fixtures');
+    // Move K1 clear of the part, keeping its size for the checks below.
+    const {corner,depth,...moved} = job.fixtures.items.find(({id}) => id === 'K1');
+    const items = job.fixtures.items.map((item) => item.id === 'K1' ? {...moved,center:[-200,-200]} : item);
+    const put = await page.request.put(new URL(`/api/jobs/${jobId}/fixtures`,page.url()).href,
+      {data:{...job.fixtures,items,rev:job.rev}});
+    assert.ok(put.ok(),await put.text());
+    await ready();
+    await setupSection('fixtures');
+  }
   if (await page.locator('#readiness').getAttribute('data-state') === 'blocked') {
     // The native bracket leaves checked stock after adding the corner exclusion.
     await page.locator('#step-post').click();
