@@ -480,6 +480,27 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
+    pub(super) fn rapid_margin(&self) -> f64 {
+        self.options.stock_margin + self.motion_execution_margin()
+    }
+
+    /// Keep the original stock-bound policy even after proving stock clearance.
+    pub(super) fn air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
+        if !self.options.allow_rapids_inside_stock_bound
+            && self
+                .stock_bounds
+                .is_some_and(|bounds| bounds.intersects(&motion.curve.bounds()))
+        {
+            return Ok(false);
+        }
+        // An uncertifiable candidate keeps its fed motion.
+        match self.stock_clear(motion, false, self.rapid_margin()) {
+            Ok(true) => self.line_clear(motion),
+            Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(false),
+            result => result,
+        }
+    }
+
     pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
         for &motion in motions {
             if !self.stock_enclosure_clear(motion, false, self.options.stock_margin)
@@ -713,6 +734,10 @@ impl<'a> Checks<'a, '_, '_> {
                 && self.env.scene.authorized_removal().has_cylinders()
                 && self.circular_stock_clear(motion, margin)
             || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
+    }
+
+    pub(super) fn above_stock_with_shank(&self, motion: Motion) -> bool {
+        self.above_stock(motion, 0.0, true)
     }
 
     fn circular_stock_clear(&self, motion: Motion, margin: f64) -> bool {
@@ -1545,7 +1570,14 @@ impl<'a> Checks<'a, '_, '_> {
                 if let Some((plane, radius)) = plane {
                     planes
                         .entry(plane)
-                        .or_insert_with(|| ClearedPlane::new(radius))
+                        .or_insert_with(|| {
+                            ClearedPlane::new(radius).with_stock_bound(self.stock_bounds.map(
+                                |bounds| chipwise_geom::Aabb2 {
+                                    min: bounds.min.truncate(),
+                                    max: bounds.max.truncate(),
+                                },
+                            ))
+                        })
                         .cut(from.tip.truncate(), to.tip.truncate());
                 }
                 continue;

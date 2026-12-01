@@ -32,7 +32,9 @@ impl NextPlanError {
                         ("entry_blocked", detail)
                     }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
-                    PlanErrorKind::RegionEmpty if message.starts_with("Wall corner leftover") => {
+                    PlanErrorKind::RegionEmpty
+                        if message.starts_with("No part of the selected wall is reachable") =>
+                    {
                         ("wall_corner_fit", message.to_owned())
                     }
                     PlanErrorKind::RegionEmpty

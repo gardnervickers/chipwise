@@ -46,13 +46,15 @@ const ISLAND_WALL: &str = "island-wall";
 const UPPER_WALL: &str = "upper-riser";
 const LOWER_WALL: &str = "lower-riser";
 
-/// The two independent wall finishing coupons.
+/// Independent wall finishing coupons.
 #[derive(Clone, Copy, Debug)]
 pub enum Coupon {
     /// Rounded rectangular pocket with a circular island.
     PocketIsland,
     /// Open shoulder with two risers and two floor heights.
     SteppedShoulder,
+    /// Rectangular pocket that retains a tool-radius fillet at each corner.
+    SharpPocket,
 }
 
 /// Nominal contour and wall height band for a generated-plan acceptance test.
@@ -68,8 +70,8 @@ pub struct Wall {
 }
 
 impl Coupon {
-    /// Both fixtures for focused verification.
-    pub const ALL: [Self; 2] = [Self::PocketIsland, Self::SteppedShoulder];
+    /// Fixtures for focused verification.
+    pub const ALL: [Self; 3] = [Self::PocketIsland, Self::SteppedShoulder, Self::SharpPocket];
 
     /// Nominal walls for requesting a generated finish plan.
     pub fn walls(self) -> Result<Vec<Wall>, Error> {
@@ -82,6 +84,7 @@ impl Coupon {
                 wall(shoulder(UPPER_X, 0.0)?, true, 0.0, UPPER_FLOOR),
                 wall(shoulder(LOWER_X, 0.0)?, true, UPPER_FLOOR, LOWER_FLOOR),
             ],
+            Self::SharpPocket => vec![wall(rectangle(0.0)?, true, 0.0, POCKET_FLOOR)],
         })
     }
 }
@@ -97,20 +100,27 @@ fn wall(contour: Contour2, inside: bool, top: f64, floor: f64) -> Wall {
 
 /// Build the stock, mesh, operation references, and targeted mutation gates.
 pub fn coupon(kind: Coupon) -> Result<Case, Error> {
-    let (id, title, mesh, half, faces) = match kind {
+    let (id, title, mesh, half, faces): (_, _, _, _, &[_]) = match kind {
         Coupon::PocketIsland => (
             "coupon/wall-rounded-pocket-island/flat2",
             "Rounded pocket and island walls",
             pocket_mesh()?,
             POCKET_HALF + Point2::splat(2.0),
-            [POCKET_WALL, ISLAND_WALL],
+            &[POCKET_WALL, ISLAND_WALL],
         ),
         Coupon::SteppedShoulder => (
             "coupon/wall-stepped-shoulder/flat2",
             "Open stepped shoulder with two risers",
             shoulder_mesh()?,
             Point2::new(6.0, SHOULDER_HALF_Y),
-            [UPPER_WALL, LOWER_WALL],
+            &[UPPER_WALL, LOWER_WALL],
+        ),
+        Coupon::SharpPocket => (
+            "coupon/wall-sharp-pocket/flat2",
+            "Rectangular pocket with sharp inside corners",
+            sharp_pocket_mesh()?,
+            POCKET_HALF + Point2::splat(2.0),
+            &[POCKET_WALL],
         ),
     };
     let mut case = Case::from_mesh(
@@ -126,7 +136,7 @@ pub fn coupon(kind: Coupon) -> Result<Case, Error> {
         .map(str::to_owned)
         .into();
     case.tolerance_mm = 0.040;
-    for (index, face) in faces.into_iter().enumerate() {
+    for (index, &face) in faces.iter().enumerate() {
         case.face_sets
             .insert(face.into(), [FaceId(index as u32)].into());
     }
@@ -165,6 +175,35 @@ pub fn coupon(kind: Coupon) -> Result<Case, Error> {
 
 fn make_contour(segments: Vec<Seg2>, closed: bool) -> Result<Contour2, Error> {
     Contour2::new(segments, closed, 1e-9).map_err(|err| Error::Invalid(err.to_string()))
+}
+
+fn rectangle_points(half: Point2) -> [Point2; 4] {
+    [
+        Point2::new(half.x, -half.y),
+        half,
+        Point2::new(-half.x, half.y),
+        -half,
+    ]
+}
+
+fn rectangle(inset: f64) -> Result<Contour2, Error> {
+    let half = POCKET_HALF - Point2::splat(inset);
+    let seam = Point2::new(0.0, -half.y);
+    let points = [seam]
+        .into_iter()
+        .chain(rectangle_points(half))
+        .chain([seam])
+        .collect::<Vec<_>>();
+    make_contour(
+        points
+            .windows(2)
+            .map(|pair| Seg2::Line {
+                from: pair[0],
+                to: pair[1],
+            })
+            .collect(),
+        true,
+    )
 }
 
 fn rounded_rectangle(inset: f64) -> Result<Contour2, Error> {
@@ -278,6 +317,40 @@ fn pocket_mesh() -> Result<TriMesh, Error> {
             4,
         );
         mesh.tri([Point3::Z * BOTTOM, at(ob, BOTTOM), at(oa, BOTTOM)], 5);
+    }
+    mesh.build()
+}
+
+fn sharp_pocket_mesh() -> Result<TriMesh, Error> {
+    let mut mesh = MeshBuilder::default();
+    let pocket = rectangle_points(POCKET_HALF);
+    let exterior = rectangle_points(POCKET_HALF + Point2::splat(2.0));
+    for i in 0..pocket.len() {
+        let j = (i + 1) % pocket.len();
+        let (a, b, oa, ob) = (pocket[i], pocket[j], exterior[i], exterior[j]);
+        mesh.quad(
+            [
+                at(a, POCKET_FLOOR),
+                at(a, 0.0),
+                at(b, 0.0),
+                at(b, POCKET_FLOOR),
+            ],
+            0,
+        );
+        mesh.tri(
+            [
+                Point3::Z * POCKET_FLOOR,
+                at(a, POCKET_FLOOR),
+                at(b, POCKET_FLOOR),
+            ],
+            1,
+        );
+        mesh.quad([at(a, 0.0), at(oa, 0.0), at(ob, 0.0), at(b, 0.0)], 2);
+        mesh.quad(
+            [at(oa, BOTTOM), at(ob, BOTTOM), at(ob, 0.0), at(oa, 0.0)],
+            3,
+        );
+        mesh.tri([Point3::Z * BOTTOM, at(ob, BOTTOM), at(oa, BOTTOM)], 4);
     }
     mesh.build()
 }
@@ -400,6 +473,23 @@ fn add_band(op: &mut Operation, mut moves: Vec<Move>) -> Result<(), Error> {
 fn prepare(kind: Coupon) -> Result<Operation, Error> {
     let mut operation = operation(ROUGH, ROUGH);
     match kind {
+        Coupon::SharpPocket => {
+            let z = POCKET_FLOOR + FLOOR_CLEARANCE / 2.0;
+            let mut moves: Vec<Move> = Vec::new();
+            for inset in [4.0, 3.35, 2.70, 2.05, RADIUS + 0.40] {
+                let mut cuts = as_moves(&rectangle(inset)?, z)?;
+                if let Some(end) = moves.last().map(|motion| motion.curve.end()) {
+                    moves.push(line(
+                        end,
+                        cuts[0].curve.start(),
+                        MoveKind::Cut,
+                        Feed::PerMinute(500.0),
+                    )?);
+                }
+                moves.append(&mut cuts);
+            }
+            add_band(&mut operation, moves)?;
+        }
         Coupon::PocketIsland => {
             let z = POCKET_FLOOR + FLOOR_CLEARANCE / 2.0;
             let outside = rounded_rectangle(RADIUS + STOCK)?;
@@ -502,6 +592,16 @@ fn reference(kind: Coupon, allowance: f64, skip_deeper_wall: bool) -> Result<Ope
         add_band(&mut operation, moves)
     };
     match kind {
+        Coupon::SharpPocket => {
+            finish(
+                rectangle(RADIUS + allowance)?,
+                POCKET_FLOOR,
+                Point2::Y,
+                Point2::X,
+            )?;
+            // Use separate flat-wall and corner gauges because the wall face
+            // includes the designed residual fillet at its ends.
+        }
         Coupon::PocketIsland => {
             finish(
                 rounded_rectangle(RADIUS + allowance)?,
@@ -540,6 +640,20 @@ fn reference(kind: Coupon, allowance: f64, skip_deeper_wall: bool) -> Result<Ope
 
 fn probes(kind: Coupon) -> [(&'static str, &'static str, Point3, Unit3); 2] {
     match kind {
+        Coupon::SharpPocket => [
+            (
+                "analytic/flat-wall",
+                POCKET_WALL,
+                Point3::new(0.0, -POCKET_HALF.y, -1.1),
+                Unit3::Y,
+            ),
+            (
+                "analytic/sharp-corner-fillet",
+                POCKET_WALL,
+                at(Point2::new(POCKET_HALF.x, -POCKET_HALF.y), -1.1),
+                Unit3::new(Point3::new(-1.0, 1.0, 0.0)).unwrap(),
+            ),
+        ],
         Coupon::PocketIsland => {
             let corner = Point2::new(1.0, -1.0) * FRAC_1_SQRT_2;
             let p = Point2::new(4.0, -3.0) + corner * POCKET_CORNER;
@@ -584,7 +698,11 @@ fn expectations(kind: Coupon) -> Vec<Expected> {
                 surface,
                 point,
                 normal,
-                0.0,
+                if name == "analytic/sharp-corner-fillet" {
+                    (RADIUS + REFERENCE_ALLOWANCE) * 2.0_f64.sqrt() - RADIUS
+                } else {
+                    0.0
+                },
                 Threshold::with_spacing(0.045, 0.7),
             )
         })
@@ -629,6 +747,15 @@ fn mutations(kind: Coupon) -> Vec<Mutation> {
         },
     );
     let leftover = match kind {
+        Coupon::SharpPocket => Mutation::new(
+            MutationKind::Other,
+            "excessive-wall-allowance",
+            failure(0).into_iter().take(1).collect(),
+            |case| {
+                case.operations[1] = reference(Coupon::SharpPocket, STOCK, false)?;
+                Ok(())
+            },
+        ),
         Coupon::PocketIsland => Mutation::new(
             MutationKind::Other,
             "excessive-wall-allowance",

@@ -247,6 +247,20 @@ pub(crate) fn minimum_stickout(tool: &Value, reach: f64) -> f64 {
     reach + holder_clearance(tool, reach)
 }
 
+pub(crate) fn contour_floor(
+    floor: f64,
+    stock_bottom: f64,
+    breakthrough: f64,
+    allowance: f64,
+) -> f64 {
+    let floor = if breakthrough > 0.0 {
+        stock_bottom - breakthrough
+    } else {
+        floor
+    };
+    floor + allowance
+}
+
 pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) -> f64 {
     let lowest = match operation["kind"].as_str() {
         Some("drilling") => {

@@ -34,7 +34,6 @@ struct ResolvedBand {
     floor_z: f64,
     #[serde(default)]
     draft_mm: f64,
-    concave_corner_radius: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -146,14 +145,6 @@ impl NextPlanner for Planner {
                     return Err(refuse(format!(
                         "Wall draft shifts the profile {:.3} mm, beyond the {:.3} mm finishing tolerance for a fixed-axis wall. Select a surface finishing strategy.",
                         band.draft_mm, tolerance
-                    )));
-                }
-                if let Some(radius) = band.concave_corner_radius
-                    && cutter_radius > radius + 1e-7
-                {
-                    return Err(refuse(format!(
-                        "Wall corner leftover. The {:.3} mm cutter radius exceeds the {:.3} mm inside corner radius. Select a smaller cutter or a corner cleanup strategy.",
-                        cutter_radius, radius
                     )));
                 }
                 let floor = depth_override.map_or(band.floor_z, |z| z.max(band.floor_z));
@@ -275,10 +266,10 @@ impl NextPlanner for Planner {
                     direction: SpindleDirection::Cw,
                 }),
             );
-            let bands: Vec<_> = pattern
-                .report()
-                .into_iter()
-                .flat_map(|report| &report.bands)
+            let report = pattern.report().expect("planned wall pattern");
+            let bands: Vec<_> = report
+                .bands
+                .iter()
                 .map(|band| {
                     json!({
                         "depthsMm": band.axial_depths_mm,
@@ -288,10 +279,36 @@ impl NextPlanner for Planner {
                     })
                 })
                 .collect();
+            let to_setup = crate::plan::setup_transform(input.resolved_setup).map_err(error)?;
+            let mut corner_count = vec![0; report.bands.len()];
+            let leftovers: Vec<_> = report.leftovers.iter().map(|leftover| {
+                let band = leftover.band + 1;
+                let model = frame.apply_point(PointIn::new(leftover.at)).into_inner();
+                let xyz = to_setup(model.to_array());
+                let [x, y, z] = xyz;
+                let location = format!("setup X{x:.3}, Y{y:.3}, Z{z:.3} mm");
+                if let Some(corner) = leftover.corner {
+                    corner_count[leftover.band] += 1;
+                    let number = corner_count[leftover.band];
+                    let name = format!("Wall band {band} corner {number}");
+                    let radius = corner.radius_mm;
+                    let remaining = corner.remaining_mm;
+                    json!({
+                        "name":name, "xyz":xyz, "radiusMm":radius, "remainingMm":remaining,
+                        "text":format!("{name} at {location} leaves a {radius:.3} mm radius and {remaining:.3} mm of material at the corner."),
+                    })
+                } else {
+                    let name = format!("Wall band {band}");
+                    json!({
+                        "name":name, "xyz":xyz,
+                        "text":format!("{name} at {location} is beyond this cutter’s reach and was left uncut."),
+                    })
+                }
+            }).collect();
             planned.execution = Some(OperationExecution {
                 readouts: json!({"wallFinish": {
                     "faces": faces, "bands": bands, "floorClearanceMm": floor_clearance,
-                    "radialStockLimitMm": max_radial, "springPass": spring_pass,
+                    "radialStockLimitMm": max_radial, "springPass": spring_pass, "leftovers": leftovers,
                 }}),
                 notes: Vec::new(),
             });

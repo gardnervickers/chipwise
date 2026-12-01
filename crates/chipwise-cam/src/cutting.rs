@@ -647,6 +647,12 @@ fn calculate_cut(
             .filter(|depth| *depth > 0.0)
     });
     let fixed_width = operation["engagement_woc_mm"].as_f64();
+    let full_depth_finish = kind == "contour" && operation["full_depth_finish"] == true;
+    if full_depth_finish && let Some(depth) = depth.filter(|depth| *depth > reach + 1e-7) {
+        return Err(format!(
+            "Full-depth wall finishing needs {depth:.2} mm of axial engagement, but the selected tool has {reach:.2} mm of usable flute length at its mounted reach."
+        ));
+    }
 
     if matches!(kind, "drilling" | "reaming" | "boring_cycle") {
         let depth = top - required_number(operation, "depth_z_mm")?;
@@ -734,10 +740,7 @@ fn calculate_cut(
         ),
         "contour" => (
             depth.unwrap_or(reach).min(reach),
-            operation["full_depth_finish"]
-                .as_bool()
-                .unwrap_or(false)
-                .then_some(depth.unwrap_or(reach)),
+            full_depth_finish.then_some(depth.unwrap_or(reach).min(reach)),
             None,
             Some(fixed_width.unwrap_or(0.3).min(diameter)),
         ),
@@ -808,7 +811,11 @@ fn calculate_cut(
         fixed_woc_mm: authored_width.or(fixed_woc),
         surface_speed: face_overrides.and_then(|limits| limits.surface_speed_m_min),
         facing_limits: tool.get("facing_limits").cloned(),
-        radial_chip_thinning: Some(adaptive),
+        radial_chip_thinning: (!chipwise_feeds::plastic_finish_profile(
+            &snapshot.material.name,
+            cutting_profile,
+        ))
+        .then_some(adaptive),
         max_deflection_mm: long.then_some(snapshot.tool.max_deflection_mm),
         restarts: 8,
         ..Default::default()
@@ -1204,6 +1211,31 @@ fn thread_milling(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_depth_wall_finish_explains_insufficient_flute_length_or_reach() {
+        let library = default_library();
+        let tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "em12")
+            .unwrap();
+        let cut = json!({
+            "kind": "contour", "top_z_mm": -1.0, "floor_z_mm": -31.0,
+            "full_depth_finish": true,
+        });
+        for limit in ["flute_length", "stickout"] {
+            let mut short = tool.clone();
+            short[limit] = json!(20.0);
+            let error = calculate("acetal", DEFAULT_MACHINE, &short, &cut).unwrap_err();
+            assert!(
+                error.contains("needs 30.00 mm of axial engagement"),
+                "{error}"
+            );
+            assert!(error.contains("20.00 mm of usable flute length"), "{error}");
+        }
+    }
 
     #[test]
     fn chamfer_feeds_use_the_spot_drill_cone() {

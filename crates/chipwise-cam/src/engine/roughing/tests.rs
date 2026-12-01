@@ -11,6 +11,7 @@ use chipwise_camcheck::{
     Case, Fixture, L4Options, NamedTransform, ToolDefinition,
     gate::{Gate, standard_gates},
     posted::{PostedCase, post_case},
+    roughing::{CycleSplit, MaterialSide},
 };
 use chipwise_camcore::{pattern::PatternCtx, pipeline::PlanError};
 use chipwise_geom::{Rigid, Unit3, Vec3, plane2d::EdgeKind, tolerance::ToleranceBudget};
@@ -18,7 +19,7 @@ use chipwise_ops_prismatic::adaptive::{
     AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams,
 };
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{Toolpath, ValidateOptions};
+use chipwise_toolpath::{SpindleDirection, Toolpath, ValidateOptions};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -28,6 +29,7 @@ use crate::{
     engine::{NextRegistry, environment},
 };
 
+mod bore_stock;
 mod oracles;
 
 const REPLAY_SPACING: f64 = 0.25;
@@ -334,6 +336,13 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     }
     let (case, posted) = post_sample(&part, &planned, operation, path)
         .unwrap_or_else(|error| record_failure("lowering and posting", error.to_string()));
+    let mut moves = posted.lowered.moves();
+    assert_ne!(
+        moves.next().unwrap().feed,
+        chipwise_toolpath::Feed::Rapid,
+        "the first block runs from the controller's tool-change position"
+    );
+    assert!(moves.any(|motion| motion.feed == chipwise_toolpath::Feed::Rapid));
     let text = &posted.program.text;
     assert!(text.contains("M3") && !posted.program.decoded_moves.is_empty());
     fs::write(output.join(format!("{sample}.ngc")), text).unwrap();
@@ -350,6 +359,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     let replay = posted
         .replay(&case, REPLAY_SPACING)
         .unwrap_or_else(|error| record_failure("posted replay", error.to_string()));
+    let cycle_split = CycleSplit::measure(&replay);
     let mut metrics = replay
         .measure(&case, REPLAY_SPACING)
         .unwrap_or_else(|error| record_failure("posted measurement", error.to_string()));
@@ -401,6 +411,11 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         &replay.physical_lines,
         stock,
         target,
+        MaterialSide::for_milling(
+            super::parameter(operation, "cut_direction").and_then(serde_json::Value::as_str)
+                != Some("conventional"),
+            SpindleDirection::Cw,
+        ),
     );
     metrics.engagement_max_deg = Some(engagement.max_deg);
     metrics.engagement_p95_deg = Some(engagement.p95_deg);
@@ -436,6 +451,17 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     };
     let coverage =
         oracles::sample_coverage(&case, operation, &planned.job, &replay.sweep.simulation);
+    let allowance = parameter(operation, "radial_allowance_mm")
+        .unwrap_or(planned.job.prefs.finish_allowance.values().0);
+    let bores = bore_stock::measure(&part, &case, &replay.sweep, &tool);
+    for bore in &bores {
+        for gate in bore.gates(allowance) {
+            if !gate.pass {
+                failures.push(format!("{gate:?}"));
+            }
+            gates.push(gate);
+        }
+    }
     let cavity = mold.then(|| {
         oracles::mold_cavity_coverage(
             &case,
@@ -488,13 +514,10 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
             lift_time_limit_s,
             None,
         ),
-        Gate::at_most(
-            "cutting-air-fraction",
-            "air_cut_fraction",
-            Some(engagement.air_cut_fraction),
-            0.4,
-            None,
-        ),
+        engagement.cutting_quality.air_gate(0.20),
+        engagement.cutting_quality.air_distance_gate(0.20),
+        engagement.cutting_quality.direction_gate(),
+        engagement.cutting_quality.link_gate(),
         Gate::at_most(
             "engagement-p95-error",
             "engagement_p95_absolute_error_deg",
@@ -528,6 +551,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "collisions":metrics.collisions.len(),
         "removed_volume_mm3":metrics.removed_volume_mm3,
         "cycle_time_s":metrics.cycle_time_s,
+        "cycle_split":cycle_split,
         "sweep_move_count":metrics.sweep_move_count,
         "canonical_motion_blocks":oracles::canonical_point_count(path) - 1,
         "raw_canonical_motion_blocks":raw_blocks,
@@ -542,6 +566,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "wall":wall,
         "cavity":cavity,
         "coverage":coverage,
+        "bores":bores,
         "gates":gates,
         "failures":failures,
     });

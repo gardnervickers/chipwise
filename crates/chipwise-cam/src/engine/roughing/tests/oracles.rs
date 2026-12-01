@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, f64::consts::PI, fmt::Write as _, fs, path::Pat
 use chipwise_camcheck::{
     Case,
     gate::{Gate, Location},
+    roughing::{CuttingQuality, MaterialSide, MoveEngagement, leading_contact},
     sweep::Motion,
 };
 use chipwise_geom::{Point2, Point3, Unit3};
@@ -475,6 +476,7 @@ pub(super) struct Engagement {
     pub lifts: usize,
     pub lift_time_s: f64,
     pub air_cut_fraction: f64,
+    pub cutting_quality: CuttingQuality,
     pub enclosed_ramps: usize,
     pub entry_violations: usize,
 }
@@ -486,6 +488,7 @@ pub(super) fn engagement(
     lines: &[usize],
     stock: Bounds,
     target: f64,
+    expected: MaterialSide,
 ) -> Engagement {
     assert_eq!(tool.kind, ToolKind::Flat);
     let radius = tool.diameter / 2.0;
@@ -499,8 +502,14 @@ pub(super) fn engagement(
     };
     // The temporal queries use the simulator's exact translated-slab
     // envelopes. The simulator grid only has to cover the input blank.
+    let cutting_moves: Vec<_> = motion
+        .moves
+        .iter()
+        .copied()
+        .filter(|timed| !timed.rapid)
+        .collect();
     let history = planning::sweep(
-        &motion.moves,
+        &cutting_moves,
         case.stock,
         &BTreeMap::from([(tool.number, vec![profile])]),
         Settings {
@@ -524,13 +533,12 @@ pub(super) fn engagement(
         lifts: 0,
         lift_time_s: 0.0,
         air_cut_fraction: 0.0,
+        cutting_quality: CuttingQuality::default(),
         enclosed_ramps: 0,
         entry_violations: 0,
     };
     let mut histogram = [0.0; 181];
     let mut cut_length = 0.0;
-    let mut air_s = 0.0;
-    let mut cut_s = 0.0;
     let mut previous = None;
     let mut classified_ramp = false;
     for ((origin, timed), &line) in motion.origins.iter().zip(&motion.moves).zip(lines) {
@@ -585,10 +593,11 @@ pub(super) fn engagement(
         let flat_cut = matches!(origin.kind, MoveKind::Cut | MoveKind::Lead)
             && (to.z - from.z).abs() < LEVEL_EPSILON;
         let length = direction.length();
-        if !flat_cut || length < 1e-7 {
+        if (!flat_cut && origin.kind != MoveKind::Link) || length < 1e-7 {
             continue;
         }
-        let heading = direction / length;
+        let heading = (direction / length).extend(0.0);
+        let mut move_engagement = MoveEngagement::default();
         let probes = (length / 0.20).ceil() as usize;
         // Include the beginning for peak detection. Use interval midpoints
         // with length weights for p95 and time weights for air cutting.
@@ -600,10 +609,23 @@ pub(super) fn engagement(
             };
             let tip = from.lerp(to, fraction);
             let time = timed.t0 + duration * fraction;
-            let angle = leading_contact(heading, |outward| {
-                let p = tip + (radius * outward).extend(1e-4);
+            let contact = leading_contact(heading, Unit3::Z.get(), |outward| {
+                let p = tip + radius * outward + 1e-4 * Unit3::Z.get();
                 in_blank(p, stock) && !evidence.history.removed_before(p.to_array(), time)
             });
+            if probe > 0 {
+                move_engagement.observe(
+                    contact,
+                    expected,
+                    tip,
+                    length / probes as f64,
+                    duration / probes as f64,
+                );
+            }
+            if !flat_cut {
+                continue;
+            }
+            let angle = contact.total();
             if f64::from(angle) > evidence.max_deg {
                 evidence.max_deg = f64::from(angle);
                 evidence.worst_line = Some(line);
@@ -612,14 +634,11 @@ pub(super) fn engagement(
                 histogram[angle as usize] += length / probes as f64;
                 evidence.samples += 1;
                 cut_length += length / probes as f64;
-                cut_s += duration / probes as f64;
-                if angle == 0 {
-                    air_s += duration / probes as f64;
-                }
             }
         }
+        evidence.cutting_quality.record(origin, move_engagement);
     }
-    evidence.air_cut_fraction = if cut_s > 0.0 { air_s / cut_s } else { 0.0 };
+    evidence.air_cut_fraction = evidence.cutting_quality.air_cut_fraction().unwrap_or(0.0);
     if cut_length > 0.0 {
         let mut distance = 0.0;
         let mut percentile = None;
@@ -633,16 +652,6 @@ pub(super) fn engagement(
         evidence.p95_deg = percentile.unwrap();
     }
     evidence
-}
-
-fn leading_contact(heading: Point2, mut material: impl FnMut(Point2) -> bool) -> u8 {
-    (0..180)
-        .filter(|&i| {
-            let angle = (f64::from(i) + 0.5) * PI / 180.0 - PI / 2.0;
-            let (sin, cos) = angle.sin_cos();
-            material(cos * heading + sin * heading.perp())
-        })
-        .count() as u8
 }
 
 #[derive(Serialize)]
@@ -941,9 +950,11 @@ pub(super) fn write_level_plots(output: &Path, path: &Toolpath, levels: &[f64], 
 fn leading_arc_recognizes_a_straight_45_degree_side_cut_and_a_slot() {
     let target = 45.0_f64.to_radians();
     for heading in [Point2::X, -Point2::X, Point2::new(0.6, 0.8)] {
-        let occupied = |outward: Point2| outward.dot(heading.perp()) >= target.cos();
-        assert_eq!(leading_contact(heading, occupied), 45);
-        assert_eq!(leading_contact(heading, |_| true), 180);
+        let heading = heading.extend(0.0);
+        let occupied = |outward: Point3| outward.dot(Point3::Z.cross(heading)) >= target.cos();
+        let contact = leading_contact(heading, Point3::Z, occupied);
+        assert_eq!((contact.left, contact.right), (45, 0));
+        assert_eq!(leading_contact(heading, Point3::Z, |_| true).total(), 180);
     }
 }
 

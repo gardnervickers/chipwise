@@ -21,5 +21,6 @@
   "coupon/swarf-twisted-wall/flat1.5": "swarf",
   "coupon/turbine-blade/ball4": "reference",
   "coupon/wall-rounded-pocket-island/flat2": "wall_finish",
-  "coupon/wall-stepped-shoulder/flat2": "wall_finish"
+  "coupon/wall-stepped-shoulder/flat2": "wall_finish",
+  "coupon/wall-sharp-pocket/flat2": "wall_finish"
 }

@@ -19,7 +19,7 @@ use chipwise_geom::{Aabb3, Curve3, Point3, Rigid, Unit3, glam::DQuat, tolerance:
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::{
     contour::{Boundary, Direction, Side},
-    wall::{WallBand, WallFinish, WallOptions},
+    wall::{WallBand, WallFinish, WallOptions, WallReport},
 };
 use chipwise_sim::stock::{Settings, StockShape};
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
@@ -37,16 +37,18 @@ fn wall_fixtures_plan_deterministically_and_replay_linuxcnc() {
     let parallel = pool(4);
     for kind in Coupon::ALL {
         let mut case = coupon(kind).unwrap();
-        let (finish, seconds, leftovers) = single.install(|| replan(&case, kind));
-        let (repeated, parallel_seconds, repeated_leftovers) =
+        let (finish, seconds, fixtures, wall) = single.install(|| replan(&case, kind));
+        let (repeated, parallel_seconds, repeated_fixtures, repeated_wall) =
             parallel.install(|| replan(&case, kind));
         eprintln!(
             "{} finish plan {seconds:.6} s (1 thread), {parallel_seconds:.6} s (4 threads)",
             case.id
         );
         assert_eq!(finish, repeated, "{} planning changed", case.id);
-        assert!(leftovers.is_empty());
-        assert_eq!(leftovers, repeated_leftovers);
+        assert!(fixtures.is_empty());
+        assert_eq!(fixtures, repeated_fixtures);
+        assert_eq!(wall, repeated_wall);
+        assert_corner_leftovers(kind, &wall);
         if std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1") {
             assert!(
                 seconds.max(parallel_seconds) <= 5.0,
@@ -57,7 +59,7 @@ fn wall_fixtures_plan_deterministically_and_replay_linuxcnc() {
         assert_motion(&finish, kind);
         case.operations[1] = finish;
         let canonical = run_case(&case, &RunOptions::default()).unwrap();
-        assert_eq!(canonical.mutations.len(), 2);
+        assert_eq!(canonical.mutations.len(), case.mutations.len());
         accepted(&canonical);
         let posted = run_case_with_l4(
             &case,
@@ -72,6 +74,8 @@ fn wall_fixtures_plan_deterministically_and_replay_linuxcnc() {
         )
         .unwrap();
         accepted(&posted);
+        assert_sharp_pocket_no_gouge(kind, &canonical);
+        assert_sharp_pocket_no_gouge(kind, &posted);
     }
 }
 
@@ -87,8 +91,9 @@ fn wall_fixtures_report_trimmed_riser_and_keep_clear_wall() {
         )
         .unwrap(),
     );
-    let (finish, _, leftovers) = replan(&case, kind);
+    let (finish, _, leftovers, wall) = replan(&case, kind);
     assert_eq!(leftovers, ["upper-riser-jaw"]);
+    assert!(wall.leftovers.is_empty());
     case.operations[1] = finish;
     let report = run_case_with_l4(
         &case,
@@ -135,8 +140,9 @@ fn wall_fixtures_replay_full() {
             },
         )
         .unwrap();
-        assert_eq!(report.mutations.len(), 2);
+        assert_eq!(report.mutations.len(), case.mutations.len());
         accepted(&report);
+        assert_sharp_pocket_no_gouge(kind, &report);
     }
 }
 
@@ -163,14 +169,19 @@ fn assert_motion(finish: &Operation, kind: Coupon) {
             }
         }
     }
+    let minimum_leads = if matches!(kind, Coupon::SharpPocket) {
+        2
+    } else {
+        4
+    };
     assert!(
-        leads >= 4,
+        leads >= minimum_leads,
         "{kind:?} requires checked arc approaches and departures"
     );
     depths.sort_by(f64::total_cmp);
     depths.dedup_by(|a, b| (*a - *b).abs() < 1e-8);
     match kind {
-        Coupon::PocketIsland => {
+        Coupon::PocketIsland | Coupon::SharpPocket => {
             assert_eq!(depths.len(), 1, "{depths:?}");
             assert!((depths[0] + 2.36).abs() < 1e-8, "{depths:?}");
         }
@@ -182,6 +193,31 @@ fn assert_motion(finish: &Operation, kind: Coupon) {
                 "{depths:?}"
             );
         }
+    }
+}
+
+fn assert_corner_leftovers(kind: Coupon, wall: &WallReport) {
+    if !matches!(kind, Coupon::SharpPocket) {
+        assert!(wall.leftovers.is_empty(), "{wall:?}");
+        return;
+    }
+    assert_eq!(wall.leftovers.len(), 4);
+    for leftover in &wall.leftovers {
+        assert_eq!(leftover.band, 0);
+        assert_eq!(
+            leftover.at.truncate().abs(),
+            chipwise_geom::Point2::new(6.0, 5.0)
+        );
+        assert!((leftover.at.z + 2.36).abs() < 1e-8);
+        let corner = leftover.corner.unwrap();
+        assert_eq!(corner.radius_mm, 1.0);
+        assert!((corner.remaining_mm - (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
+    }
+}
+
+fn assert_sharp_pocket_no_gouge(kind: Coupon, report: &CaseReport) {
+    if matches!(kind, Coupon::SharpPocket) {
+        assert_eq!(report.metrics.as_ref().unwrap().gouge_max_mm, 0.0);
     }
 }
 
@@ -266,7 +302,7 @@ fn incoming_stock(case: &Case, budget: ToleranceBudget) -> DexelStock {
     stock
 }
 
-fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>) {
+fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport) {
     let reference = &case.operations[1];
     let mut finish = reference.clone();
     let tool = &reference.path.tool;
@@ -327,11 +363,11 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>) {
             max_radial_stock_mm: 0.62,
             floor_clearance_mm: 0.04,
             flute_length_mm: 4.0,
-            full_depth: matches!(kind, Coupon::PocketIsland),
+            full_depth: !matches!(kind, Coupon::SteppedShoulder),
             spring_pass: false,
             direction: Direction::Climb,
             lead_radius_mm: match kind {
-                Coupon::PocketIsland => 0.88,
+                Coupon::PocketIsland | Coupon::SharpPocket => 0.88,
                 Coupon::SteppedShoulder => 1.15,
             },
         },
@@ -360,14 +396,19 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>) {
         clearance_margin: 1.0,
         parameters: Default::default(),
     };
-    let selection = Selection {
-        target: Target::Faces(
+    let target = if matches!(kind, Coupon::SharpPocket) {
+        Target::Faces(case.face_sets.values().flatten().copied().collect())
+    } else {
+        Target::Faces(
             reference
                 .target_faces
                 .iter()
                 .flat_map(|name| case.face_sets[name].iter().copied())
                 .collect(),
-        ),
+        )
+    };
+    let selection = Selection {
+        target,
         ..Selection::default()
     };
     let selected = job.with_selection(&selection);
@@ -383,5 +424,10 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>) {
     let seconds = start.elapsed().as_secs_f64();
     finish.path = path;
     finish.path.spans.insert(0, reference.path.spans[0].clone());
-    (finish, seconds, leftovers)
+    (
+        finish,
+        seconds,
+        leftovers,
+        pattern.report().unwrap().clone(),
+    )
 }

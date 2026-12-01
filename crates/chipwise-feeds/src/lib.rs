@@ -34,7 +34,7 @@ pub use calculator::{
 pub use coolant::{coolant_effect, CoolantEffect, CoolantMode, CoolantNote, CoolantSeverity};
 pub use cut_profiles::{
     calculate_profiled, calculate_profiled_with_coolant, cut_load_fraction, cut_profile_catalog,
-    resolve_cut_profile, ProfiledOptions, ProfiledOutcome,
+    plastic_finish_profile, resolve_cut_profile, ProfiledOptions, ProfiledOutcome,
 };
 pub use cutting_speed::{
     resolve_automatic_surface_speed, AutomaticSpeedOptions, AutomaticSpeedResolution,

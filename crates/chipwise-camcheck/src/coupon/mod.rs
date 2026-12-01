@@ -57,6 +57,7 @@ pub fn cases() -> Vec<Case> {
         wall::coupon(wall::Coupon::PocketIsland)
             .expect("built-in pocket and island walls are valid"),
         wall::coupon(wall::Coupon::SteppedShoulder).expect("built-in stepped shoulder is valid"),
+        wall::coupon(wall::Coupon::SharpPocket).expect("built-in sharp pocket is valid"),
     ]
 }
 

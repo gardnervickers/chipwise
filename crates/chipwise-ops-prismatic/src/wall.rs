@@ -9,7 +9,7 @@ use chipwise_camcore::{
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point2, plane2d::Seg2, tolerance::ToleranceStage};
+use chipwise_geom::{Point2, Point3, plane2d::Seg2, tolerance::ToleranceStage};
 
 use crate::{
     contour::{Boundary, Compensation, Contour, Direction, Level, MAX_PASSES, Ordering, Side},
@@ -69,6 +69,28 @@ pub struct WallBandReport {
 pub struct WallReport {
     /// Readouts in input band order.
     pub bands: Vec<WallBandReport>,
+    /// Geometry that the cutter cannot reach at the final allowance.
+    pub leftovers: Vec<WallLeftover>,
+}
+
+/// Residual wall material predicted from the compensated pattern before fixture trim.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallLeftover {
+    /// Zero-based input band index.
+    pub band: usize,
+    /// Witness in chart XY and depth at the deepest requested level.
+    pub at: Point3,
+    /// The tool-radius fillet at a corner, or `None` for a wholly unreachable band.
+    pub corner: Option<CornerFillet>,
+}
+
+/// Cutter envelope at a concave wall corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CornerFillet {
+    /// Radius left by the cutter.
+    pub radius_mm: f64,
+    /// Distance from the nominal corner witness to the swept cutter edge.
+    pub remaining_mm: f64,
 }
 
 /// Finish fixed-axis walls using the compensated contour generator.
@@ -93,15 +115,20 @@ impl WallFinish {
         self.report.get()
     }
 
-    /// Use checked tangent arcs entering from air and immutable incoming stock.
+    /// Use checked tangent approaches from air and immutable incoming stock.
     pub fn link_options(&self) -> LinkOptions {
         let arc = LeadStyle::TangentArc {
             radius: self.options.lead_radius_mm,
             vertical: false,
         };
+        let line = LeadStyle::TangentLine {
+            length: self.options.lead_radius_mm,
+        };
         LinkOptions {
-            lead_in: vec![arc],
-            lead_out: vec![arc],
+            // A cutter-width slot has room for tangential travel along its
+            // centerline, but no room to turn a lateral arc at the mouth.
+            lead_in: vec![arc, line],
+            lead_out: vec![arc, line],
             lead_side: self.options.direction.clear_side(),
             require_lateral_leads: true,
             stock_linking: StockLinking::Incoming,
@@ -183,7 +210,8 @@ impl WallFinish {
         let passes_per_level = radial_steps.saturating_add(1 + usize::from(options.spring_pass));
         let mut passes = Vec::new();
         let mut reports = Vec::with_capacity(self.bands.len());
-        for band in &self.bands {
+        let mut leftovers = Vec::new();
+        for (band_index, band) in self.bands.iter().enumerate() {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let boundary = &band.boundary;
             let floor = band.floor + options.floor_clearance_mm;
@@ -193,7 +221,6 @@ impl WallFinish {
                     "Supply a wall with a known clear side and a top above its floor clearance.",
                 ));
             }
-            check_corners(ctx, boundary, floor, radius)?;
             let stepdown = if options.full_depth && height <= options.flute_length_mm {
                 height
             } else {
@@ -259,41 +286,63 @@ impl WallFinish {
                 boundary.clone()
             };
             let profile = self.contour(vec![guide], band.top, floor);
-            let leftover = |depth| {
-                PlanError::new(
-                    ctx.op,
-                    Stage::Pattern,
-                    boundary.location(ctx, depth),
-                    PlanErrorKind::RegionEmpty,
-                    "Wall corner leftover. The cutter offset collapses or splits this wall at the requested radial allowance.",
-                )
+            let prepared = match profile.prepare_levels(ctx, &steps, Projection::CheckOnlyAnalytic)
+            {
+                Ok(prepared) => prepared.passes,
+                Err(error) if error.kind == PlanErrorKind::RegionEmpty => {
+                    leftovers.push(WallLeftover {
+                        band: band_index,
+                        at: boundary.contour.segments()[0].point_at(0.5).extend(floor),
+                        corner: None,
+                    });
+                    reports.push(WallBandReport {
+                        axial_depths_mm: Vec::new(),
+                        radial_passes_per_level: 0,
+                        max_stepdown_mm: 0.0,
+                        passes: 0,
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
-            let prepared = profile
-                .prepare_levels(ctx, &steps, Projection::CheckOnlyAnalytic)
-                .map_err(|error| {
-                    if error.kind == PlanErrorKind::RegionEmpty {
-                        leftover(floor)
-                    } else {
-                        error
-                    }
-                })?;
-            if let Some(note) = prepared.notes.first() {
-                return Err(leftover(note.depth));
+            if prepared.len() > MAX_PASSES - passes.len() {
+                return Err(invalid("Wall finishing exceeds the pass limit."));
             }
+            leftovers.extend(corner_leftovers(
+                boundary,
+                floor,
+                band_index,
+                radius,
+                ctx.tolerance.total(),
+                &prepared,
+            ));
             reports.push(WallBandReport {
                 axial_depths_mm: depths,
-                radial_passes_per_level: passes_per_level,
+                radial_passes_per_level: prepared.len() / count,
                 max_stepdown_mm: height / count as f64,
-                passes: prepared.passes.len(),
+                passes: prepared.len(),
             });
-            for mut pass in prepared.passes {
+            for mut pass in prepared {
                 if let Pass::Chart { info, .. } = &mut pass {
                     info.id = passes.len() as u32;
                 }
                 passes.push(pass);
             }
         }
-        let _ = self.report.set(WallReport { bands: reports });
+        if passes.is_empty() {
+            return Err(pattern_error(
+                ctx,
+                leftovers
+                    .first()
+                    .map(|leftover| (leftover.at.truncate(), leftover.at.z)),
+                PlanErrorKind::RegionEmpty,
+                "No part of the selected wall is reachable with this cutter. Select a smaller cutter.",
+            ));
+        }
+        let _ = self.report.set(WallReport {
+            bands: reports,
+            leftovers,
+        });
         Ok(passes)
     }
 }
@@ -313,26 +362,43 @@ impl Pattern for WallFinish {
     }
 }
 
-fn check_corners(
-    ctx: &PatternCtx<'_>,
+fn corner_leftovers(
     boundary: &Boundary,
     depth: f64,
+    band: usize,
     radius: f64,
-) -> Result<(), PlanError> {
+    tolerance: f64,
+    passes: &[Pass],
+) -> Vec<WallLeftover> {
     let contour = &boundary.contour;
     let clear_left = if contour.is_closed() {
         (contour.signed_area() > 0.0) == (boundary.side == Side::Inside)
     } else {
         boundary.side == Side::Inside
     };
-    let tolerance = ctx.tolerance.total();
-    let refusal = |at, detail| {
-        pattern_error(
-            ctx,
-            Some((at, depth)),
-            PlanErrorKind::RegionEmpty,
-            format!("Wall corner leftover. {detail}"),
-        )
+    let mut leftovers = Vec::new();
+    let mut record = |at: Point2| {
+        let remaining_mm = passes
+            .iter()
+            .rev()
+            .take_while(|pass| pass.info().depth == depth)
+            .filter_map(|pass| match pass {
+                Pass::Chart { path, .. } => Some(&path.segments),
+                _ => None,
+            })
+            .flatten()
+            .map(|segment| segment.closest_point(at).distance(at) - radius)
+            .fold(f64::INFINITY, f64::min);
+        if remaining_mm > tolerance {
+            leftovers.push(WallLeftover {
+                band,
+                at: at.extend(depth),
+                corner: Some(CornerFillet {
+                    radius_mm: radius,
+                    remaining_mm,
+                }),
+            });
+        }
     };
     let segments = contour.segments();
     for &segment in segments {
@@ -340,16 +406,9 @@ fn check_corners(
             from, center, ccw, ..
         } = segment
             && ccw == clear_left
+            && from.distance(center) < radius
         {
-            let corner_radius = from.distance(center);
-            if radius > corner_radius + 1.0e-7 {
-                return Err(refusal(
-                    segment.point_at(0.5),
-                    format!(
-                        "Cutter radius {radius:.3} mm exceeds the inside wall corner radius {corner_radius:.3} mm."
-                    ),
-                ));
-            }
+            record(segment.point_at(0.5));
         }
     }
     let joints = segments.windows(2).map(|pair| (pair[0], pair[1])).chain(
@@ -367,18 +426,11 @@ fn check_corners(
         if (clear_left && bend <= 0.0) || (!clear_left && bend >= 0.0) {
             continue;
         }
-        // The closest cutter center lies along the angle bisector. Small
-        // non-tangent seams may still be inside the operation tolerance.
-        let half_cosine = ((1.0 + a.dot(b)).clamp(0.0, 2.0) / 2.0).sqrt();
-        let residual = radius * (half_cosine.recip() - 1.0);
-        if residual > tolerance {
-            return Err(refusal(
-                from.to(),
-                format!("The cutter leaves {residual:.3} mm at a sharp inside wall corner."),
-            ));
+        if bend.abs() > 1e-7 {
+            record(from.to());
         }
     }
-    Ok(())
+    leftovers
 }
 
 fn pattern_error(
@@ -499,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_sharp_or_too_small_inside_corners_with_location() {
+    fn finishes_sharp_pocket_and_reports_each_corner() {
         let pocket = Contour2::from_bulges(
             &[
                 [0.0, 0.0, 0.0],
@@ -511,6 +563,61 @@ mod tests {
             0.0,
         )
         .unwrap();
+        let pattern = wall(
+            Boundary {
+                contour: pocket,
+                side: Side::Inside,
+            },
+            |_| {},
+        );
+        assert_eq!(plan(&pattern).unwrap().len(), 8);
+        let leftovers = &pattern.report().unwrap().leftovers;
+        assert_eq!(leftovers.len(), 4);
+        for leftover in leftovers {
+            let fillet = leftover.corner.unwrap();
+            assert_eq!(fillet.radius_mm, 1.0);
+            assert!((fillet.remaining_mm - (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
+            assert!(leftover.at.truncate().abs().max_element() <= 6.0);
+        }
+    }
+
+    #[test]
+    fn finishes_pocket_with_undersized_rounded_corners() {
+        let arc = std::f64::consts::SQRT_2 - 1.0;
+        let contour = Contour2::from_bulges(
+            &[
+                [0.5, 0.0, 0.0],
+                [5.5, 0.0, arc],
+                [6.0, 0.5, 0.0],
+                [6.0, 5.5, arc],
+                [5.5, 6.0, 0.0],
+                [0.5, 6.0, arc],
+                [0.0, 5.5, 0.0],
+                [0.0, 0.5, arc],
+            ],
+            true,
+            1e-8,
+        )
+        .unwrap();
+        let pattern = wall(
+            Boundary {
+                contour,
+                side: Side::Inside,
+            },
+            |_| {},
+        );
+        assert_eq!(plan(&pattern).unwrap().len(), 8);
+        let leftovers = &pattern.report().unwrap().leftovers;
+        assert_eq!(leftovers.len(), 4);
+        for leftover in leftovers {
+            let corner = leftover.corner.unwrap();
+            assert_eq!(corner.radius_mm, 1.0);
+            assert!((corner.remaining_mm - 0.5 * arc).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn skips_unreachable_band_and_refuses_when_none_fit() {
         let small_round = Contour2::new(
             vec![Seg2::Arc {
                 from: Point2::new(0.8, 0.0),
@@ -522,18 +629,31 @@ mod tests {
             0.0,
         )
         .unwrap();
-        for contour in [pocket, small_round] {
-            let pattern = wall(
-                Boundary {
-                    contour,
-                    side: Side::Inside,
-                },
-                |_| {},
-            );
-            let error = plan(&pattern).unwrap_err();
-            assert_eq!(error.kind, PlanErrorKind::RegionEmpty);
-            assert!(error.location.is_some());
-            assert!(error.message.starts_with("Wall corner leftover."));
-        }
+        let mut pattern = wall(
+            Boundary {
+                contour: small_round,
+                side: Side::Inside,
+            },
+            |_| {},
+        );
+        let error = plan(&pattern).unwrap_err();
+        assert_eq!(error.kind, PlanErrorKind::RegionEmpty);
+        assert!(error.location.is_some());
+        assert!(
+            error
+                .message
+                .starts_with("No part of the selected wall is reachable")
+        );
+        pattern.bands.push(WallBand {
+            boundary: open_boundary(),
+            top: 0.0,
+            floor: -2.15,
+        });
+        assert_eq!(plan(&pattern).unwrap().len(), 8);
+        let report = pattern.report().unwrap();
+        assert_eq!(report.bands[0].passes, 0);
+        assert_eq!(report.leftovers.len(), 1);
+        assert_eq!(report.leftovers[0].band, 0);
+        assert_eq!(report.leftovers[0].corner, None);
     }
 }

@@ -79,6 +79,18 @@ fn profile_key(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn material_family(material: &str) -> Option<(&'static String, &'static Family)> {
+    let key = profile_key(material);
+    table()
+        .families
+        .iter()
+        .find(|(id, family)| **id == key || family.names.contains(&key))
+}
+
+pub(crate) fn is_plastics(material: &str) -> bool {
+    material_family(material).is_some_and(|(id, _)| id == "plastics")
+}
+
 /// Look up starting speed and chipload factors by material profile or family ID
 /// and cutter material. Unclassified inputs keep neutral factors and carry a
 /// note so a caller can disclose the absence of a matching row.
@@ -92,12 +104,8 @@ pub(crate) fn coolant_for_cut(
     mode: CoolantMode,
 ) -> (CoolantEffect, Vec<CoolantNote>) {
     let table = table();
-    let material_key = profile_key(material);
     let tool_material_key = profile_key(tool_material);
-    let family = table
-        .families
-        .iter()
-        .find(|(key, family)| *key == &material_key || family.names.contains(&material_key));
+    let family = material_family(material);
     let tool_key = table.tool_materials.iter().find_map(|(key, names)| {
         (key == &tool_material_key || names.contains(&tool_material_key)).then_some(key)
     });

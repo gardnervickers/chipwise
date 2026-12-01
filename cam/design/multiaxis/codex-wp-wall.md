@@ -16,9 +16,12 @@ canonical event starts the spindle clockwise.
   the open side of a shoulder. The shoulder resolver excludes spans that
   continue down the exterior side of the part. Explicit face selections
   must cover each selected connected boundary.
-- The flat end mill must fit the concave corner radii. The planner refuses
-  a corner it cannot reach and identifies the remaining material. For small
-  drafts within tolerance, the resolver shifts the low profile toward
+- The planner finishes reachable wall spans and lets the flat end mill leave
+  its own radius at tighter concave corners. The workbench lists each corner
+  leftover by name, setup location, fillet radius and residual thickness at
+  the corner. A band with no surviving offsets is left uncut when another
+  band is reachable. The cutter-fit refusal applies when every band is unreachable.
+  For small drafts within tolerance, the resolver shifts the low profile toward
   clearance by the measured outward drift. Whole-part clearance checks cover
   profile joins, other levels and faces outside the selection.
 - `radial_allowance_mm` starts the finish sequence and defaults to the job
@@ -34,32 +37,37 @@ canonical event starts the spindle clockwise.
   The workbench reports the actual levels, pass count, floor clearance and
   radial stock limit.
 - Link clearance uses the incoming snapshot for the entire operation. It
-  checks tangent entries and exits, uses an approach through cleared stock,
-  and clears incoming stock before transfer. A sweep of the disc inside the
-  allowed radial bite tests for buried material. Excess material reports the
+  checks tangent entries and exits, trying a tangent line when an arc
+  cannot fit at a cutter-width opening. The cutter approaches through air and
+  withdraws clear of incoming stock before transfer. A sweep of the disc
+  inside the allowed radial bite tests for buried material. Excess material reports the
   measured standing height, radial intrusion and setup position when the
   stock supplies a witness. Refusals direct the operator to rough first.
   Setup fixture trimming reports the fixtures that leave material behind.
 
 ### Verification
 
-The two camcheck coupons have independent stock prep and reference paths. The
-rounded pocket exercises the concave corner and its island. The shoulder has
-two open risers. The acceptance test replaces the reference finish with the
-production strategy while retaining the stock prep and verification gates.
-Both use a 2 mm flat end mill and a 0.04 mm finish tolerance. The generated
-pocket uses one axial level per wall. The shoulder uses stepdowns on both
+The three camcheck coupons have independent stock prep and reference paths.
+The rounded pocket exercises concave arcs and an island, the shoulder has
+two open risers, and the rectangular pocket leaves four sharp-corner fillets.
+The acceptance test replaces the reference finish with the production
+strategy while retaining the stock prep and verification gates.
+All use a 2 mm flat end mill and a 0.04 mm finish tolerance. The generated
+pockets use one axial level per wall. The shoulder uses stepdowns on both
 risers. Tests compare canonical paths from one and four Rayon threads.
 
 | Generated coupon | Plan, 1 / 4 threads | Fast L3 gouge | Fast LinuxCNC L4 gouge | Full L3 gouge |
 | --- | ---: | ---: | ---: | ---: |
 | Rounded pocket and island | 0.073 / 0.048 s | 0.00632 mm | 0 mm | 0.00458 mm |
 | Stepped shoulder | 0.0028 / 0.0014 s | 0 mm | 0 mm | 0 mm |
+| Sharp rectangular pocket | 0.0079 / 0.0077 s | 0 mm | 0 mm | 0 mm |
 
-Fast replays at 0.18 mm measured zero scoped leftover on both generated
-coupons. Full canonical replay at 0.08 mm measured 0.04000 mm on the pocket
-wall, 0.03624 mm on the island, zero on the upper riser and 0.01000 mm on the
-lower riser. The full pocket gouge witness is just inside the 1.4 mm island
+The sharp-pocket plan reports a 1 mm fillet radius and 0.414 mm of predicted
+material at each corner. Replay checks the straight wall and the residual
+along the corner bisector. Fast replays at 0.18 mm measured zero scoped
+leftover on the rounded-pocket and shoulder coupons. Full canonical replay
+at 0.08 mm measured 0.04000 mm on the pocket wall, 0.03624 mm on the island,
+zero on the upper riser and 0.01000 mm on the lower riser. The full pocket gouge witness is just inside the 1.4 mm island
 radius, consistent with chord approximation in canonical stock replay. The
 cutting and posting gates passed, with zero collisions and stock rapid hits.
 The named `upper-riser-jaw` fixture leaves 0.44 mm on the upper riser while
@@ -70,7 +78,7 @@ stock rapid hits. Full replay of the enlarged-cutter mutations measured
 0.51906 mm of gouge in the pocket coupon and 0.48000 mm at the shoulder.
 The excess-allowance mutation left 0.46473 mm on the island. Skipping the
 lower riser left 0.48010 mm there. The mutations also fail their expected
-verification gates on LinuxCNC replay. `strategies.json` registers both
+verification gates on LinuxCNC replay. `strategies.json` registers all three
 coupons under `wall_finish`.
 
 Set `CHIPWISE_ENFORCE_PLAN_BUDGET=1` to enforce the five-second planning
@@ -88,7 +96,7 @@ from `495816d7` while cutting only their riser faces.
 
 | Sample and setup | Operation | Outcome | Plan |
 | --- | --- | --- | ---: |
-| Bracket, top | Finish stepped shoulder Z−11 | `wall_corner_fit`, sharp inside corner | <1 ms |
+| Bracket, top | Finish stepped shoulder Z−11 | Generated, Ø12 mm, two R6 leftovers (2.485 mm each) | 52 ms |
 | Bracket, top | Finish stepped shoulder Z−18 | Generated, Ø12 mm | 54 ms |
 | Manifold, top | Finish stepped shoulder Z−7 | Generated, Ø12 mm, three open bands | 50 ms |
 | Manifold, top | Finish pocket wall Z−16 | Generated, Ø6 mm | 42 ms |

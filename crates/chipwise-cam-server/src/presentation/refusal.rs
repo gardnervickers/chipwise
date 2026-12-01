@@ -59,7 +59,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         "finish_stock" => "Too much stock for finishing",
         "wall_corner_fit" => {
             actions.push(field("Review cutter…", "toolId"));
-            "Cutter leaves material in a wall corner"
+            "Cutter cannot reach the selected wall"
         }
         "wear_lead" => {
             let exit = detail.contains("linear lead-out");

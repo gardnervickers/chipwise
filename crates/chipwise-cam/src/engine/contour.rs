@@ -60,7 +60,7 @@ impl NextPlanner for Planner {
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         let top = stock.max[2];
-        let mut floor = resolved("floor_z_mm").map_err(invalid)?;
+        let floor = resolved("floor_z_mm").map_err(invalid)?;
         let breakthrough = optional_number(settings.get("breakthrough_mm"), "breakthrough", 0.)
             .map_err(invalid)?;
         if breakthrough > 0. {
@@ -74,14 +74,14 @@ impl NextPlanner for Planner {
                     "Breakthrough requires the part and stock bottoms to match, without a vise depth limit or an explicit floor".into(),
                 ));
             }
-            floor = stock.min[2] - breakthrough;
         }
-        floor += optional_number(
+        let allowance = optional_number(
             settings.get("bottom_allowance_mm"),
             "floor stock to leave",
             0.,
         )
         .map_err(invalid)?;
+        let floor = crate::job_policy::contour_floor(floor, stock.min[2], breakthrough, allowance);
         if floor < stock.min[2] - breakthrough - 1e-6 {
             return Err(invalid(
                 "The contour floor is below the allowed stock breakthrough".into(),
@@ -129,7 +129,8 @@ impl NextPlanner for Planner {
         let spring_pass = match count(
             settings
                 .get("spring_passes")
-                .or_else(|| settings.get("springPasses")),
+                .or_else(|| settings.get("springPasses"))
+                .or_else(|| operation.params["spring_passes"].get("value")),
             "spring passes",
         )
         .map_err(invalid)?
@@ -174,7 +175,11 @@ impl NextPlanner for Planner {
             boundaries,
             top,
             floor,
-            stepdown: sizing("stepdown_mm").map_err(invalid)?,
+            stepdown: if calculated["full_depth_finish"] == true {
+                top - floor
+            } else {
+                sizing("stepdown_mm").map_err(invalid)?
+            },
             radial_stock,
             direction,
             finishing,

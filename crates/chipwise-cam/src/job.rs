@@ -921,6 +921,9 @@ impl CutContext<'_> {
         let diameter_mm = target["major"]
             .as_f64()
             .or_else(|| target["diameter"].as_f64());
+        let plastic_finish = self.preferences.full_depth_finish(self.job_material);
+        let full_depth_finish = plastic_finish && wanted.get("stepdown_mm").is_none();
+        let outside_profile = operation.kind == "outside_profile";
         let mut cut = json!({
             "kind":kind,
             "top_z_mm":top,
@@ -937,7 +940,7 @@ impl CutContext<'_> {
             // Slotting feeds model the full-width rest entry. The rest ring
             // stepover is applied by its strategy and displayed separately.
             "authored_stepover_mm":if operation.kind == "rest_rough" { &Value::Null } else { &wanted["stepover_mm"] },
-            "full_depth_finish":self.preferences.full_depth_finish(self.job_material),
+            "full_depth_finish":full_depth_finish,
         });
         let floor_key = if kind == "waterline" {
             "bottom_z_mm"
@@ -989,6 +992,24 @@ impl CutContext<'_> {
             } else {
                 settings.set("floor_z_mm", default_floor, "calc");
             }
+        }
+        if outside_profile && plastic_finish {
+            settings.resolve("spring_passes", wanted, &json!(0), Value::Null);
+        }
+        if outside_profile && full_depth_finish {
+            let floor = cut["floor_z_mm"]
+                .as_f64()
+                .ok_or("Full-depth wall finishing requires a finish floor")?;
+            let finish_floor = job_policy::contour_floor(
+                floor,
+                stock_bottom,
+                wanted["breakthrough_mm"].as_f64().unwrap_or(0.0),
+                wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.0),
+            );
+            // Feeds model the wall material below the part top. The contour's
+            // geometric level spans the stock top through the finish floor.
+            cut["floor_z_mm"] = json!(finish_floor);
+            settings.set("stepdown_mm", json!(stock_top - finish_floor), "job");
         }
         if kind == "facing" {
             let face_z = floor.ok_or("Facing requires a target face level.")?;
@@ -1196,6 +1217,9 @@ impl CutContext<'_> {
             coolant,
         )?;
         let mut values = data.values.clone();
+        if outside_profile && full_depth_finish {
+            values["full_depth_finish"] = json!(true);
+        }
         values["operation_kind"] = cut["kind"].clone();
         values["tool"] = tool["id"].clone();
         values["tool_type"] = tool["type"].clone();

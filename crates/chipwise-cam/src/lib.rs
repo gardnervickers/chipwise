@@ -155,6 +155,15 @@ impl OperationOutcome {
             .flatten()
             .filter_map(Value::as_str)
     }
+
+    /// Named wall leftovers from the published cutting path.
+    pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
+        self.value["wall_leftovers"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+    }
 }
 
 impl std::ops::Deref for OperationOutcome {
@@ -1240,6 +1249,13 @@ fn plan_with_assemblies(
             if let Some(planned) = planned {
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
+                        if let Some(leftovers) = readouts.get("wallFinish").and_then(|wall| {
+                            wall["leftovers"]
+                                .as_array()
+                                .filter(|items| !items.is_empty())
+                        }) {
+                            outcome["wall_leftovers"] = json!(leftovers);
+                        }
                         for (key, value) in readouts {
                             operation.readouts[key] = value;
                         }
@@ -1371,6 +1387,7 @@ fn plan_with_assemblies(
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
         if let Some(fields) = outcome.value.as_object_mut() {
             fields.shift_remove("fixture_leftovers");
+            fields.shift_remove("wall_leftovers");
         }
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
@@ -1510,7 +1527,12 @@ fn plan_with_assemblies(
                 "text":verification::fixture_leftover_message(fixture),
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
             })
-        })
+        }).chain(outcome.wall_leftovers().map(|leftover| {
+            json!({
+                "kind":"left", "severity":"note", "text":leftover["text"],
+                "target":{"op":outcome["id"], "setup":outcome["setup"], "wallLeftover":leftover["name"]},
+            })
+        }))
     }));
     let mut readiness = json!({
         "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },

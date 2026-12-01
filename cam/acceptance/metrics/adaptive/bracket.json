@@ -8,9 +8,9 @@
     "gouge_max_mm": 0.0,
     "gouge_volume_mm3": 0.0,
     "gouge_location": null,
-    "leftover_max_mm": 6.030624,
-    "leftover_p95_mm": 6.780624,
-    "leftover_volume_mm3": 38265.375,
+    "leftover_max_mm": 7.351653,
+    "leftover_p95_mm": 8.101653,
+    "leftover_volume_mm3": 42178.46875,
     "faces": {},
     "per_operation": {
       "top-roughing-94b94e787248beee": {
@@ -18,39 +18,39 @@
         "deviation": {
           "gouge_max_mm": 0.0,
           "gouge_volume_mm3": 0.0,
-          "leftover_max_mm": 6.030624,
-          "leftover_p95_mm": 6.780624,
-          "leftover_volume_mm3": 38265.375,
+          "leftover_max_mm": 7.351653,
+          "leftover_p95_mm": 8.101653,
+          "leftover_volume_mm3": 42178.46875,
           "leftover_location": {
             "op_id": "top-roughing-94b94e787248beee",
             "span": null,
             "item": null,
             "point_mm": [
-              -61.875,
-              -41.875,
-              -0.875
+              -29.875,
+              -25.125,
+              25.875
             ]
           }
         },
         "faces": {},
         "collision_count": 0,
-        "motion_window_s": 3962.886379
+        "motion_window_s": 1311.590156
       }
     },
     "cusp_height_mm": {},
     "collisions": [],
-    "engagement_max_deg": 50.0,
-    "engagement_p95_deg": 44.0,
+    "engagement_max_deg": 49.0,
+    "engagement_p95_deg": 45.0,
     "axial_engagement_max_mm": null,
-    "air_cut_fraction": 0.279218,
-    "removed_volume_mm3": 45783.973527,
-    "cycle_time_s": 3962.886379,
+    "air_cut_fraction": 0.091177,
+    "removed_volume_mm3": 41865.396106,
+    "cycle_time_s": 1311.590156,
     "rotary_rate_max": 0.0,
-    "joint_limit_margin": 371.0061,
+    "joint_limit_margin": 371.0391,
     "tolerance_used": {
       "top-roughing-94b94e787248beee": {
         "used": {
-          "tessellation": 0.025702,
+          "tessellation": 0.0,
           "contact": 0.0,
           "orientation": 0.0,
           "fitting": 0.0,
@@ -58,8 +58,8 @@
         }
       }
     },
-    "point_count": 83366,
-    "sweep_move_count": 89967,
+    "point_count": 28809,
+    "sweep_move_count": 28808,
     "sim_spacing_mm": 0.25,
     "validation": [],
     "expectations": {},
@@ -67,9 +67,12 @@
     "region_summary": {
       "count": 1,
       "gouge_count": 0,
-      "max_mm": 6.030624,
-      "volume_mm3": 38265.375
-    }
+      "max_mm": 7.351653,
+      "volume_mm3": 42178.46875
+    },
+    "nominal_cycle_time_s": 327.126312,
+    "cycle_time_ratio": 4.00943,
+    "joint_velocity_warnings": 0
   },
   "validation": [],
   "gates": [
@@ -108,7 +111,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
-      "value": 8.9e-05,
+      "value": 7.2e-05,
       "limit": 0.01,
       "pass": true,
       "location": null
@@ -132,7 +135,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 2.260272,
+      "value": 1.769606,
       "limit": 3.0,
       "pass": true,
       "location": null
@@ -140,15 +143,255 @@
     {
       "name": "engagement",
       "metric": "engagement_max_deg",
-      "value": 50.0,
+      "value": 49.0,
       "limit": 50.130296,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d815.000 at (32.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 7.5,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d815.000 at (32.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 7.5,
+      "limit": 7.5,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d815.000 at (32.000, 17.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d89.000 at (32.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 4.5,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d89.000 at (32.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 4.5,
+      "limit": 4.5,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d89.000 at (32.000, 17.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d820.000 at (37.000, 57.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 10.0,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d820.000 at (37.000, 57.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 10.0,
+      "limit": 10.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d820.000 at (37.000, 57.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d815.000 at (72.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 7.5,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d815.000 at (72.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 7.5,
+      "limit": 7.5,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d815.000 at (72.000, 17.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d89.000 at (72.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 4.5,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d89.000 at (72.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 4.5,
+      "limit": 4.5,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d89.000 at (72.000, 17.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d84.200 at (100.000, 22.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 2.1,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d84.200 at (100.000, 22.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 2.1,
+      "limit": 2.1,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d84.200 at (100.000, 22.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d84.200 at (100.000, 42.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 2.1,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d84.200 at (100.000, 42.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 2.1,
+      "limit": 2.1,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d84.200 at (100.000, 42.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d84.200 at (100.000, 62.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 2.1,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d84.200 at (100.000, 62.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 2.1,
+      "limit": 2.1,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d84.200 at (100.000, 62.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d86.000 at (117.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 3.0,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d86.000 at (117.000, 17.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 3.0,
+      "limit": 3.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d86.000 at (117.000, 17.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial allowance \u00d86.000 at (117.000, 67.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 3.0,
+      "limit": 0.285,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore radial stock upper bound \u00d86.000 at (117.000, 67.000)",
+      "metric": "min_remaining_radial_stock_mm",
+      "value": 3.0,
+      "limit": 3.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "bore remains for dedicated operation \u00d86.000 at (117.000, 67.000)",
+      "metric": "max_swept_diameter_mm",
+      "value": 0.0,
+      "limit": 0.03,
       "pass": true,
       "location": null
     },
     {
       "name": "lifts",
       "metric": "lift_count",
-      "value": 6.0,
+      "value": 1.0,
       "limit": 20.0,
       "pass": true,
       "location": null
@@ -156,23 +399,47 @@
     {
       "name": "lift-time",
       "metric": "lift_time_s",
-      "value": 0.578699,
+      "value": 0.204533,
       "limit": 4.5,
       "pass": true,
       "location": null
     },
     {
-      "name": "cutting-air-fraction",
+      "name": "air-cutting",
       "metric": "air_cut_fraction",
-      "value": 0.279218,
-      "limit": 0.4,
+      "value": 0.091177,
+      "limit": 0.2,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "air-cutting-distance",
+      "metric": "air_cut_distance_fraction",
+      "value": 0.075592,
+      "limit": 0.2,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "cut-direction",
+      "metric": "wrong_direction_mm",
+      "value": 0.0,
+      "limit": 0.05,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "link-through-stock",
+      "metric": "engaged_link_mm",
+      "value": 0.0,
+      "limit": 0.05,
       "pass": true,
       "location": null
     },
     {
       "name": "engagement-p95-error",
       "metric": "engagement_p95_absolute_error_deg",
-      "value": 1.572996,
+      "value": 0.572996,
       "limit": 5.0,
       "pass": true,
       "location": null
@@ -180,7 +447,7 @@
     {
       "name": "engagement-mean-error",
       "metric": "engagement_mean_absolute_error_deg",
-      "value": 18.947189,
+      "value": 16.030231,
       "limit": 25.0,
       "pass": true,
       "location": null
@@ -192,95 +459,63 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 2.260272,
-    "operation_ms": 2106.042903,
+    "elapsed_s": 1.769606,
+    "operation_ms": 1705.04834,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "df15b53c0de4111ec4d232f6dd0cbd19110cfc35ed60c5c80f2ea0d6646e00ce",
-    "sections_per_level_ms": [
-      92.437,
-      47.44,
-      285.858,
-      224.894,
-      357.76
-    ],
-    "kernel_per_level_ms": [
-      909.797,
-      796.997,
-      236.394,
-      487.816,
-      566.303
-    ],
-    "pipeline_wall_ms": {
-      "pattern_ms": 1447.679599,
-      "axis_ms": 7.088897,
-      "contact_ms": 0.058451,
-      "clearance_ms": 439.964868,
-      "selection_ms": 0.0,
-      "smoothing_ms": 74.716416,
-      "linking_ms": 63.687883,
-      "validation_ms": 7.261053
-    },
-    "pipeline_work": {
-      "passes": 15,
-      "guide_samples": 84487,
-      "axis_policy_queries": 6630,
-      "contact_policy_iterations": 0,
-      "max_contact_policy_iterations": 0,
-      "contact_policy_damping_steps": 0,
-      "policy_splits": 0,
-      "locate_calls": 0,
-      "pose_gouge_checks": 0,
-      "pose_clearance_checks": 0,
-      "swept_checks": 379,
-      "sweep_evaluations": 1319,
-      "bounded_path_checks": 233,
-      "planar_path_chords": 21538,
-      "smoothing_iterations": 0,
-      "smoothing_rate_passes": 0,
-      "link_candidates_tried": 56,
-      "selection_derivations": 0,
-      "selection_pose_checks": 0,
-      "selection_chord_checks": 0,
-      "avoid_pose_checks": 0,
-      "avoid_swept_checks": 0,
-      "avoid_scenes": 0
-    },
-    "posted_bytes": 3705532,
-    "posted_motion_blocks": 83365,
-    "posted_arc_blocks": 182
+    "plan_sha256": "00cc22678ec2488d315f0e4a18a801e11fb0609d13cf19c54076e1b70dc39717",
+    "sections_per_level_ms": [],
+    "kernel_per_level_ms": [],
+    "posted_bytes": 1279933,
+    "posted_motion_blocks": 28808,
+    "posted_arc_blocks": 0
   },
   "failures": [],
   "geometry": {
-    "min_radius_mm": 3.000017,
+    "min_radius_mm": 3.032465,
     "side_orbits": 0,
-    "min_first_air_mm": 6.639744,
+    "min_first_air_mm": 6.40057,
     "failures": []
   },
   "engagement": {
     "target_deg": 45.572996,
     "limit_deg": 50.130296,
-    "max_deg": 50.0,
-    "p95_deg": 44.0,
-    "mean_abs_error_deg": 18.947189,
-    "samples": 67628,
-    "worst_line": 55770,
-    "lifts": 6,
-    "lift_time_s": 0.578699,
-    "air_cut_fraction": 0.279218,
-    "enclosed_ramps": 5,
+    "max_deg": 49.0,
+    "p95_deg": 45.0,
+    "mean_abs_error_deg": 16.030231,
+    "samples": 61131,
+    "worst_line": 11665,
+    "lifts": 1,
+    "lift_time_s": 0.204533,
+    "air_cut_fraction": 0.091177,
+    "cutting_quality": {
+      "cut_distance_mm": 9603.513013,
+      "cut_time_s": 739.719149,
+      "air_cut_distance_mm": 725.947299,
+      "air_cut_time_s": 67.445614,
+      "engaged_cut_moves": 17417,
+      "wrong_direction_moves": 0,
+      "wrong_direction_mm": 0.0,
+      "balanced_engagement_mm": 205.068022,
+      "substantially_balanced_engagement_mm": 2.004429,
+      "engaged_link_moves": 0,
+      "engaged_link_mm": 0.0,
+      "engaged_link_location": null,
+      "wrong_direction_location": null
+    },
+    "enclosed_ramps": 0,
     "entry_violations": 0
   },
   "coverage": {
-    "reachable_volume_mm3": 12848.390625,
-    "reachable_max_mm": 5.939802,
+    "reachable_volume_mm3": 16722.71875,
+    "reachable_max_mm": 7.351653,
     "reachable_location_mm": [
-      -57.375,
-      -0.125,
+      -29.875,
+      -24.875,
       25.875
     ],
-    "rest_machining_volume_mm3": 8275.375,
+    "rest_machining_volume_mm3": 8314.140625,
     "rest_machining_max_mm": 5.875,
     "pitch_mm": [
       0.25,
@@ -288,5 +523,324 @@
       0.25
     ],
     "floor_mm": 6.2
-  }
+  },
+  "cycle_split": {
+    "cutting_s": 740.873297,
+    "fed_links_s": 524.969353,
+    "rapid_s": 44.53416,
+    "entry_s": 1.213345,
+    "other_s": 0.0
+  },
+  "bores": [
+    {
+      "centre_xy_mm": [
+        32.0,
+        17.0
+      ],
+      "finished_diameter_mm": 15.0,
+      "model_z_range_mm": [
+        -9.0,
+        -1.0
+      ],
+      "enclosed_top_z_mm": -1.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 7.5,
+      "stock_slices": [
+        {
+          "z_mm": -1.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -5.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -8.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        32.0,
+        17.0
+      ],
+      "finished_diameter_mm": 9.0,
+      "model_z_range_mm": [
+        -26.0,
+        -9.0
+      ],
+      "enclosed_top_z_mm": -9.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 4.5,
+      "stock_slices": [
+        {
+          "z_mm": -9.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -17.5,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -25.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        37.0,
+        57.0
+      ],
+      "finished_diameter_mm": 20.0,
+      "model_z_range_mm": [
+        -7.0,
+        -1.0
+      ],
+      "enclosed_top_z_mm": null,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 10.0,
+      "stock_slices": [
+        {
+          "z_mm": -1.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -4.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -6.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        72.0,
+        17.0
+      ],
+      "finished_diameter_mm": 15.0,
+      "model_z_range_mm": [
+        -9.0,
+        -1.0
+      ],
+      "enclosed_top_z_mm": -1.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 7.5,
+      "stock_slices": [
+        {
+          "z_mm": -1.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -5.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -8.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        72.0,
+        17.0
+      ],
+      "finished_diameter_mm": 9.0,
+      "model_z_range_mm": [
+        -26.0,
+        -9.0
+      ],
+      "enclosed_top_z_mm": -9.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 4.5,
+      "stock_slices": [
+        {
+          "z_mm": -9.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -17.5,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -25.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        100.0,
+        22.0
+      ],
+      "finished_diameter_mm": 4.2,
+      "model_z_range_mm": [
+        -23.0,
+        -11.0
+      ],
+      "enclosed_top_z_mm": -11.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 2.1,
+      "stock_slices": [
+        {
+          "z_mm": -11.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -17.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -22.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        100.0,
+        42.0
+      ],
+      "finished_diameter_mm": 4.2,
+      "model_z_range_mm": [
+        -23.0,
+        -11.0
+      ],
+      "enclosed_top_z_mm": -11.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 2.1,
+      "stock_slices": [
+        {
+          "z_mm": -11.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -17.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -22.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        100.0,
+        62.0
+      ],
+      "finished_diameter_mm": 4.2,
+      "model_z_range_mm": [
+        -23.0,
+        -11.0
+      ],
+      "enclosed_top_z_mm": -11.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 2.1,
+      "stock_slices": [
+        {
+          "z_mm": -11.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -17.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -22.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        117.0,
+        17.0
+      ],
+      "finished_diameter_mm": 6.0,
+      "model_z_range_mm": [
+        -26.0,
+        -18.0
+      ],
+      "enclosed_top_z_mm": -18.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 3.0,
+      "stock_slices": [
+        {
+          "z_mm": -18.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -22.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -25.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    },
+    {
+      "centre_xy_mm": [
+        117.0,
+        67.0
+      ],
+      "finished_diameter_mm": 6.0,
+      "model_z_range_mm": [
+        -26.0,
+        -18.0
+      ],
+      "enclosed_top_z_mm": -18.0,
+      "max_swept_diameter_mm": 0.0,
+      "min_remaining_radial_stock_mm": 3.0,
+      "stock_slices": [
+        {
+          "z_mm": -18.05,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -22.0,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        },
+        {
+          "z_mm": -25.95,
+          "min_open_diameter_mm": 0.0,
+          "max_open_diameter_mm": 0.0
+        }
+      ]
+    }
+  ]
 }

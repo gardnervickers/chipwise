@@ -10,7 +10,7 @@ const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
         "bracket",
         include_bytes!("../../../../../cam/samples/bracket.step"),
         2,
-        1,
+        2,
     ),
     (
         "manifold",
@@ -98,56 +98,68 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 let start = Instant::now();
                 let result = plan(&stock);
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                let report = match result {
-                    Ok(planned) => {
-                        generated += 1;
-                        let path = planned.path.unwrap();
+                let planned =
+                    result.unwrap_or_else(|error| panic!("{sample}: {}: {error}", operation.name));
+                generated += 1;
+                let path = planned.path.unwrap();
+                assert!(
+                    matches!(path.spans[0], Span::Event(MachineEvent::Spindle { rpm, .. }) if rpm > 0.0)
+                );
+                assert!(path.cutting_length() > 0.0);
+                assert!(path.spans.iter().any(|span| match span {
+                    Span::ConstantAxis { moves, .. } =>
+                        moves.iter().any(|motion| motion.kind == MoveKind::Lead
+                            && matches!(motion.curve, chipwise_geom::Curve3::Arc { .. })),
+                    _ => false,
+                }));
+                let readout = &planned.execution.unwrap().readouts["wallFinish"];
+                assert!(
+                    readout["bands"]
+                        .as_array()
+                        .is_some_and(|bands| !bands.is_empty())
+                );
+                let leftovers = readout["leftovers"].as_array().unwrap();
+                if (sample, operation.name.as_str()) == ("bracket", "Finish stepped shoulder Z-11")
+                {
+                    assert_eq!(leftovers.len(), 2, "{readout}");
+                    for (leftover, y) in leftovers.iter().zip([48.0, 36.0]) {
                         assert!(
-                            matches!(path.spans[0], Span::Event(MachineEvent::Spindle { rpm, .. }) if rpm > 0.0)
+                            leftover["name"].as_str().unwrap().contains("corner"),
+                            "{leftover}"
                         );
-                        assert!(path.cutting_length() > 0.0);
-                        assert!(path.spans.iter().any(|span| match span {
-                            Span::ConstantAxis { moves, .. } =>
-                                moves.iter().any(|motion| motion.kind == MoveKind::Lead
-                                    && matches!(motion.curve, chipwise_geom::Curve3::Arc { .. })),
-                            _ => false,
-                        }));
-                        let readout = &planned.execution.unwrap().readouts["wallFinish"];
-                        assert!(
-                            readout["bands"]
-                                .as_array()
-                                .is_some_and(|bands| !bands.is_empty())
-                        );
-                        if !checked_blank {
-                            let blank =
-                                engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
-                            let error = plan(&blank)
-                                .err()
-                                .expect("An untouched pocket must refuse wall finishing");
-                            let diagnostic = error.diagnostic(setup);
-                            assert_eq!(diagnostic["code"], "finish_stock", "{error}");
-                            assert_eq!(diagnostic["at"]["frame"], "setup", "{diagnostic}");
-                            let detail = diagnostic["detail"].as_str().unwrap();
-                            assert!(
-                                detail.starts_with("Incoming stock stands ")
-                                    && detail.contains(" mm")
-                                    && detail.contains("Rough this first"),
-                                "{diagnostic}"
-                            );
-                            checked_blank = true;
-                        }
-                        json!({"status":"generated","cut_mm":path.cutting_length(),"tool":path.tool.0,"wallFinish":readout})
+                        assert_eq!(leftover["xyz"], json!([33.0, y, -10.95]));
+                        assert_eq!(leftover["radiusMm"], 6.0);
+                        let remaining = leftover["remainingMm"].as_f64().unwrap();
+                        assert!((remaining - 6.0 * (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
                     }
-                    Err(error) => {
-                        let diagnostic = error.diagnostic(setup);
-                        assert_eq!(diagnostic["code"], "wall_corner_fit", "{sample}: {error}");
-                        assert_eq!(
-                            (sample, operation.name.as_str()),
-                            ("bracket", "Finish stepped shoulder Z-11")
-                        );
-                        json!({"status":"refused","reason":error.to_string(),"diagnostic":diagnostic})
-                    }
-                };
+                    assert!(path.spans.iter().any(|span| match span {
+                        Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
+                            motion.kind == MoveKind::Lead
+                                && matches!(motion.curve, chipwise_geom::Curve3::Line { .. })
+                        }),
+                        _ => false,
+                    }));
+                } else {
+                    assert!(leftovers.is_empty(), "{readout}");
+                }
+                if !checked_blank && sample == "bracket" && operation.name.ends_with("Z-18") {
+                    let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
+                    let error = plan(&blank)
+                        .err()
+                        .expect("An untouched pocket must refuse wall finishing");
+                    let diagnostic = error.diagnostic(setup);
+                    assert_eq!(diagnostic["code"], "finish_stock", "{error}");
+                    assert_eq!(diagnostic["at"]["frame"], "setup", "{diagnostic}");
+                    let detail = diagnostic["detail"].as_str().unwrap();
+                    assert!(
+                        detail.starts_with("Incoming stock stands ")
+                            && detail.contains(" mm")
+                            && detail.contains("Rough this first"),
+                        "{diagnostic}"
+                    );
+                    checked_blank = true;
+                }
+                let report = json!({"status":"generated","cut_mm":path.cutting_length(),"tool":path.tool.0,"wallFinish":readout});
                 eprintln!(
                     "{}",
                     json!({"sample":sample,"setup":operation.setup,"wall":operation.name,"plan_ms":elapsed_ms,"result":report})

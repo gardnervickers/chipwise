@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chipwise_geom::{Point2, Vec2};
+use chipwise_geom::{Aabb2, Point2, Vec2};
 
 /// The XY footprint of previously cut lines at a single flat-tool depth.
 /// A non-cutting shortcut can reuse this footprint at the same axis and
@@ -10,6 +10,7 @@ pub struct ClearedPlane {
     chords: Vec<Chord>,
     bins: HashMap<[i64; 2], Vec<usize>>,
     stations: HashSet<[u64; 2]>,
+    stock: Option<Aabb2>,
 }
 
 struct Chord {
@@ -26,7 +27,15 @@ impl ClearedPlane {
             chords: Vec::new(),
             bins: HashMap::new(),
             stations: HashSet::new(),
+            stock: None,
         }
+    }
+
+    /// Also certify space outside this enclosing projection of incoming stock.
+    /// Fixed objects and all non-cutting tool surfaces still require checks.
+    pub fn with_stock_bound(mut self, stock: Option<Aabb2>) -> Self {
+        self.stock = stock;
+        self
     }
 
     /// Commit one already executed cutting line at this depth.
@@ -63,7 +72,7 @@ impl ClearedPlane {
     /// True only if earlier cuts cover the entire planar sweep of this line.
     pub fn contains(&self, from: Point2, to: Point2) -> bool {
         let length = from.distance(to);
-        if !(length > 0.0 && length <= 8.0 * self.radius)
+        if !(length > 0.0 && length <= 16.0 * self.radius)
             || ![from, to]
                 .into_iter()
                 .all(|point| self.stations.contains(&station_key(point)))
@@ -75,7 +84,7 @@ impl ClearedPlane {
         // capsule that contains a rectangle's corners certify its interior.
         let width = ((to - from) / length).perp() * self.radius;
         let corner = from - width;
-        let mut remaining = 64;
+        let mut remaining = 96;
         self.cover_rectangle(corner, to - from, 2.0 * width, &mut remaining)
     }
 
@@ -91,12 +100,20 @@ impl ClearedPlane {
         }
         *remaining -= 1;
         let centre = from + (u + v) * 0.5;
+        let vertices = [from, from + u, from + v, from + u + v];
+        let scale = from.abs().max(centre.abs()).max_element() + self.radius;
+        let guard = 128.0 * f64::EPSILON * scale;
+        let outside = self.stock.is_some_and(|stock| {
+            let bounds = Aabb2::from_points(vertices).expanded(guard);
+            !bounds.intersects(&stock)
+        });
+        if outside {
+            return true;
+        }
         let Some(indices) = self.bin(centre).and_then(|bin| self.bins.get(&bin)) else {
             return false;
         };
-        let vertices = [from, from + u, from + v, from + u + v];
-        let scale = from.abs().max(centre.abs()).max_element() + self.radius;
-        let radius = self.radius - 128.0 * f64::EPSILON * scale;
+        let radius = self.radius - guard;
         if radius <= 0.0 {
             return false;
         }
@@ -116,7 +133,7 @@ impl ClearedPlane {
                 }
             }
         }
-        if !centre_covered
+        if (!centre_covered && self.stock.is_none_or(|stock| stock.contains_point(centre)))
             || u.length_squared().max(v.length_squared()) <= self.radius.powi(2) / 256.0
         {
             return false;
@@ -156,5 +173,21 @@ mod tests {
         assert!(stock.contains(a, b));
         assert!(stock.contains(b, a));
         assert!(!stock.contains(a, Point2::new(5.9, 0.0)));
+    }
+
+    #[test]
+    fn the_stock_bound_only_certifies_the_exterior() {
+        let bounds = Aabb2 {
+            min: Point2::new(-2.0, 0.0),
+            max: Point2::new(8.0, 10.0),
+        };
+        let mut cleared = ClearedPlane::new(2.0).with_stock_bound(Some(bounds));
+        for y in [-3.0, -1.0, 3.0] {
+            let from = Point2::new(0.0, y);
+            let to = Point2::new(6.0, y);
+            cleared.cut(Point2::new(-1.0, y), from);
+            cleared.cut(to, Point2::new(7.0, y));
+            assert_eq!(cleared.contains(from, to), y == -3.0);
+        }
     }
 }
