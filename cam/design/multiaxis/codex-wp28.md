@@ -160,6 +160,103 @@ across thread counts):
 
 ## Status
 
+### Pass 3 plan
+
+Merge main, then profile the shallow mold and roughing coupon. Reuse level
+geometry across rings and constrain work to active residue slabs. Preserve
+the stock and allowance gates when changing ring construction or order.
+Count connector choices and certificates, and measure rolling stock replay
+separately. Keep air-station, swept-clearance and independent replay checks.
+Run the unchanged timing gates serially with four Rayon threads and record
+load, stage wall time and planning-thread CPU time before the fast suite.
+
+### Pass 3 results
+
+Merged `origin/main` at `eff1d4af` in `5d1a514e`, retaining both swarf and
+rest target resolution. The shallow mold profile attributed 22.250 s of its
+22.602 s pattern stage to repeated absolute erosions at load
+50.02 / 53.40 / 55.70. Clipping and appending the rings took 0.066 s at
+the same load. The level solver already clipped stock to the residue bounds
+plus tool reach and skipped empty stock sections before solving contact.
+
+Generate levels in parallel and assign passes in the original level order.
+Reuse each level's clipping index and erode the previous ring by one radial
+step when its cumulative error and its boundary against the original front
+fit the construction tolerance. Use the direct erosion when that check
+fails or the candidate disappears. Keep radial and axial steps, the
+allowance checks and the typed open-section fallback. Join clipped runs
+across arbitrary seams and align closed seams with the prior cut endpoint.
+
+Try the short transfer to a certified air-entry station before the
+clearance-plane fallback. The separate ramp still has its station and swept
+checks, and the transfer still checks stock, part and fixtures. A fixed-axis
+batch may use a swept-band enclosure to certify stock clearance and falls
+back to the existing motion-level checks when the enclosure is inconclusive.
+The linker retries the original lead ordering if a preferred bare exit
+cannot route a later connection. Rolling commits retain replay and collision
+checks. Batching amortizes stock commits while the conservative snapshot
+can certify motion. The same replay reuses projected sweep data and
+untouched tile rays. Chart arc joining performs the same sweep checks only
+where there are actual arc fragments to join.
+
+The timing gates ran serially with `RAYON_NUM_THREADS=4` and
+`CHIPWISE_ENFORCE_PLAN_BUDGET=1`. Times are in seconds. Each load average
+applies to all measurements on its row.
+
+| Operation | Pattern | Clearance | Smoothing | Linking | Other stages | Plan wall | Plan thread CPU | Process CPU | Load | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Shallow mold rough | 1.384 | 1.659 | 0.926 | 1.908 | 0.121 | 6.050 | 1.176 | 14.340 | 51.14 / 50.59 / 51.05 | Missed 3 s |
+| Shallow mold rough, lighter repeat | 1.158 | 1.810 | 1.086 | 1.778 | 0.159 | 6.041 | 1.185 | 14.676 | 21.20 / 35.04 / 47.51 | Missed 3 s |
+| Shallow mold finish | 0.591 | 0.056 | 0.000 | 0.396 | 0.042 | 1.116 | 0.338 | 1.124 | 50.01 / 50.36 / 50.97 | Passed |
+| Draft-well mold pencil | 0.221 | 0.017 | 0.000 | 0.073 | <0.001 | 0.333 | 0.150 | 0.361 | 52.64 / 50.84 / 51.10 | Passed |
+| In-process pocket, first run | 0.155 | 0.126 | 0.013 | 0.334 | 0.005 | 0.634 | 0.285 | — | 37.52 / 40.46 / 49.01 | Passed |
+| Reference pocket, first run | 0.156 | 0.067 | 0.006 | 0.465 | 0.004 | 0.700 | 0.330 | — | 37.52 / 40.46 / 49.01 | Passed |
+| In-process pocket, loaded repeat | 0.348 | 0.180 | 0.047 | 1.653 | 0.030 | 2.259 | 0.425 | 1.530 | 52.43 / 50.82 / 51.10 | Missed 1 s |
+| In-process pocket, lighter repeat | 0.154 | 0.131 | 0.012 | 0.496 | 0.007 | 0.800 | 0.405 | 1.504 | 21.20 / 35.04 / 47.51 | Passed |
+| Reference pocket, lighter repeat | 0.190 | 0.087 | 0.007 | 0.456 | 0.005 | 0.745 | 0.372 | 1.409 | 21.43 / 34.85 / 47.39 | Passed |
+| Rest finish coupon | 0.091 | 0.120 | 0.000 | 0.193 | 0.037 | 0.442 | 0.038 | 0.300 | 52.43 / 50.82 / 51.10 | Passed |
+| Pencil coupon | 0.532 | 0.041 | 0.000 | 0.070 | 0.011 | 0.655 | 0.093 | 0.279 | 52.43 / 50.82 / 51.10 | Passed |
+
+At load 51.14 / 50.59 / 51.05, the shallow mold accepted 246 short
+stay-down transfers and 111 minimum-lift transfers after the initial
+approach. Stay-down used 1,150 sweep or bound certificates, an average of
+4.67 and a maximum of 9 per piece. Minimum-lift used 447, averaging 4.03 and
+also peaking at 9. The total of 1,610 includes the start and final
+withdrawal. Six rolling commits took 1.325 s at that load.
+
+The mold's 1.176 s on the planning thread measures only that thread. At
+the same load, dividing 14.340 s of process CPU by four workers gives an
+idealized 3.585 s even before accounting for serial work or uneven
+parallelism. The host was busy, and this measurement also leaves CPU work
+to remove before claiming that the 3 s gate passes on an idle host. A
+bounded round-join fitting experiment used 15.174 s of process CPU at
+load 60.01 / 53.09 / 51.83 and was discarded.
+
+The lighter repeat ran while the fast suite was in shared contact tests.
+Both pocket paths passed. The shallow mold consumed similar wall time and
+CPU despite the lower one-minute load.
+
+A supplemental run pinned four workers to the least busy physical cores
+sampled before each test. Those cores were only 47–53% idle at the mold
+start and 8–9% idle at the pocket start. Pinning took 13.344 s for the mold
+and 1.861 s for the in-process pocket at operation-report load
+55.63 / 52.76 / 51.79. The mold pipeline used 1.262 s on the plan thread
+and 14.480 s of process CPU at load 52.64 / 52.13 / 51.58. The pocket
+used 0.413 s and 1.518 s at load 55.63 / 52.76 / 51.79.
+
+Generated analytic, tilted and avoid-zone rest paths passed independent
+posted replay. The in-process and reference pocket digests each matched
+across one and four Rayon threads. The frozen four-operation draft-well
+job posted 694,703 bytes and passed replay with zero gouge, collisions and
+rapids through stock. The R2 witnesses retained 0.008, 0.006 and 0.010 mm
+excess and the typed unreachable query reported 9.814 mm³.
+
+The frozen candidate passed `scripts/check.sh --fast` in the project Nix
+shell. The 16 CAM acceptance cases passed with zero failing baseline
+comparisons. Python passed 2,072 tests, and the frozen feeds fixtures
+matched. Total check-step wall time was 2,685.38 s, with load
+55.63 / 52.76 / 51.79 at the start and 70.82 / 58.12 / 52.95 at exit.
+
 ### Pass 2 plan
 
 Merge main and verify both operation registries. Profile the same mold
@@ -433,9 +530,10 @@ unreachable volume.
   cutter profiles still needs the adaptive kernel. Levels whose
   contact-derived footprints cannot be constructed still need repaired
   input for coverage.
-- Planar clipping and ring generation now dominate mold roughing. Rolling
-  stock commits still replay against the native grid. Both costs remain
-  relevant to the 3 s roughing budget.
+- The shallow mold roughing time gate remains open. Rolling native-grid
+  replay and the swept verification of dense chart paths are the largest
+  remaining costs. The pocket timing gate passed at lighter load and
+  missed on a loaded repeat.
 - Rounded reference envelopes use finite contact probes. Volume notes
   measure incoming-stock components before applying the rounded reference
   mask. Exact component volumes for the reference-only source and
