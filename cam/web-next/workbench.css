@@ -13,6 +13,8 @@
 button:not(:disabled):hover, summary:hover { filter:brightness(1.12); }
 button:disabled { cursor:not-allowed; opacity:.5; }
 p { margin:6px 0; }
+/* Absolutely positioned labels in a scrolling list belong to the list, not to the page. */
+.app,.panel,.pbody { position:relative; }
 .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .app {
   width:100%; height:100dvh;
@@ -176,8 +178,8 @@ dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-he
   .topbar { grid-template-columns:1fr auto; grid-template-rows:auto auto; padding-block:7px; }
   .stepper { grid-column:1/-1; grid-row:2; }
   .job-tools { grid-row:1; grid-column:2; }
-  .app:not(.empty) { overflow:auto; height:100dvh; grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
-  .app[data-step=paths] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" auto "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
+  .app:not(.empty) { overflow:auto; height:100dvh; grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "tree" max-content "insp" minmax(320px,auto) / minmax(0,1fr); }
+  .app[data-step=paths] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" max-content "tree" max-content "insp" minmax(320px,auto) / minmax(0,1fr); }
   .app[data-step=post] { grid-template:"top" auto "ready" auto "insp" 1fr / 1fr; }
   .ready { min-height:39px; padding-inline:14px; }
   .op-list { max-height:240px; }

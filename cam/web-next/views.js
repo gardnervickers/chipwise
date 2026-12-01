@@ -449,8 +449,25 @@ function postOptions(s, entry) {
     ${field('program-filename','File name',s.postOptions.fileName || basename(s.job.file.name),{bind:'post:fileName'})}
     ${s.job.setups.length === 1 ? field('program-split','File naming',s.postOptions.split,{options:choices(['perSetup','Include setup suffix'],['single','Omit setup suffix']),bind:'post:split'}) : ''}
     ${schemaFields.map(option).join('')}
-    <p class="actions">${h(s.job.settings.wcs || 'G54')} · ${h(coolant)} ${link('Change work offset','settings',{value:'origin'})} ${link('Change coolant','settings',{value:'coolant'})}</p>
+    <p class="actions">${h(workOffsets(s.job))} · ${h(coolant)} ${link('Change work offset','settings',{value:'origin'})} ${link('Change coolant','settings',{value:'coolant'})}</p>
     </fieldset>`;
+}
+
+const workOffset = (job, setup) => setup.wcs || job.settings.wcs || 'G54';
+const workOffsets = (job) => [...new Set(job.setups.map((setup) => workOffset(job,setup)))].join(', ');
+
+// Every setup runs its own program, so each is listed with its work offset.
+function setupPrograms(s, ready) {
+  const {job,postResult:result,postFiles:files} = s;
+  return `<ul class="export-programs" aria-label="Programs by setup">${job.setups.map((setup,i) => {
+    const index = files.findIndex((file) => file.setup === setup.id);
+    const file = files[index];
+    const failed = result?.checks?.some((check) => check.setup === setup.id && check.status === 'fail');
+    const detail = file ? [file.name,file.program,`${file.textLines.length.toLocaleString('en-US')} lines`].filter(Boolean).join(' · ') :
+      !result ? 'Waiting for the program' : failed ? 'Not posted. See Export checks.' : 'No toolpaths to post';
+    return `<li><b>${h(workOffset(job,setup))}</b><div><span>Setup ${i+1} · ${h(setup.name)}</span><small>${h(detail)}</small></div>
+      ${file ? button('Download','download-file',{value:index,name:`Download ${file.name}`,disabled:!ready}) : ''}</li>`;
+  }).join('')}</ul>`;
 }
 
 export function postPanel(s, previewOpen = false) {
@@ -505,22 +522,21 @@ export function postPanel(s, previewOpen = false) {
     <section class="export-program" aria-label="Program summary">
       <div class="export-file"><span class="program-icon" aria-hidden="true"></span><div>
         <h2>${h(files.length === 1 ? files[0].name : files.length ? `${files.length} program files` : `${entry?.name || 'G-code'} program`)}</h2>
-        <p>${h(entry?.name || s.job.settings.post)} · ${h(s.postOptions.programNumber)}${lineCount ? ' · '+lineCount.toLocaleString('en-US')+' lines' : ''}</p>
+        <p>${h(entry?.name || s.job.settings.post)}${files.length > 1 ? '' : ' · '+h(s.postOptions.programNumber)}${lineCount ? ' · '+lineCount.toLocaleString('en-US')+' lines' : ''}</p>
       </div></div>
       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
-        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
+        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset${setupCount > 1 ? 's' : ''}</dt><dd>${h(workOffsets(s.job))}</dd></div></dl>
+      ${setupCount > 1 ? setupPrograms(s,ready) : ''}
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${wear?.registers?.length ? `<div class="export-wear"><strong>Wear registers · ${h(wear.registers.map((n) => `D${n}`).join(', '))}</strong>
         <p>Use a signed tool-table diameter correction within ±${h(wear.maxDiameterMm.toFixed(3))} mm. Enter 0.000 mm for nominal.</p></div>` : ''}
-      ${offCount ? `<div class="note warn export-wear">${h(countLabel(offCount,'operation'))} switched off and not in this program. ${link('Readiness details','readiness-details')}</div>` : ''}
+      ${offCount ? `<div class="note warn export-wear">${h(countLabel(offCount,'operation'))} switched off and not in ${setupCount > 1 ? 'these programs' : 'this program'}. ${link('Readiness details','readiness-details')}</div>` : ''}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{
         id:'download',style:'primary',disabled:!ready,extra:message ? 'aria-describedby="download-state"' : '',
       })}${setupSheet}</div>
       ${message ? `<p id="download-state" role="status">${h(message)} ${needsReview ? button('Post anyway…','confirm-post',{id:'post-anyway'}) : !ready && s.blocked ? link('Readiness details','readiness-details') : ''} ${s.postError ? link('Retry post','refresh-post') : ''}</p>` : ''}
-      ${files.length > 1 ? `<details id="individual-program-files"><summary>Individual program files</summary><div class="actions">
-        ${files.map((file,i) => button(`Download ${file.name}`,'download-file',{value:i,disabled:!ready})).join('')}</div></details>` : ''}
     </section>
     ${unavailable ? '' : postDisclosure('post-preview','Program preview',lineCount ? `${lineCount.toLocaleString('en-US')} lines` : 'Awaiting program',previewOpen ? postPreview(s) : '')}
     ${postDisclosure('post-options','Postprocessor & options',entry?.name || s.job.settings.post,postOptions(s,entry))}
