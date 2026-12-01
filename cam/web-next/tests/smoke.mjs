@@ -354,6 +354,12 @@ async function run() {
     assert.equal(await page.locator('#pocketRoughing').count(),0);
     await page.locator('#step-paths').click();
 
+    await page.getByRole('option',{name:/Counterbore/}).click();
+    const arcs = page.getByLabel('Arc and helix feeds');
+    await arcs.getByText('Arc tool centre',{exact:true}).waitFor();
+    await arcs.getByText('200–250 mm/min',{exact:true}).waitFor();
+    await arcs.getByText('Outer edge equivalent',{exact:true}).waitFor();
+    await arcs.getByText('300–375 mm/min',{exact:true}).waitFor();
     await page.getByRole('option',{name:/Contour: outside/}).click();
     await disclosure('#inspector .op-more');
     assert.deepEqual(await patchBody(opPath,() => page.getByRole('checkbox',{name:'Holding tabs',exact:true}).check()),
@@ -380,7 +386,9 @@ async function run() {
     await page.getByRole('dialog',{name:'Add operation'}).getByRole('button',{name:'Parallel',exact:true}).click();
     await ready();
     assert.equal(await page.locator('#param-finishStrategy').count(),0);
-    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-floorZ',-6)),{params:{floorZ:-6}});
+    await page.locator('[data-action="open-panel"][data-value="limits"]').click();
+    await page.locator('[data-bind="panel-field:floorZ"]').fill('-6');
+    assert.deepEqual(await patchBody(opPath,() => control('Apply and plan').click()),{params:{floorZ:-6}});
 
     await setupSection('fixtures');
     await control('+ Clamp').click();

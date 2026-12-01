@@ -37,6 +37,8 @@
 .export-actions { flex-wrap: wrap; gap: 8px; }
 .export-actions .btn { min-height: 34px; }
 .export-actions a { text-decoration: none; }
+.export-wear { margin: 14px 0; }
+.export-wear p { margin-top: 4px; color: var(--muted); }
 .export-sheet #download-state { color: var(--muted); margin-top: 12px; }
 .export-sheet #individual-program-files { margin: 16px 0 0; }
 .export-disclosure { border-bottom: 1px solid var(--line); margin: 0; }

@@ -1,3 +1,4 @@
+import { isTargetPanel } from './target-panel.js';
 import { api } from './api.js';
 import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase, treeTime } from './ui.js';
 import { playbackRange } from './simulation.js';
@@ -109,17 +110,19 @@ export function readinessDetails(s) {
 export function tree(s) {
   if (!s.job || s.step !== 'paths') return '';
   const totalTime = (job) => job.setups.reduce((sum,setup) => sum+(treeTime(setup) || 0),0);
+  const opDuration = (op) => op.enabled !== false && (op.playbackTime != null || op.status === 'generated' && op.time > 0)
+    ? time(treeTime(op)) : '—';
   const total = time(totalTime(s.job));
   const before = s.verified && !s.pending && !s.planning && s.previousPlan;
   const previousTotal = before && time(totalTime(before));
-  const previousTimes = new Map(allOps(before).map((op) => [op.id,time(treeTime(op))]));
+  const previousTimes = new Map(allOps(before).map((op) => [op.id,opDuration(op)]));
   const changes = s.job.setups.reduce((sum,setup) => sum+(setup.toolChangeTime || 0),0);
   const unavailable = emptyProgramMessage(s.job);
   const selectedSetup = !s.op && s.job.setups.find(({id}) => id === s.simSetup);
   const updating = s.planning || s.pending;
   const timed = !updating && s.job.planRevision !== null;
   const findings = !updating && s.verified && s.verification?.rev === s.job.rev ? simulationProblems(s) : [];
-  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · ${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total} playback${changes ? ` + ${displayNumber(changes,2)} s tool changes` : ''}`}</p>
+  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · ${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total}${changes ? ` + ${time(changes)} tool changes` : ''}`}</p>
     ${unavailable ? `<p role="status">${h(unavailable)}</p>` : ''}</header>
     <div class="pbody op-list" role="listbox" aria-label="Setups and operations">${s.job.setups.map((setup,i) => `<section role="group" aria-label="${h(setup.name)}">
     <ul class="ops" role="presentation"><li role="presentation"><button type="button" role="option" id="tree-setup-${h(setup.id)}" data-action="select-setup" data-value="${h(setup.id)}"
@@ -136,7 +139,7 @@ export function tree(s) {
       const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : tone === 'off' ? '–' : '✓';
       const cause = !updating && op.enabled !== false && (op.refusal?.title || (finding && findingName(finding)));
       const prior = previousTimes.get(op.id);
-      const duration = time(treeTime(op));
+      const duration = opDuration(op);
       const change = prior && prior !== duration && `${prior} → ${duration}`;
       const meta = [change,cause || operationTool(s,op)].filter(Boolean).join(' · ');
       const rowStatus = [problem,status,cause ? '' : reason].filter(Boolean).join(' · ');
@@ -145,7 +148,7 @@ export function tree(s) {
         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}">
         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h(rowStatus)}">
           <span aria-hidden="true">${glyph}</span><span class="sr-only">${h(rowStatus)}</span></span>
-        <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${timed ? duration : '—'}${timed && op.dominatesTime ?
+        <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${timed ? duration : '—'}${timed && duration !== '—' && op.dominatesTime ?
           ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
         <span class="meta${cause && glyph === '!' ? ' attention' : ''}" title="${h(meta)}">${h(meta)}</span></button></li>`;
     }).join('')}</ul>
@@ -285,7 +288,7 @@ export function viewportControls(s) {
   const popover = (id,label,content) => `<details id="view-${id}" class="popover"><summary>${h(label)}</summary><div class="menu-list">${content}</div></details>`;
   const geometry = segmented('Geometry selection mode',choices('Faces','Edges','Features'),s.selectionMode,'selection-mode') +
     button('Choose geometry…','choose-targets');
-  const display = geometry + (paths && !unavailable ? stockDisplay(s) : '');
+  const display = (s.panel ? '' : geometry) + (paths && !unavailable ? stockDisplay(s) : '');
   const reference = paths && !unavailable ? [['machine','Machine view'],['part','Part view']].map(([value,label]) =>
     button(label,'sim-view',{name:label,value,pressed:s.simulation.view === value})).join('') : '';
   const cameras = ['Iso','Top','Front','Right'].map((name) => button(name,'camera',{name,pressed:s.camera === name,value:name})).join('') + button('Fit (F)','fit');
@@ -295,7 +298,8 @@ export function viewportControls(s) {
     ${paths ? popover('display',picking ? `Display · ${s.selectionMode}` : 'Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
     ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${popover('camera',`View · ${s.camera}`,cameras+reference)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
-    ${context ? `<div class="ctxbar">
+    ${s.panel ? (isTargetPanel(s.panel.key) ? `<div class="ctxbar"><div class="t" role="status">
+      <b>Pick ${h(s.panel.mode.toLowerCase())}</b> · Click to add or remove · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
       <div class="t" role="status"><b>${picking ? `Pick ${s.selectionMode.toLowerCase()} · ` : ''}${count} selected</b>
       ${h(count ? names.join(' · ') + (count > names.length ? ' …' : '') : picking ? 'Click geometry to toggle it.' : 'Vertex')}
       ${count || (!s.geometryPick && picking) ? link(picking && !s.geometryPick ? 'Exit picking' : 'Clear','clear-selection') : ''}</div>
@@ -444,6 +448,7 @@ export function postPanel(s, previewOpen = false) {
   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
   const setupCount = s.job.setups.length;
   const programTools = result?.programTools;
+  const wear = result?.rev === s.job.rev ? result?.cutterWear : null;
   const programNumbers = new Set(programTools?.map(({number}) => number));
   const sheetTools = s.postSheet?.tools;
   const sheetNumbers = new Set(sheetTools?.map(({tool}) => /^T(\d+)$/i.exec(tool)?.[1]).filter(Boolean).map(Number));
@@ -474,6 +479,8 @@ export function postPanel(s, previewOpen = false) {
       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
         <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
+      ${wear?.registers?.length ? `<div class="export-wear"><strong>Wear registers · ${h(wear.registers.map((n) => `D${n}`).join(', '))}</strong>
+        <p>Use a signed tool-table diameter correction within ±${h(wear.maxDiameterMm.toFixed(3))} mm. Enter 0.000 mm for nominal.</p></div>` : ''}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{

@@ -17,7 +17,8 @@ async function openFixture(page,url,jobId,noVolume) {
     const response = await route.fetch();
     const job = await response.json();
     const ops = job.setups[0].ops;
-    ops[1].n = 4;
+    Object.assign(ops[0],{kind:'parallel',planFaces:[],targets:{faces:['F1','F2']}});
+    Object.assign(ops[1],{n:4,kind:'contour',toolNumber:1});
     ops.splice(1,0,{...ops[0],id:'refused',n:2,name:'Refused cut',status:'refused',reason:'No entry',time:0},
       {...ops[0],id:'disabled',n:3,name:'Skipped cut',enabled:false,time:0});
     await route.fulfill({response,json:job});
@@ -78,6 +79,7 @@ async function checkSelection(page) {
 
   for (const [id,label] of [['refused','No path'],['disabled','Off']]) {
     await row(page,id).click();
+    assert.equal(await row(page,id).locator('.time').textContent(),'—');
     assert.equal(await page.locator('#play').isDisabled(),true);
     assert.match(await page.locator('#dock').innerText(),new RegExp(label));
     assert.equal(await stockTime(page),rough.t1);
@@ -151,9 +153,20 @@ async function checkPicking(page,noVolume) {
     return {pixel:[...pixel],x:rect.x+(1+point.x)*rect.width/2,y:rect.y+(1-point.y)*rect.height/2};
   });
   const solid = await sample();
+  const cancel = page.locator('#inspector').getByRole('button',{name:'Cancel',exact:true});
+  for (const key of ['boundary','limits']) {
+    await scrub(page,1);
+    await page.locator(`[data-action="open-panel"][data-value="${key}"]`).click();
+    assert.deepEqual(await page.evaluate(() => {
+      const {s} = window.workbench;
+      return [s.playing,s.playhead.time,s.pickingStock];
+    }),[false,0,true]);
+    await cancel.click();
+  }
   await page.locator('#play').click();
-  await page.locator('[data-action="edit-targets"]').click();
-  await page.getByRole('button',{name:'Pick in 3D…'}).click();
+  const faces = page.locator('[data-action="open-panel"][data-value="faces"]');
+  await faces.getByText('Whole part (auto)',{exact:true}).waitFor();
+  await faces.click();
   await page.locator('#scene.geometry-picking').waitFor();
   assert.deepEqual(await page.evaluate(() => {
     const {s,viewport} = window.workbench;
@@ -165,9 +178,18 @@ async function checkPicking(page,noVolume) {
   await page.mouse.move(editing.x,editing.y);
   await page.waitForFunction(() => window.workbench.viewport.hoverKey === 'F1');
   await page.mouse.click(editing.x,editing.y);
-  assert.ok(await page.evaluate(() => window.workbench.s.geometryPick.draft.faces.includes('F1')));
-  await page.locator('[data-action="cancel-picked-targets"]').click();
+  await page.locator('#inspector [data-action="remove-pick"][data-value="F1"]').waitFor();
+  await cancel.click();
+  await faces.getByText('Whole part (auto)',{exact:true}).waitFor();
   assert.deepEqual((await sample()).pixel,solid.pixel);
+  await row(page,'op-2').click();
+  await page.locator('[data-action="open-panel"][data-value="compensation"]').click();
+  await page.locator('[data-action="wear-mode"][data-value="wear"]').click();
+  await page.locator('#inspector').getByText('D1',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.workbench.s.pickingStock),false);
+  if (!noVolume) assert.equal(await page.evaluate(() => window.workbench.viewport.volumeMesh.material.uniforms.stockOpacity.value),1);
+  await cancel.click();
+  await row(page,'op-1').click();
   if (noVolume) {
     assert.deepEqual(await page.evaluate(() => {
       const {layers} = window.workbench.viewport;

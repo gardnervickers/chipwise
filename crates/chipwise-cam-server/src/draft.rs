@@ -1122,7 +1122,7 @@ fn validate_targets(value: &Value) -> Result<Value, String> {
     Ok(value.clone())
 }
 
-fn has_targets(targets: &Value) -> bool {
+pub(crate) fn has_targets(targets: &Value) -> bool {
     targets["filter"].is_string()
         || targets["filter"]
             .as_array()

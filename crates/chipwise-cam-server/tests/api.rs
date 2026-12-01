@@ -425,6 +425,8 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let finish = op_by_id(&planned, finish_id);
     assert_eq!(finish["status"], "generated", "{finish}");
     assert_eq!(finish["targets"], targets);
+    assert_eq!(finish["targetsAuthored"], true);
+    assert_eq!(finish["planFaces"], targets["faces"]);
     assert_eq!(finish["params"]["containment"]["value"], containment);
     assert_eq!(finish["params"]["containment"]["source"], "override");
     assert_eq!(finish["toolId"], "em6");
@@ -511,6 +513,13 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     job.verify(1).await;
     let snapshot = job.plan(1).await;
     let entry = op_by_id(&snapshot, "top-parallel_finish-94b94e787248beee");
+    assert!(!entry["targets"]["faces"].as_array().unwrap().is_empty());
+    assert_eq!(entry["planFaces"], json!([]));
+    assert_eq!(entry["targetsAuthored"], false);
+    let steep = ops(&snapshot).find(|op| op["kind"] == "waterline").unwrap();
+    assert_eq!(steep["params"]["slopeMin"]["value"], 45.);
+    assert_eq!(steep["params"]["slopeMax"]["value"], 90.);
+    assert_eq!(steep["params"]["slopeMin"]["source"], "auto");
     let refusal = &entry["refusal"];
     assert_eq!(refusal["code"], "entry_blocked");
     assert_eq!(refusal["stage"], "Linking");
@@ -565,6 +574,10 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     );
     job.verify(rev(&face)).await;
     let checked = job.plan(rev(&face)).await;
+    assert_eq!(
+        op_by_id(&checked, entry["id"].as_str().unwrap())["planFaces"],
+        json!(["face-26"])
+    );
     let blockers: Vec<_> = checked["readiness"]["blockers"]
         .as_array()
         .unwrap()

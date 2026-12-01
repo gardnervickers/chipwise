@@ -94,7 +94,7 @@ export class Workbench extends EventTarget {
       simulation:{...this.s.simulation,view:'part'}, simProgress:null, simSetup:null,
       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
-      geometryPick:null, selectionActive:false, selectionMode:'Faces',
+      geometryPick:null, panel:null, selectionActive:false, selectionMode:'Faces',
       addingFixture:false, setupSections:new Set(Array.isArray(resumeView?.setupSections) ? resumeView.setupSections : []),
       camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
       postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{} },

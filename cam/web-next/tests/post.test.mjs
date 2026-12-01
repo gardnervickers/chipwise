@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { fillAddDialog, opPanel } from '../operations.js';
 import { setupPanel } from '../setup.js';
+import { wearControls, wearPatch, wearSummary } from '../wear.js';
 import { makeOp, machines, materials, tools } from './fixtures.mjs';
 
 // Use the same vendored entry as the browser's import map.
@@ -130,28 +131,60 @@ test('the Post panel compares cutter assignments with the exact setup sheet', ()
   assert.match(mismatch,/T4 only on the sheet/);
 });
 
+test('wear mode previews the assigned D register and signed diameter correction', () => {
+  const op = {...makeOp(8,'contour'),toolNumber:36};
+  const state = {tools};
+  assert.equal(wearSummary(state,op),'Computer');
+  assert.equal(wearSummary(state,op,'wear'),'Wear, D36');
+  const wear = wearControls(state,op,'wear');
+  assert.match(wear,/aria-checked="true" data-action="wear-mode" data-value="wear"/);
+  for (const value of ['D36','0.000 mm','±0.200 mm','+0.020 mm','0.010 mm more per wall',
+    'signed wear value','full cutter diameter']) assert.ok(wear.includes(value),value);
+  assert.equal((wear.match(/class="note warn"/g) || []).length,1);
+  assert.doesNotMatch(wearControls(state,op,'computer'),/note warn|At the control/);
+  assert.deepEqual(wearPatch('wear'),{params:{compensation:'wear'}});
+  assert.equal(wearSummary(state,op),'Computer');
+});
+
+test('Post displays only the wear registers and range reported for the current program', () => {
+  const state = {
+    job:{jobId:'bracket',rev:2,file:{name:'bracket.step'},settings:{post:'linuxcnc'},
+      setups:[{ops:[{toolNumber:99,params:{compensation:{value:'wear'}}}]}]},
+    posts:[], verified:true, postOptions:{options:{}}, postFiles:[],
+    postResult:{rev:2,cutterWear:{registers:[7,36],maxDiameterMm:.15}},
+  };
+  assert.match(postPanel(state),/Wear registers · D7, D36[\s\S]*±0\.150 mm/);
+  assert.doesNotMatch(postPanel(state),/D99/);
+  state.job.rev++;
+  assert.doesNotMatch(postPanel(state),/Wear registers/);
+  state.postResult = {rev:state.job.rev};
+  assert.doesNotMatch(postPanel(state),/Wear registers/);
+});
+
 test('tree durations use the playback clock and show tool changes separately', () => {
   // Rounding the tool-change breakdown before subtracting it crosses a second.
   const op = {...makeOp(1),time:73.001,playbackTime:64.999,timeBreakdown:{toolChange:8}};
   const setup = {id:'top',time:73.001,playbackTime:64.999,toolChangeTime:8.002,ops:[op]};
   const state = {job:{setups:[setup]},step:'paths',simSetup:'top',op:op.id,tools};
   const rows = tree(state);
-  assert.match(rows,/1:04 playback/);
-  assert.match(rows,/8 s tool changes/);
+  assert.match(rows,/1:04 \+ 0:08 tool changes/);
   assert.equal((rows.match(/class="time">1:04</g) || []).length,2);
   assert.match(setupInspector(state),/1:13, 8 s tool changes/);
   state.previousPlan = {setups:[{...setup,playbackTime:112,ops:[{...op,playbackTime:112}]}]};
   assert.doesNotMatch(tree(state),/→/);
   state.verified = true;
   state.verification = {rev:state.job.rev};
-  assert.match(tree(state),/1:52 → 1:04 playback/);
+  assert.match(tree(state),/1:52 → 1:04 \+ 0:08 tool changes/);
   assert.match(tree(state),/class="meta"[^>]*>1:52 → 1:04 ·/);
+  op.playbackTime = .4;
+  assert.match(tree(state),/class="time">0:00<\/span>/);
 });
 
 test('a refused tree row shows the short cause in place of the cutter', () => {
   const op = {...makeOp(1,'parallel'),status:'refused',reason:'Detailed planner message',
     refusal:{title:'Stock in the way at entry'}};
   const state = {job:{setups:[{ops:[op]}]},op:op.id,step:'paths',tools};
+  assert.match(tree(state),/class="time">—<\/span>\s*<span class="meta attention"/);
   assert.match(tree(state),/<span class="meta attention"[^>]*>Stock in the way at entry<\/span>/);
   assert.doesNotMatch(tree(state),/Detailed planner message/);
   op.enabled = false;

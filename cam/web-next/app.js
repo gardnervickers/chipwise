@@ -4,11 +4,12 @@ import { Viewport } from './viewport.js';
 import { focusRange, jointsAt, playbackRange, selectionHead, SimulationStockCache } from './simulation.js';
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
-import { bulkFeedsDialog, featuresPanel, fillAddDialog, indexAtAngle, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
+import { bulkFeedsDialog, fillAddDialog, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
+import { featuresPanel, isTargetPanel, matchesFilter } from './target-panel.js';
 import { canDownload, dock, postPanel, readiness, readinessDetails, setupInspector, stockCaption, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
-const pickingDialog = (kind) => kind === 'targets' || kind === 'containment';
+const pickingDialog = (kind) => kind === 'targets';
 const model = new Workbench();
 const s = model.s;
 const dialog = byId('dialog');
@@ -90,6 +91,8 @@ function drawProgress() {
 
 function render(reason) {
   if (!s.job?.setups.some(({id}) => id === s.simSetup)) s.simSetup = s.job?.setups[0]?.id;
+  if (s.panel && (s.panel.opId !== s.op || s.step !== 'paths' || s.panel.rev !== s.job?.rev ||
+      s.panel.rev < model.revFloor || s.pending || s.planning)) s.panel = null;
   const frameChanged = model.displaySetup !== displaySetup(s);
   if (model.useDisplaySetup(displaySetup(s))) {
     if (frameChanged) Object.assign(s,{selected:{},pickPoint:null,selectionActive:false});
@@ -101,7 +104,7 @@ function render(reason) {
   }
   syncSimulation();
   range = playbackRange(s);
-  s.pickingStock = s.step === 'paths' && Boolean(s.geometryPick || s.selectionActive || pickingDialog(modal?.kind));
+  s.pickingStock = s.step === 'paths' && Boolean(s.panel ? s.panel.key !== 'compensation' : s.geometryPick || s.selectionActive || pickingDialog(modal?.kind));
   if (s.timeline && s.step === 'paths') {
     if (!s.playbackStarted) setHead(range.t0);
     if (pendingJump) applyPendingJump();
@@ -179,14 +182,15 @@ function reflectScene(reason) {
   if (reason === 'paths') viewport.toolpaths(s.paths);
   if (!s.job || s.step === 'post') return;
   if (viewport.cameraMode !== s.camera) viewport.cameraView(s.camera);
-  if (currentSelection !== s.selected) {
-    viewport.highlight(geometryHighlights(s.selected));
-    currentSelection = s.selected;
+  const selection = isTargetPanel(s.panel?.key) ? s.panel.draft : s.selected;
+  if (currentSelection !== selection) {
+    viewport.highlight(geometryHighlights(selection));
+    currentSelection = selection;
   }
   const paths = s.step === 'paths';
   const picking = s.job.rev >= model.revFloor && !s.drawing &&
-    (s.layers.Part || s.pickingStock) && (s.geometryPick || s.selectionActive);
-  viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
+    (s.layers.Part || s.pickingStock) && (s.panel ? isTargetPanel(s.panel.key) : s.geometryPick || s.selectionActive);
+  viewport.setPicking(picking ? s.panel?.mode || s.selectionMode : null,hoverGeometry);
   const finding = paths && currentFinding();
   viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),Boolean(refusalJump || finding && blocksPosting(finding)));
   let layers = s.layers;
@@ -217,7 +221,7 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied}}) => {
       if (finding) frameFinding(finding);
       else if (refusalJump) frameFinding(refusalJump);
       viewport.origin(displayWcs());
-      viewport.highlight(geometryHighlights(s.selected));
+      currentSelection = undefined;
       s.meshError = null;
     }
     patch(byId('view-controls'),viewMarkup());
@@ -238,6 +242,7 @@ window.addEventListener('pagehide',() => model.rememberSession());
 
 function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cancel', kind } = {}) {
   closeDialog();
+  if (s.panel) { s.panel = null; render(); }
   const trigger = document.activeElement;
   modal = { submit, trigger, kind };
   dialog.innerHTML = `<h2 id="dialog-title">${h(title)}</h2><form id="dialog-form">
@@ -314,6 +319,7 @@ function setSetupSections(open) {
 function selectOp(id, focus = false) {
   const setup = setupForOp(s.job,id);
   if (!setup) return;
+  s.panel = null;
   restPlayback();
   pendingJump = undefined;
   refusalJump = undefined;
@@ -332,6 +338,7 @@ function selectOp(id, focus = false) {
 
 function selectSetup(id, focus = false) {
   if (!s.job.setups.some((setup) => setup.id === id)) return;
+  s.panel = null;
   restPlayback();
   pendingJump = undefined;
   refusalJump = undefined;
@@ -559,23 +566,9 @@ function updateTargetDialog() {
   }
 }
 
-function targetSession(edit, add) {
-  const op = activeOp(s);
-  const draft = structuredClone(edit && op ? op.targets || {} : s.selected);
-  if (draft.filter) {
-    const selectedFilters = targetFilters(draft.filter);
-    const categories = new Set(selectedFilters.map((filter) => filter === 'allTopFaces' ? 'faces' : 'edges'));
-    for (const category of categories) {
-      const resolved = edit && op?.resolvedTargets;
-      const ids = resolved ? resolved[category] || [] : s.features
-        .filter((feature) => featureTargets(feature) === category && selectedFilters.some((filter) => matchesFilter(feature,filter)))
-        .map(({id}) => id);
-      draft[category] = [...new Set([...(draft[category] || []),...ids])];
-    }
-    delete draft.filter;
-  }
-  const initial = Object.fromEntries(Object.entries(draft).map(([key, ids]) => [key,new Set(ids)]));
-  const kind = add?.kind ?? (edit ? op?.kind : null);
+function openTargets(add) {
+  const draft = structuredClone(s.selected);
+  const kind = add?.kind;
   if (add && kind === 'chamfer') {
     delete draft.faces;
     delete draft.features;
@@ -583,25 +576,21 @@ function targetSession(edit, add) {
   const filter = kind === 'chamfer' || kind === 'contour' ? 'edges'
     : ['spot','drill','peck','tap','threadMill','bore','counterbore'].includes(kind) ? 'holes'
     : add ? 'faces' : '';
-  return {draft,initial,filter,query:'',add,op:edit ? op : null};
-}
-
-function openTargets(edit, add) {
-  showTargetDialog(targetSession(edit,add));
+  showTargetDialog({draft,filter,query:'',add});
 }
 
 function showTargetDialog(session) {
-  const {add,op} = session;
-  openDialog(add ? `Pick targets for ${add.label}` : op ? 'What it machines' : 'Choose geometry',targetTemplate(session),{
-    kind:'targets',submitText:add ? 'Add operation' : op ? 'Use checked geometry' : 'Select checked geometry',
+  const {add} = session;
+  openDialog(add ? `Pick targets for ${add.label}` : 'Choose geometry',targetTemplate(session),{
+    kind:'targets',submitText:add ? 'Add operation' : 'Select checked geometry',
     submit:() => finishTargets(session),
   });
   // Use the dialog's state for checklist edits and the same draft in the view.
-  Object.assign(modal,session);
+  session = Object.assign(modal,session);
   updateTargetDialog();
 }
 
-function finishTargets({draft,initial,add,op}) {
+function finishTargets({draft,add}) {
   if (s.geometryPick) stopTargetPicking();
   const targets = Object.fromEntries(Object.entries(draft).filter(([,ids]) => ids.length));
   if (add) {
@@ -609,22 +598,17 @@ function finishTargets({draft,initial,add,op}) {
     render();
     return;
   }
-  const changed = ['faces','edges','features'].some((key) => {
-    const chosen = targets[key] || [];
-    return chosen.length !== (initial[key]?.size || 0) || chosen.some((id) => !initial[key]?.has(id));
-  });
   s.selected = targets;
   s.pickPoint = null;
-  if (op && changed) editOp(op.id,{targets},`Change geometry for op ${op.n}`);
-  else render();
+  render();
 }
 
-function startTargetPicking({draft,initial,filter,query,op,add}) {
+function startTargetPicking({draft,filter,query,add}) {
   closeDialog();
   restPlayback();
   const mode = filter === 'edges' || draft.edges?.length ? 'Edges'
     : filter === 'holes' || draft.features?.length ? 'Features' : 'Faces';
-  s.geometryPick = {draft,initial,filter,query,op,add,previous:s.selected,previousMode:s.selectionMode,previousPoint:s.pickPoint};
+  s.geometryPick = {draft,filter,query,add,previous:s.selected,previousMode:s.selectionMode,previousPoint:s.pickPoint};
   Object.assign(s,{selected:draft,pickPoint:null,selectionMode:mode});
   byId('view').focus();
   render();
@@ -646,20 +630,27 @@ function showPickChecklist() {
   showTargetDialog(session);
 }
 
-function setSelection(mode,value,extend) {
-  const targets = extend ? structuredClone(s.selected) : {};
-  const ids = new Set(targets[mode] || []);
-  if (value != null) {
-    if (extend && ids.has(value)) ids.delete(value);
-    else ids.add(value);
+function toggleTarget(targets, key, id, extend) {
+  const selection = extend ? {...targets} : {};
+  const ids = new Set(selection[key] || []);
+  if (id != null) {
+    if (extend && ids.has(id)) ids.delete(id);
+    else ids.add(id);
   }
-  targets[mode] = [...ids];
-  s.selected = targets;
+  selection[key] = [...ids];
+  return selection;
 }
 
 function pick(hit, extend) {
   const op = activeOp(s);
   if (s.step === 'post' || s.job?.rev < model.revFloor) return;
+  if (s.panel) {
+    if (!isTargetPanel(s.panel.key)) return;
+    const key = s.panel.mode.toLowerCase();
+    const id = geometryHit(hit,key);
+    if (id) { s.panel.draft = toggleTarget(s.panel.draft,key,id,true); render(); }
+    return;
+  }
   if (!s.geometryPick && !s.selectionActive && op?.params?.holdingTabs?.value && op.params?.tabPlacement?.value === 'pick') {
     tabPosition((positions) => positions.push(hit.xyz.slice(0,2)));
     return;
@@ -668,7 +659,7 @@ function pick(hit, extend) {
   const id = geometryHit(hit,key);
   const toggling = s.geometryPick || s.selectionActive;
   if (toggling && !id) return;
-  setSelection(key,id,extend || toggling);
+  s.selected = toggleTarget(s.selected,key,id,extend || toggling);
   if (s.geometryPick) s.geometryPick.draft = s.selected;
   s.pickPoint = hit.vertex || hit.xyz;
   render();
@@ -687,7 +678,7 @@ function geometryHighlights(selection) {
 }
 
 function hoverGeometry(hit) {
-  const key = s.selectionMode.toLowerCase();
+  const key = (s.panel?.mode || s.selectionMode).toLowerCase();
   const id = geometryHit(hit,key);
   if (id) return {id,selection:geometryHighlights({[key]:[id]})};
 }
@@ -706,7 +697,7 @@ function addOp(kind, setupId, selection = s.selected) {
   const targets = selectedTargets(kind,selection);
   const label = Object.values(operationGroups).flat().find(([id]) => id === kind)?.[1] || titleCase(kind);
   if (!Object.keys(targets).length) {
-    openTargets(false,{kind,setup,label});
+    openTargets({kind,setup,label});
     return;
   }
   closeDialog();
@@ -732,6 +723,11 @@ function updateBulkFeedsDialog() {
 }
 
 function openBulkFeeds(scope) {
+  if (s.geometryPick || s.selectionActive) {
+    if (s.geometryPick) stopTargetPicking();
+    s.selectionActive = false;
+    render();
+  }
   openDialog('Bulk edit feeds & speeds',bulkFeedsDialog(s,scope === 'material'),{
     kind:'bulk-feeds',submitText:'Apply to matching operations',submit:(data) => {
       const [mode,...parts] = String(data.get('bulk-scope')).split(':');
@@ -1179,30 +1175,72 @@ function setOrigin() {
   });
 }
 
+function openPanel(key) {
+  const op = activeOp(s);
+  if (!op || s.pending || s.planning || s.job.rev < model.revFloor) return;
+  const row = selectionRows(s,op).find((row) => row.key === key && row.editable);
+  if (!row) return;
+  if (s.geometryPick) stopTargetPicking();
+  s.selectionActive = false;
+  s.selected = {};
+  s.pickPoint = null;
+  if (key !== 'compensation') {
+    pendingJump = undefined;
+    restPlayback();
+  }
+  s.panel = startPanel(s,op,row,key === 'boundary' ? partBounds() : undefined);
+  render();
+  byId('inspector').querySelector('[data-action="cancel-panel"]')?.focus({preventScroll:true});
+}
+
+function cancelPanel() {
+  const key = s.panel?.key;
+  s.panel = null;
+  render();
+  byId('inspector').querySelector(`[data-action="open-panel"][data-value="${key}"]`)?.focus({preventScroll:true});
+}
+
+function applyPanel() {
+  const panel = s.panel;
+  if (!panel || s.pending || panel.rev !== s.job.rev || panel.rev < model.revFloor) return;
+  const op = activeOp(s);
+  const change = panelPatch(s,op,panel);
+  if (!change) return;
+  s.panel = null;
+  pendingJump = undefined;
+  restPlayback();
+  model.enqueue(`Change ${panel.label.toLowerCase()} for op ${op.n}`,(jobId,job) => {
+    if (job.rev !== panel.rev) throw new Error('The job changed. Review the current operation before applying this edit.');
+    return api.editOp(jobId,panel.opId,change);
+  },{retryConflict:false});
+}
+
 function focusOpField(path) {
   const key = path.split('.').at(-1);
-  if (key === 'targets') return openTargets(true);
   if (key === 'stock') return jumpSetting('stock','mode');
-  const control = key === 'orientation' ? byId('inspector').querySelector('[data-bind^="index-angle:"]') :
-    byId(key === 'toolId' ? 'op-tool' : `param-${key}`);
+  const rows = selectionRows(s,activeOp(s));
+  const panel = key === 'targets' ? rows[0].key : {
+    containment:'boundary',floorZ:rows.some(({key}) => key === 'depth') ? 'depth' : 'limits',
+    slopeMin:'limits',slopeMax:'limits',breakthrough:'depth',orientation:'axis',compensation:'compensation',
+  }[key];
+  if (rows.some((r) => r.key === panel && r.editable)) openPanel(panel);
+  const control = byId(key === 'toolId' ? 'op-tool' : `param-${key}`);
   const disclosure = control?.closest('details');
   if (disclosure) disclosure.open = true;
   control?.focus();
 }
 
-function containmentDialog() {
-  const op = activeOp(s);
-  const [min,max] = partBounds();
-  const keys = [['minX','Minimum X',min[0]],['maxX','Maximum X',max[0]],['minY','Minimum Y',min[1]],['maxY','Maximum Y',max[1]]];
-  const values = op.params?.containment?.value || {};
-  openDialog('Limit operation to a region',keys.map(([key,label,fallback]) =>
-    field(key,label,values[key] ?? fallback,{type:'number',unit:'mm',extra:'required'})).join(''),{
-    kind:'containment',submitText:'Set region',submit:(data) => {
-      const containment = Object.fromEntries(keys.map(([key]) => [key,+data.get(key)]));
-      editOp(op.id,{params:{containment}},'Set operation containment');
-    },
-  });
-}
+// Preview list items in the same hover layer as a ray hit on the part.
+byId('inspector').addEventListener('pointerover',(event) => {
+  if (!isTargetPanel(s.panel?.key)) return;
+  const item = event.target.closest('[data-preview-target], .target-list label');
+  const id = item?.dataset.previewTarget || item?.querySelector('input')?.dataset.bind?.slice('target-row:'.length);
+  const feature = id && s.features.find((entry) => entry.id === id);
+  viewport.showHover(feature ? {id,selection:geometryHighlights({[featureTargets(feature)]:[id]})} : null);
+});
+byId('inspector').addEventListener('pointerleave',() => {
+  if (isTargetPanel(s.panel?.key)) viewport.showHover();
+});
 
 // Build the code view only when requested, including after edits to an open preview.
 byId('inspector').addEventListener('toggle',(event) => {
@@ -1338,7 +1376,7 @@ const actions = {
   'add-op':(setupId) => openDialog('Add operation',fillAddDialog(s,setupId || displaySetup(s)),{kind:'add'}),
   'new-op':(kind) => addOp(kind,dialog.open ? byId('operation-setup')?.value : null),
   'deburr-preset':(filter) => addOp('chamfer',byId('operation-setup').value,{filter:filter.split(',')}),
-  'deburr-pick':() => openTargets(false,{kind:'chamfer',setup:byId('operation-setup').value,label:'Chamfer / deburr'}),
+  'deburr-pick':() => openTargets({kind:'chamfer',setup:byId('operation-setup').value,label:'Chamfer / deburr'}),
   'bulk-feeds':openBulkFeeds,
   suggest:(setup) => openDialog('Re-suggest operations',hint('The generator may add, remove or update operations in this setup. Edited operations are kept by default.') +
     check('replace-edited','Replace edited operations too',false),{submitText:'Re-suggest',submit:(data) =>
@@ -1350,29 +1388,44 @@ const actions = {
     field('setup-fixture','Workholding',s.job.settings.workholding || 'vise',{options:choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate'])}),{
       submitText:'Add setup',submit:(data) => model.enqueue('Add setup',(id) => api.addSetup(id,{side:data.get('setup-side'),fixture:data.get('setup-fixture')})),
     }),
-  'edit-targets':() => s.geometryPick ? showPickChecklist() : openTargets(true),
-  'choose-targets':() => s.geometryPick ? showPickChecklist() : openTargets(false),
-  'pick-in-view':() => startTargetPicking(targetSession(true)),
+  'open-panel':openPanel,
+  'cancel-panel':cancelPanel,
+  'apply-panel':applyPanel,
+  'panel-set':(value) => {
+    const [key,setting] = value.split(':');
+    s.panel.draft[key] = setting;
+    render();
+  },
+  'wear-mode':(mode) => { s.panel.draft.mode = mode; render(); },
+  'remove-pick':(id) => {
+    const panel = s.panel;
+    const key = Object.keys(panel.draft).find((key) => panel.draft[key].includes(id));
+    if (key) panel.draft = toggleTarget(panel.draft,key,id,true);
+    render();
+  },
+  'choose-targets':() => s.geometryPick ? showPickChecklist() : openTargets(),
   'targets-in-view':() => startTargetPicking(modal),
   'apply-picked-targets':() => finishTargets(s.geometryPick),
   'cancel-picked-targets':() => { stopTargetPicking(); render(); },
   'all-targets':() => {
-    for (const el of dialog.querySelectorAll('[data-bind^="target-row:"]')) {
+    const session = modal || s.panel;
+    const draft = structuredClone(session.draft);
+    const container = modal ? dialog : byId('inspector');
+    for (const el of container.querySelectorAll('[data-bind^="target-row:"]')) {
       const id = el.dataset.bind.slice('target-row:'.length);
       const feature = s.features.find((entry) => entry.id === id);
       if (!feature) continue;
       const type = featureTargets(feature);
-      modal.draft[type] = [...new Set([...(modal.draft[type] || []),id])];
+      draft[type] = [...new Set([...(draft[type] || []),id])];
     }
-    updateTargetDialog();
+    session.draft = draft;
+    if (modal) updateTargetDialog(); else render();
   },
   'clear-targets':() => {
-    for (const key of Object.keys(modal.draft)) delete modal.draft[key];
-    updateTargetDialog();
+    (modal || s.panel).draft = {};
+    if (!modal) s.panel.clearRequested = true;
+    if (modal) updateTargetDialog(); else render();
   },
-  containment:containmentDialog,
-  'clear-containment':() => editOp(s.op,{reset:['containment']},'Clear containment'),
-  'clear-index':(id) => editOp(id,{orientation:null},'Use setup orientation'),
   'reset-op':() => editOp(s.op,{reset:'all'},'Reset operation overrides'),
   'reset-param':(key) => editOp(s.op,{reset:[key]},`Reset ${titleCase(key).toLowerCase()}`),
   'fix-param':(key) => {
@@ -1387,7 +1440,18 @@ const actions = {
   },
   'tab-add':() => tabPosition((positions) => positions.push([0,0])),
   'tab-delete':(index) => tabPosition((positions) => positions.splice(Number(index),1)),
-  'selection-mode':(mode) => { restPlayback(); s.selectionMode = mode; if (!s.geometryPick) s.selectionActive = true; render(); },
+  'selection-mode':(mode) => {
+    if (s.panel) {
+      if (!isTargetPanel(s.panel.key)) return;
+      s.panel.mode = mode;
+      s.panel.filter = mode.toLowerCase();
+    } else {
+      s.selectionMode = mode;
+      if (!s.geometryPick) s.selectionActive = true;
+    }
+    restPlayback();
+    render();
+  },
   'clear-selection':() => {
     s.selected = {};
     s.pickPoint = null;
@@ -1399,7 +1463,7 @@ const actions = {
   'exclude-features':() => excludeRegion(true),
   similar:(filter) => {
     const features = s.features.filter((entry) => matchesFilter(entry,filter));
-    if (!features.length) return openTargets(false);
+    if (!features.length) return openTargets();
     s.selected = {[featureTargets(features[0])]:features.map(({id}) => id)};
     s.pickPoint = null;
     render();
@@ -1551,6 +1615,12 @@ function handleBinding(el, typing = false) {
   const bind = el.dataset.bind;
   if (!bind || el.disabled) return;
   const [type, first, second, third] = bind.split(':');
+  if (type === 'panel-field' && s.panel) {
+    s.panel.draft[first] = el.value;
+    if (el.tagName === 'SELECT') render();
+    else patch(byId('inspector').querySelector('.panel-footer'),panelFooter(s,activeOp(s),s.panel));
+    return;
+  }
   if (typing && !['ui','target-search','scrub'].includes(type)) return;
   if (el.type === 'radio' && !el.checked) return;
   if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
@@ -1563,18 +1633,19 @@ function handleBinding(el, typing = false) {
     patch(byId('tool-type-fields'),toolTypeFields(data));
   }
   else if (type === 'target-filter' || type === 'target-search') {
-    modal[type === 'target-filter' ? 'filter' : 'query'] = value;
-    updateTargetDialog();
+    (modal || s.panel)[type === 'target-filter' ? 'filter' : 'query'] = value;
+    if (modal) updateTargetDialog(); else render();
   } else if (type === 'target-row') {
     const targetId = bind.slice('target-row:'.length);
     const geometry = s.features.find(({id}) => id === targetId);
     if (!geometry) return;
     const category = featureTargets(geometry);
-    const ids = new Set(modal.draft[category] || []);
+    const session = modal || s.panel;
+    const ids = new Set(session.draft[category] || []);
     if (value) ids.add(targetId);
     else ids.delete(targetId);
-    modal.draft[category] = [...ids];
-    updateTargetDialog();
+    session.draft = {...session.draft,[category]:[...ids]};
+    if (modal) updateTargetDialog(); else render();
   } else if (type === 'settings' && first === 'tools.restrict') editToolSelection((tools) => { tools.restrict = value; });
   else if (type === 'settings') settings(first,value);
   else if (type === 'machine-profile') settings('machine.profileId',value);
@@ -1599,12 +1670,6 @@ function handleBinding(el, typing = false) {
       const bound = [...stockModelBounds(job)[first]];
       bound[Number(second)] = value;
       return {[first]:bound};
-    });
-  } else if (type === 'index-angle') {
-    model.enqueue(`Change ${second} index`,(jobId,job) => {
-      const op = allOps(job).find(({id}) => id === first);
-      if (!op) return {rev:job.rev,job};
-      return api.editOp(jobId,first,{orientation:indexAtAngle(op,second,value)});
     });
   } else if (type === 'op') editOp(first,{[second]:value},`Change ${second === 'toolId' ? 'tool' : 'operation name'}`);
   else if (type === 'param') {
@@ -1683,7 +1748,7 @@ function handleBinding(el, typing = false) {
 
 function commitBinding(el) {
   const key = el.dataset.bind;
-  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:|index-angle:)/;
+  const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:)/;
   if (key && el.matches('input[type=text],input[type=number],select') && persisted.test(key)) {
     if (el.type === 'number' && (el.value === '' || el.validity.badInput)) {
       el.value = submittedFields.get(key) ?? el.defaultValue;
@@ -1712,7 +1777,7 @@ document.addEventListener('change',(event) => {
 document.addEventListener('input',(event) => {
   const el = event.target;
   const key = el.dataset.bind;
-  if (key && el.matches('input[type=text],input[type=number]') && !/^(ui:|target-search)/.test(key)) drafts.set(key,el.value);
+  if (key && el.matches('input[type=text],input[type=number]') && !/^(ui:|target-search|panel-field:)/.test(key)) drafts.set(key,el.value);
   handleBinding(el,true);
 });
 document.addEventListener('focusout',(event) => {
@@ -1733,6 +1798,7 @@ document.addEventListener('keydown',(event) => {
   const editable = target.matches('input,select,textarea,[contenteditable=true]');
   const handled = (fn) => { event.preventDefault(); fn(); };
   if (key === 'Escape' && modal?.kind === 'readiness' && !editable) return handled(closeDialog);
+  if (key === 'Escape' && s.panel) return handled(cancelPanel);
   if (key === 'Enter' && command) return handled(next);
   if (key.toLowerCase() === 'o' && command) return handled(actions.open);
   if (key.toLowerCase() === 's' && command) return handled(saveJob);

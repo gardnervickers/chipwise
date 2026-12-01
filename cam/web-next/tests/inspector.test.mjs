@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
-import { indexAtAngle, opPanel } from '../operations.js';
+import { opPanel, panelPatch, selectionRows, startPanel } from '../operations.js';
+import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary } from '../geometry-panels.js';
 import { setupPanel } from '../setup.js';
 import { makeOp, machines, materials, posts, tools } from './fixtures.mjs';
 
@@ -63,24 +64,42 @@ test('a refusal offers a location or one-click edit only when supplied', () => {
   assert.doesNotMatch(opPanel(jobState(op)),/data-action="refusal-location"/);
 });
 
-test('a contour with a saved region offers to clear it', () => {
-  for (const kind of ['contour','outside_profile','profile','parallel']) {
+test('a saved unsupported rectangle can only be cleared, in the Boundary panel', () => {
+  for (const kind of ['contour','outside_profile','profile','scallop','facing','rough3d','chamfer','parallel']) {
     const op = makeOp(1,kind,{}, {containment:{minX:0,maxX:10,minY:0,maxY:10}});
-    assert.equal(opPanel(jobState(op)).includes('data-action="containment"'),kind === 'parallel');
-    assert.match(opPanel(jobState(op)),/data-action="clear-containment"[^>]*>Clear region/);
+    const state = jobState(op);
+    const markup = opPanel(state);
+    assert.match(markup,/data-value="boundary"/);
+    assert.doesNotMatch(markup,/Edit geometry…|Edit region…|Limit to region…|data-action="clear-containment"/);
+    state.panel = startPanel(state,op,selectionRows(state,op).find(({key}) => key === 'boundary'));
+    if (kind !== 'parallel') {
+      assert.match(opPanel(state),/Saved rectangle \(unsupported\)/);
+      assert.match(opPanel(state),/Remove saved rectangle/);
+      assert.doesNotMatch(opPanel(state),/panel-field:minX/);
+      state.panel.draft.minX = -10;
+      assert.equal(panelPatch(state,op,state.panel),null);
+    }
+    state.panel.draft.mode = 'whole';
+    assert.deepEqual(panelPatch(state,op,state.panel),{reset:['containment']});
+    state.panel = null;
     delete op.params.containment;
-    assert.doesNotMatch(opPanel(jobState(op)),/data-action="clear-containment"/);
+    assert.equal(opPanel(state).includes('data-value="boundary"'),kind === 'parallel');
   }
 });
 
-test('depth-limit actions reach an editable field before a floor override exists', () => {
+test('depth-limit actions reach the staged field before a floor override exists', () => {
   for (const kind of ['contour','facing','parallel','waterline']) {
     const op = makeOp(1,kind);
-    op.status = 'refused';
-    op.refusal = {title:'No cutting passes',actions:[{label:'Change depth limit…',field:'floorZ'}]};
     const state = jobState(op);
     state.operationKinds = [{id:kind,editableParams:['floorZ']}];
-    assert.match(opPanel(state),/id="param-floorZ"[^>]+data-bind="param:op-1:floorZ"/);
+    if (kind === 'facing') {
+      assert.match(opPanel(state),/id="param-floorZ"[^>]+data-bind="param:op-1:floorZ"/);
+      continue;
+    }
+    assert.doesNotMatch(opPanel(state),/id="param-floorZ"/);
+    const row = selectionRows(state,op).find(({key}) => key === (kind === 'contour' ? 'depth' : 'limits'));
+    state.panel = startPanel(state,op,row);
+    assert.match(opPanel(state),/id="param-floorZ"[^>]+data-bind="panel-field:floorZ"/);
   }
 });
 
@@ -94,6 +113,13 @@ test('the machine power explanation appears next to the spindle power reading', 
   const visible = markup.split('More parameters')[0];
   assert.match(visible,/Spindle power[\s\S]+limited by machine power/);
   assert.equal(markup.split(powerNote).length,2);
+});
+
+test('the inspector shows the arc feed ranges when supplied by the plan', () => {
+  const op = makeOp(1,'bore');
+  const panel = opPanel(jobState(op));
+  assert.match(panel,/Arc tool centre<\/dt><dd>200–250 mm\/min/);
+  assert.match(panel,/Outer edge equivalent<\/dt><dd>300–375 mm\/min/);
 });
 
 test('the contour inspector shows the feeds and stepdowns of the generated passes', () => {
@@ -123,23 +149,95 @@ test('Job setup exposes the planner’s operation ordering preference', () => {
   assert.match(preserve,/Machining preferences[\s\S]+User order/);
 });
 
-test('indexed operations show the machine joints and preserve the other angle on edit', () => {
+test('a rotary draft preserves the other machine angle and can restore setup Z', () => {
   const op = makeOp(1,'contour');
+  const state = jobState(op);
+  const axisRow = () => geometryRows(state,op,'contour').find(({key}) => key === 'axis');
+  assert.deepEqual(axisRow(),{key:'axis',label:'Tool axis',value:'Setup Z',changed:false,editable:false});
+  state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
   op.orientation = {kind:'rotary',a:270,c:12.5};
   op.readouts.rotaryIndex = {A:-90,C:12.5};
-  const state = jobState(op);
-  assert.doesNotMatch(opPanel(state),/Rotary index/);
-  state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
-  const rotary = opPanel(state);
-  assert.match(rotary,/data-bind="index-angle:[^"]+:A"[^>]*value="270"/);
-  assert.match(rotary,/data-bind="index-angle:[^"]+:C"[^>]*value="12.5"/);
-  assert.match(rotary,/Planned A-90°, C12.5°/);
-  assert.match(rotary,/data-action="clear-index"/);
-  assert.deepEqual(indexAtAngle(op,'A',45),{kind:'rotary',a:45,c:12.5});
+  assert.equal(axisRow().editable,true);
+  const draft = geometryDraft(state,op,'axis');
+  const controls = geometryControls(state,op,'axis',draft);
+  assert.match(controls,/data-bind="panel-field:A"[^>]*value="270"/);
+  assert.match(controls,/Current plan: A-90°, C12.5°/);
+  assert.equal(geometryPatch(state,op,'axis',draft),null);
+  assert.deepEqual(geometryPatch(state,op,'axis',{...draft,A:'45'}),{orientation:{kind:'rotary',a:45,c:12.5}});
+  assert.deepEqual(geometryPatch(state,op,'axis',{...draft,mode:'setup'}),{orientation:null});
 
   op.orientation = {kind:'tool_axis',axis:[0,0.6,0.8]};
-  const vector = opPanel(state);
-  assert.match(vector,/Tool axis \[0, 0.6, 0.8\]/);
-  assert.match(vector,/data-bind="index-angle:[^"]+:A"[^>]*value="-90"/);
-  assert.deepEqual(indexAtAngle(op,'C',10),{kind:'rotary',a:-90,c:10});
+  const vector = geometryDraft(state,op,'axis');
+  assert.match(geometrySummary(state,op,'axis',vector),/Tool axis \[0, 0.6, 0.8\]/);
+  assert.equal(geometryPatch(state,op,'axis',vector),null);
+  assert.deepEqual(geometryPatch(state,op,'axis',{...vector,mode:'rotary',C:'10'}),{orientation:{kind:'rotary',a:-90,c:10}});
+  assert.deepEqual(op.orientation,{kind:'tool_axis',axis:[0,0.6,0.8]});
+});
+
+test('the boundary stages all rectangle bounds and clears an existing rectangle in one patch', () => {
+  const op = makeOp(1,'parallel');
+  const state = jobState(op);
+  const rectangle = {minX:-5,maxX:14,minY:-3,maxY:9};
+  const draft = geometryDraft(state,op,'boundary',[[-5,-3,-10],[14,9,0]]);
+  assert.equal(geometryPatch(state,op,'boundary',draft),null);
+  draft.mode = 'rectangle';
+  assert.deepEqual(geometryPatch(state,op,'boundary',draft),{params:{containment:rectangle}});
+  assert.equal(geometryPatch(state,op,'boundary',{...draft,minX:'14'}),null);
+  assert.equal(geometryPatch(state,op,'boundary',{...draft,maxY:''}),null);
+  op.params.containment = {value:rectangle,source:'override'};
+  assert.equal(geometryPatch(state,op,'boundary',draft),null);
+  assert.deepEqual(geometryPatch(state,op,'boundary',{...draft,mode:'whole'}),{reset:['containment']});
+});
+
+test('limits preserve unedited precision and can reset one override while editing another', () => {
+  const op = makeOp(1,'waterline',{}, {slopeMin:61,slopeMax:84});
+  op.params.slopeMin.calc = 45;
+  op.params.floorZ = {value:-6.12345,source:'calc'};
+  const state = jobState(op);
+  const draft = geometryDraft(state,op,'limits');
+  draft.slopeMin = '$calc';
+  draft.slopeMax = '82';
+  assert.equal(geometrySummary(state,op,'limits',draft),'Z to -6.12 mm · 45°–82° slope');
+  assert.deepEqual(geometryPatch(state,op,'limits',draft),{reset:['slopeMin'],params:{slopeMax:82}});
+  assert.equal(geometryPatch(state,op,'limits',{...draft,slopeMax:'44'}),null);
+  assert.equal(geometryPatch(state,op,'limits',{...draft,slopeMax:''}),null);
+  const scallop = makeOp(2,'scallop');
+  state.operationKinds = [{id:'scallop',editableParams:['floorZ']}];
+  assert.deepEqual(geometryRows(state,scallop,'scallop').map(({key}) => key),['limits','axis']);
+  assert.doesNotMatch(geometryControls(state,scallop,'limits',geometryDraft(state,scallop,'limits')),/slopeMin|slopeMax/);
+});
+
+test('indexed rectangles use operation coordinates and never default to nominal setup bounds', () => {
+  const op = makeOp(1,'waterline');
+  op.orientation = {kind:'rotary',a:90};
+  const state = jobState(op);
+  const bounds = [[0,0,-4],[120,60,0]];
+  const draft = {...geometryDraft(state,op,'boundary',bounds),mode:'rectangle'};
+  assert.equal(draft.maxX,undefined);
+  assert.equal(geometryPatch(state,op,'boundary',draft),null);
+  assert.match(geometryControls(state,op,'boundary',draft),/operation XY/);
+  const rectangle = {minX:-60,maxX:0,minY:-4,maxY:0};
+  op.params.containment = {source:'override',value:rectangle};
+  assert.deepEqual(geometryDraft(state,op,'boundary',bounds),{mode:'rectangle',...rectangle});
+});
+
+test('unsupported saved slopes and orientations can be removed without authoring unsupported values', () => {
+  const op = makeOp(1,'scallop',{}, {floorZ:-5,slopeMin:60,slopeMax:40});
+  op.orientation = {kind:'rotary',a:90};
+  const state = jobState(op);
+  state.operationKinds = [{id:'scallop',editableParams:['floorZ']}];
+  state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
+  const draft = geometryDraft(state,op,'limits');
+  const summary = geometrySummary(state,op,'limits',draft);
+  assert.match(summary,/Saved minimum slope 60° \(unsupported\)/);
+  assert.doesNotMatch(summary,/60°–40°/);
+  const controls = geometryControls(state,op,'limits',draft);
+  assert.match(controls,/id="param-slopeMin"[^>]* disabled/);
+  assert.match(controls,/data-value="slopeMin:\$calc"/);
+  assert.equal(geometryPatch(state,op,'limits',{...draft,slopeMin:15}),null);
+  assert.deepEqual(geometryPatch(state,op,'limits',{...draft,slopeMin:'$calc',floorZ:-6}),{params:{floorZ:-6},reset:['slopeMin']});
+  const axis = geometryDraft(state,op,'axis');
+  assert.doesNotMatch(geometryControls(state,op,'axis',axis),/id="index-A"/);
+  assert.equal(geometryPatch(state,op,'axis',{...axis,A:45}),null);
+  assert.deepEqual(geometryPatch(state,op,'axis',{...axis,mode:'setup'}),{orientation:null});
 });

@@ -10,7 +10,7 @@ use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    draft::{Draft, client_param, engine_catalog, native_param, param_error},
+    draft::{Draft, client_param, engine_catalog, has_targets, native_param, param_error},
     geometry, output,
     program::LoweredSetup,
     setup_context::SetupContext,
@@ -618,9 +618,11 @@ fn operation_view(
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
     let name = operation_display_name(Some(draft), op, geometry);
-    let targets = edit
+    let requested = edit
         .and_then(|edit| edit.targets.clone())
-        .unwrap_or_else(|| geometry_targets(geometry));
+        .or_else(|| saved_targets(op));
+    let targets_authored = requested.as_ref().is_some_and(has_targets);
+    let targets = requested.unwrap_or_else(|| geometry_targets(geometry));
     let resolved_targets = targets
         .get("filter")
         .filter(|_| !geometry.is_null())
@@ -918,9 +920,22 @@ fn operation_view(
     let mut view = json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
-        "targets":targets, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
+    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish")
+        && geometry.is_object()
+        && geometry.get("refusal").is_none()
+    {
+        // next_surface::selection uses the resolved floor marker to distinguish
+        // an authored contact mask from automatic target_faces used for display.
+        let faces: Vec<_> = rows(&geometry["target_faces"])
+            .filter(|_| geometry["selected_floor_z"].is_number())
+            .filter_map(Value::as_u64)
+            .map(|id| format!("face-{id}"))
+            .collect();
+        view["planFaces"] = json!(faces);
+    }
     if op.enabled
         && !working
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
@@ -1032,6 +1047,20 @@ fn calculated_params(
     }
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
+    }
+    if matches!(op.kind.as_str(), "parallel_finish" | "waterline_finish") && geometry.is_object() {
+        for (key, native, fallback) in [
+            ("slopeMin", "slope_from_deg", 0.),
+            ("slopeMax", "slope_to_deg", 90.),
+        ] {
+            let limit = json!(geometry[native].as_f64().unwrap_or(fallback));
+            let param = params
+                .entry(key.to_owned())
+                .or_insert_with(|| parameter(limit.clone(), "auto", unit(key)));
+            if param["source"] == "override" {
+                param["calc"] = limit;
+            }
+        }
     }
     for (key, field) in [
         ("clearance", "clearance_z_mm"),
@@ -1303,6 +1332,21 @@ pub(crate) fn operation_motion_summary(
     summaries
 }
 
+// Imported engine jobs can carry picks without a corresponding workbench edit.
+fn saved_targets(op: &Operation) -> Option<Value> {
+    let saved = op.overrides.get("__workbench_targets").and_then(|value| {
+        serde_json::from_value(value.get("selection").unwrap_or(value).clone()).ok()
+    });
+    let targets: &chipwise_cam::OperationTargets = saved.as_ref().or(op.targets.as_ref())?;
+    let mut value = geometry_targets(&json!({
+        "faces":targets.faces, "edge_ids":targets.edges, "features":targets.features
+    }));
+    if let Some(filter) = &targets.filter {
+        value["filter"] = json!(filter);
+    }
+    has_targets(&value).then_some(value)
+}
+
 fn geometry_targets(geometry: &Value) -> Value {
     let mut features = Vec::new();
     let mut faces = rows(&geometry["target_faces"])
@@ -1559,6 +1603,35 @@ mod tests {
             json!(["A", "C"])
         );
         assert!(machine("generic-mill").get("rotaryAxes").is_none());
+    }
+
+    #[test]
+    fn saved_face_selection_survives_a_target_resolution_failure() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            kind: "parallel_finish".into(),
+            targets: Some(chipwise_cam::OperationTargets {
+                faces: vec![99],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({"refusal":"face 99 is outside this part"}),
+            &json!({"status":"refused"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        assert_eq!(view["targetsAuthored"], true);
+        assert_eq!(view["targets"], json!({"faces":["face-99"]}));
+        assert!(view.get("planFaces").is_none());
     }
 
     #[test]

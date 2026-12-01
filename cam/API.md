@@ -125,6 +125,12 @@ Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces
 
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
 
+Operations report `targetsAuthored` when their target selection contains saved
+picks or filters. Parallel and waterline operations with resolved geometry include `planFaces`.
+An empty array means whole-part contact selection. Otherwise its face IDs restrict
+cutting contact. Automatic `targets.faces` may list recognized faces even when
+`planFaces` is empty. Patch `{"targets":null}` to restore automatic targeting.
+
 Parallel and waterline finishes accept a setup-XY `containment` rectangle
 with `minX`, `maxX`, `minY`, and `maxY`. Creating or setting a contour
 boundary, or duplicating a contour with a boundary, returns **422**. Contours
