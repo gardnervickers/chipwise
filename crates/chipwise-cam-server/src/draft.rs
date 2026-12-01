@@ -52,7 +52,7 @@ pub struct OpEdit {
     pub duplicate_of: Option<String>,
     ordered: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    enabled_edited: bool,
+    pub(crate) enabled_edited: bool,
 }
 
 impl Draft {
@@ -1165,7 +1165,7 @@ pub(crate) fn has_targets(targets: &Value) -> bool {
         || has_explicit_targets(targets)
 }
 
-fn has_explicit_targets(targets: &Value) -> bool {
+pub(crate) fn has_explicit_targets(targets: &Value) -> bool {
     ["faces", "edges", "features"]
         .iter()
         .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))

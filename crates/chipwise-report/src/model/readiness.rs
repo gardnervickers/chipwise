@@ -121,6 +121,57 @@ pub(super) fn targeted_operation_notes(
     })
 }
 
+/// What the posted program does not machine, from the job's coverage notes.
+/// Edges left sharp are hand work and do not make a part incomplete.
+pub(super) fn unfinished(job: &Job) -> Vec<String> {
+    let (mut off, mut left, mut vise, mut features) = (0, 0, 0, 0);
+    for note in &job.readiness.notes {
+        let Note::Details(note) = note else { continue };
+        if check_tag(&note.status, "Note") != "Note" {
+            continue;
+        }
+        let count = note.count.unwrap_or(note.targets().len().max(1));
+        match note.kind.as_str() {
+            "switchedOff" => off += count,
+            "left" => left += count,
+            "vise" => vise += count,
+            "chamfer" => {}
+            _ if note
+                .targets()
+                .iter()
+                .any(|target| !target.feature.is_empty()) =>
+            {
+                features += count;
+            }
+            _ => {}
+        }
+    }
+    let plural = |count: usize, one: &str, many: &str| {
+        (count > 0).then(|| format!("{count} {}", if count == 1 { one } else { many }))
+    };
+    [
+        plural(off, "operation switched off", "operations switched off"),
+        plural(
+            left,
+            "place with material left",
+            "places with material left",
+        ),
+        plural(
+            vise,
+            "operation stopped above the vise",
+            "operations stopped above the vise",
+        ),
+        plural(
+            features,
+            "feature without its own cut",
+            "features without their own cut",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 fn operation_summary(text: &str) -> Option<(usize, &str)> {
     let (count, tail) = text.trim().split_once(' ')?;
     let count = count.parse::<usize>().ok().filter(|count| *count > 0)?;

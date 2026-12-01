@@ -223,6 +223,7 @@ impl GateRun {
                 tolerance,
                 stock: &stock,
                 link_options: slice.link_options.clone(),
+                cancellation: Default::default(),
             },
         );
         self.stages.extend(

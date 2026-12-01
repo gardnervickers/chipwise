@@ -330,6 +330,45 @@ fn status_lists_failed_checks_ineligible_export_and_error_problems() {
 }
 
 #[test]
+fn a_posted_program_that_leaves_work_undone_is_not_ready_to_run() {
+    let mut value = ready();
+    for note in [
+        json!({"kind":"chamfer", "text":"left sharp", "target":{"feature":"chamfers:1"}}),
+        json!({"kind":"operation", "text":"Long reach", "target":{"op":"o1"}}),
+    ] {
+        value["job"]["readiness"]["notes"] = json!([note]);
+        assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    }
+    for (note, reason) in [
+        (
+            json!({"kind":"switchedOff", "text":"2 operations switched off", "count":2}),
+            "2 operations switched off",
+        ),
+        (
+            json!({"kind":"left", "text":"Material left", "target":{"problem":1}}),
+            "1 place with material left",
+        ),
+        (
+            json!({"kind":"vise", "text":"depth limited by vise", "target":{"op":"o1"}}),
+            "1 operation stopped above the vise",
+        ),
+        (
+            json!({"kind":"pocket", "text":"Pocket 1", "target":{"feature":"pockets:1"}}),
+            "1 feature without its own cut",
+        ),
+    ] {
+        value["job"]["readiness"]["notes"] = json!([note]);
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
+        assert!(model.status.sentences[0].contains(reason), "{reason}");
+        assert!(model.footer.contains("PART INCOMPLETE"));
+        assert!(model.status.runs(), "the program itself can run");
+    }
+    value["job"]["readiness"]["state"] = "blocked".into();
+    assert_eq!(build(value).status.class, "bad");
+}
+
+#[test]
 fn invalid_override_is_a_blocker_and_has_calculation_when_valid() {
     let mut value = ready();
     value["job"]["setups"] = json!([{"ops":[{"name":"Face","params":{

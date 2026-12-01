@@ -154,7 +154,7 @@ export function setupPanel(s, stockPreview = s.job) {
   const material = setupSection('material','Material',nameFor(s.materials,settings.material),
     field('material-search','Find material',s.materialSearch,{ bind:'ui:materialSearch' }) +
     setting('material','Material',settings.material,{ options:materialGroups(s) }) +
-    (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${h(changed.opsRecalculated ?? 0)} operations recalculated.
+    (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${changed.prior ? 'Recalculating operations…' : `${h(changed.opsRecalculated ?? 0)} operations recalculated.`}
       ${changed.coolant ? `Recommended coolant: ${h(changed.coolant)}. ` : ''}
       ${changed.cycleTime ? `Cycle time ${time(changed.cycleTime.before)} → ${time(changed.cycleTime.after)}. ` : ''}
       ${link('Undo','undo')}</div>` : '') +

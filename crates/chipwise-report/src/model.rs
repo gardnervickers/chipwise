@@ -52,6 +52,13 @@ pub struct Status {
     pub more: Option<usize>,
 }
 
+impl Status {
+    /// The posted program passed its checks, whether or not it finishes the part.
+    fn runs(&self) -> bool {
+        matches!(self.class, "ok" | "partial")
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Fact {
     pub label: &'static str,
@@ -375,20 +382,37 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         post.and_then(|p| p.checks.iter().find(|c| c.status == "pass"))
             .map_or("", |c| &c.text),
     );
+    let unfinished = readiness::unfinished(job);
     let notes = checks.iter().filter(|check| check.tag == "Note").count();
     let accepted = checks
         .iter()
         .filter(|check| check.tag == "Accepted")
         .count();
+    let summary = sentence(first(
+        summary,
+        "Current posted program is eligible for export",
+    ));
     Status {
-        class: "ok",
-        label: "READY TO RUN",
+        class: if unfinished.is_empty() {
+            "ok"
+        } else {
+            "partial"
+        },
+        label: if unfinished.is_empty() {
+            "READY TO RUN"
+        } else {
+            "POSTED — PART INCOMPLETE"
+        },
         more: None,
         sentences: vec![
-            sentence(first(
-                summary,
-                "Current posted program is eligible for export",
-            )),
+            if unfinished.is_empty() {
+                summary
+            } else {
+                format!(
+                    "The program leaves part of the job undone: {}. {summary}",
+                    unfinished.join(", ")
+                )
+            },
             format!(
                 "{notes} {} and {accepted} accepted {} {}.",
                 if notes == 1 { "note" } else { "notes" },
@@ -2237,7 +2261,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         .map(|(name, text)| (name.as_str(), ProgramZ::scan(text)))
         .collect();
     let (setups, times): (Vec<_>, Vec<_>) = (0..job.setups.len())
-        .map(|i| setup_page(input, &programs, i, stem, status.class == "ok"))
+        .map(|i| setup_page(input, &programs, i, stem, status.runs()))
         .unzip();
     let total_time = opt(
         (!times.is_empty())

@@ -20,9 +20,9 @@ const CASES: &[(&str, usize, &str)] = &[
     ("draft", 1, "DRAFT — NOT POSTED"),
     ("disabled-op", 1, "READY TO RUN"),
     ("minimal", 0, "DRAFT — NOT POSTED"),
-    ("real-bracket", 1, "READY TO RUN"),
-    ("real-manifold", 2, "READY TO RUN"),
-    ("real-mold", 1, "READY TO RUN"),
+    ("real-bracket", 1, "POSTED — PART INCOMPLETE"),
+    ("real-manifold", 2, "POSTED — PART INCOMPLETE"),
+    ("real-mold", 1, "POSTED — PART INCOMPLETE"),
 ];
 
 fn fixture(name: &str) -> PathBuf {

@@ -128,8 +128,8 @@ async function checkFacesPanel(page) {
     const {job} = await response.json();
     assert.equal(job.rev,before.rev+1);
     assert.deepEqual(writes,[{targets:{faces:selected}}]);
-    assert.deepEqual(readOp(job).planFaces,selected);
     await faces.filter({hasText:/2 faces/i}).waitFor();
+    assert.deepEqual(readOp(await snapshot()).planFaces,selected);
     const [undo] = await Promise.all([
       page.waitForResponse((res) => new URL(res.url()).pathname === '/api/undo'),
       page.getByRole('button',{name:'Undo',exact:true}).click(),
