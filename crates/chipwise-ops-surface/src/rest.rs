@@ -1,6 +1,8 @@
 //! Residue sources shared by the fixed-axis rest strategies.
 
 use std::f64::consts::TAU;
+mod finish;
+pub use finish::{FinishPattern, RestFinish};
 
 use chipwise_camcore::{
     chart::StandardChart,
