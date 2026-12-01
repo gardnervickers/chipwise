@@ -684,6 +684,12 @@ mod tests {
 
     #[test]
     fn chamfer_resolves_face_edges_and_whole_part_selection() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
         let template = json!({
             "kind": "edge_chamfer",
             "target_filter": "edgeSelection",
@@ -703,7 +709,7 @@ mod tests {
             }),
             ..Operation::default()
         };
-        let selected = geometry(&operation, std::slice::from_ref(&template)).unwrap();
+        let selected = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
         assert_eq!(selected["target_faces"], json!([1]));
         assert_eq!(selected["edge_ids"], json!(["10", "11"]));
         assert_eq!(
@@ -713,9 +719,12 @@ mod tests {
 
         operation.targets = Some(OperationTargets::default());
         assert_eq!(
-            geometry(&operation, std::slice::from_ref(&template)).unwrap(),
+            geometry(&operation, std::slice::from_ref(&template), &surface).unwrap(),
             template
         );
-        assert_eq!(geometry(&operation, &[]).unwrap(), json!({"regions":[]}));
+        assert_eq!(
+            geometry(&operation, &[], &surface).unwrap(),
+            json!({"regions":[]})
+        );
     }
 }
