@@ -9,6 +9,18 @@ use crate::{
     metrics::Metrics,
 };
 
+/// Whether this run should enforce wall-clock planning budgets.
+pub fn enforce_plan_budget() -> bool {
+    std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1")
+}
+
+/// Report the measured planning time and enforce its ceiling in opt-in runs.
+pub fn report_plan_budget(label: &str, elapsed_ms: f64, limit_ms: f64) {
+    let message = format!("{label} took {elapsed_ms:.3} ms (limit {limit_ms} ms)");
+    eprintln!("{message}");
+    assert!(!enforce_plan_budget() || elapsed_ms < limit_ms, "{message}");
+}
+
 /// Additional acceptance limits for a finishing case.
 ///
 /// The standard camcheck gates still apply. Motion smoothness and rewinds

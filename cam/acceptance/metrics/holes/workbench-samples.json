@@ -1,0 +1,121 @@
+{
+  "schema_version": 2,
+  "job_tolerance_mm": 0.1,
+  "spacing_mm": 0.5,
+  "samples": [
+    {
+      "sample": "bracket",
+      "cold_job_ms": 2367.668421,
+      "operations": [
+        {
+          "id": "top-spot-f0fad318c0566cea",
+          "kind": "spot",
+          "cold_plan_ms": 275.48955800000005
+        },
+        {
+          "id": "top-spot-33937eacb67c3637",
+          "kind": "spot",
+          "cold_plan_ms": 39.821489
+        },
+        {
+          "id": "top-spot-25b144d8ea8f5041",
+          "kind": "spot",
+          "cold_plan_ms": 3.609958
+        },
+        {
+          "id": "top-holes-f0fad318c0566cea",
+          "kind": "holes",
+          "cold_plan_ms": 196.51817999999997
+        },
+        {
+          "id": "top-holes-33937eacb67c3637",
+          "kind": "holes",
+          "cold_plan_ms": 321.054571
+        },
+        {
+          "id": "top-holes-25b144d8ea8f5041",
+          "kind": "holes",
+          "cold_plan_ms": 352.63311000000004
+        },
+        {
+          "id": "top-counterbore-8f954bb3fcbebfb7",
+          "kind": "counterbore",
+          "cold_plan_ms": 261.994303
+        },
+        {
+          "id": "00000000-0000-0000-0000-0000000059d9",
+          "kind": "drilling",
+          "cold_plan_ms": 89.13457199999999
+        },
+        {
+          "id": "00000000-0000-0000-0000-0000000059da",
+          "kind": "tap",
+          "cold_plan_ms": 47.897695
+        }
+      ],
+      "replay": {
+        "selected_holes": 10,
+        "posted_bytes": 3538,
+        "cycle_words": {
+          "G33.1": 2,
+          "G73": 2,
+          "G80": 15,
+          "G81": 8,
+          "G82": 1,
+          "G83": 2
+        },
+        "max_diameter_error_mm": 0.19999999999998863,
+        "max_depth_error_mm": 0.0,
+        "gouge_max_mm": 0.014829803606278023,
+        "collisions": 0,
+        "removed_volume_mm3": 9605.540751187189
+      }
+    },
+    {
+      "sample": "manifold",
+      "cold_job_ms": 1300.705911,
+      "operations": [
+        {
+          "id": "top-spot-d1a0092190b0e66c",
+          "kind": "spot",
+          "cold_plan_ms": 58.197448
+        },
+        {
+          "id": "top-holes-d1a0092190b0e66c",
+          "kind": "holes",
+          "cold_plan_ms": 436.175298
+        },
+        {
+          "id": "00000000-0000-0000-0000-0000000059d9",
+          "kind": "drilling",
+          "cold_plan_ms": 16.146760999999998
+        },
+        {
+          "id": "00000000-0000-0000-0000-0000000059da",
+          "kind": "tap",
+          "cold_plan_ms": 18.188373000000002
+        }
+      ],
+      "replay": {
+        "selected_holes": 5,
+        "posted_bytes": 6585,
+        "cycle_words": {
+          "G33.1": 1,
+          "G73": 1,
+          "G80": 6,
+          "G81": 4
+        },
+        "max_diameter_error_mm": 0.20000000000000284,
+        "max_depth_error_mm": 0.24784845243109999,
+        "gouge_max_mm": 0.0,
+        "collisions": 0,
+        "removed_volume_mm3": 3527.4820861886838
+      }
+    },
+    {
+      "sample": "mold",
+      "selected_holes": 0,
+      "operations": []
+    }
+  ]
+}
