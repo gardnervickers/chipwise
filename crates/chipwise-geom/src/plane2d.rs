@@ -11,6 +11,7 @@ mod edges;
 mod envelope;
 pub mod fit;
 mod index;
+pub use index::BoundsIndex;
 mod kernel;
 mod leads;
 pub mod medial;

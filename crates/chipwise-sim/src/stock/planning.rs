@@ -186,41 +186,63 @@ pub fn sweep(
             Ok((id, layers))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let profiling = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+    let start = std::time::Instant::now();
     let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
+    if profiling {
+        eprintln!(
+            "planning stock: {} moves compiled to {} slabs in {:.3} ms",
+            moves.len(),
+            sweeps.len(),
+            start.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     let uncut_box = starts_as_uncut_box && sweeps.is_empty();
     if previous_sweeps.len() + sweeps.len() >= UNCUT as usize {
         return Err("Planning history exceeds the sweep index budget".into());
     }
     let offset = previous_sweeps.len() as u32;
-    let sweep_axis = |axis: usize| {
-        let initial = previous.map_or_else(
-            || {
-                shape
-                    .cylinder()
-                    .map_or(InitialStock::Box, InitialStock::Cylinder)
-            },
-            |stock| InitialStock::Continued(stock.rays[axis].as_slice()),
-        );
-        sweep_grid(
-            grid,
-            axis,
-            Range::new(min[axis], max[axis]),
-            initial,
-            &sweeps,
-            offset,
-            None,
-            &NEVER_CANCELED,
-        )
-    };
-    // Each grid reads the same immutable history. Collect in axis order so
-    // removal sums and collision witnesses keep their original order.
-    let grids: Vec<_> = (0..3).into_par_iter().map(sweep_axis).collect();
-    let mut rays = std::array::from_fn(|_| Vec::new());
+    // The axes read the same immutable input but own disjoint ray grids.
+    // Leave aggregation in axis and ray order to preserve the exact sum,
+    // collision tie-breaking, and the first error when several axes fail.
+    let mut swept_rays = [Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+    swept_rays
+        .par_iter_mut()
+        .enumerate()
+        .for_each(|(axis, output)| {
+            let initial = previous.map_or_else(
+                || {
+                    shape
+                        .cylinder()
+                        .map_or(InitialStock::Box, InitialStock::Cylinder)
+                },
+                |stock| InitialStock::Continued(&stock.rays[axis]),
+            );
+            let start = std::time::Instant::now();
+            *output = sweep_grid(
+                grid,
+                axis,
+                Range::new(min[axis], max[axis]),
+                initial,
+                &sweeps,
+                offset,
+                None,
+                &NEVER_CANCELED,
+            );
+            if profiling && let Ok(output) = output {
+                eprintln!(
+                    "planning stock: axis {axis}, {} rays swept in {:.3} ms",
+                    output.len(),
+                    start.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        });
+    let [x, y, z] = swept_rays;
+    let rays = [x?, y?, z?];
     let mut remaining_mm3 = 0.0;
     let mut removed_mm3 = 0.0;
     let mut collisions = BTreeMap::new();
-    for (axis, (output, grid_result)) in rays.iter_mut().zip(grids).enumerate() {
-        *output = grid_result?;
+    for (axis, output) in rays.iter().enumerate() {
         let (u, v) = axes(axis);
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in output.iter().enumerate() {

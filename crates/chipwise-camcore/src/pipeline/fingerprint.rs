@@ -290,6 +290,9 @@ fn operation_hasher(
         h.mesh(obstacle.source.fingerprint_mesh()?);
     }
     h.mesh(env.part);
+    if !env.scene.authorized_removal().is_empty() {
+        h.write_value(env.scene.authorized_removal());
+    }
     Some(h)
 }
 

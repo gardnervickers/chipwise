@@ -51,6 +51,8 @@ pub struct OpEdit {
     pub tool_id: Option<String>,
     pub duplicate_of: Option<String>,
     ordered: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    enabled_edited: bool,
 }
 
 impl Draft {
@@ -210,7 +212,9 @@ impl Draft {
             op.params = Value::Null;
             op.readouts = Value::Null;
             op.status = None;
-            op.reason = None;
+            if op.enabled {
+                op.reason = None;
+            }
             op.regions.clear();
             if self.is_deleted(&op.id) {
                 op.enabled = false;
@@ -227,10 +231,9 @@ impl Draft {
                 || is_authored(op)
                 || op.orientation.is_some()
                 || !op.overrides.is_empty()
-                || self
-                    .ops
-                    .get(&op.id)
-                    .is_some_and(|edit| edit.ordered || edit.targets.is_some())
+                || self.ops.get(&op.id).is_some_and(|edit| {
+                    edit.ordered || edit.enabled_edited || edit.targets.is_some()
+                })
         });
         Ok(job)
     }
@@ -263,7 +266,9 @@ impl Draft {
                     op.geometry = before.geometry.clone();
                     op.geometry_frame = before.geometry_frame.clone();
                     op.overrides = before.overrides.clone();
-                    op.enabled = before.enabled;
+                    if self.is_deleted(&op.id) {
+                        op.enabled = before.enabled;
+                    }
                 }
                 op
             })
@@ -386,13 +391,17 @@ impl Draft {
                     after,
                 )?;
                 self.edit_op(Some(part), &id, body)?;
-                if kind == "adaptive" {
+                if let Some(strategy) = match kind {
+                    "adaptive" => Some("adaptive"),
+                    "pocket" | "pocket_roughing" => Some("pocket"),
+                    _ => None,
+                } {
                     self.ops
                         .get_mut(&id)
                         .unwrap()
                         .params
                         .entry("strategy")
-                        .or_insert(json!("adaptive"));
+                        .or_insert(json!(strategy));
                 }
                 // Automatic filters remain authorable and resolve with the plan.
                 // Check explicit geometry picks before committing the new operation.
@@ -632,6 +641,7 @@ impl Draft {
         }
         if let Some(enabled) = body.get("enabled") {
             op.enabled = enabled.as_bool().ok_or("enabled must be boolean")?;
+            edit.enabled_edited = true;
         }
         if let Some(name) = optional_text(body, "name")? {
             if name.trim().is_empty() || name.chars().count() > 160 {
@@ -1436,6 +1446,8 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("maxTilt", "max_tilt_deg"),
     ("nearRuledTolerance", "near_ruled_tolerance_mm"),
     ("tapMode", "tap_mode"),
+    ("threadDirection", "thread_direction"),
+    ("threadHand", "thread_hand"),
     ("pitch", "pitch_mm"),
     ("depthZ", "depth_z_mm"),
     ("holeEntryZ", "hole_entry_z_mm"),
@@ -1497,7 +1509,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     if key == "strategy" {
         if !matches!(
             value.as_str(),
-            Some("adaptive" | "offset" | "zigzag" | "raster" | "automatic" | "rest")
+            Some("adaptive" | "pocket" | "offset" | "zigzag" | "raster" | "automatic" | "rest")
         ) {
             return Some("Choose a supported strategy.".into());
         }
@@ -1514,6 +1526,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             "threadMill",
             "manual",
         ]),
+        "threadDirection" => Some(&["bottom_up", "top_down"]),
+        "threadHand" => Some(&["right", "left"]),
         "finishStrategy" => Some(&["automatic", "parallel", "waterline", "scallop"]),
         "restSource" => Some(&["in_process", "reference_tool"]),
         "pattern" => Some(&["parallel", "zigzag", "offset"]),

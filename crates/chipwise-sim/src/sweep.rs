@@ -98,6 +98,19 @@ impl Sweep {
         }
     }
 
+    /// A horizontal cylindrical sweep factors into a radial footprint and
+    /// an independent axial interval at exactly Cartesian orientation.
+    pub fn planar_axis(&self) -> Option<usize> {
+        if !matches!(self.radius, Radius::Linear { slope: 0.0, .. }) {
+            return None;
+        }
+        let axis = self.axis.iter().position(|&value| value.abs() == 1.0)?;
+        if self.delta[axis] != 0.0 || (0..3).any(|i| i != axis && self.axis[i] != 0.0) {
+            return None;
+        }
+        Some(axis)
+    }
+
     pub fn ray(&self, p: Point, direction: usize, limits: Range) -> Option<Range> {
         let mut e = [0.0; 3];
         e[direction] = 1.0;

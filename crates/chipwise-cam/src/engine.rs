@@ -34,6 +34,7 @@ mod next_swarf;
 pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 mod rest;
+mod roughing;
 pub(crate) mod stock;
 mod trace;
 
@@ -93,6 +94,13 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    ToolAssembly {
+        operation: String,
+        setup: String,
+        tool: String,
+        requested: f64,
+        mounted: f64,
+    },
     NoRest {
         operation: String,
         readouts: Value,
@@ -123,6 +131,16 @@ impl fmt::Display for NextPlanError {
                 write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::ToolAssembly {
+                operation,
+                setup,
+                tool,
+                requested,
+                mounted,
+            } => write!(
+                f,
+                "{operation}: Tool {tool} uses {mounted:.3} mm stickout in setup {setup}; this operation requests {requested:.3} mm. Use the setup's stickout or clear the override."
+            ),
             Self::NoRest { operation, .. } => {
                 write!(f, "{operation}: No rest cuts in the selected region.")
             }
@@ -224,6 +242,7 @@ impl NextRegistry {
             registry.register("facing", facing::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
+            registry.register("roughing", roughing::Planner::default());
             registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
@@ -234,6 +253,8 @@ impl NextRegistry {
             registry.register("drilling", holes::Planner);
             registry.register("reaming", holes::Planner);
             registry.register("tapping", holes::Planner);
+            registry.register("thread_mill", holes::Planner);
+            registry.register("thread", holes::Planner);
             registry.register("counterbore", holes::Planner);
             registry.register("bore", holes::Planner);
             registry.register("spot", holes::Planner);

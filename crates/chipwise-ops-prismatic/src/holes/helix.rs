@@ -1,40 +1,42 @@
-//! Full-interior helical milling with the final radius compensated for the tool.
+//! Chart passes for helical boring and internal thread milling.
 
 use std::f64::consts::TAU;
 
 use chipwise_camcore::{
     pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent},
-    pipeline::{OpInput, PlanError, Stage},
+    pipeline::{OpInput, PlanEnv, PlanError, Stage},
 };
 use chipwise_geom::{Point2, Vec2, plane2d::Seg2};
 use chipwise_toolpath::MoveKind;
 
 use super::{Cut, CutMode, invalid};
 
+mod thread;
+
 const MAX_SEGMENTS: usize = 100_000;
 
-pub(super) struct Bores(Vec<Pass>);
+pub(super) struct Interpolated(Vec<Pass>);
 
-impl Bores {
+impl Interpolated {
     pub(super) fn new(
         job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
         cuts: &[Cut],
         tool_radius: f64,
     ) -> Result<Self, PlanError> {
         let mut passes = Vec::new();
         let mut segment_count = 0;
         for cut in cuts {
-            let CutMode::Interpolate { orbit, pitch } = cut.mode else {
-                continue;
-            };
-            let path = pocket(job, cut, tool_radius, orbit, pitch, &mut segment_count)?;
-            let id = u32::try_from(passes.len())
-                .map_err(|_| invalid(job, Some(cut.mouth), "There are too many bore passes."))?;
-            passes.push(Pass::Chart {
-                info: PassInfo::cut(id, cut.tip_level),
-                path,
-                projection: None,
-            });
+            match cut.mode {
+                CutMode::Cycle(_) => (),
+                CutMode::Interpolate { orbit, pitch } => {
+                    let path = pocket(job, cut, tool_radius, orbit, pitch, &mut segment_count)?;
+                    push_pass(&mut passes, cut.tip_level, path);
+                }
+                CutMode::ThreadMill { .. } => {
+                    thread::passes(job, env, cut, &mut segment_count, &mut passes)?;
+                }
+            }
         }
         Ok(Self(passes))
     }
@@ -44,11 +46,20 @@ impl Bores {
     }
 }
 
-impl Pattern for Bores {
+impl Pattern for Interpolated {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         Ok(self.0.clone())
     }
+}
+
+fn push_pass(passes: &mut Vec<Pass>, depth: f64, path: ChartPath) {
+    // Generation is bounded by MAX_SEGMENTS and every pass uses a segment.
+    passes.push(Pass::Chart {
+        info: PassInfo::cut(passes.len() as u32, depth),
+        path,
+        projection: None,
+    });
 }
 
 fn pocket(
@@ -80,11 +91,7 @@ fn pocket(
     let seed = orbit / rings as f64;
     let center = cut.center;
     let mut level = cut.r_level;
-    let mut paths = Chain {
-        segments: Vec::new(),
-        depths: vec![level],
-        intents: Vec::new(),
-    };
+    let mut paths = Chain::new(level);
     for layer in 1..=layers {
         let next = if layer == layers {
             cut.tip_level
@@ -134,11 +141,7 @@ fn pocket(
         // Centre the tool before the linker withdraws it along the hole axis.
         paths.line(at, center, next, MoveKind::Cut);
     }
-    Ok(ChartPath {
-        segments: paths.segments,
-        depths: Some(paths.depths),
-        intent: Some(paths.intents),
-    })
+    Ok(paths.finish())
 }
 
 struct Chain {
@@ -148,6 +151,22 @@ struct Chain {
 }
 
 impl Chain {
+    fn new(level: f64) -> Self {
+        Self {
+            segments: Vec::new(),
+            depths: vec![level],
+            intents: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> ChartPath {
+        ChartPath {
+            segments: self.segments,
+            depths: Some(self.depths),
+            intent: Some(self.intents),
+        }
+    }
+
     fn push(&mut self, segment: Seg2, depth: f64, kind: MoveKind) {
         self.segments.push(segment);
         self.depths.push(depth);

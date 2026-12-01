@@ -39,6 +39,7 @@ Holes and circular pockets
     (55, 25, 8) faces [19]
   2 × Ø9 mm, 17 mm deep, through · axis [0.0, 0.0, -1.0]
     counterbore Ø15 × 8 mm
+    M10×1? Matches a standard metric fine or Unified tap drill. Check the drawing for thread and usable depth.
     (-30, -25, 25) faces [16, 35]
     (10, -25, 25) faces [17, 36]
   1 × Ø20 mm, 6 mm deep, blind · axis [0.0, 0.0, -1.0] · circular pocket
@@ -63,9 +64,9 @@ Tool fit
   hole (38, -20, 15) faces [40, 43] · fits (drill-4.2) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
   hole (38, 0, 15) faces [41, 44] · fits (drill-4.2) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
   hole (38, 20, 15) faces [42, 45] · fits (drill-4.2) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
-  hole (-30, -25, 25) faces [16, 35] · fits (drill-9) · Tool fits the measured diameter or width and axial reach.
+  hole (-30, -25, 25) faces [16, 35] · fits (drill-9) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
     Ø15 × 8 mm mouth · flat-12
-  hole (10, -25, 25) faces [17, 36] · fits (drill-9) · Tool fits the measured diameter or width and axial reach.
+  hole (10, -25, 25) faces [17, 36] · fits (drill-9) · Drill fits. Tap candidates apply if the drawing confirms the inferred thread.
     Ø15 × 8 mm mouth · flat-12
   hole (55, -25, 8) faces [18] · fits (drill-6) · Tool fits the measured diameter or width and axial reach.
   hole (55, 25, 8) faces [19] · fits (drill-6) · Tool fits the measured diameter or width and axial reach.

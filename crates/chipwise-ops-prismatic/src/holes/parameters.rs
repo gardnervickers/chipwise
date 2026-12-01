@@ -4,12 +4,12 @@ use std::f64::consts::PI;
 
 use chipwise_camcore::{
     feeds::cycle_feed,
-    pipeline::{OpInput, PlanEnv, PlanError},
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
 };
 use chipwise_cutter::CutterShape;
 use chipwise_toolpath::{CycleKind, HoleCycle, MoveKind};
 
-use super::{CutMode, Hole, HoleKind, Holes, invalid};
+use super::{CutMode, Hole, HoleKind, Holes, ThreadMillForm, invalid};
 
 impl Holes {
     pub(super) fn validate(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<(), PlanError> {
@@ -56,6 +56,11 @@ impl Holes {
                 .is_some_and(|lift| self.peck_mm.is_none_or(|peck| lift >= peck))
             || self.peck_mm.is_some() && self.dwell_s.is_some()
             || self.kind == HoleKind::Tapping && self.dwell_s.is_some()
+            || self.kind == HoleKind::ThreadMill && self.dwell_s.is_some()
+            || (self.kind == HoleKind::ThreadMill) != self.thread_mill.is_some()
+            || self
+                .thread_mill
+                .is_some_and(|settings| settings.radial_passes == 0)
             || self.bore_stop
                 && (!matches!(self.kind, HoleKind::Bore | HoleKind::Reaming)
                     || self.dwell_s.is_some())
@@ -82,6 +87,12 @@ impl Holes {
             || !positive(hole.diameter_mm)
             || hole.tip_depth_mm.is_some_and(|a| !positive(a))
             || hole.thread_pitch_mm.is_some_and(|a| !positive(a))
+            || hole.thread.is_some_and(|thread| {
+                !positive(thread.pitch_mm)
+                    || !positive(thread.depth_mm)
+                    || !positive(thread.major_diameter_mm)
+                    || thread.major_diameter_mm + 1e-6 < hole.diameter_mm
+            })
         {
             return Err(invalid(
                 job,
@@ -92,20 +103,43 @@ impl Holes {
         Ok(())
     }
 
-    fn pitch(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
-        match (self.tap_pitch_mm, hole.thread_pitch_mm) {
-            (Some(tool), Some(feature)) if (tool - feature).abs() > 1e-6 => Err(invalid(
+    pub(super) fn pitch(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
+        let feature_pitch = hole
+            .thread
+            .map(|thread| thread.pitch_mm)
+            .or(hole.thread_pitch_mm);
+        match (self.tap_pitch_mm, feature_pitch) {
+            (Some(tool), Some(feature)) if (tool - feature).abs() > 1e-6 => Err(PlanError::new(
+                &job.op,
+                Stage::Pattern,
+                Some(hole.mouth),
+                PlanErrorKind::ThreadPitchMismatch {
+                    tool_pitch_mm: tool,
+                    thread_pitch_mm: feature,
+                },
+                format!(
+                    "The catalog tool pitch {tool} mm does not match the selected thread pitch {feature} mm."
+                ),
+            )),
+            (None, _) if self.requires_tool_pitch(hole) => Err(invalid(
                 job,
                 Some(hole.mouth),
-                "The tap pitch does not match the selected feature thread.",
+                "The selected cutter needs a catalog pitch for this thread.",
             )),
-            (Some(pitch), _) | (_, Some(pitch)) => Ok(pitch),
+            (_, Some(pitch)) | (Some(pitch), None) => Ok(pitch),
             _ => Err(invalid(
                 job,
                 Some(hole.mouth),
                 "Specify a pitch for rigid tapping.",
             )),
         }
+    }
+
+    fn requires_tool_pitch(&self, hole: &Hole) -> bool {
+        self.kind == HoleKind::Tapping && hole.thread.is_some()
+            || self
+                .thread_mill
+                .is_some_and(|mill| mill.form == ThreadMillForm::MultiForm)
     }
 
     fn spot_diameter(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
@@ -160,9 +194,12 @@ impl Holes {
                     };
                     hole.depth_mm + point_height(self.tool_diameter_mm) + extra
                 }
-                HoleKind::Tapping => {
+                HoleKind::Tapping if hole.thread.is_none() => {
                     let pitch = self.pitch(job, hole)?;
                     hole.depth_mm - self.tap_lead_mm.unwrap_or(pitch)
+                }
+                HoleKind::Tapping | HoleKind::ThreadMill => {
+                    hole.thread.map_or(hole.depth_mm, |thread| thread.depth_mm)
                 }
                 _ => hole.depth_mm,
             }
@@ -172,6 +209,17 @@ impl Holes {
                 job,
                 Some(hole.mouth),
                 "Allowances leave no positive machining depth.",
+            ));
+        }
+        if matches!(self.kind, HoleKind::Tapping | HoleKind::ThreadMill)
+            && hole
+                .thread
+                .is_some_and(|thread| depth > thread.depth_mm + 1e-8)
+        {
+            return Err(invalid(
+                job,
+                Some(hole.mouth),
+                "The requested cutting depth exceeds the recognized thread depth.",
             ));
         }
         Ok(depth)
@@ -194,10 +242,38 @@ impl Holes {
                 "The cutter and requested hole diameter are incompatible.",
             )
         };
+        if self.kind == HoleKind::ThreadMill {
+            let (Some(thread), Some(settings)) = (hole.thread, self.thread_mill) else {
+                return Err(invalid(
+                    job,
+                    Some(hole.mouth),
+                    "Thread milling requires a recognized internal thread.",
+                ));
+            };
+            let pilot_orbit = (hole.diameter_mm - tool) / 2.0;
+            let finish_orbit = (thread.major_diameter_mm - tool) / 2.0 - self.radial_stock_mm;
+            if pilot_orbit <= 0.0 || finish_orbit <= 0.0 || finish_orbit + 1e-8 < pilot_orbit {
+                return Err(invalid_diameter());
+            }
+            let pitch = self.pitch(job, hole)?;
+            return Ok((
+                CutMode::ThreadMill {
+                    pilot_orbit,
+                    finish_orbit,
+                    pitch,
+                    settings,
+                },
+                finish_orbit + tool / 2.0,
+            ));
+        }
         if !positive(diameter)
             || (!matches!(self.kind, HoleKind::SpotDrill | HoleKind::Tapping)
                 && tool > diameter + tol)
             || (self.kind == HoleKind::Reaming && !diameter_match)
+            || (self.kind == HoleKind::Tapping
+                && hole.thread.is_some_and(|thread| {
+                    (thread.major_diameter_mm - tool).abs() > 1e-6 || self.radial_stock_mm > 0.0
+                }))
         {
             return Err(invalid_diameter());
         }
