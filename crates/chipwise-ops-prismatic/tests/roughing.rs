@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex, time::Instant};
 
 use chipwise_camcheck::{
     Case, L4Options, NamedTransform, Operation,
+    benchmark::{ColdPlanTimings, cold_plan_trials},
     gate::{Gate, Location, standard_gates},
     posted::post_case,
     roughing::{CuttingQuality, CycleSplit, MaterialSide, MoveEngagement, leading_contact},
@@ -511,7 +512,13 @@ fn plan_coupon(
     rotation: DQuat,
     pocket: bool,
     cut_direction: CutDirection,
-) -> (Case, Rigid<Part, Part>, f64, f64, BTreeMap<String, f64>) {
+) -> (
+    Case,
+    Rigid<Part, Part>,
+    ColdPlanTimings,
+    f64,
+    BTreeMap<String, f64>,
+) {
     let frame = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
     let mount = frame.inverse();
     let mut case = fixture::annulus(center).transformed(&frame).unwrap();
@@ -539,22 +546,41 @@ fn plan_coupon(
         entry_feed_mm_min: ENTRY_FEED,
     };
     let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adapt };
-    let run = |threads, profile| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .unwrap()
-            .install(|| {
-                let start = Instant::now();
-                let path = build(&case, &chart, pattern, &stock, mount, params, profile);
-                let seconds = start.elapsed().as_secs_f64();
-                (path, seconds)
-            })
-    };
-    let profile = Profile::default();
-    let (path, seconds) = run(4, Some(&profile));
-    let path = path.unwrap_or_else(|error| panic!("coupon plan after {seconds:.6} s: {error}"));
-    let (repeat, single_seconds) = run(1, None);
+    let mut reference = None;
+    let ((path, profile), timings) = cold_plan_trials(
+        "roughing coupon:",
+        || {
+            let profile = Profile::default();
+            let path = build(
+                &case,
+                &chart,
+                pattern,
+                &stock,
+                mount,
+                params,
+                Some(&profile),
+            )
+            .unwrap_or_else(|error| panic!("coupon plan: {error}"));
+            (path, profile)
+        },
+        |(path, _)| {
+            let bytes = serde_json::to_vec(path).unwrap();
+            let reference = reference.get_or_insert_with(|| bytes.clone());
+            assert!(
+                *reference == bytes,
+                "cold coupon trials produced different paths"
+            );
+        },
+    );
+    let single = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let (repeat, single_seconds) = single.install(|| {
+        let start = Instant::now();
+        let path = build(&case, &chart, pattern, &stock, mount, params, None);
+        (path, start.elapsed().as_secs_f64())
+    });
     let mut repeated_case = case.clone();
     repeated_case.operations.push(operation(repeat.unwrap()));
     case.operations.push(operation(path));
@@ -570,13 +596,14 @@ fn plan_coupon(
         post_case(&case, l4).unwrap().program.text,
         post_case(&repeated_case, l4).unwrap().program.text
     );
-    (case, frame, seconds, single_seconds, profile.seconds())
+    (case, frame, timings, single_seconds, profile.seconds())
 }
 
 fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64) {
     let params = parameters();
-    let (case, frame, elapsed, single_elapsed, profile) =
+    let (case, frame, timings, single_elapsed, profile) =
         plan_coupon(center, rotation, pocket, params.cut_direction);
+    let elapsed = timings.min_s;
     let part_center = frame
         .apply_point(chipwise_geom::PointIn::new(center.extend(0.0)))
         .into_inner();
@@ -658,8 +685,8 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
         None,
     ));
     eprintln!(
-        "roughing coupon pocket={pocket} plan {elapsed:.6}s with four workers, {single_elapsed:.6}s with one, levels {actual:?}, engagement peak/p95/MAE {:.1}/{:.1}/{:.1} degrees, lifts {lift_count} in {lift_time:.3}s",
-        load.peak, load.p95, load.mae,
+        "roughing coupon pocket={pocket} plan {elapsed:.6}s min, {:.6}s median, {:?} s with {} workers, {single_elapsed:.6}s with one, levels {actual:?}, engagement peak/p95/MAE {:.1}/{:.1}/{:.1} degrees, lifts {lift_count} in {lift_time:.3}s",
+        timings.median_s, timings.trials_s, timings.rayon_threads, load.peak, load.p95, load.mae,
     );
     if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
         let dir = PathBuf::from(target).join("wp22").join("coupons");
@@ -679,6 +706,7 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
             "plan_time_s": elapsed,
             "plan_time_one_worker_s": single_elapsed,
             "plan_stages_s": profile,
+            "plan_timing": timings,
             "sim_spacing_mm": PITCH,
             "levels_mm": actual,
             "engagement_max_deg": load.peak,

@@ -2,20 +2,20 @@
   "spacing_mm": 0.25,
   "top": {
     "summary": {
-      "remainingMm3": 242571.35317596336,
+      "remainingMm3": 242383.30374474748,
       "leftoverMaxMm": 8.875,
       "gougeMaxMm": 0.006418732460588217,
       "collisions": 0
     },
-    "posted_moves": 136451
+    "posted_moves": 77196
   },
   "bottom": {
     "gouges": 0,
     "gouge_max_mm": 0.0,
     "collisions": 0,
     "rapids_through_stock": 0,
-    "posted_moves": 30408,
-    "roughing_posted_moves": 27392,
-    "remaining_mm3": 221051.49649069074
+    "posted_moves": 13783,
+    "roughing_posted_moves": 10274,
+    "remaining_mm3": 220829.73533630543
   }
 }

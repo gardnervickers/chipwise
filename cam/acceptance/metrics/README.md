@@ -146,6 +146,14 @@ nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --pr
 nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-ops-rotary auto_index -- --nocapture
 ```
 
+The [adaptive roughing](adaptive/) and [pocket](pocket/) reports come from
+ignored STEP and annulus posted replay tests. The plan budget uses the
+fastest of three cold planner runs with a dedicated four-worker Rayon pool.
+The reports record every sample and the median in seconds. Each trial starts
+with fresh planner state, and the test compares canonical output across all
+trials before replaying the fastest plan. The STEP timing starts after STEP
+analysis, and the annulus timing starts after fixture construction.
+
 ## Try-out server
 
 ```sh

@@ -8,7 +8,7 @@ mod traversal;
 
 pub use levels::{AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel};
 
-use std::f64::consts::PI;
+use std::{cmp::Reverse, f64::consts::PI};
 
 use chipwise_camcore::{
     link::LinkOptions,
@@ -120,18 +120,7 @@ impl Pattern for Adaptive<'_> {
         // All levels read the same incoming stock. Each owns its sweep
         // history, so cavity preparation can also overlap the base kernels.
         let (mut results, extra) = rayon::join(
-            || {
-                schedule
-                    .par_iter()
-                    .zip(&sections)
-                    .map(|(&level, section)| {
-                        (
-                            level.depth,
-                            self.generate_level(ctx, level, top, section, false),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            },
+            || self.generate_base_levels(ctx, &schedule, top, &sections),
             || {
                 if !self.levels.refines_sloping_pockets() {
                     return Ok(Vec::new());
@@ -183,6 +172,34 @@ impl Pattern for Adaptive<'_> {
 }
 
 impl Adaptive<'_> {
+    fn generate_base_levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        schedule: &[RoughingLevel],
+        top: f64,
+        sections: &[AdaptiveSection],
+    ) -> Vec<(f64, Result<Vec<Pass>, PlanError>)> {
+        let mut results: Vec<_> = (0..schedule.len()).map(|_| None).collect();
+        let mut work: Vec<_> = schedule.iter().zip(sections).zip(&mut results).collect();
+        // Empty pockets and open-only levels can finish in a fraction of the
+        // time an enclosed group needs for entry, steering and recovery.
+        // Start multi-component levels first and let workers claim one level
+        // at a time. Output order still follows depth.
+        work.sort_by_key(|((_, section), _)| Reverse(section.centre_domain.components().len()));
+        rayon::scope_fifo(|scope| {
+            for ((&level, section), result) in work {
+                scope.spawn_fifo(move |_| {
+                    *result = Some(self.generate_level(ctx, level, top, section, false));
+                });
+            }
+        });
+        schedule
+            .iter()
+            .zip(results)
+            .map(|(level, result)| (level.depth, result.unwrap()))
+            .collect()
+    }
+
     fn generate_level(
         &self,
         ctx: &PatternCtx<'_>,

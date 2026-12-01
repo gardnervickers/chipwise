@@ -7,6 +7,7 @@ use chipwise_geom::{Aabb2, Point2, Vec2};
 /// depth. The caller still checks non-cutting tool surfaces and fixed obstacles.
 pub struct ClearedPlane {
     radius: f64,
+    execution_margin: f64,
     chords: Vec<Chord>,
     bins: HashMap<[i64; 2], Vec<usize>>,
     stations: HashSet<[u64; 2]>,
@@ -24,6 +25,7 @@ impl ClearedPlane {
     pub fn new(radius: f64) -> Self {
         Self {
             radius,
+            execution_margin: 0.0,
             chords: Vec::new(),
             bins: HashMap::new(),
             stations: HashSet::new(),
@@ -35,6 +37,13 @@ impl ClearedPlane {
     /// Fixed objects and all non-cutting tool surfaces still require checks.
     pub fn with_stock_bound(mut self, stock: Option<Aabb2>) -> Self {
         self.stock = stock;
+        self
+    }
+
+    /// Require room for execution error when replacing the original cut
+    /// chord. End disks still reuse exactly the same posted stations.
+    pub fn with_execution_margin(mut self, margin: f64) -> Self {
+        self.execution_margin = margin;
         self
     }
 
@@ -102,7 +111,7 @@ impl ClearedPlane {
         let centre = from + (u + v) * 0.5;
         let vertices = [from, from + u, from + v, from + u + v];
         let scale = from.abs().max(centre.abs()).max_element() + self.radius;
-        let guard = 128.0 * f64::EPSILON * scale;
+        let guard = 128.0 * f64::EPSILON * scale + self.execution_margin;
         let outside = self.stock.is_some_and(|stock| {
             let bounds = Aabb2::from_points(vertices).expanded(guard);
             !bounds.intersects(&stock)
@@ -189,5 +198,23 @@ mod tests {
             cleared.cut(to, Point2::new(7.0, y));
             assert_eq!(cleared.contains(from, to), y == -3.0);
         }
+    }
+
+    #[test]
+    fn a_shortcut_needs_room_for_posted_rounding() {
+        let a = Point2::ZERO;
+        let b = Point2::new(6.0, 0.0);
+        let footprint = |margin| {
+            let mut cleared = ClearedPlane::new(2.0).with_execution_margin(margin);
+            cleared.cut(a - Point2::X, a);
+            cleared.cut(b, b + Point2::X);
+            for y in [-1.0, 1.0] {
+                let offset = Point2::new(0.0, y);
+                cleared.cut(a - Point2::X + offset, b + Point2::X + offset);
+            }
+            cleared
+        };
+        assert!(footprint(0.01).contains(a, b));
+        assert!(!footprint(1.10).contains(a, b));
     }
 }
