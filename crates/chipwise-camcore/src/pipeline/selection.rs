@@ -60,6 +60,10 @@ impl Pattern for SelectedPattern<'_> {
         self.pattern.generate(ctx)
     }
 
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
+    }
+
     fn generate_selected(
         &self,
         ctx: &PatternCtx<'_>,
