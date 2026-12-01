@@ -475,6 +475,10 @@ fn air_cut_fraction(
 // An uncut slot measures 180°, and the 130° gate leaves margin for entry
 // from the rounded boundary of the prior envelope.
 fn angular_engagement() -> Expected {
+    // Sample a common axial slice within 1 µm. Tilted posted coordinates
+    // round nominally equal heights independently. The floor gate measures
+    // the retained allowance separately.
+    const AXIAL_SLICE_RESOLUTION_MM: f64 = 0.001;
     let limit = Threshold::with_spacing(130.0, 0.0);
     Expected::custom(
         "rest/max-sampled-engagement-deg",
@@ -509,10 +513,10 @@ fn angular_engagement() -> Expected {
                             let (sin, cos) = angle.sin_cos();
                             let q = tip + SMALL_FLAT_RADIUS * (cos * heading + sin * across);
                             let outside = (q.abs() - Point2::splat(FIRST_CENTRE)).max(Point2::ZERO);
-                            (height + 1e-8 < ALLOWANCE
+                            (height + AXIAL_SLICE_RESOLUTION_MM < ALLOWANCE
                                 || outside.length_squared() > FIRST_FLAT_RADIUS.powi(2))
                                 && !completed.iter().any(|&(a, b, cut_height)| {
-                                    if cut_height > height + 1e-8 {
+                                    if cut_height > height + AXIAL_SLICE_RESOLUTION_MM {
                                         return false;
                                     }
                                     let s = b - a;
