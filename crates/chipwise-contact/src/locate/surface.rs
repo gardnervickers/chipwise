@@ -112,6 +112,22 @@ impl Floor {
         self.cap.start.z
     }
 
+    pub(super) fn spherical_nose(&self) -> Option<(f64, f64)> {
+        let side = self.side?;
+        let Curve::Circle {
+            cr: 0.0,
+            cz,
+            radius,
+            axial_sign: -1.0,
+            radial_sign: 1.0,
+        } = side.curve
+        else {
+            return None;
+        };
+        (side.start.r == 0.0 && side.end.z == cz)
+            .then_some((cz, radius.max(side.end.r).max(cz - side.start.z)))
+    }
+
     pub(super) fn radius(&self) -> f64 {
         self.side.map_or(self.cap.end.r, |p| p.end.r)
     }

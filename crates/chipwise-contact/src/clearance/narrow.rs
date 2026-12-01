@@ -77,6 +77,12 @@ pub(super) struct Distance {
     pub legacy_lower_range: Option<[f64; 2]>,
 }
 
+#[derive(Default)]
+struct Separation<'a> {
+    axial: Option<&'a AxialBounds>,
+    cartesian: bool,
+}
+
 pub(super) fn distance(
     source: &dyn DistanceSource,
     placed: &PlacedTool,
@@ -85,7 +91,13 @@ pub(super) fn distance(
     precision: Precision,
 ) -> Result<Distance, ContactError> {
     distance_impl(
-        source, placed, solid, exclusion, precision, true, None, false,
+        source,
+        placed,
+        solid,
+        exclusion,
+        precision,
+        true,
+        Separation::default(),
     )
 }
 
@@ -95,11 +107,17 @@ pub(super) fn query_distance(
     solid: &Solid,
     exclusion: Option<Exclusion>,
     precision: Precision,
-    axis: Option<&AxialBounds>,
+    axial: Option<&AxialBounds>,
     cartesian: bool,
 ) -> Result<Distance, ContactError> {
     distance_impl(
-        source, placed, solid, exclusion, precision, true, axis, cartesian,
+        source,
+        placed,
+        solid,
+        exclusion,
+        precision,
+        true,
+        Separation { axial, cartesian },
     )
 }
 
@@ -126,8 +144,7 @@ fn distance_impl(
     exclusion: Option<Exclusion>,
     precision: Precision,
     fast: bool,
-    axial: Option<&AxialBounds>,
-    cartesian: bool,
+    Separation { axial, cartesian }: Separation<'_>,
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
         witness: None,
@@ -1121,7 +1138,13 @@ mod tests {
                         };
                         let run = |fast| {
                             distance_impl(
-                                &source, &placed, solid, None, precision, fast, None, false,
+                                &source,
+                                &placed,
+                                solid,
+                                None,
+                                precision,
+                                fast,
+                                Separation::default(),
                             )
                             .unwrap()
                         };
