@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { drawPanelPreview } from './selection-preview.js';
 import { cutterProfile, jointsAt, poseAt, revolvedSections, sweepAt, volumeBrickSize } from './simulation.js';
 
 const axes = {
@@ -116,7 +117,7 @@ export class Viewport {
     this.partFrame.matrixAutoUpdate = false;
     this.scene.add(this.partFrame);
     this.layers = {};
-    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Volume','Selection','Hover']) {
+    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Volume','Selection','Hover','Preview']) {
       this.layers[name] = new THREE.Group();
       (fixedLayers.has(name) ? this.scene : this.partFrame).add(this.layers[name]);
     }
@@ -205,6 +206,7 @@ export class Viewport {
     this.bounds = undefined;
     this.pathMaterials = [];
     this.hoverKey = undefined;
+    this.previewKey = undefined;
     this.setPicking(null);
     this.fitted = false;
     this.trail = undefined;
@@ -225,6 +227,7 @@ export class Viewport {
   setMesh(layer, scene, color, opacity = 1) {
     const group = this.layers[layer];
     clear(group);
+    if (layer === 'Part' || layer === 'Fixtures') this.previewKey = undefined;
     if (layer === 'Part') this.showHover();
     let hasPartEdges = false;
     if (layer === 'Part') scene.traverse((object) => {
@@ -362,9 +365,9 @@ export class Viewport {
   }
 
   setPicking(mode, resolveHover) {
+    this.resolveHover = resolveHover;
     if (mode === this.pickMode) return;
     this.pickMode = mode;
-    this.resolveHover = resolveHover;
     this.host.classList.toggle('geometry-picking',Boolean(mode));
     this.showHover();
   }
@@ -423,7 +426,8 @@ export class Viewport {
   }
 
   clearDisplayGeometry(frameChanged, fixtureInputs) {
-    for (const name of ['Stock','Origin','Selection','Hover']) clear(this.layers[name]);
+    for (const name of ['Stock','Origin','Selection','Hover','Preview']) clear(this.layers[name]);
+    this.previewKey = undefined;
     if (frameChanged || this.fixtureInputs !== fixtureInputs) clear(this.layers.Fixtures);
     this.fixtureInputs = fixtureInputs;
     this.partPending = true;
@@ -437,6 +441,17 @@ export class Viewport {
     this.mappedFinding = undefined;
     this.showFinding();
     this.toolpaths([]);
+  }
+
+  panelPreview(panel, op, setup, features) {
+    const key = this.renderer && op && !this.partPending && ['boundary','limits','axis'].includes(panel?.key)
+      ? JSON.stringify([op.id,panel.rev,panel.key,panel.draft,panel.pickPoint,panel.axisPreview?.result]) : '';
+    if (key === this.previewKey && (!key || features === this.previewFeatures)) return;
+    this.previewKey = key;
+    this.previewFeatures = key ? features : null;
+    clear(this.layers.Preview);
+    if (key) drawPanelPreview(this.layers.Preview,this.layers.Part,this.layers.Fixtures,panel,op,setup,features || []);
+    this.render();
   }
 
   toolpaths(paths) {

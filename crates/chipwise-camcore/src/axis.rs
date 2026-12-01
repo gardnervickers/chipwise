@@ -10,9 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{pattern::PassInfo, pipeline::FingerprintHasher};
 
+pub(crate) mod accessible;
 mod curvature_matched;
 mod policies;
 
+pub use accessible::{
+    AccessCandidate, AccessGuideSample, AccessRefusal, AccessRefusalReason, Accessible,
+    AccessibleOptions, AccessiblePass, AccessiblePiece, intersect_access_map,
+};
 pub use chipwise_kinematics::admissible::{Admissible, AzimuthRange, Projection};
 pub use curvature_matched::{BarrelMatch, CurvatureMatched};
 pub use policies::{
@@ -253,6 +258,11 @@ pub trait AxisPolicy: Send + Sync {
     fn tilt_limit(&self) -> Option<Admissible> {
         None
     }
+
+    /// Per-pass accessibility search to apply after locating the primary field.
+    fn accessible_options(&self) -> Option<&AccessibleOptions> {
+        None
+    }
 }
 
 /// Invalid input to a tool-axis policy.
@@ -386,6 +396,10 @@ impl AxisPolicy for AxisStack<'_> {
         self.tilt_limit
             .clone()
             .or_else(|| self.primary.tilt_limit())
+    }
+
+    fn accessible_options(&self) -> Option<&AccessibleOptions> {
+        self.primary.accessible_options()
     }
 }
 

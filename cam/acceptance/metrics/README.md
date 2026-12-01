@@ -125,6 +125,26 @@ nix develop -c cargo test --locked --profile ci -p chipwise-gate --test plan swa
 nix develop -c env CHIPWISE_ENFORCE_PLAN_BUDGET=1 cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture --test-threads=1
 ```
 
+The [accessibility baseline](access/strategy.fast.baseline.json) records
+dense point-query cross-checks on the pocket, blade and pinned mold mesh.
+Every measured clear direction passes the point query, and every blocked
+cell carries a verified witness. The mold's open tessellation and shifted
+contact mask leave the sampled cones unresolved apart from their exact
+direction certificates and the witnessed collisions at the flank. The
+recessed-floor case compares canonical
+and posted motion on table-table and head-head profiles through ISO TCP and
+LinuxCNC TCP. The paired holder-omission test uses the original assembly in
+posted replay to check that the fixture collision is detected.
+
+The [fixed-index coverage baseline](access/auto-index.fast.baseline.json)
+records the sampled area and ranked indexes for five pocketed faces across
+the bundled generic profiles. These reports are checked in their Rust tests.
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-gate --test plan access -- --nocapture
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-ops-rotary auto_index -- --nocapture
+```
+
 ## Try-out server
 
 ```sh

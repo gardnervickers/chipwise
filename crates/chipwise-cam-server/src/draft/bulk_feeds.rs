@@ -108,7 +108,7 @@ impl Draft {
                 .into());
         }
         for (id, patch) in &edits {
-            self.edit_op(id, patch)?;
+            self.edit_op(None, id, patch)?;
         }
         Ok(json!({"bulkEdit":{
             "applied":edits.iter().map(|(id, _)| id).collect::<Vec<_>>(),

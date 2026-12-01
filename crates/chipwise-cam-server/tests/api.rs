@@ -94,6 +94,42 @@ fn rev(job: &Value) -> u64 {
 }
 
 #[tokio::test]
+async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    let route = job.path("/setups/suggest-indexes");
+    let request = json!({"setup": setup, "tool": "bm3", "maxIndexes": 1});
+    let report = json_request("POST", &route, request.clone(), Some(1), StatusCode::OK).await;
+    assert_eq!(report["rev"], 1);
+    assert_eq!(report["setup"], setup);
+    assert_eq!(report["tool"], "bm3");
+    let indexes = report["suggestions"].as_array().unwrap();
+    assert_eq!(indexes.len(), 1);
+    assert_eq!(indexes[0]["index"]["axis"], json!([0.0, 0.0, 1.0]));
+    assert!(report["coveredAreaMm2"].as_f64().unwrap() > 0.0);
+    assert!(report["uncoveredAreaMm2"].as_f64().unwrap() > 0.0);
+    assert_eq!(job.plan(1).await["history"], initial["history"]);
+    json_request("POST", &route, request, Some(0), StatusCode::CONFLICT).await;
+    json_request(
+        "POST",
+        &route,
+        json!({"setup": setup, "tool": "outside-catalog"}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_request(
+        "POST",
+        &route,
+        json!({"setup": setup, "tool": "bm3", "faces": [u32::MAX]}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     // The shared router can reuse the usual cube's path across API tests.
     let mut step = CUBE.to_vec();
@@ -500,7 +536,7 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
             "/ops",
             json!({
                 "kind":"parallel", "setup":selected["setups"][0]["id"], "targets":targets,
-                "after":id, "toolId":"em6", "params":{"floorZ":-1.07,"containment":containment}
+                "after":id, "toolId":"em6", "params":{"floorZ":-1.07,"stickout":25,"containment":containment}
             }),
             rev(&selected),
         )
@@ -518,6 +554,66 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     assert_eq!(finish["toolId"], "em6");
     assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
     assert_eq!(finish["params"]["floorZ"]["source"], "override");
+    let reset = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{finish_id}"),
+            json!({"reset":["floorZ","stickout"]}),
+            rev(&planned),
+        )
+        .await;
+    let restored = job.plan(rev(&reset)).await;
+    let restored = op_by_id(&restored, finish_id);
+    for key in ["floorZ", "stickout"] {
+        assert!(restored["params"][key]["value"].is_number(), "{restored}");
+        assert_ne!(
+            finish["params"][key]["value"],
+            restored["params"][key]["value"]
+        );
+        assert_eq!(
+            finish["params"][key]["calc"],
+            restored["params"][key]["value"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn authored_cut_dimensions_show_the_value_of_resetting_each_dimension_alone() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let op = facing(&initial);
+    let path = format!("/ops/{}", op["id"].as_str().unwrap());
+    let override_value = |key: &str| op["params"][key]["value"].as_f64().unwrap() / 2.;
+    let (doc, woc) = (override_value("stepdown"), override_value("stepover"));
+    let changed = job
+        .edit(
+            "PATCH",
+            &path,
+            json!({"params":{"stepdown":doc,"stepover":woc}}),
+            rev(&initial),
+        )
+        .await;
+    let both = job.plan(rev(&changed)).await;
+    let reset_doc = job
+        .edit("PATCH", &path, json!({"reset":["stepdown"]}), rev(&both))
+        .await;
+    let reset_doc = job.plan(rev(&reset_doc)).await;
+    let reset_woc = job
+        .edit(
+            "PATCH",
+            &path,
+            json!({"params":{"stepdown":doc},"reset":["stepover"]}),
+            rev(&reset_doc),
+        )
+        .await;
+    let reset_woc = job.plan(rev(&reset_woc)).await;
+    for (key, reset) in [("stepdown", reset_doc), ("stepover", reset_woc)] {
+        let default = &facing(&reset)["params"][key]["value"];
+        let tag = &facing(&both)["params"][key];
+        assert!(default.is_number(), "{reset}");
+        assert_ne!(tag["value"], *default);
+        assert_eq!(tag["calc"], *default);
+    }
 }
 
 #[tokio::test]

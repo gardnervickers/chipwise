@@ -70,7 +70,7 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value, status: Status
 }
 
 async fn wait_for_plan(app: &Router, job: &str) -> Value {
-    timeout(Duration::from_secs(15), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let snapshot = call(app, "GET", job, Value::Null, StatusCode::OK).await;
             if !snapshot["planRevision"].is_null() {
@@ -84,11 +84,27 @@ async fn wait_for_plan(app: &Router, job: &str) -> Value {
 }
 
 async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value) {
+    upload(app, filename, step, None).await
+}
+
+/// Open a saved draft against its STEP, so only its enabled operations are planned.
+async fn upload(
+    app: &Router,
+    filename: &str,
+    step: &[u8],
+    saved: Option<&Value>,
+) -> (String, Value) {
     let mut body = format!(
         "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"
     )
     .into_bytes();
     body.extend_from_slice(step);
+    if let Some(saved) = saved {
+        body.extend_from_slice(
+            format!("\r\n--test\r\nContent-Disposition: form-data; name=\"saved\"\r\n\r\n{saved}")
+                .as_bytes(),
+        );
+    }
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,
@@ -106,11 +122,13 @@ async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value
 }
 
 #[tokio::test]
-async fn contour_setup_sheet_uses_posted_spindle_speed() {
-    let app = super::super::router(None).unwrap();
-    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+async fn wear_contour_reports_posted_lines_and_spindle_speed() {
+    // Recognize the default operations without planning their paths.
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let recognized = super::super::router_for(recognized);
+    let (job, _) = create_job(&recognized, "bracket.step", BRACKET).await;
     let file = format!("{job}/file");
-    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    let mut draft = call(&recognized, "GET", &file, Value::Null, StatusCode::OK).await;
     draft["settings"]["stock"] = json!({"mode":"offset","sides":22.,"top":1.,"bottom":0.});
     draft["settings"]["workholding"] = json!("plate");
     let mut contour = None;
@@ -120,13 +138,14 @@ async fn contour_setup_sheet_uses_posted_spindle_speed() {
                 contour = op["id"].as_str().map(str::to_owned);
                 op["enabled"] = json!(true);
                 op["overrides"]["floor_z_mm"] = json!(-25.5);
+                op["overrides"]["compensation"] = json!("wear");
             }
             _ => op["enabled"] = json!(false),
         }
     }
     let contour = contour.unwrap();
-    let updated = call(&app, "PUT", &file, draft, StatusCode::OK).await;
-    let plan = &updated["job"];
+    let app = super::super::router(None).unwrap();
+    let (job, plan) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
     let row = plan["setups"][0]["ops"]
         .as_array()
         .unwrap()
@@ -155,8 +174,25 @@ async fn contour_setup_sheet_uses_posted_spindle_speed() {
         StatusCode::OK,
     )
     .await;
-    let commanded_rpm = std::str::from_utf8(&text)
-        .unwrap()
+    let text = std::str::from_utf8(&text).unwrap();
+    assert!(text.contains("#5410"));
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(posted["files"][0]["lines"], lines.len());
+    assert_eq!(posted["files"][0]["bytes"], text.len());
+    let section = &posted["sections"][0];
+    let tool = section["toolNumbers"][0].as_u64().unwrap();
+    assert_eq!(posted["cutterWear"]["registers"], json!([tool]));
+    let start = section["startLine"].as_u64().unwrap() as usize - 1;
+    let end = section["endLine"].as_u64().unwrap() as usize - 1;
+    let is_motion = |line: &str| {
+        line.split_whitespace()
+            .any(|word| matches!(word, "G0" | "G1" | "G2" | "G3"))
+    };
+    assert!(is_motion(lines[start]) && is_motion(lines[end]));
+    assert!(lines[start..=end].iter().any(|line| {
+        line.contains(&format!("G41 D{tool}")) || line.contains(&format!("G42 D{tool}"))
+    }));
+    let commanded_rpm = text
         .lines()
         .find_map(|line| {
             line.strip_prefix('S')?

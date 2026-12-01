@@ -20,6 +20,12 @@ pub struct PlanTimings {
     pub pattern_ms: f64,
     /// Guide preparation and axis selection.
     pub axis_ms: f64,
+    /// Accessibility-map construction, graph search and candidate re-location.
+    #[serde(default)]
+    pub accessibility_ms: f64,
+    /// Sum of map construction times for individual passes, which may overlap.
+    #[serde(default)]
+    pub accessibility_map_ms: f64,
     /// Contact location.
     pub contact_ms: f64,
     /// Cutting-pose and chord clearance, including selection predicates.
@@ -62,6 +68,18 @@ pub struct PlanWork {
     /// Gaps inserted where a contact-dependent policy could not be certified.
     #[serde(default)]
     pub policy_splits: usize,
+    /// Direction cells queried for accessibility.
+    #[serde(default)]
+    pub access_cells_tested: usize,
+    /// Direction cells refined into subcells.
+    #[serde(default)]
+    pub access_cells_refined: usize,
+    /// Direction cells skipped by the contact-normal cone.
+    #[serde(default)]
+    pub access_cells_pruned: usize,
+    /// Direction cells certified using a neighbouring point's lower bound.
+    #[serde(default)]
+    pub access_cells_reused: usize,
     /// Individual projected contact queries, including work reported by adaptive queries.
     pub locate_calls: usize,
     /// Direct gouge checks at poses outside swept queries.
@@ -109,6 +127,10 @@ impl PlanWork {
             max_contact_policy_iterations,
             contact_policy_damping_steps,
             policy_splits,
+            access_cells_tested,
+            access_cells_refined,
+            access_cells_pruned,
+            access_cells_reused,
             locate_calls,
             pose_gouge_checks,
             pose_clearance_checks,
@@ -135,6 +157,10 @@ impl PlanWork {
             .max(max_contact_policy_iterations);
         self.contact_policy_damping_steps += contact_policy_damping_steps;
         self.policy_splits += policy_splits;
+        self.access_cells_tested += access_cells_tested;
+        self.access_cells_refined += access_cells_refined;
+        self.access_cells_pruned += access_cells_pruned;
+        self.access_cells_reused += access_cells_reused;
         self.locate_calls += locate_calls;
         self.pose_gouge_checks += pose_gouge_checks;
         self.pose_clearance_checks += pose_clearance_checks;
