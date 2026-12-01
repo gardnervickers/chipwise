@@ -301,17 +301,6 @@ pub(crate) fn level_region(
 ) -> Result<LevelOutcome, PlanError> {
     let ctx = residue.ctx;
     let frame = residue.frame;
-    let free = free_region(
-        residue,
-        contact,
-        domain,
-        height,
-        ctx.cutter.profile().max_radius(),
-        options,
-    )?;
-    if free.components().is_empty() {
-        return Ok(LevelOutcome::Ready(LevelRegion::default()));
-    }
     // Query inside the cutting slab. At a coplanar floor, the section below
     // would still include the plate that is intentionally retained.
     let sample_height = height + residue.settings.tolerance_mm * 0.5;
@@ -323,6 +312,23 @@ pub(crate) fn level_region(
         .map(|stock| stock.section(&section_frame, Some(domain), residue.settings.tolerance_mm))
         .transpose()
         .map_err(|error| invalid(ctx, error.to_string()))?;
+    if section
+        .as_ref()
+        .is_some_and(|section| section.region.components().is_empty())
+    {
+        return Ok(LevelOutcome::Ready(LevelRegion::default()));
+    }
+    let free = free_region(
+        residue,
+        contact,
+        domain,
+        height,
+        ctx.cutter.profile().max_radius(),
+        options,
+    )?;
+    if free.components().is_empty() {
+        return Ok(LevelOutcome::Ready(LevelRegion::default()));
+    }
     let weld_budget = ctx.tolerance.share(ToleranceStage::Tessellation);
     let origin = frame.point(Point2::ZERO, sample_height);
     let part_section = |weld| {
