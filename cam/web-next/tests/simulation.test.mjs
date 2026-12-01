@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, decodeVolume, jointsAt, poseAt, SimulationStockCache, sweepAt } from '../simulation.js';
+import { atTime, buildTimeline, decodeVolume, jointsAt, playbackRange, poseAt, selectionHead, SimulationStockCache, sweepAt } from '../simulation.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1, moves) =>
@@ -54,6 +54,32 @@ function assertPose(actual, {tip,axis,partMatrix,originMatrix}) {
   point(actual.partMatrix,partMatrix);
   point(actual.originMatrix,originMatrix);
 }
+
+test('operation focus keeps setup stock time and stops on its own last move at a shared boundary', () => {
+  const timeline = timelineFor([
+    segment(0,10,[0,0,0,0],[1,2,3,0]),
+    segment(10,25,[4,5,6,0],[7,8,9,0],{op:1}),
+    segment(25,40,[10,11,12,0],[13,14,15,0],{op:2}),
+  ]);
+  timeline.ops = [{id:'a',t0:0,t1:10},{id:'b',t0:10,t1:25},{id:'c',t0:25,t1:40}];
+  const ids = ['before','a','refused','off','b','c'];
+  const s = {step:'paths',op:'b',simSetup:'top',verified:true,verification:{rev:3},timeline,
+    job:{rev:3,setups:[{id:'top',ops:ids.map((id) => ({id,enabled:id !== 'off'}))}]}};
+  const range = playbackRange(s);
+  assert.deepEqual([range.t0,range.t1,range.playable],[10,25,true]);
+  const head = selectionHead(timeline,range,0);
+  assert.deepEqual(head,atTime(timeline,10));
+  assert.deepEqual(jointsAt(timeline,selectionHead(timeline,range,100)),Float64Array.from([7,8,9,0]));
+  for (const [op,status,time] of [['before','No path',0],['refused','No path',10],['off','Off',10]]) {
+    assert.deepEqual(playbackRange({...s,op}),{t0:time,t1:time,playable:false,status});
+  }
+  for (const state of [{...s,op:null},{...s,step:'sim'}]) {
+    assert.deepEqual(playbackRange(state),{t0:0,t1:40,playable:true,status:''});
+  }
+  for (const update of [{pending:true},{planning:true},{verified:false},{verification:{rev:2}}]) {
+    assert.equal(playbackRange({...s,...update}).playable,false);
+  }
+});
 
 test('posted times drive linear joints and include long rapids and operation boundaries', () => {
   const start = [0,0,0,0];

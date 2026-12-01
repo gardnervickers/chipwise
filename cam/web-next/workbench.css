@@ -19,6 +19,10 @@ p { margin:6px 0; }
   grid-template: "top top top" 60px "ready ready ready" 39px "tree view insp" minmax(0,1fr)
     / clamp(245px,18vw,310px) minmax(0,1fr) clamp(320px,23vw,385px);
 }
+.app[data-step="paths"] {
+  grid-template-areas:"top top top" "ready ready ready" "tree view insp" "tree dock insp";
+  grid-template-rows:60px 39px minmax(0,1fr) auto;
+}
 .app[data-step="setup"], .app[data-step="sim"] {
   grid-template: "top top" 60px "ready ready" 39px "view insp" minmax(0,1fr)
     / minmax(0,1fr) clamp(460px,36vw,610px);
@@ -80,6 +84,7 @@ p { margin:6px 0; }
 .op { width:100%; text-align:left; color:inherit; background:transparent; cursor:pointer;
   grid-template-columns:13px minmax(0,1fr) auto; gap:2px 8px; padding:9px 9px; align-items:baseline; border:none; }
 .op.sel,.setup-row[aria-selected=true] { background:var(--accent-bg); }
+.op.running .name::before { content:"▶"; margin-right:5px; color:var(--accent); font-size:10px; }
 .op .name,.op .meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .op .name { font-size:13px; font-weight:550; }
 .op.setup-row { grid-template-columns:minmax(0,1fr) auto; padding:10px 9px; }
@@ -173,6 +178,7 @@ dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-he
   .stepper { grid-column:1/-1; grid-row:2; }
   .job-tools { grid-row:1; grid-column:2; }
   .app:not(.empty) { overflow:auto; height:100dvh; grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
+  .app[data-step=paths] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" auto "tree" auto "insp" minmax(320px,auto) / minmax(0,1fr); }
   .app[data-step=sim] { grid-template:"top" auto "ready" auto "view" minmax(270px,40vh) "dock" auto "insp" minmax(320px,auto) / 1fr; }
   .app[data-step=post] { grid-template:"top" auto "ready" auto "insp" 1fr / 1fr; }
   .ready { min-height:39px; padding-inline:14px; }

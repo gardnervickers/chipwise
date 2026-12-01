@@ -1,13 +1,14 @@
 import { api } from './api.js';
 import { Workbench } from './workbench.js';
 import { Viewport } from './viewport.js';
-import { atTime, jointsAt, SimulationStockCache } from './simulation.js';
-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, isSimulationView, nameFor, note, refusalSetupPoint, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
+import { jointsAt, playbackRange, selectionHead, SimulationStockCache } from './simulation.js';
+import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, emptyProgramMessage, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, isSimulationView, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, featuresPanel, fillAddDialog, indexAtAngle, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
-import { canDownload, dock, postPanel, readiness, readinessDetails, setupInspector, simPanel, topBar, tree, viewportControls } from './views.js';
+import { canDownload, dock, postPanel, readiness, readinessDetails, setupInspector, simPanel, stockCaption, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
+const pickingDialog = (kind) => kind === 'targets' || kind === 'containment';
 const model = new Workbench();
 const s = model.s;
 const dialog = byId('dialog');
@@ -19,6 +20,7 @@ const viewport = new Viewport(byId('scene'), pick, (center,size) => {
 let modal;
 let restorePending;
 let lastPlaybackFrame;
+let range;
 let pendingJump;
 let refusalJump;
 const stockCache = new SimulationStockCache(viewport,
@@ -96,7 +98,12 @@ function render(reason) {
     currentSelection = undefined;
   }
   syncSimulation();
-  if (pendingJump && isSimulationView(s) && s.timeline) applyPendingJump();
+  range = playbackRange(s);
+  s.pickingStock = s.step === 'paths' && Boolean(s.geometryPick || s.selectionActive || pickingDialog(modal?.kind));
+  if (s.timeline && (s.step === 'paths' || isSimulationView(s))) {
+    if (!s.playbackStarted) setHead(range.t0);
+    if (pendingJump) applyPendingJump();
+  }
   if (!s.pending && submittedFields.size) {
     submittedFields.clear();
     priorMarkup.delete(byId('inspector'));
@@ -106,7 +113,6 @@ function render(reason) {
   const app = byId('app');
   app.classList.toggle('empty',!s.job);
   app.dataset.step = s.job ? s.step : 'empty';
-  byId('dock').hidden = !s.job || !isSimulationView(s) || Boolean(emptyProgramMessage(s.job));
   const [readinessClass, content] = readiness(s);
   byId('readiness').dataset.state = readinessClass;
   patch(byId('readiness'),content);
@@ -116,7 +122,7 @@ function render(reason) {
   patch(byId('tree'),waitingForSnapshot ? '' : tree(s));
   const view = byId('view');
   view.setAttribute('aria-busy',String(Boolean(s.pending || s.planning)));
-  byId('scene').hidden = !s.job || waitingForSnapshot || s.step === 'post';
+  byId('scene').hidden = !s.job || (waitingForSnapshot && s.step !== 'paths') || s.step === 'post';
   patch(byId('view-controls'),waitingForSnapshot ? '' : viewMarkup());
   if (codeTarget && s.step === 'post' && s.postFiles.length) {
     const section = s.postResult?.sections?.find(({op}) => op != null && op === codeTarget.op);
@@ -125,16 +131,18 @@ function render(reason) {
   }
   const panel = waitingForSnapshot ? hint('Loading the current job revision…') : inspectorPanel();
   patch(byId('inspector'),panel + (s.step === 'post' && s.message ? workbenchMessage() : ''));
-  patch(byId('dock'),waitingForSnapshot ? '' : dock(s));
+  const transport = dock(s);
+  byId('dock').hidden = !transport;
+  patch(byId('dock'),transport);
   updatePlayButton();
   if (modal?.kind === 'readiness') patch(byId('dialog-details'), currentReadinessDetails());
   if (modal?.kind === 'tool-library') patch(byId('dialog-details'),toolLibraryDialog(s.tools));
   if (modal?.kind === 'targets' && modal.draft) updateTargetDialog();
   if (modal?.kind === 'summary') byId('job-summary').textContent = !waitingForSnapshot && s.summary || 'Loading job summary…';
   if (modal?.kind === 'log') byId('job-log').textContent = s.log.join('\n');
-  updatePlaybackText();
   focusCodeTarget();
   reflectScene(reason);
+  updatePlaybackText();
   model.maybePost();
 }
 
@@ -172,15 +180,24 @@ function reflectScene(reason) {
     currentSelection = s.selected;
   }
   const sim = isSimulationView(s);
-  const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
+  const paths = s.step === 'paths';
+  const picking = !sim && s.job.rev >= model.revFloor && !s.drawing &&
+    (s.layers.Part || s.pickingStock) && (s.geometryPick || s.selectionActive);
   viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
-  const finding = sim && currentFinding();
+  const finding = (sim || paths) && currentFinding();
   viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),Boolean(refusalJump || finding && blocksPosting(finding)));
-  const layers = s.planning ? {...s.layers,Toolpaths:false,Rapids:false} : s.layers;
+  let layers = s.layers;
+  if ((sim || paths) && (!s.verified || s.planning || s.pending)) {
+    layers = {...layers,Part:true,Stock:false,Fixtures:false,Toolpaths:false,Rapids:false};
+  } else if (paths && s.op && s.timeline && !range.playable) {
+    layers = {...layers,Toolpaths:false,Rapids:false};
+  } else if (s.planning) layers = {...layers,Toolpaths:false,Rapids:false};
   viewport.visibility(layers,(s.step === 'paths' || s.selectedOnly) ? s.op : null,{
-    sim,simulation:s.simulation,colour:s.colour,drawing:s.drawing,
+    sim:(sim && s.verified && !s.pending && !s.planning) || (paths && Boolean(s.timeline)),toolpaths:paths,picking:s.pickingStock,
+    simulation:paths ? {stock:s.layers.Stock,tool:s.playbackStarted,trail:false} : s.simulation,
+    colour:paths ? 'Plain' : s.colour,drawing:s.drawing,
   });
-  if (sim && s.timeline?.count) viewport.move(s.timeline,s.playhead,s.jointValues,s.simulation.view,!s.playing);
+  if ((sim || paths) && s.timeline?.count) moveTool();
 }
 
 model.addEventListener('change', (event) => render(event.detail));
@@ -227,6 +244,11 @@ function openDialog(title, details, { submit, submitText = 'OK', cancel = 'Cance
   dialog.classList.toggle('drawer',kind === 'readiness');
   if (kind === 'readiness') dialog.show();
   else dialog.showModal();
+  if (pickingDialog(kind)) {
+    pendingJump = undefined;
+    restPlayback();
+    render();
+  }
 }
 
 function closeDialog() {
@@ -235,6 +257,7 @@ function closeDialog() {
   if (dialog.open) dialog.close();
   if (trigger?.isConnected) trigger.focus({preventScroll:true});
   else if (kind === 'readiness') byId('readiness')?.querySelector('[data-action="readiness-details"]')?.focus({preventScroll:true});
+  if (pickingDialog(kind)) render();
 }
 
 dialog.addEventListener('cancel',(event) => { event.preventDefault(); if (modal?.kind === 'restore') restorePending = null; closeDialog(); });
@@ -251,6 +274,7 @@ function setStep(step) {
   if (!s.job) return;
   if (step === 'setup' && s.step !== 'setup') s.previousStep = s.step;
   if (step !== s.step) {
+    restPlayback();
     if (s.geometryPick) stopTargetPicking();
     s.selectionFilterByStep[s.step] = s.selectedOnly;
     s.selectedOnly = s.selectionFilterByStep[step] ?? false;
@@ -258,11 +282,7 @@ function setStep(step) {
     s.layers = s.layersByStep[step] || {...s.layersByStep.paths};
   }
   s.step = step;
-  if (!isSimulationView(s)) {
-    s.playing = false;
-    pendingJump = undefined;
-    lastPlaybackFrame = undefined;
-  }
+  if (!isSimulationView(s)) pendingJump = undefined;
   if (step !== 'post') { codeTarget = undefined; s.codeLine = null; }
   if (step !== 'setup') s.drawing = false;
   render();
@@ -291,7 +311,12 @@ function setSetupSections(open) {
 function selectOp(id, focus = false) {
   const setup = setupForOp(s.job,id);
   if (!setup) return;
-  if (id !== s.op && s.geometryPick) stopTargetPicking();
+  restPlayback();
+  s.problem = null;
+  if (id !== s.op) {
+    if (s.geometryPick) stopTargetPicking();
+    s.selectionActive = false;
+  }
   s.op = id;
   s.simSetup = setup.id;
   setStep('paths');
@@ -302,7 +327,10 @@ function selectOp(id, focus = false) {
 
 function selectSetup(id, focus = false) {
   if (!s.job.setups.some((setup) => setup.id === id)) return;
+  restPlayback();
+  s.problem = null;
   if (s.geometryPick) stopTargetPicking();
+  s.selectionActive = false;
   s.op = null;
   s.simSetup = id;
   setStep('paths');
@@ -587,6 +615,7 @@ function finishTargets({draft,initial,add,op}) {
 
 function startTargetPicking({draft,initial,filter,query,op,add}) {
   closeDialog();
+  restPlayback();
   const mode = filter === 'edges' || draft.edges?.length ? 'Edges'
     : filter === 'holes' || draft.features?.length ? 'Features' : 'Faces';
   s.geometryPick = {draft,initial,filter,query,op,add,previous:s.selected,previousMode:s.selectionMode,previousPoint:s.pickPoint};
@@ -624,7 +653,7 @@ function setSelection(mode,value,extend) {
 
 function pick(hit, extend) {
   const op = activeOp(s);
-  if (isSimulationView(s) || s.step === 'post') return;
+  if (isSimulationView(s) || s.step === 'post' || s.job?.rev < model.revFloor) return;
   if (!s.geometryPick && !s.selectionActive && op?.params?.holdingTabs?.value && op.params?.tabPlacement?.value === 'pick') {
     tabPosition((positions) => positions.push(hit.xyz.slice(0,2)));
     return;
@@ -757,7 +786,7 @@ function syncSimulation() {
     lastPlaybackFrame = undefined;
     Object.assign(s,{
       timeline:null, simResolution:null, simResolutionLimit:null, simPending:null, simError:null, simFallback:null,
-      simFallbackError:null, simFallbackReady:false, playing:false, jointValues:null,
+      simFallbackError:null, simFallbackReady:false, playing:false, playbackStarted:false, jointValues:null,
       playhead:{index:-1,fraction:0,time:0},
     });
     viewport.setSimulation(null);
@@ -798,7 +827,6 @@ function activateTimeline(timeline, key) {
   s.jointValues = new Float64Array(timeline.joints.length);
   const {kinematics,ops,tools} = timeline;
   viewport.setSimulation({kinematics,ops,tools},key);
-  showHead(atTime(timeline,0));
 }
 
 function applyPendingJump() {
@@ -840,57 +868,94 @@ function writeText(id, value) {
   if (element && element.textContent !== value) element.textContent = value;
 }
 
-function updatePlaybackText() {
+function updatePlaybackText(captionChanged = true) {
   const timeline = s.timeline;
   const {index,fraction,time:elapsed} = s.playhead;
-  writeText('timeline-position',timeline?.count ? `${time(elapsed)} / ${time(timeline.total)}` : '—');
-  const range = byId('program-position');
-  if (range && Number(range.value) !== elapsed) range.value = elapsed;
+  const local = elapsed - range.t0;
+  writeText('timeline-position',range.playable ? `${time(local)} / ${time(range.t1-range.t0)}` : '—');
+  const slider = byId('program-position');
+  if (slider && Number(slider.value) !== local) slider.value = local;
+  const op = timeline?.ops[timeline.op[index]];
+  const tool = timeline?.tools[timeline.tool[index]];
+  if (s.step === 'paths') {
+    if (captionChanged) writeText('stock-caption',stockCaption(s));
+    const tip = viewport.layers.Tool.position;
+    const coordinates = ['x','y','z'].map((axis) => `${axis.toUpperCase()} ${displayNumber(tip[axis],2)}`);
+    writeText('tool-position',s.playbackStarted ? [tool?.id,...coordinates].filter(Boolean).join('   ') : '');
+    const running = !s.op && s.playing && op && byId(`tree-${op.id}`);
+    const previous = byId('tree').querySelector('.running');
+    if (previous && previous !== running) {
+      previous.classList.remove('running');
+      previous.removeAttribute('aria-current');
+    }
+    if (running && previous !== running) {
+      running.classList.add('running');
+      running.setAttribute('aria-current','true');
+    }
+    return;
+  }
+  if (!timeline?.count) return;
   const number = byId('move-number');
   const moveNumber = index > 0 && fraction === 0 && elapsed === timeline.t1[index-1] ? index : Math.max(1,index+1);
   if (number && document.activeElement !== number && Number(number.value) !== moveNumber) number.value = moveNumber;
   const tcp = byId('sim-interp');
-  const tcpMode = timeline?.interp[index] === 1;
+  const tcpMode = timeline.interp[index] === 1;
   if (tcp && tcp.hidden === tcpMode) tcp.hidden = !tcpMode;
-  if (!timeline?.count) return;
   const line = timeline.line[index];
-  const op = timeline.ops[timeline.op[index]];
-  const tool = timeline.tools[timeline.tool[index]];
   writeText('sim-line',line ? `Line ${line}` : 'Line —');
   writeText('sim-op',op?.name || 'Operation —');
   writeText('sim-tool',tool ? tool.id : 'Tool —');
   writeText('sim-joints',timeline.joints.map((name,i) => `${name.toUpperCase()} ${displayNumber(s.jointValues[i],2)}`).join('   '));
 }
 
-function showHead(head) {
-  s.playhead = head;
-  jointsAt(s.timeline,head,s.jointValues);
-  if (isSimulationView(s)) viewport.move(s.timeline,head,s.jointValues,s.simulation.view,!s.playing);
-  updatePlaybackText();
+function setHead(time) {
+  s.playhead = selectionHead(s.timeline,range,time);
+  jointsAt(s.timeline,s.playhead,s.jointValues);
 }
 
-function seek(head) {
-  if (!s.timeline) return;
-  const wasPlaying = s.playing;
+function moveTool() {
+  const sim = isSimulationView(s);
+  viewport.move(s.timeline,s.playhead,s.jointValues,sim ? s.simulation.view : 'part',sim && !s.playing);
+}
+
+function restPlayback() {
+  s.playing = false;
+  s.playbackStarted = false;
+  lastPlaybackFrame = undefined;
+}
+
+function seek(time) {
+  if (!range.playable) return;
+  const redraw = s.playing || !s.playbackStarted;
   s.playing = false;
   lastPlaybackFrame = undefined;
-  showHead(head);
-  if (wasPlaying) render();
+  s.playbackStarted = true;
+  setHead(time);
+  if (redraw) render();
+  else {
+    moveTool();
+    updatePlaybackText();
+    updatePlayButton();
+  }
 }
 
 function cursor(index) {
   if (!s.timeline?.count) return;
   const end = s.timeline.t1[Math.max(0,Math.min(s.timeline.count-1,Math.trunc(index)))];
-  seek(atTime(s.timeline,end));
+  seek(end);
 }
 
 function playbackFrame(now) {
-  if (!isSimulationView(s) || !s.playing || !s.timeline?.count) return false;
+  if (!s.playing || !range.playable) return false;
   const elapsed = lastPlaybackFrame == null ? 0 : now-lastPlaybackFrame;
   lastPlaybackFrame = now;
-  const rate = s.speed === 'fit' ? s.timeline.total/60 : s.speed;
-  showHead(atTime(s.timeline,s.playhead.time + elapsed*rate/1000));
-  if (s.playhead.time >= s.timeline.total) {
+  const rate = s.speed === 'fit' ? (range.t1-range.t0)/60 : s.speed;
+  const previous = s.playhead.index;
+  setHead(s.playhead.time + elapsed*rate/1000);
+  moveTool();
+  const current = s.playhead.index;
+  updatePlaybackText(s.timeline.op[previous] !== s.timeline.op[current] || s.timeline.kind[previous] !== s.timeline.kind[current]);
+  if (s.playhead.time >= range.t1) {
     s.playing = false;
     lastPlaybackFrame = undefined;
     render();
@@ -903,15 +968,20 @@ document.addEventListener('visibilitychange', () => { lastPlaybackFrame = undefi
 function updatePlayButton() {
   const button = byId('play');
   if (!button) return;
-  button.setAttribute('aria-label',s.playing ? 'Pause' : 'Play');
-  button.textContent = s.playing ? '❚❚ Pause' : '▶ Play';
+  const ended = s.step === 'paths' && s.playbackStarted && s.playhead.time >= range.t1;
+  const label = s.playing ? 'Pause' : ended ? 'Replay' : 'Play';
+  const glyph = s.playing ? '❚❚' : ended ? '↻' : '▶';
+  button.setAttribute('aria-label',label);
+  button.title = label;
+  button.textContent = s.step === 'paths' ? glyph : `${glyph} ${label}`;
 }
 
 function togglePlayback() {
-  if (!s.timeline?.count) return;
+  if (!range.playable) return;
   s.playing = !s.playing;
+  s.playbackStarted = true;
   lastPlaybackFrame = undefined;
-  if (s.playing && s.playhead.time >= s.timeline.total) showHead(atTime(s.timeline,0));
+  if (s.playing && s.playhead.time >= range.t1) setHead(range.t0);
   render();
   viewport.render();
 }
@@ -940,7 +1010,7 @@ function lane(id) {
 
 function seekOperation(id) {
   const op = s.timeline?.ops.find((entry) => entry.id === id);
-  if (op) seek(atTime(s.timeline,op.t0));
+  if (op) seek(op.t0);
 }
 
 function problemById(id) {
@@ -949,7 +1019,8 @@ function problemById(id) {
 
 function currentFinding() {
   const problem = problemById(s.problem);
-  if (problem && simulationProblemSetup(s,problem) === s.simSetup) return problem;
+  if (problem && simulationProblemSetup(s,problem) === s.simSetup &&
+      (s.step !== 'paths' || !s.op || (problem.op || problem.nearestOp?.id) === s.op)) return problem;
 }
 
 function findingLocation(problem) {
@@ -989,21 +1060,34 @@ function jumpProblem(id) {
   byId('inspector').querySelector('.problems .sel')?.scrollIntoView({block:'nearest'});
 }
 
+function jumpOnTimeline(id, focusOperation = false) {
+  const problem = selectionProblems(s).find((p) => String(p.id) === String(id));
+  if (!problem) return;
+  const op = problem.op || problem.nearestOp?.id;
+  if (focusOperation && op && !s.op) selectOp(op);
+  s.problem = problem.id;
+  if (s.timeline) seekFinding(problem);
+  else pendingJump = {kind:'problem',id,setup:s.simSetup,rev:s.job.rev};
+  frameFinding(problem);
+  render();
+}
+
 function seekFinding(problem) {
-  if (Number.isFinite(problem.t)) seek(atTime(s.timeline,problem.t));
+  if (Number.isFinite(problem.t)) seek(problem.t);
   else if (problem.attemptedMoveIndex != null) return;
-  else if (problem.kind === 'left') seek(atTime(s.timeline,s.timeline.total));
+  else if (problem.kind === 'left') seek(s.timeline.total);
   else if (problem.op) seekOperation(problem.op);
 }
 
 function nextProblem(delta) {
   if (!s.timeline) return;
-  const problems = simulationProblems(s).filter((problem) => simulationProblemSetup(s,problem) === s.simSetup &&
-    Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
+  const problems = selectionProblems(s).filter((problem) => Number.isFinite(problem.t) && !problem.accepted).sort((a,b) => a.t-b.t);
   if (!problems.length) return;
   const {time} = s.playhead;
   const next = delta > 0 ? problems.find(({t}) => t > time) : problems.findLast(({t}) => t < time);
-  jumpProblem((next || problems[delta > 0 ? 0 : problems.length-1]).id);
+  const id = (next || problems[delta > 0 ? 0 : problems.length-1]).id;
+  if (s.step === 'paths') jumpOnTimeline(id);
+  else jumpProblem(id);
 }
 
 function nextMove(delta,byOp = false) {
@@ -1021,11 +1105,11 @@ function nextMove(delta,byOp = false) {
       else hi = mid;
     }
     const boundary = delta > 0 ? timeline.t1[lo] ?? timeline.total : timeline.t1[lo-1] ?? 0;
-    seek(atTime(timeline,boundary));
+    seek(boundary);
     return;
   }
   const op = delta > 0 ? timeline.ops.find(({t0}) => t0 > time) : timeline.ops.findLast(({t0}) => t0 < time);
-  seek(atTime(timeline,op?.t0 ?? (delta > 0 ? timeline.total : 0)));
+  seek(op?.t0 ?? (delta > 0 ? range.t1 : range.t0));
 }
 
 function focusIssue(issue) {
@@ -1183,7 +1267,7 @@ function containmentDialog() {
   const values = op.params?.containment?.value || {};
   openDialog('Limit operation to a region',keys.map(([key,label,fallback]) =>
     field(key,label,values[key] ?? fallback,{type:'number',unit:'mm',extra:'required'})).join(''),{
-    submitText:'Set region',submit:(data) => {
+    kind:'containment',submitText:'Set region',submit:(data) => {
       const containment = Object.fromEntries(keys.map(([key]) => [key,+data.get(key)]));
       editOp(op.id,{params:{containment}},'Set operation containment');
     },
@@ -1371,7 +1455,7 @@ const actions = {
   },
   'tab-add':() => tabPosition((positions) => positions.push([0,0])),
   'tab-delete':(index) => tabPosition((positions) => positions.splice(Number(index),1)),
-  'selection-mode':(mode) => { s.selectionMode = mode; if (!s.geometryPick) s.selectionActive = true; render(); },
+  'selection-mode':(mode) => { restPlayback(); s.selectionMode = mode; if (!s.geometryPick) s.selectionActive = true; render(); },
   'clear-selection':() => {
     s.selected = {};
     s.pickPoint = null;
@@ -1439,10 +1523,12 @@ const actions = {
   'verified-stock':() => {
     s.simulation.stock = true;
     s.colour = 'Deviation';
-    if (s.timeline) seek(atTime(s.timeline,s.timeline.total));
+    if (s.timeline) seek(s.timeline.total);
     render();
   },
-  play:togglePlayback, lane, move:(value) => nextMove(Number(value)), problem:jumpProblem,
+  play:togglePlayback, lane, move:(value) => nextMove(Number(value)),
+  problem:(id,control) => s.step === 'paths' && control?.closest('#dock,#inspector') ?
+    jumpOnTimeline(id,Boolean(control.closest('#inspector'))) : jumpProblem(id),
   'op-step':(value) => nextMove(Number(value),true),
   'problem-step':(value) => nextProblem(Number(value)),
   'problem-code':openProblemCode,
@@ -1653,7 +1739,7 @@ function handleBinding(el, typing = false) {
     render();
   } else if (type === 'simulation-setup') selectSimulationSetup(value);
   else if (type === 'speed') { s.speed = value === 'fit' ? value : Number(value); }
-  else if (type === 'scrub' && s.timeline) seek(atTime(s.timeline,value >= Number(el.max) ? s.timeline.total : value));
+  else if (type === 'scrub' && s.timeline) seek(value >= Number(el.max) ? range.t1 : range.t0 + value);
   else if (type === 'move-number') cursor(value-1);
   else if (type === 'preview-file') { s.fileIndex = Number(value); render(); }
   else if (type === 'preview-jump' && value) showCodeLine(value);
@@ -1714,10 +1800,17 @@ document.addEventListener('keydown',(event) => {
   if (key === 'Enter' && command) return handled(next);
   if (key.toLowerCase() === 'o' && command) return handled(actions.open);
   if (key.toLowerCase() === 's' && command) return handled(saveJob);
-  if (isSimulationView(s) && !command && !altKey && (target.id === 'program-position' || target.id === 'step-sim')) {
+  const timelineFocus = target === byId('view') || target.id === 'program-position' ||
+    (target.closest('.transport') && !editable);
+  if ((s.step === 'paths' || isSimulationView(s)) && timelineFocus && !command && !altKey) {
     if (key === ' ') return handled(togglePlayback);
     if (key === 'ArrowLeft' || key === 'ArrowRight') return handled(() => nextMove(key === 'ArrowLeft' ? -1 : 1,shiftKey));
   }
+  if (key === 'Escape' && s.step === 'paths' && s.playbackStarted) return handled(() => {
+    restPlayback();
+    s.problem = null;
+    render();
+  });
   if (editable) {
     if (key === 'Enter' && target.matches('input[type=text],input[type=number]')) return handled(() => {
       if (drafts.delete(target.dataset.bind)) commitBinding(target);
@@ -1764,8 +1857,6 @@ document.addEventListener('keydown',(event) => {
     '[':() => nextProblem(-1), ']':() => nextProblem(1),
   };
   if (keyboard[key.toLowerCase()]) return handled(keyboard[key.toLowerCase()]);
-  if (isSimulationView(s) && key === ' ' && !target.matches('button,summary')) return handled(togglePlayback);
-  if (isSimulationView(s) && ['ArrowLeft','ArrowRight'].includes(key)) return handled(() => nextMove(key === 'ArrowLeft' ? -1 : 1,shiftKey));
 });
 
 let dragDepth = 0;

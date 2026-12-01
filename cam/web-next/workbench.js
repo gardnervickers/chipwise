@@ -4,7 +4,7 @@ import { allOps, emptyProgramMessage, isSimulationView, steps } from './ui.js';
 const sessionKey = 'chipwise.cam.open-job.v1';
 
 const initialLayers = () => ({
-  paths:{ Part:true, Stock:false, Fixtures:false, Toolpaths:true, Rapids:false, Origin:true },
+  paths:{ Part:true, Stock:true, Fixtures:false, Toolpaths:true, Rapids:false, Origin:true },
   setup:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:true },
   sim:{ Part:true, Stock:false, Fixtures:true, Toolpaths:false, Rapids:false, Origin:false },
 });

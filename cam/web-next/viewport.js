@@ -223,6 +223,7 @@ export class Viewport {
       ));
     });
     if (layer === 'Part') {
+      this.partPending = false;
       scene.traverse((object) => {
         for (const material of [object.material].flat().filter(Boolean)) offsetPartDepth(material,this.partDepthBias);
       });
@@ -267,7 +268,7 @@ export class Viewport {
 
   fitRotaryTool() {
     this.toolFitSpan = 0;
-    if (!this.simulationView || this.regionZoom ||
+    if (!this.simulationView || this.stockLayers?.toolpaths || this.regionZoom ||
         (!this.tcpPose && !this.simulationManifest?.kinematics.rotary.length)) return;
     const model = this.toolModels?.[this.activeTool];
     if (!model) return;
@@ -307,7 +308,7 @@ export class Viewport {
   }
 
   hitTest(point) {
-    if (!this.layers.Part.visible) return;
+    if (!this.layers.Part.visible || this.partPending) return;
     const ray = this.ray(point);
     const threshold = this.span * 0.005;
     ray.params.Line.threshold = threshold;
@@ -403,12 +404,16 @@ export class Viewport {
   }
 
   clearDisplayGeometry(frameChanged = true) {
-    for (const name of ['Part','Stock','Fixtures','Origin','Selection','Hover']) clear(this.layers[name]);
-    this.bounds = undefined;
-    this.partOutline = undefined;
+    for (const name of ['Stock','Fixtures','Origin','Selection','Hover']) clear(this.layers[name]);
+    this.partPending = true;
+    if (frameChanged) {
+      clear(this.layers.Part);
+      this.bounds = undefined;
+      this.partOutline = undefined;
+      this.fitted = false;
+    }
     this.hoverKey = undefined;
     this.mappedFinding = undefined;
-    if (frameChanged) this.fitted = false;
     this.showFinding();
     this.toolpaths([]);
   }
@@ -426,6 +431,9 @@ export class Viewport {
           ? new THREE.LineDashedMaterial({ color:0xff6b6b, dashSize:2, gapSize:1.5, transparent:true, opacity:.65 })
           : new THREE.LineBasicMaterial({ color:colors[index%colors.length], transparent:true, opacity:.85 });
         const line = new THREE.LineSegments(geometry, material).computeLineDistances();
+        const buried = new THREE.LineSegments(geometry,buriedPathMaterial(material));
+        buried.visible = false;
+        line.add(buried);
         line.userData.op = op.id;
         this.pathMaterials.push(line);
         this.layers[rapid ? 'Rapids' : 'Toolpaths'].add(line);
@@ -516,15 +524,16 @@ export class Viewport {
     return outline;
   }
 
-  visibility(layers, selected, { sim, simulation, colour, drawing }) {
+  visibility(layers, selected, { sim, simulation, colour, drawing, toolpaths, picking }) {
     this.drawing = drawing;
     for (const [name, visible] of Object.entries(layers)) this.layers[name].visible = visible;
     if (!sim) this.resetPartFrame();
-    this.stockLayers = { sim, simulation, colour, part:layers.Part };
+    if (toolpaths) this.layers.Stock.visible = false;
+    this.stockLayers = { sim, simulation, colour, toolpaths, picking, part:layers.Part };
     this.stockVisibility();
     this.layers.Tool.visible = sim && simulation.tool;
     this.layers.Trail.visible = sim && simulation.trail;
-    this.layers.Selection.visible = !sim && layers.Part;
+    this.layers.Selection.visible = (!sim || toolpaths) && this.layers.Part.visible;
     for (const line of this.pathMaterials || []) {
       line.visible = !selected || line.userData.op === selected;
     }
@@ -533,15 +542,28 @@ export class Viewport {
 
   stockVisibility() {
     if (!this.stockLayers) return;
-    const { sim, simulation, colour, part } = this.stockLayers;
+    const { sim, simulation, colour, part, toolpaths, picking } = this.stockLayers;
     const stock = sim && simulation.stock;
     const volume = stock && Boolean(this.volumeMesh);
-    const fallback = stock && !volume && this.layers.Deviation.children.length > 0;
-    this.layers.Part.visible = part && !(colour === 'Deviation' && fallback);
+    // The legacy final-stock mesh cannot represent the stock entering an operation.
+    const fallback = stock && !toolpaths && !volume && this.layers.Deviation.children.length > 0;
+    const seeThrough = Boolean(toolpaths && picking);
+    this.layers.Part.visible = seeThrough || (part && !(colour === 'Deviation' && fallback));
     this.layers.Deviation.visible = fallback;
     this.layers.Volume.visible = volume;
     this.partDepthBias.value = volume ? this.volumeMesh.userData.voxelPitch * partDepthTolerance : 0;
-    if (volume) this.volumeMesh.material.uniforms.colourMode.value = colourModes[colour] ?? 0;
+    if (volume) {
+      const material = this.volumeMesh.material;
+      material.uniforms.colourMode.value = colourModes[colour] ?? 0;
+      material.uniforms.stockOpacity.value = seeThrough ? .23 : 1;
+      material.transparent = seeThrough;
+      material.depthWrite = !seeThrough;
+    }
+    for (const line of this.pathMaterials || []) {
+      const buried = line.children[0];
+      buried.visible = Boolean(toolpaths && volume && !seeThrough);
+      if (buried.visible) Object.assign(buried.material.uniforms,this.volumeMesh.material.uniforms);
+    }
   }
 
   setSimulation(manifest, key) {
@@ -925,6 +947,7 @@ function createVolumeMesh({ dims, min, max, timeScale }, { removal, operation, c
       timeScale:{value:timeScale},
       playhead:{value:0},
       colourMode:{value:0},
+      stockOpacity:{value:1},
       eyeVoxel:{value:new THREE.Vector3()},
       directionVoxel:{value:new THREE.Vector3()},
       clipFromLocal:{value:new THREE.Matrix4()},
@@ -936,6 +959,7 @@ function createVolumeMesh({ dims, min, max, timeScale }, { removal, operation, c
   const geometry = new THREE.BoxGeometry(...extent.toArray());
   geometry.translate(min[0]+extent.x/2,min[1]+extent.y/2,min[2]+extent.z/2);
   const mesh = new THREE.Mesh(geometry,material);
+  mesh.renderOrder = -1; // Blend see-through stock over the part, before paths and pick highlights.
   mesh.userData.voxelPitch = Math.max(pitch.x,pitch.y,pitch.z);
   const localFromWorld = new THREE.Matrix4();
   mesh.onBeforeRender = (_renderer,_scene,camera) => {
@@ -968,27 +992,13 @@ const volumeVertexShader = `
   }
 `;
 
-const volumeFragmentShader = `
-  precision highp usampler3D;
+const stockPredicate = `
   uniform usampler3D removal;
-  uniform usampler3D operation;
-  uniform usampler3D classification;
-  uniform usampler3D bricks;
-  uniform sampler2D opPalette;
-  uniform vec3 stockColor;
-  uniform vec3 deviationColors[5];
   uniform vec3 dims;
   uniform vec3 boundsMin;
   uniform vec3 pitch;
   uniform float timeScale;
   uniform float playhead;
-  uniform int colourMode;
-  uniform vec3 eyeVoxel;
-  uniform vec3 directionVoxel;
-  uniform mat4 clipFromLocal;
-  uniform mat3 normalFromLocal;
-  in vec3 boxVoxel;
-  out vec4 fragColor;
 
   bool inGrid(ivec3 cell) {
     return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, ivec3(dims)));
@@ -997,6 +1007,57 @@ const volumeFragmentShader = `
   bool hasStock(uint code) {
     return code == 65535u || (code != 0u && playhead < float(code) * timeScale);
   }
+`;
+
+// Only the hidden portion still inside material gets a second, faint pass.
+// Sharing the volume's time and texture also keeps this correct while scrubbing.
+function buriedPathMaterial(path) {
+  return new THREE.ShaderMaterial({
+    glslVersion:THREE.GLSL3, transparent:true, depthWrite:false, depthFunc:THREE.GreaterDepth,
+    uniforms:{lineColour:{value:path.color}, dashSize:{value:path.dashSize || 0}, gapSize:{value:path.gapSize || 0}},
+    vertexShader:`
+      in float lineDistance;
+      out vec3 point;
+      out float distanceAlong;
+      void main() {
+        point = position;
+        distanceAlong = lineDistance;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+      }`,
+    fragmentShader:`
+      precision highp usampler3D;
+      ${stockPredicate}
+      uniform vec3 lineColour;
+      uniform float dashSize, gapSize;
+      in vec3 point;
+      in float distanceAlong;
+      out vec4 fragColor;
+      void main() {
+        ivec3 cell = ivec3(floor((point - boundsMin) / pitch));
+        if (!inGrid(cell) || !hasStock(texelFetch(removal,cell,0).r)) discard;
+        if (dashSize > 0.0 && mod(distanceAlong,dashSize + gapSize) > dashSize) discard;
+        fragColor = linearToOutputTexel(vec4(lineColour,0.30));
+      }`,
+  });
+}
+
+const volumeFragmentShader = `
+  precision highp usampler3D;
+  ${stockPredicate}
+  uniform usampler3D operation;
+  uniform usampler3D classification;
+  uniform usampler3D bricks;
+  uniform sampler2D opPalette;
+  uniform vec3 stockColor;
+  uniform vec3 deviationColors[5];
+  uniform float stockOpacity;
+  uniform int colourMode;
+  uniform vec3 eyeVoxel;
+  uniform vec3 directionVoxel;
+  uniform mat4 clipFromLocal;
+  uniform mat3 normalFromLocal;
+  in vec3 boxVoxel;
+  out vec4 fragColor;
 
   float activeCell(ivec3 cell) {
     if (!inGrid(cell)) return 0.0;
@@ -1154,7 +1215,7 @@ const volumeFragmentShader = `
     vec3 lit = vec3(0.55,0.58,0.64) +
       vec3(0.22,0.25,0.27) * (0.5 + 0.5 * normal.z) +
       0.42 * max(0.0, dot(normal, normalize(vec3(1.0,-3.0,5.0))));
-    fragColor = linearToOutputTexel(vec4(colourAt(cell, f) * lit, 1.0));
+    fragColor = linearToOutputTexel(vec4(colourAt(cell, f) * lit, stockOpacity));
 
     vec4 clip = clipFromLocal * vec4(boundsMin + hitVoxel * pitch, 1.0);
     gl_FragDepth = 0.5 * (clip.z / clip.w) + 0.5;

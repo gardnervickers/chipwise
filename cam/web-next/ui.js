@@ -190,6 +190,13 @@ export function simulationProblemSetup(s, problem) {
     setups.find(({ops}) => op && ops.some(({id}) => id === op))?.id ?? setups[0]?.id;
 }
 
+export function selectionProblems(s) {
+  if (s.step === 'paths' && (s.pending || s.planning || !s.verified || s.verification?.rev !== s.job?.rev)) return [];
+  const op = s.step === 'paths' && s.op;
+  return simulationProblems(s).filter((p) => simulationProblemSetup(s,p) === s.simSetup &&
+    (!op || (p.op || p.nearestOp?.id) === op));
+}
+
 function reframeVerificationProblem(s, problem) {
   const [first] = s.job?.setups || [];
   const setup = displaySetup(s);

@@ -1,5 +1,6 @@
 import { api } from './api.js';
-import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, h, hint, isSimulationView, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase } from './ui.js';
+import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, h, hint, isSimulationView, link, note, opState, operationTool, problemList, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase } from './ui.js';
+import { playbackRange } from './simulation.js';
 import { pathColor } from './viewport.js';
 
 // Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
@@ -153,7 +154,7 @@ export function setupInspector(s) {
   const generated = setup.ops.filter((op) => op.enabled !== false && op.status === 'generated').length;
   const planning = s.planning || s.pending;
   const checked = !planning && s.verified && s.verification?.rev === s.job.rev;
-  const problems = checked ? s.verification.problems.filter((p) => simulationProblemSetup(s,p) === setup.id) : [];
+  const problems = checked ? selectionProblems(s) : [];
   const holding = setup.workholding?.value ?? setup.fixture;
   const grip = setup.fixtures?.vise?.gripDepth;
   const rows = [
@@ -179,6 +180,39 @@ export function setupInspector(s) {
 }
 
 const selectionCount = (s) => Object.values(s.selected).flat().length;
+
+export function stockCaption(s) {
+  const range = playbackRange(s);
+  if (s.layers?.Stock === false && s.timeline && s.verified && !s.pending && !s.planning) return 'Part · Stock hidden';
+  if (!s.simResolution || !s.timeline || !s.verified || s.pending || s.planning || s.verification?.rev !== s.job.rev) {
+    if (s.pending || s.planning) return 'Part · Planning';
+    if (s.simFallback || s.simError) return 'Part · Stock unavailable';
+    return s.simPending ? 'Part · Loading stock' : ['Part',range.status].filter(Boolean).join(' · ');
+  }
+  const setup = s.job.setups.find(({id}) => id === s.simSetup);
+  const running = s.playbackStarted && (s.timeline.ops[s.timeline.op[s.playhead.index]] ||
+    s.timeline.ops.findLast(({t1}) => t1 > 0 && t1 <= s.playhead.time));
+  const op = setup.ops.find(({id}) => id === (s.op || running?.id)) || setup.ops[0];
+  if (!op) return 'Starting stock';
+  const ended = s.playbackStarted && s.playhead.time >= range.t1;
+  let caption = `Stock before operation ${op.n}`;
+  if (s.op && !range.playable) caption = `Stock operation ${op.n} would meet${op.enabled === false ? ' (Off)' : ''}`;
+  else if (ended) caption = `Stock after operation ${op.n}`;
+  else if (running) caption = `Operation ${op.n} ${s.timeline.kind[s.playhead.index] === 0 ? 'rapid' : 'cutting'}`;
+  if (s.pickingStock) caption += ', see-through';
+  const earlier = ended && !s.op ? setup.ops : setup.ops.slice(0,setup.ops.indexOf(op));
+  const cutOps = new Set(s.timeline.ops.filter(({t0,t1}) => t1 > t0).map(({id}) => id));
+  const missing = [];
+  for (const {id,n} of earlier) {
+    if (cutOps.has(id)) continue;
+    const previous = missing.at(-1);
+    if (previous && previous[1] === n-1) previous[1] = n;
+    else missing.push([n,n]);
+  }
+  if (missing.length) caption += ` · ${missing.map(([a,b]) => a === b ? a : `${a}–${b}`).join(', ')} not cut`;
+  return caption;
+}
+
 export function viewportControls(s) {
   if (!s.job) {
     const welcome = `<h1>${s.importError ? 'Could not open this file' : 'Open a STEP file to start'}</h1>
@@ -213,7 +247,8 @@ export function viewportControls(s) {
     return button(sim && name === 'Stock' ? 'Stock box' : name,'layer',{value:name,pressed,style:'menu-toggle'});
   }).join('');
   const onlyOp = s.step === 'paths' || s.selectedOnly ? s.op : null;
-  const visiblePaths = s.layers.Toolpaths ? s.paths.filter(({id}) => !onlyOp || id === onlyOp) : [];
+  const showPaths = s.layers.Toolpaths && (s.step !== 'paths' || (!s.planning && !s.pending && s.verified));
+  const visiblePaths = showPaths ? s.paths.filter(({id}) => !onlyOp || id === onlyOp) : [];
   const legend = visiblePaths.map((path) => {
     const op = allOps(s.job).find(({id}) => id === path.id);
     return op ? `<li><i class="sw" style="background:${pathColor(s.paths.indexOf(path))}"></i>${h(op.name)}</li>` : '';
@@ -244,7 +279,8 @@ export function viewportControls(s) {
           .map(([text,action,value]) => button(text,action,{value})).join('')}</div>` : ''}</div>` : ''}
     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
     ${sim ? deviationLegend(s) : ''}
-    <div class="scene-caption"><span>${h(dimensions)} mm</span><span>${h(setup?.wcs ?? (setup === s.job.setups[0] ? s.job.settings.wcs || 'G54' : ''))}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
+    <div class="scene-caption">${s.step === 'paths' ? `<span id="stock-caption">${h(stockCaption(s))}</span><span id="tool-position"></span>` :
+      `<span>${h(dimensions)} mm</span><span>${h(setup?.wcs ?? (setup === s.job.setups[0] ? s.job.settings.wcs || 'G54' : ''))}${s.layers.Origin ? ' · origin' : ''}</span>`}</div>`;
 }
 
 const collisionKinds = new Set(['collision','rapid_into_stock']);
@@ -308,24 +344,25 @@ export function simPanel(s) {
 }
 
 function timeline(s) {
-  const count = s.timeline?.count || 0;
-  const total = s.timeline?.total || 0;
+  const paths = s.step === 'paths';
+  const range = playbackRange(s);
+  const count = range.playable ? s.timeline.count : 0;
+  const total = range.t1-range.t0;
   // Range inputs serialize user input to 15 significant digits.
   const rangeEnd = Number(total.toPrecision(15));
-  const ratio = (t) => total ? Math.max(0,Math.min(100,100*t/total)) : 0;
-  const ops = s.timeline?.ops || [];
-  const problems = simulationProblems(s).filter((problem) => simulationProblemSetup(s,problem) === s.simSetup && Number.isFinite(problem.t));
+  const ratio = (t) => total ? Math.max(0,Math.min(100,100*(t-range.t0)/total)) : 0;
+  const ops = count ? s.timeline.ops.filter(({id}) => !range.op || id === range.op) : [];
+  const problems = count ? selectionProblems(s).filter((p) => Number.isFinite(p.t) && p.t >= range.t0 && p.t <= range.t1) : [];
   const bands = ops.map(({t0,t1,colorIndex,name}) =>
     `<span title="${h(name)}" style="left:${ratio(t0)}%;width:${ratio(t1)-ratio(t0)}%;background:${pathColor(colorIndex)}"></span>`).join('');
   const markers = problems.map((p) => {
-    const label = [p.title || titleCase(p.kind || 'Problem'), p.line > 0 ? `line ${p.line}` : '',time(p.t)].filter(Boolean).join(' · ');
+    const label = [p.title || titleCase(p.kind || 'Problem'), p.line > 0 ? `line ${p.line}` : '',time(p.t-range.t0)].filter(Boolean).join(' · ');
     return button('', 'problem', {
       value:p.id, name:label, style:`sim-marker${blocksPosting(p) ? ' blocking' : ''}`,
       pressed:String(s.problem) === String(p.id), extra:`style="--position:${ratio(p.t)}%" title="${h(label)}"`,
     });
   }).join('');
-  return `<div class="transport" role="group" aria-label="Simulation transport">
-    <div class="sim-scrubber">
+  const scrubber = `<div class="sim-scrubber">
       <label for="program-position" class="sr-only">Program position</label>
       <div class="sim-track">
         <div class="op-bands" aria-hidden="true">${bands}</div>
@@ -333,13 +370,16 @@ function timeline(s) {
         ${markers ? `<div class="sim-markers">${markers}</div>` : ''}
       </div>
       <output id="timeline-position" for="program-position" aria-live="off"></output>
-    </div>
-    <div class="sim-controls">
-      ${button('▶ Play','play',{id:'play',style:'primary',disabled:!count,name:'Play',extra:'aria-keyshortcuts="Space"'})}
-      <div class="step-moves">
+    </div>`;
+  const play = button(paths ? '▶' : '▶ Play','play',{id:'play',style:'primary',disabled:!count,name:'Play',extra:'aria-keyshortcuts="Space"'});
+  const moves = `<div class="step-moves">
         ${button('‹','move',{name:'Previous move',value:-1,disabled:!count,extra:'title="Previous move (←)"'})}
         ${button('›','move',{name:'Next move',value:1,disabled:!count,extra:'title="Next move (→)"'})}
-      </div>
+      </div>`;
+  if (paths) return `<div class="transport paths-transport" role="group" tabindex="0" aria-label="Toolpath timeline">
+    ${play}${moves}${scrubber}${count ? fieldlessSpeed(s) : `<span class="transport-status">${h(range.status)}</span>`}</div>`;
+  return `<div class="transport" role="group" aria-label="Simulation transport">
+    ${scrubber}<div class="sim-controls">${play}${moves}
       <div class="step-moves">
         ${button('‹ Op','op-step',{name:'Previous operation',value:-1,disabled:!ops.length,extra:'title="Previous operation (Shift+←)"'})}
         ${button('Op ›','op-step',{name:'Next operation',value:1,disabled:!ops.length,extra:'title="Next operation (Shift+→)"'})}
@@ -360,12 +400,12 @@ function timeline(s) {
 }
 
 function fieldlessSpeed(s) {
-  return `<select id="speed" data-bind="speed">${[1,5,25,100,500,'fit'].map((rate) =>
+  return `<select id="speed" data-bind="speed" aria-label="Speed">${[1,5,25,100,500,'fit'].map((rate) =>
     `<option value="${rate}" ${rate === s.speed ? 'selected' : ''}>${rate === 'fit' ? 'Fit to 60 s' : `${rate}×`}</option>`).join('')}</select>`;
 }
 
 export function dock(s) {
-  return s.job && isSimulationView(s) && !emptyProgramMessage(s.job) ? timeline(s) : '';
+  return s.job && (s.step === 'paths' || (isSimulationView(s) && !emptyProgramMessage(s.job))) ? timeline(s) : '';
 }
 
 const optionLabels = { g28:'Tool change safe retract (G28 Z)' };

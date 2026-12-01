@@ -14,7 +14,7 @@ const hooks = registerHooks({
 });
 globalThis.document = {querySelector:() => null};
 globalThis.location = new URL('http://127.0.0.1/');
-const { canDownload, dock, postPanel, readiness, setupInspector, simPanel, tree } = await import('../views.js').finally(() => {
+const { canDownload, dock, postPanel, readiness, setupInspector, simPanel, stockCaption, tree } = await import('../views.js').finally(() => {
   hooks.deregister();
   delete globalThis.document;
   delete globalThis.location;
@@ -44,6 +44,8 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   assert.doesNotMatch(operation,/param-strategy|param-finishStrategy|op-engine/);
   const setup = setupPanel(state);
   assert.match(setup,/Fixtures &amp; keep-out|Fixtures & keep-out/);
+  assert.match(dock(state),/id="play"[^>]*disabled/);
+  assert.equal(stockCaption(state),'Part · No path');
   assert.doesNotMatch(setup,/prefs.pocketRoughing|job-engine/);
 
   state.step = 'sim';
@@ -59,6 +61,27 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   assert.match(post,/setup-sheet\.html/);
   assert.doesNotMatch(post,/Waiting for verification|Generating G-code|post-opt-comments/);
   assert.equal(canDownload(state), false);
+});
+
+test('the focused timeline displays its band, relative marker and actual incoming stock', () => {
+  const ops = ['face','refused','off','finish'].map((id,i) => ({id,n:i+1,enabled:id !== 'off'}));
+  const paths = [{id:'face',name:'Face',colorIndex:0,t0:0,t1:13},{id:'finish',name:'Finish',colorIndex:1,t0:20,t1:90}];
+  const s = {step:'paths',simSetup:'top',op:'finish',job:{rev:1,setups:[{id:'top',ops}]},
+    verified:true,simResolution:192,verification:{rev:1,problems:[]},timeline:{count:2,total:90,ops:paths,problems:[
+      {op:'face',id:'other',t:7,title:'Other finding'},{op:'finish',id:'here',t:55,title:'Local finding'},
+    ]}};
+  const focused = dock(s);
+  assert.match(focused,/title="Finish" style="left:0%;width:100%/);
+  assert.match(focused,/title="Local finding · 0:35"/);
+  assert.doesNotMatch(focused,/Other finding|title="Face"/);
+  assert.match(dock({...s,op:null}),/title="Local finding · 0:55"/);
+  assert.equal(stockCaption(s),'Stock before operation 4 · 2–3 not cut');
+  assert.equal(stockCaption({...s,pickingStock:true}),'Stock before operation 4, see-through · 2–3 not cut');
+  assert.equal(stockCaption({...s,op:'off'}),'Stock operation 3 would meet (Off) · 2 not cut');
+  assert.equal(stockCaption({...s,op:null}),'Stock before operation 1');
+  assert.equal(stockCaption({...s,simResolution:null,simFallback:'No WebGL'}),'Part · Stock unavailable');
+  assert.equal(stockCaption({...s,verified:false}),'Part · Checking');
+  assert.doesNotMatch(dock({...s,planning:true}),/Local finding|title="Finish"/);
 });
 
 test('the Post panel compares cutter assignments with the exact setup sheet', () => {

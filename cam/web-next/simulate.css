@@ -103,6 +103,29 @@
 .sim-coordinates { display:inline-flex; align-items:center; gap:6px; }
 #sim-interp { padding:1px 4px; border-radius:3px; background:var(--panel); color:var(--text); }
 #sim-joints { white-space:pre; }
+.paths-transport { display:flex; align-items:center; gap:6px; min-height:43px; padding:4px 12px; }
+.paths-transport #play { min-width:28px; padding:0 4px; color:var(--accent); border:0; background:transparent; }
+.paths-transport .step-moves { padding:0; border:0; }
+.paths-transport .sim-scrubber { flex:1; }
+.paths-transport .op-bands { top:13px; height:5px; inset-inline:5px; }
+.paths-transport .op-bands span + span { border-left:1px solid var(--panel); }
+.paths-transport .sim-markers { top:1px; inset-inline:5px; }
+.paths-transport input[type=range] { appearance:none; inset:0; height:100%; background:transparent; padding:0; border:0; cursor:pointer; }
+.paths-transport input[type=range]::-webkit-slider-thumb {
+  appearance:none; width:6px; height:18px; background:var(--text); border-radius:2px; box-shadow:0 0 0 1px var(--panel);
+}
+.paths-transport input[type=range]::-moz-range-thumb { width:6px; height:18px; border:0; border-radius:2px; background:var(--text); }
+.paths-transport input:disabled { visibility:hidden; }
+.paths-transport #speed { width:60px; border:0; color:var(--muted); background:var(--panel); }
+.transport-status { color:var(--muted); font-size:12px; white-space:nowrap; }
+#tool-position { white-space:pre; }
+@media (max-width:1000px) {
+  #tool-position { display:none; }
+}
+/* In the three-column layout the dock can be narrower than on a phone. */
+@media (max-width:850px) {
+  .paths-transport .step-moves, .paths-transport #speed { display:none; }
+}
 @media (max-width:740px) {
   .transport { padding-inline:12px; }
   .sim-controls { flex-wrap:wrap; gap:6px; }

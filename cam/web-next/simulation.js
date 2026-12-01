@@ -101,6 +101,46 @@ export function atTime({ count, t0, t1, total }, value) {
   return { index, fraction, time };
 }
 
+// The stock and motion clocks always stay in setup time, even when the
+// scrubber presents a single operation starting at zero.
+export function playbackRange(s) {
+  const timeline = s.timeline;
+  const ops = s.job?.setups.find(({id}) => id === s.simSetup)?.ops || [];
+  const selected = s.step === 'paths' && s.op;
+  const index = selected ? ops.findIndex(({id}) => id === selected) : -1;
+  const op = ops[index];
+  const disabled = (status, time = 0) => ({t0:time,t1:time,playable:false,status});
+  if (s.pending || s.planning) return disabled('Planning');
+  if (s.job?.programEmpty) return disabled(op?.enabled === false ? 'Off' : 'No path');
+  if (!s.verified || s.verification?.rev !== s.job?.rev) return disabled('Checking');
+  if (!timeline?.count) {
+    if (op?.enabled === false) return disabled('Off');
+    if (op?.status === 'refused') return disabled('No path');
+    return disabled(s.simError ? 'Unavailable' : s.simPending ? 'Loading' : 'No path');
+  }
+  if (!selected) return {t0:0,t1:timeline.total,playable:true,status:''};
+  const path = timeline.ops.find(({id,t0,t1}) => id === selected && t1 > t0);
+  if (op?.enabled !== false && op?.status !== 'refused' && path) return {t0:path.t0,t1:path.t1,op:selected,playable:true,status:''};
+  // Operations without motion meet the result of the last earlier path.
+  for (let i = index-1; i >= 0; i--) {
+    const previous = timeline.ops.find(({id,t0,t1}) => id === ops[i].id && t1 > t0);
+    if (previous) return disabled(op.enabled === false ? 'Off' : 'No path',previous.t1);
+  }
+  return disabled(op?.enabled === false ? 'Off' : 'No path');
+}
+
+export function selectionHead(timeline, range, time) {
+  const head = atTime(timeline,clamp(time,range.t0,range.t1));
+  // At a shared boundary atTime picks the next operation's first move.
+  // Keep the ending operation's tool and endpoint at that same stock time.
+  if (range.op && head.time === range.t1) {
+    let index = head.index;
+    while (index >= 0 && timeline.ops[timeline.op[index]]?.id !== range.op) index--;
+    if (index >= 0) return {index,fraction:1,time:head.time};
+  }
+  return head;
+}
+
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {
   if (index < 0) return result.fill(0);
   const { length } = timeline.joints;

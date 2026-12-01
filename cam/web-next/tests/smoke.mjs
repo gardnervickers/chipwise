@@ -201,7 +201,7 @@ async function run() {
   await ready();
   assert.equal(await page.locator('#readiness button:visible').count(),1);
   await checkReadinessDrawer(page);
-  assert.equal(await page.locator('#dock').isVisible(),false);
+  assert.equal(await page.locator('#dock').isVisible(),true);
   assert.equal(await control('Delete').count(),0);
   await control('Operation actions').click();
   await page.getByRole('dialog').getByRole('button',{name:'Duplicate'}).waitFor();
