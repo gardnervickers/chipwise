@@ -328,6 +328,7 @@ pub(super) fn emit<'a>(
                 move_lines: Vec::new(),
                 tool_changes: Vec::new(),
                 decoded_moves: Vec::new(),
+                spindle_speeds_rpm: Vec::new(),
                 machine_config: config,
                 gauge_lengths,
                 wear_registers: Vec::new(),
