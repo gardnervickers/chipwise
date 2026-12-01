@@ -1616,13 +1616,16 @@ fn setup_page(
         index > 0,
         native_frame,
     );
-    // The bottom of the current stock plus the grip depth is the jaw-top plane.
-    let grip_limit = piece
+    let stock_bottom = piece
         .stock
-        .zip(grip)
         .zip(origin.zero[2])
-        .filter(|((stock, grip), _)| *grip > 0.0 && *grip <= size(*stock)[2])
-        .map(|((stock, grip), z0)| stock.min[2] + grip - z0);
+        .map(|(stock, z0)| stock.min[2] - z0);
+    // Grip depth measures up from the stock underside to the jaw top.
+    let grip_limit = stock_bottom
+        .zip(grip)
+        .zip(piece.stock.map(size))
+        .filter(|((_, grip), size)| *grip > 0.0 && *grip <= size[2])
+        .map(|((bottom, grip), _)| bottom + grip);
     let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
     let mut cut = None::<(f64, u32, &Op, String)>;
     let mut posted_cut = None;
@@ -1700,6 +1703,28 @@ fn setup_page(
                     format!("cuts below the grip limit by {} mm", length(limit - z)),
                 ));
             }
+        }
+        let breakthrough = stock_bottom
+            .filter(|_| {
+                matches!(
+                    op.kind.as_str(),
+                    "drill" | "drilling" | "peck" | "holes" | "tap" | "tapping"
+                )
+            })
+            .zip(posted_z.bottom.or_else(|| op.snapshot_z_bottom()))
+            .map(|(bottom, tip)| bottom - tip)
+            .filter(|depth| *depth > 1e-6);
+        if let Some(breakthrough) = breakthrough {
+            // Round the required gap up so the displayed clearance never
+            // puts the support on the tip's programmed deepest point.
+            let gap = ((breakthrough * 10.0).floor() + 1.0) / 10.0;
+            row.notes.push(Tagged::new(
+                "Note",
+                format!(
+                    "Breakthrough {breakthrough:.3} mm below stock. Keep at least {} mm of clearance beneath the stock at the hole exits.",
+                    length(gap)
+                ),
+            ));
         }
         max(
             &mut clearance,

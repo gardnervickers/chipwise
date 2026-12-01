@@ -1125,8 +1125,14 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     }
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
-        for field in ["gripDepth", "jawWidth", "jawThickness", "clearance"] {
-            let min = if matches!(field, "gripDepth" | "clearance") {
+        for field in [
+            "gripDepth",
+            "jawWidth",
+            "jawThickness",
+            "clearance",
+            "underStockClearance",
+        ] {
+            let min = if matches!(field, "gripDepth" | "clearance" | "underStockClearance") {
                 0.
             } else {
                 0.0001

@@ -403,6 +403,11 @@
               "class": "note",
               "tag": "Note",
               "text": "the drill tip goes 1.8026 mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Breakthrough 1.803 mm below stock. Keep at least 1.9 mm of clearance beneath the stock at the hole exits."
             }
           ]
         },
@@ -458,6 +463,11 @@
               "class": "note",
               "tag": "Note",
               "text": "the drill tip goes 2.7039 mm below the stock bottom: support the part clear of the holes (spoilboard, parallels)."
+            },
+            {
+              "class": "note",
+              "tag": "Note",
+              "text": "Breakthrough 2.704 mm below stock. Keep at least 2.8 mm of clearance beneath the stock at the hole exits."
             }
           ]
         },

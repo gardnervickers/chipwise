@@ -83,6 +83,8 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
          NOTE      Calculator limits: torque, power, rpm.
          NOTE      the drill tip goes 1.8026 mm below the stock bottom: support the part clear of the holes
                    (spoilboard, parallels).
+         NOTE      Breakthrough 1.803 mm below stock. Keep at least 1.9 mm of clearance beneath the stock at
+                   the hole exits.
     5  Drill D9 mm | plunge 739 mm/min      T22      3234     739   26.0 / 9.0  -29.7039  2892-2901       0:13
          NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
                    precedence.
@@ -91,6 +93,8 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
          NOTE      Calculator limits: torque, power, feed.
          NOTE      the drill tip goes 2.7039 mm below the stock bottom: support the part clear of the holes
                    (spoilboard, parallels).
+         NOTE      Breakthrough 2.704 mm below stock. Keep at least 2.8 mm of clearance beneath the stock at
+                   the hole exits.
     6  Helical bore D20 mm                  T7      16107    1998    1.4 / 6.0      -7.0  2908-2934       0:10
          DETAIL    leaves 0 floor / 0 wall, plunge 750 mm/min
          NOTE      Calculator limits: feed, power, torque.

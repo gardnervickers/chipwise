@@ -2,7 +2,7 @@
 
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
-    Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, Rigid,
+    Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, PointIn, Rigid,
     SurfaceHint, TriMesh, Unit3, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{MachineModel, Setup};
@@ -176,6 +176,29 @@ impl ResolvedFixture {
             clearance_mm: 0.0,
         }
     }
+}
+
+/// Bound the vise base below the verified gap, across the stock footprint.
+pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+    let Some(gap) = setup["vise"]["underStockClearance"].as_f64() else {
+        return Ok(None);
+    };
+    let stock: Bounds = read(&setup["stock"], "vise stock bounds")?;
+    let (frame, _) = operation_frame(setup)?;
+    let floor = stock.min[2] - gap;
+    let [xmin, ymin, _] = stock.min;
+    let [xmax, ymax, top] = stock.max;
+    let to_part = |x, y, z| {
+        frame
+            .apply_point(PointIn::new(Point3::new(x, y, z)))
+            .into_inner()
+    };
+    let a = to_part(xmin, ymin, floor - (top - stock.min[2]).max(1.0));
+    let b = to_part(xmax, ymax, floor);
+    Ok(Some(ResolvedFixture {
+        name: "Vise base below stock".into(),
+        mesh: box_mesh(a.min(b), a.max(b))?,
+    }))
 }
 
 /// The job currently supplies resolved workholding boxes and vise jaws. Mesh

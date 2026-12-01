@@ -65,6 +65,26 @@ fn explicit_z_aliases_work_in_params_readouts_and_on_the_operation() {
 }
 
 #[test]
+fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([{
+        "id":"top",
+        "stockBounds":{"min":[0,0,-27],"max":[100,60,0]},
+        "ops":[{"id":"drill","kind":"peck","status":"generated","zMin":-26}]
+    }]);
+    value["post"]["files"] = json!([{"name":"bracket.ngc","setup":"top"}]);
+    value["post"]["sections"] = json!([
+        {"op":"drill","setup":"top","file":"bracket.ngc","startLine":2,"endLine":2}
+    ]);
+    value["programs"] = json!({"bracket.ngc":"G90 G21\nG83 X32 Y17 Z-30.7039 R1 Q9\nG80\n"});
+    let sheet = build(value);
+    let notes = &sheet.setups[0].ops[0].notes;
+    assert!(notes.iter().any(|note| note.text.contains(
+        "Breakthrough 3.704 mm below stock. Keep at least 3.8 mm of clearance beneath the stock at the hole exits."
+    )), "{notes:?}");
+}
+
+#[test]
 fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let mut value = ready();
     value["job"]["setups"] = json!([
