@@ -36,7 +36,8 @@ Thread milling takes engaged length from the tool's flute length.
 
 Resolve the family with `calculator_family(kind, flutes)`. Flat and
 single-flute end mills with one flute map to `single_flute_endmill`. Other
-flat end mills and thread mills map to `flat_endmill`. Ball, bullnose, face
+flat end mills, thread mills and barrel mills map to `flat_endmill` for
+nominal data lookup. Ball, bullnose, face
 and chamfer mills use their corresponding calculator families. Drills and
 taps map to `drill`, and spot drills to `spot_drill`. Unsupported types
 produce a typed error.
@@ -81,6 +82,23 @@ on a cutting move or cycle, is a placeholder. Existing spindle starts keep
 their direction. Overwrite updates their RPM and fill-missing preserves
 positive authored RPM. A cutting span with no active spindle gets a start.
 The path is validated before the edit is accepted.
+
+### Use the actual contact diameter
+
+For a finish pass with known contact, call `feeds::surface_rates` with the
+requested surface speed, feed per tooth, flute count and machine limits.
+Set `SurfaceRatesInput::contact_diameter_mm` to twice the radius of the
+cutter at the identified contact. For a fixed contact fraction on a barrel
+this diameter is constant along the pass, even when the tool axis changes.
+Use the returned RPM and tip feed when authoring canonical moves. With the
+option absent, the conversion uses the nominal diameter. Existing operation
+recommendations and feed assignment retain their current behavior.
+
+The conversion computes `rpm = 1000 V / (π D)` and `feed = rpm × teeth × fz`.
+RPM is reduced when the spindle or feed cap binds, keeping feed per tooth
+constant. The returned surface speed reports the result after capping. Use
+cutting data appropriate for the actual engagement and tool. The conversion
+does not model cutting power, chip thinning or rotary-joint feed limits.
 
 ## Report TCP rate caps
 

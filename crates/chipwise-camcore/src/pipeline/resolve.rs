@@ -8,7 +8,7 @@ use chipwise_contact::{
     GuideProjection, LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions,
     SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
 };
-use chipwise_cutter::BoundingCylinder;
+use chipwise_cutter::{BoundingCylinder, ProfilePoint, SegmentRole};
 use chipwise_geom::{
     Aabb3, Curve3, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
@@ -35,7 +35,7 @@ use super::{
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
     policy_normal::ContactNormals,
-    precedence::{GuideCast, cast, displacement, request, select},
+    precedence::{GuideCast, cast, contact_floor, displacement, request, select},
     stats,
     sweeps::scene_sweeps,
 };
@@ -750,6 +750,79 @@ impl WorkGuide {
     }
 }
 
+// The locator parameterizes the transformed tip floors by arc length. Keep
+// the original guide parameterization for policy and pass attribution.
+struct SeededGuide {
+    path: Polyline3,
+    parameters: Vec<(f64, f64)>,
+    directions: Vec<Unit3>,
+}
+
+impl SeededGuide {
+    fn new(guide: &WorkGuide, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<Self, PlanError> {
+        let origin = guide.path.points()[0];
+        let invalid = |err: chipwise_geom::GeomError| {
+            PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(origin),
+                PlanErrorKind::InvalidInput,
+                err.to_string(),
+            )
+        };
+        let mut floors = Vec::with_capacity(guide.axes.len());
+        let mut directions = Vec::with_capacity(guide.axes.len());
+        let mut parameters = Vec::with_capacity(guide.axes.len());
+        for (i, axis) in guide.axes.iter().copied().enumerate() {
+            let s = guide.path.param_of_vertex(i).map_err(invalid)?;
+            let (point, projection) = guide.field.at(job, s)?;
+            let (floor, cast) = contact_floor(job, env, &point, axis, projection)?;
+            let direction = match cast {
+                GuideCast::Direction(direction) => direction,
+                _ => axis,
+            };
+            floors.push(floor);
+            directions.push(direction);
+            parameters.push((0.0, s));
+        }
+        let path = Polyline3::new(floors).map_err(invalid)?;
+        if path.points().len() < 2 || path.points().len() != parameters.len() {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(origin),
+                PlanErrorKind::InvalidInput,
+                "Two consecutive contact guides seed the same tool tip.",
+            ));
+        }
+        for (i, (s, _)) in parameters.iter_mut().enumerate() {
+            *s = path.param_of_vertex(i).map_err(invalid)?;
+        }
+        if parameters.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(origin),
+                PlanErrorKind::ToleranceNotAchievable,
+                "Contact guide arc lengths are not strictly increasing.",
+            ));
+        }
+        Ok(Self {
+            path,
+            parameters,
+            directions,
+        })
+    }
+
+    fn guide_parameter(&self, s: f64) -> f64 {
+        let i = self.parameters.partition_point(|(tip_s, _)| *tip_s < s);
+        let i = i.clamp(1, self.parameters.len() - 1);
+        let [(ta, a), (tb, b)] = [self.parameters[i - 1], self.parameters[i]];
+        let fraction = ((s - ta) / (tb - ta)).clamp(0.0, 1.0);
+        (b - a).mul_add(fraction, a)
+    }
+}
+
 struct Located {
     samples: Vec<PoseSample>,
     policy_normals: Vec<Option<Unit3>>,
@@ -936,38 +1009,51 @@ impl PassResolver<'_, '_, '_> {
                     ));
                 };
                 let fixed = axes.iter().all(|axis| *axis == first_axis);
-                let directions = match work_guide.projection {
-                    Projection::PerVertex(_) | Projection::ChartNormal => (0..path.points().len())
-                        .map(|i| {
-                            let s = path.param_of_vertex(i).map_err(|err| {
-                                PlanError::new(
-                                    &job.op,
-                                    Stage::Contact,
-                                    Some(first),
-                                    PlanErrorKind::InvalidInput,
-                                    err.to_string(),
-                                )
-                            })?;
-                            match work_guide.cast_at(job, s)? {
-                                GuideCast::Direction(direction) => Ok(direction),
-                                _ => Err(PlanError::new(
-                                    &job.op,
-                                    Stage::Contact,
-                                    Some(first),
-                                    PlanErrorKind::InvalidInput,
-                                    "Missing guide projection direction.",
-                                )),
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
+                let seeded = job
+                    .policy
+                    .controls_contact(env.assembly.cutter())
+                    .then(|| SeededGuide::new(work_guide, job, env))
+                    .transpose()?;
+                let path = seeded.as_ref().map_or(path, |seeded| &seeded.path);
+                let first = path.points()[0];
+                let directions = match (&seeded, &work_guide.projection) {
+                    (None, Projection::PerVertex(_) | Projection::ChartNormal) => {
+                        (0..path.points().len())
+                            .map(|i| {
+                                let s = path.param_of_vertex(i).map_err(|err| {
+                                    PlanError::new(
+                                        &job.op,
+                                        Stage::Contact,
+                                        Some(first),
+                                        PlanErrorKind::InvalidInput,
+                                        err.to_string(),
+                                    )
+                                })?;
+                                match work_guide.cast_at(job, s)? {
+                                    GuideCast::Direction(direction) => Ok(direction),
+                                    _ => Err(PlanError::new(
+                                        &job.op,
+                                        Stage::Contact,
+                                        Some(first),
+                                        PlanErrorKind::InvalidInput,
+                                        "Missing guide projection direction.",
+                                    )),
+                                }
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    }
                     _ => Vec::new(),
                 };
-                let projection = match work_guide.projection {
-                    Projection::Fixed(direction) => GuideProjection::Fixed(direction),
-                    Projection::PerVertex(_) | Projection::ChartNormal => {
-                        GuideProjection::PerVertex(&directions)
+                let projection = if let Some(seeded) = &seeded {
+                    GuideProjection::PerVertex(&seeded.directions)
+                } else {
+                    match work_guide.projection {
+                        Projection::Fixed(direction) => GuideProjection::Fixed(direction),
+                        Projection::PerVertex(_) | Projection::ChartNormal => {
+                            GuideProjection::PerVertex(&directions)
+                        }
+                        _ => GuideProjection::ToolAxis,
                     }
-                    _ => GuideProjection::ToolAxis,
                 };
                 let constant_direction = match projection {
                     GuideProjection::ToolAxis => fixed.then_some(first_axis),
@@ -1012,7 +1098,10 @@ impl PassResolver<'_, '_, '_> {
                     },
                     projection,
                     t_min: 0.0,
-                    t_max: above + job.clearance_margin + job.allowance,
+                    t_max: above
+                        + job.clearance_margin
+                        + job.allowance
+                        + seeded.as_ref().map_or(0.0, |_| env.assembly.reach()),
                 };
                 let options = AdaptiveOptions {
                     initial_spacing: if self.contact_selection() {
@@ -1037,6 +1126,19 @@ impl PassResolver<'_, '_, '_> {
                         .map_err(|_| orientation_budget_error(job, first))?;
                 }
                 let path = sample_guide(locator, &guide, &options, &budget).map_err(error)?;
+                if seeded.is_some() {
+                    for sample in &path.samples {
+                        if !valid_contact(job, env, locator, sample.axis, &sample.contact) {
+                            return Err(PlanError::new(
+                                &job.op,
+                                Stage::Contact,
+                                Some(sample.contact.cc_point),
+                                PlanErrorKind::ToleranceNotAchievable,
+                                "The located contact is outside the active cutter contact zone.",
+                            ));
+                        }
+                    }
+                }
                 let mut tolerance = ToleranceUse::default();
                 record(
                     job,
@@ -1058,10 +1160,15 @@ impl PassResolver<'_, '_, '_> {
                 let guide_parameters = Some(
                     path.samples
                         .iter()
-                        .map(|sample| *original_start + sample.s)
+                        .map(|sample| {
+                            *original_start
+                                + seeded
+                                    .as_ref()
+                                    .map_or(sample.s, |seeded| seeded.guide_parameter(sample.s))
+                        })
                         .collect(),
                 );
-                let policy_normals = if job.policy.needs_contact_normal() {
+                let policy_normals = if job.policy.needs_contact_normal() && seeded.is_none() {
                     path.samples
                         .iter()
                         .map(|sample| self.normals.at(env.part, sample.axis, &sample.contact))
@@ -1263,7 +1370,8 @@ impl PassResolver<'_, '_, '_> {
                         "The located chord exceeds the allowance for an exact policy axis.",
                     ));
                 }
-                if job.policy.needs_contact() {
+                if job.policy.needs_contact() && !job.policy.controls_contact(env.assembly.cutter())
+                {
                     let certified = orientation_certified;
                     if certified + (residual + selected.exact_mm).max(work.orientation_mm) > share {
                         if locator.is_some()
@@ -1476,7 +1584,10 @@ impl PassResolver<'_, '_, '_> {
                 {
                     let bound = self.recheck_contact_chord(
                         locator,
-                        [prior, (point.guide, projection)],
+                        [
+                            prior,
+                            contact_floor(job, env, &point, sample.axis, projection)?,
+                        ],
                         [previous, &sample],
                         Stage::Clearance,
                     )?;
@@ -1493,6 +1604,10 @@ impl PassResolver<'_, '_, '_> {
                 }
                 pieces.retain_curve(curve, sample.tip);
             }
+            let contact_guide = query
+                .filter(|_| lift.is_none())
+                .map(|(point, projection)| contact_floor(job, env, &point, sample.axis, projection))
+                .transpose()?;
             pieces.samples.push(sample);
             previous_index = Some(i);
             if self.keep_policy_normals && !located.policy_normals.is_empty() {
@@ -1504,9 +1619,7 @@ impl PassResolver<'_, '_, '_> {
             pieces.off_contact.push(lift);
             pieces.last_recovered = recovered;
             pieces.last_clearance_margin = clearance_margin;
-            pieces.last_contact_guide = query
-                .filter(|_| lift.is_none())
-                .map(|(point, projection)| (point.guide, projection));
+            pieces.last_contact_guide = contact_guide;
             if let (Some(piece), Some(original)) =
                 (&mut pieces.guide_parameters, &located.guide_parameters)
             {
@@ -1728,7 +1841,7 @@ impl PassResolver<'_, '_, '_> {
     pub(super) fn try_relocate(
         &self,
         sample: &PoseSample,
-        guide: Point3,
+        point: &PassPoint,
         axis: Unit3,
         locator: Option<&Locator<'_>>,
         projection: GuideCast,
@@ -1740,6 +1853,9 @@ impl PassResolver<'_, '_, '_> {
             return Ok(Some((updated, None)));
         }
         let Some(locator) = locator else {
+            return Ok(None);
+        };
+        let Ok((guide, projection)) = contact_floor(job, env, point, axis, projection) else {
             return Ok(None);
         };
         let contact = match cast(job, env, locator, guide, axis, projection) {
@@ -1757,6 +1873,9 @@ impl PassResolver<'_, '_, '_> {
                 _ => return Err(error),
             },
         };
+        if !valid_contact(job, env, locator, axis, &contact) {
+            return Ok(None);
+        }
         let mut updated = sample.clone();
         updated.tip = contact.tip;
         updated.axis = axis;
@@ -1855,12 +1974,20 @@ impl PassResolver<'_, '_, '_> {
             }
             _ => GuideProjection::ToolAxis,
         };
+        let controls_contact = job.policy.controls_contact(env.assembly.cutter());
         let guide_query = Guide {
             path: &guide,
             axes: GuideAxes::PerVertex(&axes),
             projection,
             t_min: 0.0,
-            t_max: top + job.clearance_margin + job.allowance,
+            t_max: top
+                + job.clearance_margin
+                + job.allowance
+                + if controls_contact {
+                    env.assembly.reach()
+                } else {
+                    0.0
+                },
         };
         for fraction in [1.0, 0.5, 0.25, 0.125] {
             let mut shares = ToleranceStage::ALL.map(|stage| env.tolerance.share(stage));
@@ -1890,6 +2017,14 @@ impl PassResolver<'_, '_, '_> {
                 ) => return Ok(None),
                 Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
             };
+            if controls_contact
+                && adapted
+                    .samples
+                    .iter()
+                    .any(|sample| !valid_contact(job, env, locator, sample.axis, &sample.contact))
+            {
+                return Ok(None);
+            }
             // Combine each subchord's own certificate with its own endpoint
             // residual. Further subdivision may reduce proof slack without
             // changing the chord being certified.
@@ -2051,7 +2186,7 @@ impl PassResolver<'_, '_, '_> {
             env,
             |i, axis| {
                 let Some((sample, _)) =
-                    self.try_relocate(&baseline[i], points[i].0.guide, axis, locator, points[i].1)?
+                    self.try_relocate(&baseline[i], &points[i].0, axis, locator, points[i].1)?
                 else {
                     return Ok(None);
                 };
@@ -2157,8 +2292,14 @@ impl PassResolver<'_, '_, '_> {
                         let Some(contact_bound) = self.recheck_contact_chord(
                             locator,
                             [
-                                (points[i].0.guide, points[i].1),
-                                (points[i + 1].0.guide, points[i + 1].1),
+                                contact_floor(job, env, &points[i].0, from.axis, points[i].1)?,
+                                contact_floor(
+                                    job,
+                                    env,
+                                    &points[i + 1].0,
+                                    to.axis,
+                                    points[i + 1].1,
+                                )?,
                             ],
                             [from, to],
                             Stage::Smoothing,
@@ -2291,6 +2432,33 @@ impl PoseMargins {
         let clearance = lower(self.clearance);
         (clearance >= 0.0 && lower(self.gouge) >= -env.tolerance.total()).then_some(clearance)
     }
+}
+
+fn valid_contact(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    locator: &Locator<'_>,
+    axis: Unit3,
+    contact: &LocateContact,
+) -> bool {
+    let cutter = env.assembly.cutter();
+    if !job.policy.controls_contact(cutter) {
+        return true;
+    }
+    let Some(normal) = contact.tool_normal else {
+        return false;
+    };
+    if !contact.touched || contact.role != SegmentRole::Cutting {
+        return false;
+    }
+    let offset = contact.cc_point - contact.tip - job.allowance * normal.get();
+    let z = offset.dot(axis.get());
+    let r = (offset - z * axis.get()).length();
+    job.policy.permits_contact(
+        cutter,
+        ProfilePoint::new(r, z),
+        2.0 * locator.numerical_tolerance(),
+    )
 }
 
 fn witness(contact: &LocateContact) -> Option<Contact> {

@@ -1,4 +1,5 @@
 //! Tool library exchange, validation, and feature compatibility for Chipwise CAM.
+#![forbid(unsafe_code)]
 
 mod barrel;
 mod default_library;

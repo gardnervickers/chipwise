@@ -266,6 +266,7 @@ axes through shared references. `TiltAway` uses the same clearance scene.
 | Policy | Request |
 | --- | --- |
 | `LeadLean` | Project the signed feed tangent into the plane perpendicular to the contact normal `n` and normalize it to `f`. Rotate `n` right-handedly by lead about `n × f`, then right-handedly by lean about the original `f`. Positive lead points the spindle forward. Positive lean points it toward `f × n`. Use the chart normal before contact. A parallel feed requests the unrotated normal. |
+| `CurvatureMatched` | Align the barrel's effective cutting curvature across the pass while controlling its contact position on the active arc. Use lead/lean on ball and bullnose cutters. |
 | `TowardPoint` and `FromPoint` | Normalize `target - tip` or `tip - target`, respectively. Use the guide before the first locate and the chart normal at coincidence. |
 | `TowardCurve` and `FromCurve` | Use the nearest point on the part-frame polyline as the target. Equal distances favor the earliest position along the polyline. Use the same tip estimate and coincidence behavior as for point targets. |
 | `NormalToAxis` | For rotary direction `a`, normalize `(a × n) × a`. Use the projected chart normal in the absence of a witness or if `n` is parallel to `a`. If that projection also vanishes, use the first deterministic perpendicular to `a`. |
@@ -340,6 +341,57 @@ ball's shape is rotation invariant. The lower-bracket proof now uses the
 chord between its endpoint centers and shrinks the ball by a bound on the
 center path's deviation from that chord. The upper bracket and role
 checks still cover the whole swept cutter.
+
+### Circle-segment finishing
+
+`CurvatureMatched::new(contact_fraction, fallback)` interprets a barrel's
+cutting guide as a surface contact curve. Place the guide on or near the
+target surface. The planner queries the nearest regular mesh neighborhood,
+using analytic hints that agree with the local tessellation and winding.
+For a freeform patch it fits a symmetric curvature form from weighted
+normal differences. It samples a bounded neighborhood and excludes sharp
+normal discontinuities, so coarse tessellation, sliver facets and nearby
+trims can affect or prevent the estimate. A caller with source derivatives
+can construct a `SurfaceCurvature` directly and use
+`CurvatureMatched::sample` to compute the contact pose.
+
+The contact fraction runs from the tip side of the selected circle segment
+to the spindle side. Both endpoints are excluded. At its meridian angle
+θ, the cutter principal curvatures are 1/R along the profile arc and
+cos(θ)/r around the tool axis, where r is the contact radius. The tool axis
+must make the chosen point tangent to the surface. This leaves rotation
+around the surface normal as the free variable. The policy minimizes the
+cutter's normal-section curvature across the feed. When the meridian is
+flatter than the hoop and both azimuths are equivalent, it chooses the side
+of normal × feed. Keep the directed feed consistent between passes when
+that side matters.
+
+The surface principal curvatures are positive on outward convex regions.
+Relative quadratic clearance is the cutter curvature tensor plus the
+surface tensor. A concavity thus subtracts clearance. The full relative
+tensor must be positive definite, including along-feed and mixed terms.
+This is a local condition at a regular point. The resolver starts the
+exact profile locate from the predicted contact pose, verifies the
+located witness lies on the active arc, and checks pose and sweep gouge
+and assembly clearance. A change in axis from the operation tilt limit,
+machine travel, collision recovery or smoothing must still permit
+contact within the active arc. For general bounded travel sets, the
+solver probes alternate azimuths and may accept a different point inside
+the contact zone if it cannot reach the requested fraction. A finite
+azimuth search can refuse a narrowly reachable contact.
+
+`BarrelMatch::effective_radius_mm` reports the reciprocal of the cutter
+curvature in the cross-pass normal plane. For the swept cusp estimate,
+let the relative tensor in the cross/feed frame have terms A, B and C,
+with B the mixed term and C the along-feed curvature. Minimizing the
+relative height quadratic along the feed gives the swept curvature
+K = A − B²/C. Two nearby passes a distance s apart leave height
+approximately K s²/8, so `stepover_mm(cusp)` returns √(8 cusp/K).
+This assumes small spacing and similar contact frames across the strip.
+It loses accuracy near osculation, rapid curvature variation, endpoints
+of the active arc, and surface or cutter boundaries. Confirm the chosen
+spacing and coverage with stock replay. The cutter's spindle-speed
+diameter at contact is 2r.
 
 `axis::Admissible`, `axis::AzimuthRange`, and `axis::Projection` are re-exported from
 `chipwise-kinematics`. The CAM trait `AdmissibleAxes` also accepts custom

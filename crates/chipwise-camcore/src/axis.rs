@@ -3,16 +3,18 @@
 use std::{f64::consts::PI, fmt};
 
 use chipwise_contact::ClearanceScene;
-use chipwise_cutter::Cutter;
+use chipwise_cutter::{Cutter, ProfilePoint};
 use chipwise_geom::{Bvh, Point2, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{MachineModel, RotaryTravel, Setup};
 use serde::{Deserialize, Serialize};
 
 use crate::{pattern::PassInfo, pipeline::FingerprintHasher};
 
+mod curvature_matched;
 mod policies;
 
 pub use chipwise_kinematics::admissible::{Admissible, AzimuthRange, Projection};
+pub use curvature_matched::{BarrelMatch, CurvatureMatched};
 pub use policies::{
     FromCurve, FromPoint, Interpolated, LeadLean, NormalToAxis, Ruled, RulingSource, TowardCurve,
     TowardPoint,
@@ -165,6 +167,18 @@ impl AxisRequest {
     }
 }
 
+/// Pose seed for a policy that controls the nominal point of contact.
+///
+/// The locator corrects the seed along the normal and checks the contact
+/// witness against the policy's allowed zone.
+#[derive(Debug, Clone, Copy)]
+pub struct ContactSeed {
+    /// Programmed tip at nominal contact.
+    pub tip: Point3,
+    /// Direction away from the nominal contact into free space.
+    pub normal: Unit3,
+}
+
 /// Part-frame tool-axis policy, usable behind a shared trait object.
 pub trait AxisPolicy: Send + Sync {
     /// Request the axis at a guide point.
@@ -198,6 +212,29 @@ pub trait AxisPolicy: Send + Sync {
     /// Whether requests are evaluated against the current located pose.
     fn needs_contact(&self) -> bool {
         self.needs_contact_normal()
+    }
+
+    /// Whether a guide denotes a surface contact rather than a tip floor for
+    /// this cutter. Such policies seed the locate and may restrict its witness.
+    fn controls_contact(&self, _: &Cutter) -> bool {
+        false
+    }
+
+    /// Resolve the nominal tip at a known guide point and constrained axis.
+    /// Only queried when [Self::controls_contact] is true.
+    fn contact_seed(
+        &self,
+        _: &PassPoint,
+        _: &AxisCtx<'_>,
+        _: Unit3,
+    ) -> Result<ContactSeed, AxisPolicyError> {
+        Err(AxisPolicyError::new("The axis policy has no contact seed."))
+    }
+
+    /// Whether a locate witness in the cutter meridian is in the active
+    /// contact zone, allowing the numeric error of the locate.
+    fn permits_contact(&self, _: &Cutter, _: ProfilePoint, _: f64) -> bool {
+        true
     }
 
     /// Orientation keys that must be sampled at their original guide arc lengths, in mm.
@@ -290,6 +327,25 @@ impl AxisPolicy for AxisStack<'_> {
     }
 
     fn try_axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> Result<AxisRequest, AxisPolicyError> {
+        if self.primary.controls_contact(ctx.cutter)
+            && let (Some(env), Some(tilt)) = (ctx.env, self.tilt_limit.as_ref())
+        {
+            let admissible = TiltedAdmissible {
+                tilt,
+                machine: env.admissible,
+            };
+            return self.primary.try_axis(
+                at,
+                &AxisCtx {
+                    cutter: ctx.cutter,
+                    tolerance: ctx.tolerance,
+                    env: Some(AxisEnv {
+                        admissible: &admissible,
+                        ..env
+                    }),
+                },
+            );
+        }
         self.primary.try_axis(at, ctx)
     }
 
@@ -305,6 +361,23 @@ impl AxisPolicy for AxisStack<'_> {
         self.primary.needs_contact()
     }
 
+    fn controls_contact(&self, cutter: &Cutter) -> bool {
+        self.primary.controls_contact(cutter)
+    }
+
+    fn contact_seed(
+        &self,
+        at: &PassPoint,
+        ctx: &AxisCtx<'_>,
+        axis: Unit3,
+    ) -> Result<ContactSeed, AxisPolicyError> {
+        self.primary.contact_seed(at, ctx, axis)
+    }
+
+    fn permits_contact(&self, cutter: &Cutter, contact: ProfilePoint, tolerance: f64) -> bool {
+        self.primary.permits_contact(cutter, contact, tolerance)
+    }
+
     fn guide_keys(&self) -> &[(f64, Unit3)] {
         self.primary.guide_keys()
     }
@@ -313,6 +386,32 @@ impl AxisPolicy for AxisStack<'_> {
         self.tilt_limit
             .clone()
             .or_else(|| self.primary.tilt_limit())
+    }
+}
+
+struct TiltedAdmissible<'a> {
+    tilt: &'a Admissible,
+    machine: &'a dyn AdmissibleAxes,
+}
+
+impl AdmissibleAxes for TiltedAdmissible<'_> {
+    fn project(&self, desired: Unit3) -> Projection {
+        let limited = self.tilt.project(desired);
+        let projected = self.machine.project(limited.axis);
+        if limited.error_rad.is_finite()
+            && projected.error_rad.is_finite()
+            && self.tilt.project(projected.axis).error_rad <= 1.0e-12
+        {
+            Projection {
+                axis: projected.axis,
+                error_rad: desired.angle_to(&projected.axis),
+            }
+        } else {
+            Projection {
+                axis: desired,
+                error_rad: f64::INFINITY,
+            }
+        }
     }
 }
 

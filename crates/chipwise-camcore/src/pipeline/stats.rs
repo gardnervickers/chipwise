@@ -47,6 +47,9 @@ pub struct PlanWork {
     pub guide_samples: usize,
     /// Requests made to the operation's axis policy.
     pub axis_policy_queries: usize,
+    /// Guide and recovery poses seeded by a contact-controlling policy.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub policy_contact_seeds: usize,
     /// Axis and contact evaluations in the coupled policy solves.
     #[serde(default)]
     pub contact_policy_iterations: usize,
@@ -91,12 +94,17 @@ pub struct PlanWork {
     pub avoid_scenes: usize,
 }
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 impl PlanWork {
     pub(crate) fn merge(&mut self, other: Self) {
         let Self {
             passes,
             guide_samples,
             axis_policy_queries,
+            policy_contact_seeds,
             contact_policy_iterations,
             max_contact_policy_iterations,
             contact_policy_damping_steps,
@@ -120,6 +128,7 @@ impl PlanWork {
         self.passes += passes;
         self.guide_samples += guide_samples;
         self.axis_policy_queries += axis_policy_queries;
+        self.policy_contact_seeds += policy_contact_seeds;
         self.contact_policy_iterations += contact_policy_iterations;
         self.max_contact_policy_iterations = self
             .max_contact_policy_iterations

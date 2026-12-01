@@ -120,6 +120,7 @@ impl Sweep {
                 cz,
                 r,
                 outer,
+                fast_segment: false,
             };
             return self.clears_patch(tri, slice(a, mid), sector, depth + 1)
                 && self.clears_patch(tri, slice(mid, b), sector, depth + 1);

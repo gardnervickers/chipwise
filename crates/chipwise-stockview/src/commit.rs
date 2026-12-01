@@ -790,7 +790,9 @@ fn slabs(
         }
     }
     if matches!(assembly.cutter().shape(), CutterShape::Barrel { .. }) {
-        let exact = RevolvedTool::from(assembly).slabs().map_err(|error| error.to_string())?;
+        let exact = RevolvedTool::from(assembly)
+            .slabs()
+            .map_err(|error| error.to_string())?;
         return Ok((exact, 0.0));
     }
     for ((band, segment), kind) in assembly

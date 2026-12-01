@@ -1,3 +1,6 @@
+//! Validation and derived dimensions for native circle-segment geometry.
+#![deny(missing_docs)]
+
 use std::fmt;
 
 use crate::{BarrelKind, Geometry};

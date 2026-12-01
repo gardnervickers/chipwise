@@ -33,6 +33,10 @@ The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `
 
 The pinned `specify-core` runs in process with its CLI disabled. Its upstream geometry kernel scales lengths to millimetres. The carried unit qualification patches require explicit supported, uniform STEP units before geometry import so omitted or conflicting units cannot silently be interpreted as millimetres.
 
+Circle-segment finishing uses the native [cutter profiles](crates/chipwise-cutter/README.md),
+[curvature-matched axis policy](crates/chipwise-camcore/README.md) and optional
+[contact-diameter feeds](crates/chipwise-camcore/FEEDS.md#use-the-actual-contact-diameter).
+
 ## Development
 
 Use the project Nix shell. Standalone Cargo commands in a fresh checkout require the native CAM source bootstrap.
