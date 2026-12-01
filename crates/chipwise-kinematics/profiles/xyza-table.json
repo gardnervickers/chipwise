@@ -8,13 +8,15 @@
   "spindle_nose": {"diameter": 32, "length": 30},
   "max_rapid_mm_min": 18000,
   "max_jerk_mm_s3": 10000,
-  "lab_bodies": [
-    {"mount": "fixed", "shape": "box", "center": [5, 0, -9], "size": [68, 46, 10]},
-    {"mount": "fixed", "shape": "box", "center": [-17, 0, 6], "size": [12, 26, 20]},
-    {"mount": "A", "shape": "cylinder", "center": [-10, 0, 20], "diameter": 20, "length": 12, "axis": [1, 0, 0]},
-    {"mount": "A", "shape": "box", "center": [-4, 0, 27], "size": [3, 5, 6]},
-    {"mount": "A", "shape": "box", "center": [-4, 6, 16], "size": [3, 5, 6]},
-    {"mount": "A", "shape": "box", "center": [-4, -6, 16], "size": [3, 5, 6]}
+  "bodies": [
+    {"name": "Rotary base", "mount": "fixed", "shape": "box", "center": [-130, 0, -39], "size": [74, 66, 13]},
+    {"name": "A bearing stand", "mount": "fixed", "shape": "box", "center": [-138, 0, -8], "size": [20, 45, 56]},
+    {"name": "A chuck", "mount": "A", "shape": "cylinder", "center": [-123, 0, 20], "diameter": 36, "length": 23, "axis": [1, 0, 0]},
+    {"name": "A chuck jaw", "mount": "A", "shape": "box", "center": [-109, 0, 31], "size": [6, 7, 8]},
+    {"name": "Spindle housing", "mount": "Z", "shape": "box", "center": [0, 0, 95], "size": [44, 46, 48]}
+  ],
+  "body_collision_exclusions": [
+    ["A bearing stand", "A chuck"]
   ],
   "axes": [
     "X",

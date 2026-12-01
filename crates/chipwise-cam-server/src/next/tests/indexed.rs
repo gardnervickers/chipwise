@@ -5,7 +5,8 @@ use chipwise_cam::{
     engine::environment::{assembly_for_machine, part_mesh, setup_mount},
 };
 use chipwise_camcheck::{
-    Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
+    Case, Operation as OracleOperation, ToolDefinition, benchmark::enforce_plan_budget,
+    gate::standard_gates, posted::PostedCase,
 };
 use chipwise_geom::{TriMesh, Vec3};
 use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
@@ -33,9 +34,9 @@ const OPERATIONS: [(&str, &str, f64, f64, Vec3); 2] = [
 const SPACING_MM: f64 = 0.5;
 const WARM_BUDGET_MS: f64 = 250.;
 
-async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part) -> Value {
+async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &str) -> Value {
     let mut draft = call(app, "GET", file, Value::Null, StatusCode::OK).await;
-    draft["settings"]["machine"]["profileId"] = json!("xyza-table");
+    draft["settings"]["machine"]["profileId"] = json!(machine);
     draft["settings"]["origin"] = json!({"x":"center","y":"center","z":"partTop"});
     draft["settings"]["stock"] =
         json!({"mode":"offset","sides":0.,"top":0.8,"bottom":0.,"perSide":{"maxY":0.8}});
@@ -71,7 +72,7 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
     let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
     let session = recognized.find(job.rsplit('/').next().unwrap()).unwrap();
     let part = session.lock().unwrap().part.clone().unwrap();
-    let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part).await;
+    let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part, "xyza-table").await;
     // This third operation follows an actual A90 path. Its winding therefore
     // differs from what a resolver starting at zero would report.
     let ops = draft["engine"]["operations"].as_array_mut().unwrap();
@@ -187,7 +188,8 @@ async fn indexed_bracket_workbench_job() {
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let part = session.lock().unwrap().part.clone().unwrap();
     let file = format!("{job}/file");
-    let mut draft = indexed_bracket_draft(&app, &file, &part).await;
+    let machine = std::env::var("CHIPWISE_SAMPLE_MACHINE").unwrap_or_else(|_| "xyza-table".into());
+    let mut draft = indexed_bracket_draft(&app, &file, &part, &machine).await;
     let first_index = draft["engine"]["operations"].as_array().unwrap().len() - OPERATIONS.len();
 
     // Change only spindle speed to exercise actual generation with warm
@@ -357,7 +359,7 @@ async fn indexed_bracket_workbench_job() {
     let planned = session.lock().unwrap().require_plan().unwrap();
     let replay = verify_posted(&part, &planned, &text);
     let report = json!({
-        "case":"indexed/bracket","machine":"xyza-table","index_degrees":[0,90],
+        "case":"indexed/bracket","machine":machine,"index_degrees":[0,90],
         "cold_plan_ms":plan_trials[0],"warm_plan_ms":warm_medians,
         "warm_plan_trials_ms":&plan_trials[1..],"warm_per_operation_budget_ms":WARM_BUDGET_MS,
         "restore_to_plan_ms":job_trials,"posted_bytes":text.len(),"posted_replay":replay,
@@ -391,10 +393,7 @@ async fn indexed_bracket_workbench_job() {
     }
     if warm_medians.into_iter().any(|ms| ms > WARM_BUDGET_MS) {
         eprintln!("Indexed bracket warm planning exceeded {WARM_BUDGET_MS} ms per operation");
-        assert!(
-            !std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1"),
-            "{report}"
-        );
+        assert!(!enforce_plan_budget(), "{report}");
     }
 }
 

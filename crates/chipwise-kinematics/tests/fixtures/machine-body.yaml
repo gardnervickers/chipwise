@@ -1,0 +1,15 @@
+name: stl-test-profile
+min_rpm: 100
+max_rpm: 18000
+peak_torque_rpm: 4000
+max_feed_mm_min: 12000
+spindle_power_kw: 5
+tcp: {}
+bodies:
+  - name: Tetrahedron
+    mount: fixed
+    shape: mesh
+    path: tetrahedron.stl
+    units: inch
+    center: [1, -1, 0]
+    clearance_mm: 0.2

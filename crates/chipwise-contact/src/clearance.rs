@@ -120,6 +120,7 @@ mod access;
 pub mod access_map;
 mod axial;
 mod axial_gouge;
+mod body;
 mod candidates;
 mod checker;
 mod extended;
@@ -153,6 +154,7 @@ pub use access_map::{
     AccessCell, AccessCellId, AccessMap, AccessPoint, AccessStatus, MapCounters, MapOptions,
     accessibility_map,
 };
+pub use body::{BodyAssembly, BodyMesh};
 pub use checker::ClearanceChecker;
 pub use pose_query::{
     ClearanceOptions, ClearanceReport, Contact, GougeReport, GougeTool, ObstacleClearance,

@@ -543,6 +543,18 @@ mod tests {
             assert_eq!(profile, &serde_json::to_value(assembly.profile()).unwrap());
             let rebuilt: Tool = serde_json::from_value(wire).unwrap();
             assert_eq!(rebuilt.revolved.unwrap().profile(), assembly.profile());
+
+            let with_spindle = definition
+                .assembly_with_spindle_nose(Some(chipwise_cutter::AxialCylinder {
+                    diameter: 16.0,
+                    length: 5.0,
+                }))
+                .unwrap();
+            assert_eq!(with_spindle.cutter(), assembly.cutter());
+            assert_eq!(with_spindle.gauge_length(), assembly.gauge_length());
+            assert!(with_spindle.components().iter().any(|component| {
+                component.kind == chipwise_cutter::ComponentKind::SpindleNose
+            }));
         }
     }
 
@@ -580,6 +592,19 @@ mod tests {
                     .as_array()
                     .is_some_and(|moves| !moves.is_empty())
             );
+            let machine = &bundle["machine"];
+            let profile =
+                chipwise_kinematics::profiles::named(machine["profile"].as_str().unwrap()).unwrap();
+            let bodies = machine["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), profile.bodies().len());
+            for (display, body) in bodies.iter().zip(profile.bodies()) {
+                assert_eq!(display["name"], body.name);
+                let expected = serde_json::to_vec(&Mesh::from(&body.mesh)).unwrap();
+                assert_eq!(
+                    display["mesh"],
+                    serde_json::from_slice::<Value>(&expected).unwrap()
+                );
+            }
             assert!(report.get("baseline").is_none());
             let voxels: u64 = report["volume"]["dims"]
                 .as_array()
