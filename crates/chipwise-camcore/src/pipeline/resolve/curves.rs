@@ -1,5 +1,8 @@
 //! Preserve analytic chart runs and optionally fit checked contact polylines.
 
+use std::ops::Range;
+
+use chipwise_contact::PoseCurve;
 use chipwise_geom::Unit3;
 use chipwise_geom::{
     Curve3, Polyline3,
@@ -7,13 +10,14 @@ use chipwise_geom::{
     tolerance::{ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::PoseSample;
-use rayon::prelude::*;
 
 use super::{
-    FixedAxisCurve, PassResolver, PlanError, ResolveCtx, ResolvedPass, Stage, WorkGuide, record,
-    stats,
+    FixedAxisCurve, PassResolver, PlanError, PlanWork, ResolveCtx, ResolvedPass, Stage, WorkGuide,
+    record, scene_sweeps, stats,
 };
 type FittedRun = (Vec<(usize, Curve3)>, f64);
+type JoinCandidate = (Range<usize>, Curve3, Unit3);
+type CheckedJoin = (Result<Option<Curve3>, PlanError>, PlanWork);
 
 fn apply_curves(piece: &mut ResolvedPass, chords: Vec<(usize, Curve3)>) {
     let indices = std::iter::once(0).chain(chords.iter().map(|(i, _)| *i));
@@ -38,6 +42,29 @@ fn apply_curves(piece: &mut ResolvedPass, chords: Vec<(usize, Curve3)>) {
 }
 
 impl PassResolver<'_, '_, '_> {
+    fn prepare_checked_curve(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        stage: Stage,
+        depth: f64,
+        check_only: bool,
+    ) -> Result<Option<FixedAxisCurve>, PlanError> {
+        let ResolveCtx { job, env, .. } = self.context;
+        env.cancellation.check(&job.op, stage)?;
+        if curve
+            .validate(super::super::validation_options(env).continuity)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let motion = FixedAxisCurve::new(curve, axis);
+        if self.has_filters && self.selection_chord(&motion, depth, check_only).is_some() {
+            return Ok(None);
+        }
+        Ok(Some(motion))
+    }
+
     fn checked_curve(
         &self,
         curve: Curve3,
@@ -46,20 +73,72 @@ impl PassResolver<'_, '_, '_> {
         depth: f64,
         check_only: bool,
     ) -> Result<bool, PlanError> {
-        let ResolveCtx { job, env, .. } = self.context;
-        env.cancellation.check(&job.op, stage)?;
-        if curve
-            .validate(super::super::validation_options(env).continuity)
-            .is_err()
-        {
+        let Some(motion) = self.prepare_checked_curve(curve, axis, stage, depth, check_only)?
+        else {
             return Ok(false);
-        }
-        let motion = FixedAxisCurve::new(curve, axis);
-        if self.has_filters && self.selection_chord(&motion, depth, check_only).is_some() {
-            return Ok(false);
-        }
-        self.motion_gouge_bound(&motion, stage, env.tolerance.total())
+        };
+        self.motion_gouge_bound(&motion, stage, self.context.env.tolerance.total())
             .map(|bound| bound.is_some())
+    }
+
+    fn check_chart_joins(&self, candidates: &[JoinCandidate], depth: f64) -> Vec<CheckedJoin> {
+        let stage = Stage::Clearance;
+        let enabled = stats::enabled();
+        if candidates.len() < 2 || self.avoids.is_some() {
+            // Keep the original clearance, avoid-zone, gouge ordering for
+            // diagnostics when an avoid scene is present.
+            return candidates
+                .iter()
+                .map(|&(_, curve, axis)| {
+                    stats::measure(enabled, || {
+                        self.checked_curve(curve, axis, stage, depth, true)
+                            .map(|clear| clear.then_some(curve))
+                    })
+                })
+                .collect();
+        }
+        let prepared: Vec<_> = candidates
+            .iter()
+            .map(|&(_, curve, axis)| {
+                stats::measure(enabled, || {
+                    self.prepare_checked_curve(curve, axis, stage, depth, true)
+                })
+            })
+            .collect();
+        let ResolveCtx { job, env, sweep } = self.context;
+        let mut reports = {
+            let motions: Vec<_> = prepared
+                .iter()
+                .filter_map(|(motion, _)| motion.as_ref().ok()?.as_ref())
+                .collect();
+            scene_sweeps(
+                env.scene,
+                env.assembly,
+                &motions,
+                sweep,
+                env.tolerance.total(),
+            )
+            .into_iter()
+        };
+        prepared
+            .into_iter()
+            .zip(candidates)
+            .map(|((motion, mut work), &(_, curve, _))| {
+                let result = motion.and_then(|motion| {
+                    let Some(motion) = motion else {
+                        return Ok(None);
+                    };
+                    let (report, sweeps) = reports.next().expect("one report per eligible curve");
+                    work.merge(sweeps);
+                    report
+                        .map(|block| block.is_none().then_some(curve))
+                        .map_err(|error| {
+                            PlanError::contact(&job.op, stage, Some(motion.pose(1.0).tip), error)
+                        })
+                });
+                (result, work)
+            })
+            .collect()
     }
 
     pub(super) fn join_chart_arcs(
@@ -136,23 +215,12 @@ impl PassResolver<'_, '_, '_> {
         if candidates.is_empty() {
             return Ok(());
         }
-        let enabled = stats::enabled();
-        let checked: Vec<_> = candidates
-            .into_par_iter()
-            .map(|(run, curve, axis)| {
-                stats::measure(enabled, || {
-                    let joined =
-                        self.checked_curve(curve, axis, Stage::Clearance, piece.info.depth, true)?;
-                    Ok((run, joined.then_some(curve)))
-                })
-            })
-            .collect();
+        let checked = self.check_chart_joins(&candidates, piece.info.depth);
         let mut output = Vec::new();
         let mut end = 0;
-        for (result, work) in checked {
+        for ((run, _, _), (result, work)) in candidates.into_iter().zip(checked) {
             stats::record(|total| total.merge(work));
-            let (run, joined) = result?;
-            if let Some(curve) = joined {
+            if let Some(curve) = result? {
                 output.extend((end..run.start).map(|i| (i + 1, curves[i])));
                 output.push((run.end, curve));
                 end = run.end;

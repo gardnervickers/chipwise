@@ -476,25 +476,30 @@ fn resolve_inner(
     } else {
         checked
     };
+    let checked = collect_stage(
+        checked,
+        &mut stats,
+        |times| &mut times.smoothing_ms,
+        |(work, mut checked)| {
+            env.cancellation.check(&job.op, Stage::Smoothing)?;
+            if let WorkGeometry::Guide(guide) = &work.geometry
+                && guide.projection == Projection::CheckOnly
+            {
+                for piece in &mut checked.passes {
+                    context.join_chart_arcs(&mut piece.pass, guide)?;
+                }
+            }
+            Ok::<_, PlanError>((work, checked))
+        },
+    );
     let mut passes = Vec::new();
-    for (work, mut checked) in checked {
-        env.cancellation.check(&job.op, Stage::Smoothing)?;
+    let min_length = context.selection_min_length();
+    for item in checked {
+        let (work, checked) = item?;
         tolerance.merge(&checked.tolerance);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        if let WorkGeometry::Guide(guide) = &work.geometry
-            && guide.projection == Projection::CheckOnly
-        {
-            for piece in &mut checked.passes {
-                measure_stage(
-                    &mut stats,
-                    |times| &mut times.smoothing_ms,
-                    || context.join_chart_arcs(&mut piece.pass, guide),
-                )?;
-            }
-        }
-        let min_length = context.selection_min_length();
         passes.extend(
             checked
                 .passes
