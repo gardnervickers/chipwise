@@ -23,9 +23,11 @@ const SETTINGS: &[&str] = &[
     "slope_to_deg",
 ];
 
-// Swarf takes a centre rectangle and the native limits, not boundary modes.
+// Swarf and the rest patterns take centre rectangles and selection limits.
 fn supports_setting(kind: &str, key: &str) -> bool {
-    supports_kind(kind) || kind == "swarf_finish" && key != "boundary"
+    supports_kind(kind)
+        || (kind == "swarf_finish" || crate::operation_targets::rest_kind(kind))
+            && key != "boundary"
 }
 
 /// Check the saved restrictions before generating any cutting motion. Return

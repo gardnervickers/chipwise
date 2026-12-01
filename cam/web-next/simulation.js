@@ -249,6 +249,39 @@ export function cutterProfile(tool) {
   return { radius, corner };
 }
 
+// Sample the exact exported meridian for display. Stock removal uses the
+// analytic arcs on the server and is independent of this mesh resolution.
+export function revolvedSections({revolved}) {
+  const sections = [];
+  for (const [index, segment] of revolved.profile.segments.entries()) {
+    const {start,end} = segment;
+    const kind = revolved.components[index];
+    let section = sections.at(-1);
+    if (!section || section.kind !== kind) {
+      section = {kind, points:[[0,start.z]]};
+      if (start.r > 0) section.points.push([start.r,start.z]);
+      sections.push(section);
+    }
+    if (segment.kind === 'arc') {
+      const {center,ccw} = segment;
+      const angle = (p) => Math.atan2(p.z-center.z,p.r-center.r);
+      const begin = angle(start);
+      const tau = 2*Math.PI;
+      const sign = ccw ? 1 : -1;
+      const sweep = ((sign*(angle(end)-begin))%tau+tau)%tau;
+      const radius = Math.hypot(start.r-center.r,start.z-center.z);
+      const count = Math.ceil(sweep*64/Math.PI);
+      for (let i = 1; i < count; i++) {
+        const a = begin+sign*sweep*i/count;
+        section.points.push([Math.max(0,center.r+radius*Math.cos(a)),center.z+radius*Math.sin(a)]);
+      }
+    }
+    section.points.push([end.r,end.z]);
+  }
+  for (const {points} of sections) points.push([0,points.at(-1)[1]]);
+  return sections.filter(({points}) => points[0][1] < points.at(-1)[1]);
+}
+
 function volumeBricks(removal, classification, [nx,ny,nz]) {
   const side = volumeBrickSize;
   const brickDims = [nx,ny,nz].map((size) => Math.ceil(size/side));

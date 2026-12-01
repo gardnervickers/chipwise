@@ -507,11 +507,7 @@ impl Ray {
     }
 
     fn has_material(&self, range: Range) -> bool {
-        let first = self.intervals.partition_upper(|high| high <= range.low);
-        self.intervals
-            .from(first)
-            .take_while(|interval| interval.range.low < range.high)
-            .any(|interval| interval.source == UNCUT)
+        self.intervals.has_material(range)
     }
 }
 
@@ -1155,6 +1151,7 @@ fn sweep_grid(
             }
         })
         .collect();
+    let mut projected = Vec::with_capacity(sweeps.len());
     let mut references = 0usize;
     for (index, record) in sweeps.iter().enumerate() {
         if index % 128 == 0 {
@@ -1162,6 +1159,8 @@ fn sweep_grid(
         }
         let min = grid.coord_index(record.sweep.min);
         let max = grid.coord_index(record.sweep.max);
+        let axial = Range::new(record.sweep.min[axis], record.sweep.max[axis]);
+        projected.push(([min[u], min[v]], [max[u], max[v]], axial));
         for b in min[v] / TILE..=max[v] / TILE {
             for a in min[u] / TILE..=max[u] / TILE {
                 references += 1;
@@ -1175,6 +1174,8 @@ fn sweep_grid(
             }
         }
     }
+    let u_coordinates: Vec<_> = (0..grid.dims[u]).map(|i| grid.coordinate(u, i)).collect();
+    let v_coordinates: Vec<_> = (0..grid.dims[v]).map(|i| grid.coordinate(v, i)).collect();
     let empty = Ray::default();
     let compact = interval_budget.is_some() && grid.count() > DENSE_CLASS_LIMIT;
     let sweep_tile = |[a0, b0]: [usize; 2], [a1, b1]: [usize; 2], sources: &[u32]| {
@@ -1229,30 +1230,37 @@ fn sweep_grid(
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
-            let swept = sweeps[source as usize].sweep;
-            let min = grid.coord_index(swept.min);
-            let max = grid.coord_index(swept.max);
-            for b in b0.max(min[v])..b1.min(max[v] + 1) {
-                for a in a0.max(min[u])..a1.min(max[u] + 1) {
-                    let index = (a - a0) + (b - b0) * width;
+            let source_index = source as usize;
+            let swept = &sweeps[source_index].sweep;
+            let (min, max, axial) = projected[source_index];
+            let mut point = [0.0; 3];
+            let rows = b0.max(min[1])..b1.min(max[1] + 1);
+            let columns = a0.max(min[0])..a1.min(max[0] + 1);
+            if rows.is_empty() || columns.is_empty() {
+                continue;
+            }
+            for (row, &coordinate) in v_coordinates[rows.clone()].iter().enumerate() {
+                point[v] = coordinate;
+                if !(point[v] >= swept.min[v] && point[v] <= swept.max[v]) {
+                    continue;
+                }
+                let offset = (rows.start + row - b0) * width + columns.start - a0;
+                for (column, &coordinate) in u_coordinates[columns.clone()].iter().enumerate() {
+                    point[u] = coordinate;
+                    if !(point[u] >= swept.min[u] && point[u] <= swept.max[u]) {
+                        continue;
+                    }
+                    let index = offset + column;
                     let original = &rays[index];
                     let ray = &mut changed[index];
                     let material = ray.as_ref().map_or(original.material, |ray| ray.material);
-                    let Some(limits) = material.and_then(|range| {
-                        range.intersect(Range::new(swept.min[axis], swept.max[axis]))
-                    }) else {
+                    let Some(limits) = material.and_then(|range| range.intersect(axial)) else {
                         continue;
                     };
-                    let p = ray_point(grid, axis, a, b);
-                    if p[u] >= swept.min[u]
-                        && p[u] <= swept.max[u]
-                        && p[v] >= swept.min[v]
-                        && p[v] <= swept.max[v]
-                        && ray.as_ref().map_or_else(
-                            || original.has_material(limits),
-                            |ray| ray.has_material(limits),
-                        )
-                        && let Some(removed) = swept.ray(p, axis, limits)
+                    if ray.as_ref().map_or_else(
+                        || original.has_material(limits),
+                        |ray| ray.has_material(limits),
+                    ) && let Some(removed) = swept.ray(point, axis, limits)
                     {
                         let updated = ray.get_or_insert_with(|| {
                             // Keep the archived allocation charged while a
@@ -2182,6 +2190,7 @@ mod tests {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         }];
         let shape = StockShape::Box {
             min: [0.0; 3],
@@ -2238,6 +2247,7 @@ mod tests {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         }];
         let shape = StockShape::Box {
             min: [0.0; 3],

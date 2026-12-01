@@ -295,7 +295,7 @@ pub(super) fn candidates(
 ) -> Result<Vec<Access>, PlanError> {
     let samples = &pass.samples;
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
-    let rise = (checks.stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
+    let rise = (checks.entry_stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
     let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
     let frame = if let Some(motion) = first_lead {
@@ -437,7 +437,9 @@ pub(super) fn candidates(
                 };
                 let above = raised(
                     opening,
-                    (checks.stock_top(opening) + checks.options.stock_margin + 4.0 * CURVE_EPS)
+                    (checks.entry_stock_top(opening)
+                        + checks.options.stock_margin
+                        + 4.0 * CURVE_EPS)
                         .max(checks.options.min_lift_height),
                 );
                 if let Some(mut approach) = axial_approach(checks, above, opening)? {

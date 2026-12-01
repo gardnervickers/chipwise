@@ -209,9 +209,10 @@ pub fn calculator_family(kind: ToolKind, flutes: Option<u32>) -> Result<&'static
         ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill if flutes == Some(1) => {
             "single_flute_endmill"
         }
-        ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill | ToolKind::ThreadMill => {
-            "flat_endmill"
-        }
+        ToolKind::FlatEndmill
+        | ToolKind::SingleFluteEndmill
+        | ToolKind::ThreadMill
+        | ToolKind::BarrelEndmill => "flat_endmill",
         ToolKind::BallEndmill => "ball_endmill",
         ToolKind::BullnoseEndmill => "bullnose_endmill",
         ToolKind::Drill | ToolKind::Tap => "drill",

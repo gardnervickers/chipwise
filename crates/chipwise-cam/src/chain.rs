@@ -31,7 +31,16 @@ pub fn clearance_scene<'scene>(
     fixtures: &[FixtureMesh<'scene>],
     allowance: f64,
 ) -> Result<ClearanceScene<'scene>, chipwise_contact::ContactError> {
-    let mut scene = ClearanceScene::new();
+    clearance_scene_with_backend(part, fixtures, allowance, ContactBackend::default())
+}
+
+pub(crate) fn clearance_scene_with_backend<'scene>(
+    part: &'scene TriMesh,
+    fixtures: &[FixtureMesh<'scene>],
+    allowance: f64,
+    backend: ContactBackend,
+) -> Result<ClearanceScene<'scene>, chipwise_contact::ContactError> {
+    let mut scene = ClearanceScene::with_backend(backend);
     scene.add_part("target", part, 0.0, allowance)?;
     for fixture in fixtures {
         scene.add_mesh(
@@ -73,19 +82,14 @@ pub(crate) fn plan_finishing(
             .lift(Point2::ZERO, 0.0)
             .is_ok_and(|point| point.normal == Unit3::Z)
         && input.stock.entry_probe_bounds().is_some();
+    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    options.local_stock_bounds |= prefix;
     chipwise_gate::chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
         |op, env, linker| {
-            let resolved = pipeline::resolve_with_options(
-                op,
-                env,
-                &pipeline::PlanOptions {
-                    local_stock_bounds: prefix,
-                    ..pipeline::PlanOptions::default()
-                },
-            )?;
+            let resolved = pipeline::resolve_with_options(op, env, &options)?;
             let path = pipeline::link_resolved(op, env, linker, &resolved)?;
             Ok((path, resolved.trimmed))
         },

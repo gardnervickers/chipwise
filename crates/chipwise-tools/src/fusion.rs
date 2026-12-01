@@ -190,6 +190,10 @@ fn import_tool(
         let fields = Fields([Some(extension)]);
         geometry.min_pitch = fields.number(&["min_pitch_mm"]);
         geometry.max_pitch = fields.number(&["max_pitch_mm"]);
+        geometry.barrel = extension
+            .get("barrel")
+            .map(|barrel| serde_json::from_value(barrel.clone()))
+            .transpose()?;
     }
     geometry.thread_size = fields.text(&["thread_size", "thread-size"]);
 
@@ -574,6 +578,7 @@ fn export_tool(library: &Library, tool: &Tool) -> Result<Value> {
     }
     put(&mut extension, "min_pitch_mm", geometry.min_pitch);
     put(&mut extension, "max_pitch_mm", geometry.max_pitch);
+    put(&mut extension, "barrel", geometry.barrel);
     if !tool.coolant_capabilities.is_empty() {
         extension.insert(
             "coolant_capabilities".into(),
@@ -634,6 +639,7 @@ fn canonical_fusion_kind(kind: ToolKind) -> &'static str {
         FlatEndmill | SingleFluteEndmill => "flat end mill",
         BallEndmill => "ball end mill",
         BullnoseEndmill => "bull nose end mill",
+        BarrelEndmill => "barrel end mill",
         ChamferMill => "chamfer mill",
         FaceMill => "face mill",
         SpotDrill => "spot drill",

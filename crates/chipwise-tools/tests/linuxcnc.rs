@@ -1,6 +1,6 @@
 use chipwise_tools::{
-    export_linuxcnc, import_linuxcnc, import_linuxcnc_with_metadata, Geometry, Holder, HolderRef,
-    Library, SourceFormat, Tool, ToolKind,
+    export_linuxcnc, import_linuxcnc, import_linuxcnc_with_metadata, BarrelGeometry, BarrelKind,
+    Geometry, Holder, HolderRef, Library, SourceFormat, Tool, ToolKind,
 };
 
 const TABLE: &str = include_str!("../../../tests/fixtures/mill-config/tool.tbl");
@@ -13,6 +13,41 @@ fn tool(library: &Library, number: u32) -> &Tool {
         .iter()
         .find(|tool| tool.number == Some(number))
         .unwrap()
+}
+
+#[test]
+fn writes_the_derived_barrel_diameter_and_profile_comment() {
+    let mut library = Library::new("Circle segment");
+    library.tools.push(Tool {
+        number: Some(24),
+        name: "Finisher".into(),
+        kind: ToolKind::BarrelEndmill,
+        geometry: Geometry {
+            tip_diameter: Some(4.0),
+            taper_angle: Some(6.0),
+            flute_length: Some(5.0),
+            barrel: Some(BarrelGeometry {
+                form: BarrelKind::Taper,
+                profile_radius: 40.0,
+                contact_zone_length: 4.0,
+                crown_height: None,
+            }),
+            ..Geometry::default()
+        },
+        ..Tool::default()
+    });
+    let diameter = library.tools[0]
+        .geometry
+        .barrel_diameters()
+        .unwrap()
+        .maximum;
+    let table = export_linuxcnc(&library).unwrap();
+    assert_eq!(
+        table,
+        format!(
+            "T24 P24 D{diameter} ;Finisher conical barrel D{diameter:.4} tip D4.0000 R40.0000 mm\n"
+        )
+    );
 }
 
 #[test]

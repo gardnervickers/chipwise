@@ -529,7 +529,9 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-stockview",
  "chipwise-toolpath",
+ "rayon",
 ]
 
 [[package]]
@@ -575,6 +577,7 @@ name = "chipwise-sim"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "chipwise-cutter",
  "chipwise-gcode",
  "chipwise-kinematics",
  "chipwise-tools",

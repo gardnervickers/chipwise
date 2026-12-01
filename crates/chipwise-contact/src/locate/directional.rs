@@ -34,6 +34,7 @@ pub(super) enum Meridian {
         cz: f64,
         r: f64,
         outer: bool,
+        fast_segment: bool,
     },
 }
 
@@ -151,6 +152,7 @@ pub(super) fn bands(profile: &Profile) -> Vec<Band> {
                         cz: center_z,
                         r: radius,
                         outer: true,
+                        fast_segment: false,
                     }
                 }
                 BandSurface::Torus {
@@ -176,6 +178,7 @@ pub(super) fn bands(profile: &Profile) -> Vec<Band> {
                         cz: center_z,
                         r: radius,
                         outer,
+                        fast_segment: false,
                     }
                 }
             };
@@ -203,6 +206,20 @@ pub(super) fn bands(profile: &Profile) -> Vec<Band> {
         });
     }
     bands
+}
+
+pub(super) fn enable_circle_segments(bands: &mut [Band]) {
+    for band in bands {
+        if let Meridian::Circle {
+            outer: true,
+            fast_segment,
+            ..
+        } = &mut band.meridian
+            && band.role == SegmentRole::Cutting
+        {
+            *fast_segment = true;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1179,6 +1196,7 @@ fn vertex(
             cz,
             r,
             outer: true,
+            fast_segment,
             ..
         } => {
             let arc = Arc {
@@ -1186,6 +1204,7 @@ fn vertex(
                 center_z: cz,
                 radius: r,
                 z: [a.z, b.z],
+                fast_segment,
             };
             for root in arc.vertex(p, d, range, eps).into_iter().flatten() {
                 visit(root.value, root.width, true);
@@ -1407,6 +1426,7 @@ impl Edge {
                 cz,
                 r,
                 outer: true,
+                fast_segment,
                 ..
             } => {
                 let arc = Arc {
@@ -1414,6 +1434,7 @@ impl Edge {
                     center_z: cz,
                     radius: r,
                     z: [a.z, b.z],
+                    fast_segment,
                 };
                 arc.edge(self.n, h, self.parameter, eps, &mut visit);
             }
@@ -1646,6 +1667,7 @@ mod tests {
                 cr: 3.0,
                 r: 2.0,
                 outer: false,
+                fast_segment: false,
             },
             index: Some(0),
             role: SegmentRole::Cutting,

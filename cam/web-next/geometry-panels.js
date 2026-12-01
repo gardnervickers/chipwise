@@ -3,7 +3,8 @@ import { calculatedValue, field, fmt, hint, link, note, section } from './ui.js'
 import { avoidControls, avoidDraft, avoidValue, boundaryControls, boundaryDraft, boundaryPatch, boundarySummary, heightValue } from './surface-panels.js';
 export { geometryPickMode, updateZone } from './surface-panels.js';
 
-const surfaceKinds = ['parallel','waterline','scallop','finish3d'];
+const restKinds = ['restRough','rest','pencil'];
+const surfaceKinds = ['parallel','waterline','scallop','finish3d',...restKinds];
 const limitFields = {
   slopeMin:['Minimum slope','°',0], slopeMax:['Maximum slope','°',90],
   floorZ:['Depth limit Z','mm'], breakthrough:['Breakthrough','mm',0],
@@ -15,6 +16,7 @@ const catalog = (s, op) => s.operationKinds?.find((entry) => entry.id === op.kin
 const canEdit = (s, op, key) => {
   const entry = catalog(s,op);
   if (entry) return entry.available !== false && entry.editableParams?.includes(key);
+  if ([...restKinds,'rest_rough','rest-rough'].includes(op.kind)) return key !== 'boundary';
   return !['slopeMin','slopeMax','containment','boundary','height','avoid'].includes(key) ||
     ['parallel','waterline','scallop','parallel_finish','waterline_finish','scallop_finish'].includes(op.kind);
 };

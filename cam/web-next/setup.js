@@ -250,14 +250,34 @@ export function setupPanel(s, stockPreview = s.job) {
 
 const cutterTypes = choices(
   ['end_mill','Flat end mill'],['bull_mill','Corner-radius end mill'],['ball_mill','Ball end mill'],
+  ['barrel_mill','Barrel end mill'],
   ['face_mill','Face mill'],['chamfer_mill','Chamfer mill'],['drill','Drill'],
   ['spot_drill','Spot drill'],['tap','Tap'],['thread_mill','Thread mill'],
 );
+const barrelForms = choices(['tangent','Tangent (oval)'],['taper','Taper (conical)'],['lens','Lens']);
 
 const toolMeasure = (tool,key,label,{unit = 'mm',min = 0.000001,required = true} = {}) =>
   field(key,label,String(tool[key] ?? ''),{type:'number',unit,min,extra:required ? 'required' : ''});
 
 export function toolTypeFields(tool) {
+  if (tool.type === 'barrel_mill') {
+    const barrel = {...tool.barrel,...tool};
+    const form = barrel.barrel_form || barrel.form || 'tangent';
+    const dimensions = form === 'taper'
+      ? toolMeasure(tool,'tip_diameter','Tip diameter',{min:0}) + toolMeasure(tool,'taper_angle','Taper half-angle',{unit:'°'})
+      : toolMeasure(tool,'diameter','Maximum diameter');
+    return field('barrel_form','Barrel form',form,{options:barrelForms,bind:'tool-type'}) + dimensions +
+      toolMeasure(barrel,'profile_radius','Segment radius') +
+      toolMeasure(barrel,'contact_zone_length','Contact zone arc length') +
+      (form === 'tangent' ? toolMeasure(barrel,'crown_height','Crown height',{min:0}) : '') +
+      toolMeasure(tool,'corner_radius','Blend radius',{min:0,required:false}) +
+      toolMeasure(tool,'neck_diameter','Neck diameter',{required:false}) +
+      toolMeasure(tool,'neck_length','Neck length',{required:false});
+  }
+  return toolMeasure(tool,'diameter','Diameter') + ordinaryToolFields(tool);
+}
+
+function ordinaryToolFields(tool) {
   const angle = (key) => toolMeasure(tool,key,'Included angle',{unit:'°'});
   switch (tool.type) {
     case 'bull_mill': return toolMeasure(tool,'corner_radius','Corner radius');
@@ -273,7 +293,6 @@ export function toolTypeFields(tool) {
 export function toolEditor(tool) {
   return field('name','Tool name',tool.name,{extra:'required maxlength="200"'}) +
     field('type','Cutter type',tool.type,{options:cutterTypes,bind:'tool-type'}) +
-    toolMeasure(tool,'diameter','Diameter') +
     field('flutes','Flutes',tool.flutes,{type:'number',min:1,max:1000,extra:'required'}) +
     toolMeasure(tool,'flute_length','Flute length') +
     toolMeasure(tool,'overall_length','Overall length') +

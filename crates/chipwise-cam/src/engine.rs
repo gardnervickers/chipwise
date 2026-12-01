@@ -33,6 +33,7 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod operation_cache;
 pub(crate) mod refusal;
+mod rest;
 pub(crate) mod stock;
 mod trace;
 
@@ -92,6 +93,10 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    NoRest {
+        operation: String,
+        readouts: Value,
+    },
     Index {
         operation: String,
         source: std::sync::Arc<chipwise_ops_rotary::indexed::IndexError>,
@@ -118,6 +123,9 @@ impl fmt::Display for NextPlanError {
                 write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::NoRest { operation, .. } => {
+                write!(f, "{operation}: No rest cuts in the selected region.")
+            }
             Self::Index { operation, source } => write!(f, "{operation} (Orientation): {source}"),
             Self::Pipeline {
                 source,
@@ -219,6 +227,9 @@ impl NextRegistry {
             registry.register("scallop_finish", next_surface::FinishingPlanner);
             registry.register("swarf_finish", next_swarf::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
+            registry.register("rest_rough", rest::RestPlanner);
+            registry.register("rest", rest::RestPlanner);
+            registry.register("pencil", rest::RestPlanner);
             registry.register("spot_drill", holes::Planner);
             registry.register("drilling", holes::Planner);
             registry.register("reaming", holes::Planner);
@@ -419,6 +430,7 @@ pub(crate) fn run(
     let operation_chain = OperationChain {
         inputs,
         operation,
+        job_stock: stock,
         stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
     };
     let input = NextPlanInput {
@@ -441,9 +453,15 @@ pub(crate) fn run(
     };
     planner.plan(input, &|op, link_options| {
         operation_chain.with_input(op, link_options, |input| {
+            #[cfg(test)]
+            if tests::stock_timing::measure_rest(operation) {
+                return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
+            }
             if operation.kind == "edge_chamfer" {
                 chamfer::checked_path(op, input, inputs.contact_backend)
-            } else if crate::finish_selection::supports_kind(&operation.kind) {
+            } else if crate::finish_selection::supports_kind(&operation.kind)
+                || crate::operation_targets::rest_kind(&operation.kind)
+            {
                 let (path, trimmed) = chain::plan_finishing(op, input, inputs.contact_backend)?;
                 let mut planned = PlannedOperation::with_path(path, op.allowance);
                 planned.execution = Some(OperationExecution {
@@ -465,6 +483,7 @@ pub(crate) fn run(
 struct OperationChain<'a> {
     inputs: JobInputs<'a>,
     operation: &'a Operation,
+    job_stock: &'a JobStock,
     stock: Option<&'a dyn StockView>,
 }
 
@@ -502,6 +521,20 @@ impl OperationChain<'_> {
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let rolling_blank;
+        let stock: &dyn StockView = match self.stock {
+            Some(stock) => stock,
+            None if operation.kind == "rest_rough"
+                && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
+            {
+                rolling_blank = self
+                    .job_stock
+                    .initial_query_view(env.stock.blank(), env.tolerance.total())
+                    .map_err(invalid)?;
+                &rolling_blank
+            }
+            None => &env.stock,
+        };
         plan(chain::PlanInput {
             part: &env.part,
             fixtures: &fixtures,
@@ -509,7 +542,7 @@ impl OperationChain<'_> {
             machine: &env.machine,
             setup: &setup,
             tolerance: env.tolerance,
-            stock: self.stock.unwrap_or(&env.stock),
+            stock,
             link_options,
         })
     }

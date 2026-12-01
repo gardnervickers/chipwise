@@ -459,7 +459,17 @@ pub fn export_linuxcnc(library: &Library) -> Result<String> {
             )));
         }
         write!(table, "T{number} P{number}").expect("writing to a string cannot fail");
-        if let Some(diameter) = tool.geometry.diameter {
+        let diameter = if tool.kind == ToolKind::BarrelEndmill {
+            Some(
+                tool.geometry
+                    .barrel_diameters()
+                    .map_err(|error| Error::Invalid(format!("T{number} {error}")))?
+                    .maximum,
+            )
+        } else {
+            tool.geometry.diameter
+        };
+        if let Some(diameter) = diameter {
             if !diameter.is_finite() || diameter < 0.0 {
                 return Err(Error::Invalid(format!(
                     "T{number} has an invalid diameter."
@@ -476,7 +486,7 @@ pub fn export_linuxcnc(library: &Library) -> Result<String> {
             }
             write!(table, " Z{length}").expect("writing to a string cannot fail");
         }
-        let name = tool.name.replace(['\r', '\n'], " ");
+        let name = tool.post_comment(&tool.name).replace(['\r', '\n'], " ");
         writeln!(table, " ;{name}").expect("writing to a string cannot fail");
     }
     Ok(table)
