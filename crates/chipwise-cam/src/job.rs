@@ -376,6 +376,10 @@ impl<'a> Library<'a> {
                 _ => None,
             }
         };
+        let bore_diameter = crate::operation_targets::roughing::min_bore_diameter(target);
+        let fits_bore = |tool: &Value| {
+            bore_diameter.is_none_or(|bore| diameter(tool) + 2.0 * roughing_allowance < bore)
+        };
         let selected = if let Some(wanted) = wanted.get("tool") {
             let id = wanted.as_str().ok_or("tool must be a library ID")?;
             Some(
@@ -399,18 +403,20 @@ impl<'a> Library<'a> {
                     footprint
                         .and_then(|region| {
                             self.preferred(&["end_mill"], |tool| {
-                                region
-                                    .offset(
-                                        -diameter(tool) / 2.0 - roughing_allowance - 0.05,
-                                        chipwise_geom::OffsetOptions {
-                                            tolerance_mm: 0.005,
-                                        },
-                                    )
-                                    .is_ok_and(|inset| !inset.region.components().is_empty())
+                                fits_bore(tool)
+                                    && region
+                                        .offset(
+                                            -diameter(tool) / 2.0 - roughing_allowance - 0.05,
+                                            chipwise_geom::OffsetOptions {
+                                                tolerance_mm: 0.005,
+                                            },
+                                        )
+                                        .is_ok_and(|inset| !inset.region.components().is_empty())
                             })
                         })
                         // A cutter can overhang an open edge. The pattern
                         // checks the actual stock and part before cutting.
+                        .or_else(|| self.preferred(&["end_mill"], fits_bore))
                         .or_else(|| self.preferred(&["end_mill"], |_| true))
                 }
                 "rest_rough" | "rest" | "pencil" => {
@@ -1144,7 +1150,15 @@ impl CutContext<'_> {
                 json!(diameter(tool) * cutting::SOLID_ENTRY_ROUGHING_STEP_RATIO);
             let (walls, floors) = self.preferences.finish_allowance.values();
             settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
-            settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
+            if target.get("roughing_pocket").is_none()
+                && target["roughing_bores"]
+                    .as_array()
+                    .is_some_and(|bores| bores.iter().all(|bore| bore["through"] == true))
+            {
+                settings.set("bottom_allowance_mm", json!(0.0), "auto");
+            } else {
+                settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
+            }
             settings.resolve(
                 "strategy",
                 wanted,

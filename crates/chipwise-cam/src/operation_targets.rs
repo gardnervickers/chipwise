@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 
 mod edge_faces;
 mod edge_loop;
-mod roughing;
+pub(crate) mod roughing;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
