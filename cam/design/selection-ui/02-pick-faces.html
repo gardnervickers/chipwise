@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Pick faces</title>
+<link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="mock.css">
+<script src="mock.js"></script></head><body><script>
+shell({sel:5, vp:'vp-pick',
+ scene:`<div class="session"><b>Pick faces</b><span>Click to add or remove · Esc cancels</span></div>`
+ +lab(330,420,'Toroidal face · Z −6.71<kbd>T</kbd> +1 tangent','brown')
+ +`<svg class="cursor" style="left:292px;top:375px" viewBox="0 0 16 16"><path d="M2 1l11 6.5-5 1-2.4 5z" fill="#fff" stroke="#263337"/></svg>`,
+ review:'picking exists today · tangent needs server data',
+ inspector: taskHead('Dome top and dish','Faces')+`<div class="pbody task">
+ <section class="sect"><div class="seg full"><button aria-checked="true">Faces</button><button>Edges</button><button>Features</button></div></section>
+ <section class="sect"><h3>Picked <button class="btn link">Clear</button></h3>
+  <div class="pick"><i></i><span>Planar face<small>Z −5.00</small></span><button class="rm">Remove</button></div>
+  <div class="pick"><i></i><span>Dish face<small>Z −5.00</small></span><button class="rm">Remove</button></div>
+  <div class="pick"><i class="hover"></i><span style="color:var(--muted)">Toroidal face<small>under cursor</small></span></div>
+  <label class="check" style="margin-top:8px"><input type="checkbox"><span>Pick tangent faces together ${need('server')}</span></label></section>
+ <section class="sect"><h3>From a list</h3><button class="btn small">Checklist…</button> <button class="btn small">All top faces</button></section></div>`
+ +taskFoot('Faces <s>whole part</s> → <em>2 picked</em>','Apply and plan')});
+</script></body></html>

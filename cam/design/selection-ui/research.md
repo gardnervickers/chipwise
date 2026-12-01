@@ -1,0 +1,68 @@
+# How other CAM systems handle selection, limits, orientation and errors
+
+Read as background for `plan.md`. Everything is paraphrased. Links marked *(excerpt)* were
+seen only as search excerpts, because the site refused the page or required a login; treat those as weaker.
+Unmarked links were opened.
+
+## Containment
+
+| Product | What it does |
+|---|---|
+| Fusion | Boundary source (none, box, silhouette, picked chains) plus Inside / Center / Outside and an offset. Positive offset is outward, except with Inside, where it is inward. A separate option bounds the contact point rather than the centre. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUIDEA850013-D826-408E-B076-C613834A77F3.htm) |
+| Mastercam | Inside / Center / Outside, positive offset outward. Finishing passes are trimmed but links may leave the boundary; crossing chains are an error. [2018 notes](https://www.mastercam.dk/2018/hsm-performance-pack/toolpath-control-with-boundaries/). Separate tip-or-contact choice. [camInstructor](https://blog.caminstructor.com/mastercam-3d-toolpath-control) |
+| PowerMill | Tool centre or tool periphery; keep inside or keep outside; Z limits typed or picked. [Autodesk](https://help.autodesk.com/cloudhelp/2019/ENU/PWRM-ReferenceHelp/files/GUID-706643C9-6164-4F6C-95FB-70B699E99769.htm). Contact-point boundary stops edge roll-over. [Autodesk](https://help.autodesk.com/cloudhelp/2018/ENU/PWRM-ReferenceHelp/files/GUID-433D1678-3298-44C8-869D-CEE9E18F7222.htm) |
+| hyperMILL | Boundary, stop surface and milling surface are separate ideas; automatic bore detection can add an unwanted inner path. [third party](https://industrialmonitordirect.com/blogs/knowledgebase/hypermill-z-level-finishing-creating-unwanted-inside-toolpath-fix) |
+| SolidCAM HSS | Pick surfaces directly; says no constraint boundary is needed; adjoining check surfaces are avoided. [SolidCAM](https://solidcam.com/cam-modules/hss-high-speed-surfacing/) |
+| FreeCAD | Boundary is a separate "dressup" around a box or cylinder. [wiki](https://wiki.freecad.org/CAM_DressupPathBoundary) *(excerpt)* |
+| Carbide Create | Limiting to stock means redrawing and trimming vectors. [forum tutorial](https://community.carbide3d.com/t/how-to-limit-cutting-to-the-edge-of-the-stock/61429) |
+
+- **Works:** one tool-to-boundary choice with a picture; a contact option for edge roll-over.
+- **Clunky:** the offset sign flips by mode in Fusion. Users expect picked touch surfaces to act as a boundary and they do not. [forum](https://community.carbide3d.com/t/help-with-fusion-360-3d-toolpath-selection/23002) *(excerpt)*
+- **Chipwise:** one sign rule, the words "cutter" and "centre" in each choice, and say that entries can start outside. Note the naming trap: Fusion Outside lets the cutter overhang; the Chipwise engine's `Outside` is a keep-out.
+
+## Avoid, fixtures and check surfaces
+
+- Fusion's surface manager groups faces as Machine, Avoid, Ignore or Fixture, with radial and axial clearance, and setup fixtures appear automatically. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-MACHINE-AVOID-SURFACES.htm). Where groups overlap, the lower row wins. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUIDFCF0C83A-507A-48E3-9F08-15F104B20CBF.htm) *(excerpt)*
+- Users reported groups that could not be removed. [forum](https://forums.autodesk.com/t5/fusion-manufacture-forum/new-avoid-machine-unable-to-remove-surface-groups/m-p/13050733) *(excerpt)*
+- NX planar mill ignores check geometry while generating, and only a gouge check finds it. [Siemens KB](https://support.sw.siemens.com/en-US/okba/PL8016187/) *(excerpt)*
+- **Chipwise:** no precedence rules, every zone is "keep clear", show inherited job fixtures read-only in the same place.
+
+## Tool axis and indexed orientation
+
+- Fusion: pick a face for Z and an edge for X, flips, drag handles, and an accessibility preview. The page lists no machine angles or limits. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-TOOL-ORIENTATION-EXT.htm). Complaints: flips that appear to do nothing, the wrong way round, one flip changing two axes. [1](https://forums.autodesk.com/t5/fusion-manufacture-forum/tool-orientation-flip-axis-frustration-3-2/td-p/10074103), [2](https://forums.autodesk.com/t5/fusion-manufacture/tool-orientation-goes-wrong-way/m-p/10296970), [3](https://forums.autodesk.com/t5/fusion-manufacture/setup-flip-y-axis-also-flips-x-axis/m-p/7676852) *(excerpts)*
+- Fusion orientation faults can first appear when posting: "work plane not supported" and "tool orientation not supported". [1](https://autodesk.com/support/technical/article/Error-Work-Plane-is-not-supported-when-posting-CAM-operations-from-Fusion-360-HSM-CAM), [2](https://autodesk.com/support/technical/article/Post-processor-error-Error-Tool-orientation-is-not-supported) *(excerpts)*. Forum example: an A −90 request rejected by a Pocket NC post. [group](https://groups.google.com/g/pocket-nc/c/VA6a2_jC7Ro) *(excerpt)*
+- Mastercam separates work, construction and tool planes. [BU course](https://bu.edu/epic/files/2023/01/19_5-Axis.pdf) *(excerpt)*
+- FreeCAD's rotational scan covers the whole model rather than picked faces. [wiki](https://wiki.freecad.org/CAM_Surface) *(excerpt)*
+- **Chipwise:** one face pick, then show the rotary angle and angular error immediately, before Apply.
+
+## Operation dialogs and selection
+
+- Fusion chain picking previews the chain on hover. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-GEOMETRY-SELECTION-USING-CHAIN-DIALOG.htm). After a model edit the operation is marked out of date and must be regenerated. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-GEOMETRY-SELECTION-CHAIN-UPDATE.htm)
+- NX uses a tangent-face rule for picks; SolidWorks has Select Tangency. [eng-tips](https://www.eng-tips.com/threads/select-faces-on-a-solid-by-tangent-chaining.379054), [SolidWorks](https://help.solidworks.com/2017/English/SolidWorks/sldworks/c_tangent_selection.htm) *(excerpts)*
+- NX does not warn when geometry comes from the wrong part. [Siemens KB](https://support.sw.siemens.com/en-US/okba/PL8655984/) *(excerpt)*
+- **Chipwise:** preview the chain before the click; always show what will really be cut.
+
+## Wear compensation
+
+- Fusion offers computer, control, wear, inverse wear and off; wear affects finishing passes only, and its sign differs from inverse wear. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUID89C78618-20FD-4A82-BFB4-BC66AFE417DD.htm). Sign confusion is a recurring question. [forum](https://forums.autodesk.com/t5/fusion-360-computer-aided/wear-offset-g41/m-p/5570793) *(excerpt)*. Autodesk's blog says the lead line must exceed the offset radius. [blog](https://www.autodesk.com/products/fusion-360/blog/cutter-compensation/) *(excerpt, 403 on open)*
+- **Chipwise:** offer two modes only; show a worked sign example and the register range where the mode is chosen.
+
+## Warnings and errors
+
+- Fusion's browser uses separate error, warning, out-of-date and valid icons, and parents show the worst child. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-TOOLPATH-STATUS-ICONS.htm). Reading the cause takes a double-click or a log command; warnings can be hidden until regenerated. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/Fusion_CAM_reference_cam_browser_operation_warnings_html.htm). Users asked for more descriptive messages. [idea](https://forums.autodesk.com:443/t5/fusion-360-ideastation-archived/cam-errors-and-warnings-are-not-very-descriptive/idc-p/6346689/highlight/true) *(excerpt)*
+- An empty Fusion toolpath has broken downstream rest stock. [forum](https://forums.autodesk.com/t5/fusion-manufacture/empty-toolpath-causes-unusable-stock-model/td-p/12797311) *(excerpt)*
+- FreeCAD's FAQ names an oversized tool as a common cause of empty output. [wiki](https://wiki.freecad.org/CAM_FAQ) *(excerpt)*
+- **Chipwise:** put the reason on the row and the action next to the reason.
+
+## Simulation and verify
+
+- Fusion marks errors red and warnings orange on the timeline; a list entry jumps the machine to that moment. [Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/MFG-SIMULATE-DISPLAY-ISSUES.htm)
+- PowerMill's automatic check keeps only safe sections by default, so the result can have gaps; keeping and listing the colliding moves is a choice. [Autodesk](https://help.autodesk.com/cloudhelp/2019/ENU/PWRM-ReferenceHelp/files/GUID-10D4F2FF-1D84-4F7C-8BD7-DF14C9FD5D1E.htm)
+- **Chipwise:** Simulate already has finding jumps. Never trim silently; report what was dropped.
+
+## Where solid information was not found
+
+- **Kiri:Moto:** the [CAM overview](https://docs.grid.space/kiri-moto/CAM/) was opened; it does not cover selection modes or orientation. Its operations page was not read.
+- **ESPRIT:** no containment documentation found, only an [open/closed edge tip](https://espritcam.hexagon.com/tutorial/espritr-tips-tricks-adjust-openclosed-edges-in-features) *(excerpt)*.
+- **hyperMILL, NX, SolidCAM, Mastercam:** no public official reference for dialogs, status legend or simulation. hyperMILL rests on a third-party article.
+- **When Fusion reports rotary limits:** the sources show post-time failures, but do not prove that nothing is reported earlier.
