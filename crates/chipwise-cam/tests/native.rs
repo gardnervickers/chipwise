@@ -129,7 +129,7 @@ fn operations_without_a_strategy_block_export_until_disabled() {
     let setup = job.setups[0].id.clone();
     let unsupported = job
         .add_operation(
-            "wall_finish",
+            "slot",
             &setup,
             Default::default(),
             None,
