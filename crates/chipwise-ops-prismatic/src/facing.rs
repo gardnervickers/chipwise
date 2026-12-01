@@ -66,8 +66,6 @@ pub struct Facing<'a> {
     pub feed_mm_min: f64,
     /// Retained part mesh, in the same frame as the chart.
     pub part: &'a TriMesh,
-    /// Fixed obstacles to consider when choosing an approach side.
-    pub fixtures: &'a [&'a TriMesh],
     /// Fallback when there is no stock view in the planning environment.
     pub blank: Option<&'a dyn StockView>,
 }
@@ -75,7 +73,7 @@ pub struct Facing<'a> {
 const AIR_GAP: f64 = 0.4;
 const MAX_ROWS: usize = 1_000_000;
 
-/// Link without material entry, pass reversal or stay-down shortcuts.
+/// Link with a preference for the row's programmed air entry.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
         entry: Vec::new(),
@@ -226,7 +224,7 @@ impl Pattern for Facing<'_> {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut obstacles = triangles(self.part);
+        let obstacles = triangles(self.part);
         for points in &obstacles {
             if let Some((high, projection)) = above_plane(*points, params.floor + tolerance)
                 && projection.intersects(&floor_bounds)
@@ -240,9 +238,6 @@ impl Pattern for Facing<'_> {
                     "The part rises above the facing floor in the stock region. Raise the floor or use a strategy that avoids the raised geometry.",
                 ));
             }
-        }
-        for fixture in self.fixtures {
-            obstacles.extend(triangles(fixture));
         }
         let mut passes = Vec::new();
         for depth in levels {

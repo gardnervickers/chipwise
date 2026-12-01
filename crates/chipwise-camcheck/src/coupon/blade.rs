@@ -3,15 +3,23 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use chipwise_camcore::link::WindingBalance;
-use chipwise_geom::{FaceId, Point3, PointIn, Rigid, TriMesh, Unit3, Vec3, VecIn, glam::DQuat};
+use chipwise_camcore::{
+    axis::{CurvatureMatched, LeadLean},
+    feeds::{SurfaceRatesInput, surface_rates},
+    link::WindingBalance,
+};
+use chipwise_cutter::Cutter;
+use chipwise_geom::{
+    FaceId, Point3, PointIn, Rigid, SurfaceCurvature, TriMesh, Unit3, Vec3, VecIn, glam::DQuat,
+};
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
-    Contact, Feed, InterpRule, MoveKind, MoveTag, OpId, PoseSample, Span, ToolId, Toolpath,
+    Contact, Feed, InterpRule, MachineEvent, MoveKind, MoveTag, OpId, PoseSample, Span,
+    SpindleDirection, ToolId, Toolpath,
 };
 use chipwise_tools::ToolKind;
 
-use super::{MeshBuilder, tool};
+use super::{MeshBuilder, taper_barrel, tool};
 use crate::{
     Case, Error, Fixture, NamedTransform, Operation,
     benchmark::{CycleTimeModel, Limits},
@@ -23,6 +31,12 @@ use crate::{
 
 /// Case ID used by the CLI and Lab.
 pub const BLADE_CASE_ID: &str = "coupon/turbine-blade/ball4";
+/// Companion barrel finish on the same blade and blank.
+pub const BARREL_CASE_ID: &str = "coupon/turbine-blade/taper-barrel";
+/// Ball4 finish using the same prepared stock as the barrel comparison.
+pub const PREPARED_BALL_CASE_ID: &str = "coupon/turbine-blade/prepared-ball4";
+/// Common preform operation before either finishing path.
+pub const STOCK_PREPARATION: &str = "blade-stock-preparation";
 /// Named finishing targets, excluding the blend, platform and tip cap.
 pub const AIRFOIL_FACES: [&str; 4] = [
     "airfoil-pressure",
@@ -52,6 +66,15 @@ const CUTTER: &str = "ball4";
 const OPERATION: &str = "blade-finish";
 const STOCK_PAD_MM: f64 = 0.35;
 const REFERENCE_ALLOWANCE_MM: f64 = 0.035;
+const CUSP_MM: f64 = 0.20;
+const BARREL_TOOL_ID: &str = "blade-taper-barrel";
+const BARREL_ROOT_MM: f64 = 3.15;
+const BARREL_CONTACT_FRACTION: f64 = 0.16;
+// The original blade reach gate certifies coverage within 0.80 mm of a
+// sampled contact line. Keep that requirement with a small sampling margin.
+const BARREL_MAX_STEP_MM: f64 = 1.55;
+const PREPARATION_ALLOWANCE_MM: f64 = 0.24;
+const FEED: Feed = Feed::PerMinute(780.0);
 
 /// Analytic sections in the XY plane, stacked along +Z from the platform.
 ///
@@ -139,6 +162,33 @@ impl BladeParams {
             + Vec3::Z * self.span_mm;
         Unit3::new(self.tangent(span_fraction, theta).cross(span_tangent))
             .expect("valid airfoil parameters yield a nonzero normal")
+    }
+
+    // Differentiate the analytic normal along the surface. The mixed
+    // derivative retains twist, which rotates both principal directions.
+    fn curvature(self, s: f64, theta: f64) -> Option<(SurfaceCurvature, Unit3)> {
+        let normal = self.normal(s, theta);
+        let tangent = self.tangent(s, theta);
+        let along = Unit3::new(tangent)?;
+        let across = normal.get().cross(along.get());
+        let h = 1e-5;
+        let du = (self.normal(s, theta + h).get() - self.normal(s, theta - h).get())
+            / (2.0 * h * tangent.length());
+        let dv = (self.normal(s + h, theta).get() - self.normal(s - h, theta).get()) / (2.0 * h);
+        let span = (self.surface(s + h, theta) - self.surface(s - h, theta)) / (2.0 * h);
+        let cross = (dv - du * span.dot(along.get())) / span.dot(across);
+        let aa = du.dot(along.get());
+        let bb = du.dot(across).midpoint(cross.dot(along.get()));
+        let dd = cross.dot(across);
+        let angle = 0.5 * (2.0 * bb).atan2(aa - dd);
+        let (sin, cos) = angle.sin_cos();
+        let dir = Unit3::new(cos * along.get() + sin * across)?;
+        let mean = aa.midpoint(dd);
+        let delta = (0.5 * (aa - dd)).hypot(bb);
+        Some((
+            SurfaceCurvature::new(normal, dir, [mean + delta, mean - delta])?,
+            along,
+        ))
     }
 
     fn blended(self, z: f64, theta: f64) -> Point3 {
@@ -379,7 +429,7 @@ pub(super) fn build() -> Result<Case, Error> {
         min_coverage: 0.95,
         spacing_factor: 1.5,
         target: CuspTarget::AtMost {
-            max_height_mm: 0.20,
+            max_height_mm: CUSP_MM,
         },
     })
     .into();
@@ -396,7 +446,10 @@ pub(super) fn build() -> Result<Case, Error> {
 /// Build the authored finishing rings with optional direction balancing.
 /// Pass `None` to replay the original one-direction reference.
 pub fn reference_operation(winding_balance: Option<WindingBalance>) -> Operation {
-    const FEED: Feed = Feed::PerMinute(780.0);
+    offset_ball_operation(winding_balance, REFERENCE_ALLOWANCE_MM)
+}
+
+fn offset_ball_operation(winding_balance: Option<WindingBalance>, offset_mm: f64) -> Operation {
     const ROOT_CONTACT_Z: f64 = 2.55;
     const RING_STEP_MM: f64 = 1.30;
     const AZIMUTH_STEPS: usize = 240;
@@ -420,7 +473,7 @@ pub fn reference_operation(winding_balance: Option<WindingBalance>) -> Operation
                 let surface = blade.surface(s, theta);
                 let normal = blade.normal(s, theta);
                 let axis = Unit3::new(normal.get().with_z(0.0)).unwrap();
-                let center = surface + normal.get() * (BALL_RADIUS_MM + REFERENCE_ALLOWANCE_MM);
+                let center = surface + normal.get() * (BALL_RADIUS_MM + offset_mm);
                 PoseSample {
                     tip: center - axis.get() * BALL_RADIUS_MM,
                     axis,
@@ -483,6 +536,211 @@ pub fn reference_operation(winding_balance: Option<WindingBalance>) -> Operation
         allowance_mm: 0.0,
         target_faces: AIRFOIL_FACES.map(str::to_owned).into(),
     }
+}
+
+/// Plan the barrel rings on the analytic blade surface with a curvature match at each sample.
+pub fn barrel_case() -> Result<Case, Error> {
+    build_barrel(false)
+}
+
+/// Build the Ball4 finish with the same stock preparation as [`barrel_case`].
+pub fn prepared_ball_case() -> Result<Case, Error> {
+    let mut case = build()?;
+    case.id = PREPARED_BALL_CASE_ID.into();
+    case.title = "Twisted turbine blade, Ball4 finish on prepared stock".into();
+    prepend_stock_preparation(&mut case);
+    Ok(case)
+}
+
+/// Plan the same blade with optional surface-speed and chipload scheduling at barrel contact.
+/// Uses the surface speed and chipload of a 4 mm cutter at 6000 rpm and 780 mm/min.
+pub fn barrel_case_with_contact_rates() -> Result<Case, Error> {
+    build_barrel(true)
+}
+
+fn build_barrel(contact_rates: bool) -> Result<Case, Error> {
+    let mut case = build()?;
+    case.id = BARREL_CASE_ID.into();
+    case.title = "Twisted turbine blade, curvature-matched barrel finish".into();
+    case.tags.retain(|tag| tag != "ball");
+    case.tags.push("barrel".into());
+    let mut tool = taper_barrel(BARREL_TOOL_ID, 3.4, 35.0, 6.0, 5.8);
+    let holder = case.tools[0].holder.clone().map(|mut holder| {
+        holder.id = format!("{BARREL_TOOL_ID}-holder");
+        holder.name = format!("{BARREL_TOOL_ID} holder");
+        holder
+    });
+    tool.definition.number = Some(3);
+    tool.tool_number = 3;
+    tool.definition.stickout = Some(31.0);
+    tool.holder = holder;
+    let cutter = Cutter::from_tool(&tool.definition)
+        .map_err(|error| Error::Invalid(format!("{BARREL_TOOL_ID}: {error}")))?
+        .cutter;
+    case.tools.truncate(1);
+    case.tools.push(tool);
+    let operation = barrel_operation(&cutter, contact_rates)?;
+    case.operations = vec![operation];
+    prepend_stock_preparation(&mut case);
+    Ok(case)
+}
+
+fn prepend_stock_preparation(case: &mut Case) {
+    // The rectangular blank has deep material at the corners. A long-flute
+    // Ball4 cut clears those shoulders to a common allowance before either
+    // finishing cutter runs. The finishing benchmark scores its own targets.
+    let mut prep = offset_ball_operation(
+        Some(WindingBalance { axis: Unit3::Z }),
+        PREPARATION_ALLOWANCE_MM,
+    );
+    prep.path.op = OpId(STOCK_PREPARATION.into());
+    prep.target_faces.clear();
+    case.operations.insert(0, prep);
+    case.mutations.clear();
+}
+
+fn barrel_operation(cutter: &Cutter, contact_rates: bool) -> Result<Operation, Error> {
+    // The barrel tracks the spanwise direction of the twisted blade. This
+    // adds pitch along the wrap, so its interpolation needs more azimuth
+    // samples to meet the same orientation allowance at assembly reach.
+    const AZIMUTH_STEPS: usize = 576;
+    let blade = BladeParams::default();
+    let policy = CurvatureMatched::new(
+        BARREL_CONTACT_FRACTION,
+        LeadLean {
+            lead: 0.0,
+            lean: 0.0,
+        },
+    )
+    .map_err(|error| Error::Invalid(error.to_string()))?;
+    let match_at = |s: f64, theta: f64| {
+        let error_at = |message: &str| {
+            Error::Invalid(format!(
+                "{BARREL_CASE_ID} at span {s:.6}, section angle {theta:.6}: {message}"
+            ))
+        };
+        let (surface, direction) = blade
+            .curvature(s, theta)
+            .ok_or_else(|| error_at("surface curvature unavailable"))?;
+        policy
+            .sample(cutter, surface, direction, None)
+            .map_err(|error| error_at(&error.to_string()))
+    };
+    let angles: Vec<_> = (0..=AZIMUTH_STEPS)
+        .map(|i| theta_at_azimuth(blade, TAU * i as f64 / AZIMUTH_STEPS as f64))
+        .collect();
+    let extent = blade.span_mm - BARREL_ROOT_MM;
+    let mut step_mm: f64 = BARREL_MAX_STEP_MM;
+    for band in 0..=8 {
+        let s = (BARREL_ROOT_MM + extent * f64::from(band) / 8.0) / blade.span_mm;
+        for &theta in angles.iter().step_by(4) {
+            let matched = match_at(s, theta)?;
+            let step = matched.stepover_mm(CUSP_MM).map_err(|error| {
+                Error::Invalid(format!(
+                    "{BARREL_CASE_ID} step at {s:.6}, {theta:.6}: {error}"
+                ))
+            })?;
+            step_mm = step_mm.min(step);
+        }
+    }
+    let stations = (extent / step_mm).ceil() as usize;
+    let step_mm = extent / stations as f64;
+    let mut spans = Vec::new();
+    let feed = if contact_rates {
+        // Every unrestricted match controls the same location on this arc.
+        let nominal_rpm = 6000.0;
+        let diameter = match_at(1.0, angles[0])?.effective_diameter_mm();
+        let rates = surface_rates(SurfaceRatesInput {
+            nominal_diameter_mm: 2.0 * cutter.profile().max_radius(),
+            contact_diameter_mm: Some(diameter),
+            surface_speed_m_min: nominal_rpm * 2.0 * BALL_RADIUS_MM * (PI / 1000.0),
+            chipload_mm: 780.0 / (4.0 * nominal_rpm),
+            flutes: 4,
+            min_rpm: 0.0,
+            max_rpm: 12_000.0,
+            max_feed_mm_min: 1200.0,
+        })
+        .map_err(|error| Error::Invalid(format!("{BARREL_CASE_ID} cutting rates: {error}")))?;
+        spans.push(Span::Event(MachineEvent::Spindle {
+            rpm: rates.rpm,
+            direction: SpindleDirection::Cw,
+        }));
+        Feed::PerMinute(rates.feed_mm_min)
+    } else {
+        FEED
+    };
+    let mut previous: Option<PoseSample> = None;
+    let mut turns = 0.0;
+    let balance = WindingBalance { axis: Unit3::Z };
+    for ring in 0..=stations {
+        let s = (blade.span_mm - step_mm * ring as f64) / blade.span_mm;
+        let mut samples = Vec::with_capacity(angles.len());
+        for &theta in &angles {
+            let point = blade.surface(s, theta);
+            let normal = blade.normal(s, theta);
+            let matched = match_at(s, theta)?;
+            samples.push(PoseSample {
+                tip: matched.tip(point + normal.get() * REFERENCE_ALLOWANCE_MM),
+                axis: matched.axis,
+                kind: MoveKind::Cut,
+                feed,
+                contact: Some(Contact { point, normal }),
+                tag: MoveTag {
+                    pass: Some(ring as u32),
+                    ..Default::default()
+                },
+            });
+        }
+        let reversed = balance
+            .ring_direction(&samples, 1e-8, true, &mut turns)
+            .unwrap_or(false);
+        if reversed {
+            samples.reverse();
+        }
+        let angle = |i| angles[if reversed { AZIMUTH_STEPS - i } else { i }];
+        for (i, sample) in samples.iter_mut().enumerate() {
+            sample.tag.source = vec![face(angle(i.saturating_sub(1)).midpoint(angle(i)))];
+        }
+        let mut first = samples[0].clone();
+        first.kind = MoveKind::Lead;
+        let mut last = samples[AZIMUTH_STEPS].clone();
+        last.kind = MoveKind::Lead;
+        // Retract outward from the blade near the seam before traversing
+        // along its span. An axial retract would drag the flank up the skin.
+        let clear = |pose: &PoseSample| {
+            let outward = pose.contact.map_or(Unit3::X, |contact| contact.normal);
+            PoseSample {
+                tip: pose.tip + outward.get().with_z(0.0).normalize() * 25.0,
+                contact: None,
+                tag: MoveTag::default(),
+                ..pose.clone()
+            }
+        };
+        let entry = clear(&first);
+        let exit = clear(&last);
+        if let Some(mut from) = previous {
+            from.kind = MoveKind::Rapid;
+            from.feed = Feed::Rapid;
+            let mut to = entry.clone();
+            to.kind = MoveKind::Rapid;
+            to.feed = Feed::Rapid;
+            spans.push(simultaneous(vec![from, to]));
+        }
+        spans.push(simultaneous(vec![entry, first]));
+        spans.push(simultaneous(samples));
+        spans.push(simultaneous(vec![last, exit.clone()]));
+        previous = Some(exit);
+    }
+    Ok(Operation {
+        path: Toolpath {
+            op: OpId(OPERATION.into()),
+            tool: ToolId(BARREL_TOOL_ID.into()),
+            spans,
+            tolerance: Default::default(),
+        },
+        allowance_mm: 0.0,
+        target_faces: AIRFOIL_FACES.map(str::to_owned).into(),
+    })
 }
 
 fn theta_at_azimuth(blade: BladeParams, azimuth: f64) -> f64 {
@@ -566,9 +824,108 @@ fn mutations(rapid_span: usize, jaw_entry: Point3) -> Vec<Mutation> {
     ]
 }
 
+fn simultaneous(samples: Vec<PoseSample>) -> Span {
+    Span::Simultaneous {
+        samples,
+        rule: InterpRule::TipLinearAxisSlerp,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn barrel_contact_rates_keep_geometry_and_calibrated_chipload() {
+        let fixed = barrel_case().unwrap();
+        let scheduled = barrel_case_with_contact_rates().unwrap();
+        let fixed = &fixed.operations[1].path.spans;
+        let [
+            Span::Event(MachineEvent::Spindle { rpm, .. }),
+            scheduled @ ..,
+        ] = scheduled.operations[1].path.spans.as_slice()
+        else {
+            panic!("the rate option must program spindle speed before finishing")
+        };
+        assert_eq!(scheduled.len(), fixed.len());
+        for (before, after) in fixed.iter().zip(scheduled) {
+            let (
+                Span::Simultaneous {
+                    samples: before, ..
+                },
+                Span::Simultaneous { samples: after, .. },
+            ) = (before, after)
+            else {
+                panic!("blade geometry uses sampled pose spans")
+            };
+            assert_eq!(after.len(), before.len());
+            for (before, after) in before.iter().zip(after) {
+                assert_eq!((before.tip, before.axis), (after.tip, after.axis));
+                if after.kind == MoveKind::Cut {
+                    let Feed::PerMinute(feed) = after.feed else {
+                        panic!("expected linear feed")
+                    };
+                    assert!((feed / rpm - 0.13).abs() < 1e-10);
+                }
+            }
+        }
+        eprintln!(
+            "Effective barrel contact D{:.6} mm at {rpm:.3} rpm, {:.3} mm/min",
+            4.0 * 6000.0 / rpm,
+            0.13 * rpm
+        );
+    }
+
+    #[test]
+    #[ignore = "full blade blank replay; run explicitly for canonical evidence"]
+    fn barrel_blade_l3() {
+        let baseline: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../cam/acceptance/metrics/barrel/turbine-blade.l3.fast.baseline.json"
+        ))
+        .unwrap();
+        for case in [barrel_case().unwrap(), prepared_ball_case().unwrap()] {
+            let report = crate::run_case(&case, &crate::RunOptions::default()).unwrap();
+            let metrics = report
+                .metrics
+                .as_ref()
+                .unwrap_or_else(|| panic!("{:?}", report.validation));
+            eprintln!(
+                "{} gouge {:.6}, {} collisions, first {:?}, cusp {:?}",
+                case.id,
+                metrics.gouge_max_mm,
+                metrics.collisions.len(),
+                metrics.collisions.first(),
+                metrics
+                    .cusp_height_mm
+                    .values()
+                    .map(|value| (value.max_mm, value.coverage))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                report.passed,
+                "{}: {:?}",
+                case.id,
+                report.gates.iter().filter(|g| !g.pass).collect::<Vec<_>>()
+            );
+            if case.id == BARREL_CASE_ID {
+                assert_eq!(report.spacing_mm, baseline["pitch_mm"].as_f64().unwrap());
+                assert_eq!(
+                    metrics.sweep_move_count as u64,
+                    baseline["sweep_move_count"].as_u64().unwrap()
+                );
+                assert_eq!(
+                    metrics.collisions.len() as u64,
+                    baseline["collisions"].as_u64().unwrap()
+                );
+                for (face, actual) in &metrics.cusp_height_mm {
+                    let expected = &baseline["cusp_height_mm"][face];
+                    assert_eq!(actual.coverage, expected["coverage"].as_f64().unwrap());
+                    let crest = actual.max_mm.unwrap();
+                    assert!((crest - expected["max_mm"].as_f64().unwrap()).abs() <= 0.002);
+                }
+            }
+        }
+    }
 
     #[test]
     fn authored_balanced_rings_keep_net_winding_within_one_turn() {
@@ -622,12 +979,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-fn simultaneous(samples: Vec<PoseSample>) -> Span {
-    Span::Simultaneous {
-        samples,
-        rule: InterpRule::TipLinearAxisSlerp,
     }
 }

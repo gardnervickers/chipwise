@@ -8,6 +8,7 @@
 pub mod bounds;
 pub mod bvh;
 pub mod chart;
+pub mod curvature;
 pub mod curve;
 pub mod error;
 pub mod frame;
@@ -21,6 +22,7 @@ pub mod vector;
 pub use bounds::{Aabb2, Aabb3};
 pub use bvh::{Bvh, ClosestHit, RayHit, SectionLoop, TriangleFeature};
 pub use chart::{ChartGeometry, ChartPoint, Metric2, StandardChart};
+pub use curvature::SurfaceCurvature;
 pub use curve::Curve3;
 pub use error::GeomError;
 pub use frame::{Chart, Frame, InFrame, Part, PointIn, Rigid, Tool, UnitIn, VecIn, Work};

@@ -2206,6 +2206,7 @@ mod tests {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         }];
         let shape = StockShape::Box {
             min: [0.0; 3],
@@ -2262,6 +2263,7 @@ mod tests {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         }];
         let shape = StockShape::Box {
             min: [0.0; 3],

@@ -6,6 +6,7 @@ description = "Joint-space replay and volumetric stock verification for Chipwise
 
 [dependencies]
 ahash.workspace = true
+chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-tools = { path = "../chipwise-tools" }

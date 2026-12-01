@@ -14,7 +14,9 @@ use std::{
 };
 
 mod probes;
+mod summary;
 use probes::Probes;
+pub use summary::{EngagementSeries, EngagementSummary, EngagementSummarySample};
 #[cfg(test)]
 mod tests;
 
@@ -116,6 +118,33 @@ pub struct EngagementSample {
     pub engagement: Engagement,
 }
 
+struct Evaluated {
+    summary: EngagementSummary,
+    bands: Vec<EngagementBand>,
+}
+
+impl Evaluated {
+    fn into_full(self) -> Engagement {
+        let EngagementSummary {
+            heading,
+            max_angle_rad,
+            summary_uses_unresolved,
+            axial_extent_mm,
+            ap_mm,
+            ae_mm,
+        } = self.summary;
+        Engagement {
+            heading,
+            bands: self.bands,
+            max_angle_rad,
+            summary_uses_unresolved,
+            axial_extent_mm,
+            ap_mm,
+            ae_mm,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ring {
     axial: [f64; 2],
@@ -157,7 +186,27 @@ impl Prepared {
     }
 
     pub(crate) fn at(&self, model: &impl Model, pose: Pose, heading: Unit3) -> Result<Engagement> {
-        self.evaluate::<false>(
+        self.at_with::<false, true>(model, pose, heading)
+            .map(Evaluated::into_full)
+    }
+
+    pub(crate) fn summary_at(
+        &self,
+        model: &impl Model,
+        pose: Pose,
+        heading: Unit3,
+    ) -> Result<EngagementSummary> {
+        self.at_with::<true, false>(model, pose, heading)
+            .map(|result| result.summary)
+    }
+
+    fn at_with<const BATCH: bool, const BANDS: bool>(
+        &self,
+        model: &impl Model,
+        pose: Pose,
+        heading: Unit3,
+    ) -> Result<Evaluated> {
+        self.evaluate::<BATCH, BANDS>(
             pose,
             heading.get(),
             Vec3::ZERO,
@@ -165,8 +214,35 @@ impl Prepared {
             model
                 .dexel_blank()
                 .map(|blank| (model.pitch() / 2.0_f64.sqrt(), blank)),
-            Probes::scalar(|point| model.contains(point)),
+            Probes {
+                point: |point| model.contains(point),
+                batch: BATCH.then_some(|points: &[Point3], inside: &mut [bool]| {
+                    model.contains_batch(points, inside);
+                }),
+            },
         )
+    }
+
+    pub(crate) fn batch<T: Send>(
+        model: &impl Model,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+        evaluate: impl Fn(&Self, Pose, Unit3) -> Result<T> + Sync,
+    ) -> Vec<Result<T>> {
+        if queries.is_empty() {
+            return Vec::new();
+        }
+        let prepared = match Self::cached(model, cutter, density) {
+            Ok(prepared) => prepared,
+            Err(error) => return queries.iter().map(|_| Err(error.clone())).collect(),
+        };
+        let evaluate = |&(pose, heading): &(Pose, Unit3)| evaluate(&prepared, pose, heading);
+        if queries.len() < 16 || rayon::current_num_threads() == 1 {
+            queries.iter().map(evaluate).collect()
+        } else {
+            queries.par_iter().with_min_len(8).map(evaluate).collect()
+        }
     }
 
     pub(crate) fn new(
@@ -201,7 +277,7 @@ impl Prepared {
         })
     }
 
-    fn evaluate<const BATCH: bool>(
+    fn evaluate<const BATCH: bool, const BANDS: bool>(
         &self,
         pose: Pose,
         velocity: Vec3,
@@ -209,7 +285,7 @@ impl Prepared {
         analytic: Option<&AnalyticStock>,
         dexel: Option<(f64, StockBlank)>,
         probes: Probes<impl Fn(Point3) -> bool, impl Fn(&[Point3], &mut [bool])>,
-    ) -> Result<Engagement> {
+    ) -> Result<Evaluated> {
         if !pose.tip.is_finite() || !(pose.tip.abs() + Vec3::splat(self.extent)).is_finite() {
             return Err(StockError::InvalidInput("Unrepresentable engagement pose"));
         }
@@ -236,14 +312,18 @@ impl Prepared {
                 },
             )
         };
-        let mut result = Engagement {
+        let mut result = EngagementSummary {
             heading,
-            bands: Vec::with_capacity(self.rings.len()),
             max_angle_rad: 0.0,
             summary_uses_unresolved: false,
             axial_extent_mm: None,
             ap_mm: 0.0,
             ae_mm: matches!(heading, EngagementHeading::Lateral { .. }).then_some(0.0),
+        };
+        let mut bands = if BANDS {
+            Vec::with_capacity(self.rings.len())
+        } else {
+            Vec::new()
         };
         let u = forward.get();
         let v = axis.cross(u);
@@ -253,12 +333,12 @@ impl Prepared {
         let mut resolved = [0.0_f64; 2]; // coverage, equivalent width
         let mut unresolved = [0.0_f64; 2];
         let occupied = &probes.point;
-        let mut ring_masks = if BATCH {
+        let mut ring_masks = if BATCH && analytic.is_none() {
             vec![0; self.angles.len().div_ceil(64)]
         } else {
             Vec::new()
         };
-        let mut ring_scratch = BATCH.then(probes::Scratch::default);
+        let mut ring_scratch = (BATCH && analytic.is_none()).then(probes::Scratch::default);
         for &ring in &self.rings {
             let center = pose.tip + axis * ring.z;
             // Normal of r(z) is (radial - r'(z)*axis). Rotation also
@@ -292,24 +372,22 @@ impl Prepared {
             } else {
                 BandResolution::Resolved
             };
-            let angles = if constant + a.hypot(b) <= threshold {
-                Vec::new()
+            let mut intervals = Intervals::default();
+            if constant + a.hypot(b) <= threshold {
+                // No leading surface at this ring.
             } else if let Some(blank) = analytic {
                 let mut cuts = vec![-PI, PI];
                 blank.boundary_angles(center, ring.r * u, ring.r * v, &mut cuts);
                 linear_angles(constant - threshold, a, b, &mut cuts);
                 cuts.sort_unstable_by(f64::total_cmp);
                 cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-13);
-                let mut result = Vec::new();
                 for pair in cuts.windows(2) {
                     let (sin, cos) = pair[0].midpoint(pair[1]).sin_cos();
                     if forward_test(sin, cos) && occupied(center + ring.r * (cos * u + sin * v)) {
-                        append(&mut result, pair[0], pair[1]);
+                        intervals.append::<BANDS>(pair[0], pair[1]);
                     }
                 }
-                result
             } else {
-                let mut result = Vec::new();
                 let step = TAU / self.angles.len() as f64;
                 let inside = |sin, cos| forward_test(sin, cos) && occupied(on_ring(sin, cos));
                 if BATCH {
@@ -338,35 +416,45 @@ impl Prepared {
                 let mut start = -PI;
                 if let Some(boundary) = seam.filter(|&boundary| boundary > PI) {
                     if last {
-                        append(&mut result, -PI, boundary - TAU);
+                        intervals.append::<BANDS>(-PI, boundary - TAU);
                     }
                     start = boundary - TAU;
                 }
-                for (i, &(angle, sin, cos)) in self.angles.iter().enumerate().skip(1) {
-                    let current = sample_inside(i, sin, cos);
-                    if previous != current {
-                        let boundary = refine_angle(angle - step, angle, previous, &inside);
-                        if previous {
-                            append(&mut result, start, boundary);
-                        } else {
-                            start = boundary;
-                        }
+                let mut crossing = |i: usize| {
+                    let angle = self.angles[i].0;
+                    let boundary = refine_angle(angle - step, angle, previous, &inside);
+                    if previous {
+                        intervals.append::<BANDS>(start, boundary);
+                    } else {
+                        start = boundary;
                     }
-                    previous = current;
+                    previous = !previous;
+                };
+                if BATCH {
+                    probes::transitions(&ring_masks, self.angles.len()).for_each(crossing);
+                } else {
+                    let mut before = first;
+                    for (i, &(_, sin, cos)) in self.angles.iter().enumerate().skip(1) {
+                        let current = inside(sin, cos);
+                        if before != current {
+                            crossing(i);
+                        }
+                        before = current;
+                    }
                 }
                 if let Some(boundary) = seam.filter(|&boundary| boundary <= PI) {
                     if previous {
-                        append(&mut result, start, boundary);
+                        intervals.append::<BANDS>(start, boundary);
                     } else {
-                        append(&mut result, boundary, PI);
+                        intervals.append::<BANDS>(boundary, PI);
                     }
                 } else if previous {
-                    append(&mut result, start, PI);
+                    intervals.append::<BANDS>(start, PI);
                 }
-                result
-            };
-            if !angles.is_empty() {
-                let span = angles.iter().map(|a| a.end_rad - a.start_rad).sum::<f64>();
+            }
+            if intervals.pending.is_some() {
+                intervals.finish::<BANDS>();
+                let span = intervals.width;
                 let summary = match resolution {
                     BandResolution::Resolved => &mut resolved,
                     BandResolution::Unresolved => &mut unresolved,
@@ -377,13 +465,15 @@ impl Prepared {
                 extent[0] = extent[0].min(ring.axial[0]);
                 extent[1] = extent[1].max(ring.axial[1]);
             }
-            result.bands.push(EngagementBand {
-                axial_mm: ring.axial,
-                sample_z_mm: ring.z,
-                radius_mm: ring.r,
-                resolution,
-                angles,
-            });
+            if BANDS {
+                bands.push(EngagementBand {
+                    axial_mm: ring.axial,
+                    sample_z_mm: ring.z,
+                    radius_mm: ring.r,
+                    resolution,
+                    angles: intervals.angles,
+                });
+            }
         }
         result.summary_uses_unresolved = resolved[0] == 0.0 && unresolved[0] > 0.0;
         let [angle, width] = if result.summary_uses_unresolved {
@@ -396,7 +486,10 @@ impl Prepared {
         if let Some([lo, hi]) = result.axial_extent_mm {
             result.ap_mm = hi - lo;
         }
-        Ok(result)
+        Ok(Evaluated {
+            summary: result,
+            bands,
+        })
     }
 }
 
@@ -413,14 +506,38 @@ fn refine_angle(mut lo: f64, mut hi: f64, sign: bool, inside: &impl Fn(f64, f64)
     lo.midpoint(hi)
 }
 
-fn append(out: &mut Vec<AngleInterval>, start_rad: f64, end_rad: f64) {
-    if end_rad <= start_rad {
-        return;
+#[derive(Default)]
+struct Intervals {
+    pending: Option<AngleInterval>,
+    width: f64,
+    angles: Vec<AngleInterval>,
+}
+
+impl Intervals {
+    fn append<const BANDS: bool>(&mut self, start_rad: f64, end_rad: f64) {
+        if end_rad <= start_rad {
+            return;
+        }
+        if let Some(last) = self
+            .pending
+            .as_mut()
+            .filter(|last| last.end_rad == start_rad)
+        {
+            last.end_rad = end_rad;
+        } else {
+            self.finish::<BANDS>();
+            self.pending = Some(AngleInterval { start_rad, end_rad });
+        }
     }
-    if let Some(last) = out.last_mut().filter(|last| last.end_rad == start_rad) {
-        last.end_rad = end_rad;
-    } else {
-        out.push(AngleInterval { start_rad, end_rad });
+
+    fn finish<const BANDS: bool>(&mut self) {
+        // Merge touching intervals before summing, in the full output's order.
+        if let Some(interval) = self.pending.take() {
+            self.width += interval.end_rad - interval.start_rad;
+            if BANDS {
+                self.angles.push(interval);
+            }
+        }
     }
 }
 
@@ -524,17 +641,69 @@ pub(crate) fn along(
     density: EngagementDensity,
     axial_resolution: f64,
 ) -> Result<Vec<EngagementSample>> {
-    along_with::<true>(sim, blank, moves, profile, density, axial_resolution)
+    along_with::<true, true, _>(
+        sim,
+        blank,
+        moves,
+        profile,
+        density,
+        axial_resolution,
+        full_sample,
+    )
 }
 
-fn along_with<const BATCH: bool>(
+pub(crate) fn along_summary(
     sim: &PlanningStock,
     blank: StockBlank,
     moves: &[Motion],
     profile: &Profile,
     density: EngagementDensity,
     axial_resolution: f64,
-) -> Result<Vec<EngagementSample>> {
+) -> Result<EngagementSeries> {
+    along_with::<true, false, _>(
+        sim,
+        blank,
+        moves,
+        profile,
+        density,
+        axial_resolution,
+        |motion, lowered_move, time_s, _, result| EngagementSummarySample {
+            span: motion.span,
+            item: motion.item,
+            lowered_move,
+            time_s,
+            engagement: result.summary,
+        },
+    )
+    .map(EngagementSeries)
+}
+
+fn full_sample(
+    motion: &Motion,
+    lowered_move: usize,
+    time_s: f64,
+    pose: Pose,
+    result: Evaluated,
+) -> EngagementSample {
+    EngagementSample {
+        span: motion.span,
+        item: motion.item,
+        lowered_move,
+        time_s,
+        pose,
+        engagement: result.into_full(),
+    }
+}
+
+fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
+    sim: &PlanningStock,
+    blank: StockBlank,
+    moves: &[Motion],
+    profile: &Profile,
+    density: EngagementDensity,
+    axial_resolution: f64,
+    sample: impl Fn(&Motion, usize, f64, Pose, Evaluated) -> T + Sync,
+) -> Result<Vec<T>> {
     let prepared = Prepared::new(profile, density, false)?;
     let mut series = Vec::new();
     let mut count = 0usize;
@@ -605,7 +774,7 @@ fn along_with<const BATCH: bool>(
                             axis,
                         };
                         let time_s = m.t0 + (m.t1 - m.t0) * f;
-                        let engagement = prepared.evaluate::<BATCH>(
+                        let engagement = prepared.evaluate::<BATCH, BANDS>(
                             pose,
                             translation / travel,
                             omega.cross(axis.get()) / travel,
@@ -639,14 +808,7 @@ fn along_with<const BATCH: bool>(
                                 }),
                             },
                         )?;
-                        Ok(EngagementSample {
-                            span: motion.span,
-                            item: motion.item,
-                            lowered_move: i,
-                            time_s,
-                            pose,
-                            engagement,
-                        })
+                        Ok(sample(motion, i, time_s, pose, engagement))
                     })
                     .collect::<Result<Vec<_>>>()
             },

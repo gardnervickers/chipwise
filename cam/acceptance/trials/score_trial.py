@@ -7,8 +7,62 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from new_round import HERE, ROOT, read_json, write_json
+
+
+def capture_round_events(round_dir, source_dir):
+    destination = round_dir / "events"
+    destination.mkdir(exist_ok=True)
+    if source_dir is not None:
+        for source in Path(source_dir).glob("*/events.jsonl"):
+            target = destination / source.parent.name / source.name
+            if source == target:
+                continue
+            # A live append may be in progress. Keep only complete JSONL records.
+            data = source.read_bytes()
+            end = data.rfind(b"\n") + 1
+            if not end:
+                continue
+            target.parent.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
+                snapshot = Path(temporary) / target.name
+                snapshot.write_bytes(data[:end])
+                snapshot.replace(target)
+
+    event_types = {
+        ("server", "op_refused"): "refusals",
+        ("client", "stuck_pending"): "stuck_pending",
+        ("client", "seek_timeout"): "seek_timeouts",
+    }
+    counts = dict.fromkeys(event_types.values(), 0)
+    records = 0
+    for snapshot in destination.glob("*/events.jsonl"):
+        with snapshot.open("rb") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict) or event.get("version") != 1:
+                    continue
+                records += 1
+                source, kind = event.get("source"), event.get("event")
+                if isinstance(source, str) and isinstance(kind, str):
+                    name = event_types.get((source, kind))
+                    if name:
+                        counts[name] += 1
+
+    text = "No version 1 event records were captured.\n"
+    if records:
+        text = (
+            "| Operation refusals | Stuck-pending episodes | Seek timeouts |\n"
+            "| --- | --- | --- |\n"
+            f"| {counts['refusals']} | {counts['stuck_pending']} | {counts['seek_timeouts']} |\n"
+        )
+    (destination / "summary.md").write_text(f"# Round workbench events\n\n{text}", encoding="utf-8")
+    return {"scope": "round", "status": "CAPTURED" if records else "UNAVAILABLE", **counts}
 
 
 def programs_in(trial, names):
@@ -79,8 +133,9 @@ def score(args):
     programs = programs_in(trial, args.programs)
     output = trial / "checks"
     output.mkdir(exist_ok=True)
+    event_log = capture_round_events(trial.parent, manifest.get("server_event_dir"))
     if not programs:
-        write_json(output / "score.json", {"status": "NO_PROGRAM", "programs": []})
+        write_json(output / "score.json", {"status": "NO_PROGRAM", "programs": [], "event_log": event_log})
         return output / "score.json", 2
     command = [
         sys.executable, str(HERE.parent / "check_ngc.py"), *map(str, programs),
@@ -103,6 +158,7 @@ def score(args):
         write_json(output / "score.json", {
             "status": "ERROR", "checker": {"command": command, "stderr": result.stderr,
                                           "exit_code": result.returncode},
+            "event_log": event_log,
         })
         return output / "score.json", 2
     write_json(output / "check-ngc.json", checker)
@@ -128,6 +184,7 @@ def score(args):
         "checker": {"status": checker["verdict"], "report": "check-ngc.json", "command": command,
                     "exit_code": result.returncode},
         "simulator": simulation,
+        "event_log": event_log,
     })
     return output / "score.json", {"PASS": 0, "FAIL": 1, "MANUAL": 2, "ERROR": 2}[status]
 

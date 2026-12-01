@@ -47,6 +47,7 @@ def write_summary(path, manifest):
     for trial in manifest["trials"]:
         lines.append(f"| [{trial['part']}]({trial['id']}/brief.md) | {trial['challenge']} | "
                      f"{trial['persona']} | Pending | Pending | Pending | Pending |")
+    lines.extend(("", "[Round workbench event counts](events/summary.md) are recorded during scoring."))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -87,7 +88,8 @@ def prepare_round(args):
     personas = assignment.sample(read_json(HERE / "personas.json"), k=len(PARTS))
     template = Template((HERE / "persona-brief.md").read_text(encoding="utf-8"))
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    destination = args.output_root.expanduser().resolve() / "rounds" / args.round
+    output_root = args.output_root.expanduser().resolve()
+    destination = output_root / "rounds" / args.round
     if destination.exists():
         raise FileExistsError(f"Round already exists at {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +100,8 @@ def prepare_round(args):
         "harness_commit": commit,
         "server_commit": args.server_commit,
         "server_url": args.server_url,
+        "server_event_dir": str(args.server_event_dir.expanduser().resolve() if args.server_event_dir
+                                else output_root / "server" / args.round / "jobs"),
         "seed": seed,
         "part_seed": part_seed,
         "budget": args.budget,
@@ -162,6 +166,8 @@ def main(argv=None):
     parser.add_argument("--part", choices=PARTS, help="prepare only one part, for a dry run")
     parser.add_argument("--server-url", type=server_url, default="http://127.0.0.1:8793/")
     parser.add_argument("--server-commit", help="commit printed by tryout-refresh.py")
+    parser.add_argument("--server-event-dir", type=Path,
+                        help="server event log root (default: OUTPUT_ROOT/server/ROUND/jobs)")
     parser.add_argument("--output-root", type=Path, default=Path("~/chipwise-trials"))
     parser.add_argument("--budget", default="45 minutes or 60 tool rounds, whichever comes first")
     args = parser.parse_args(argv)

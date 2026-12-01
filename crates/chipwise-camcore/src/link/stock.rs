@@ -2,7 +2,7 @@ use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
     ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Bvh, Point3};
+use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh};
 use chipwise_stockview::{LocalStockClearance, StockDistance, StockView};
 use std::sync::{Arc, OnceLock};
 
@@ -120,6 +120,10 @@ impl DistanceSource for StockSource<'_> {
         self.source().boundary_bvh()
     }
 
+    fn fingerprint_mesh(&self) -> Option<&TriMesh> {
+        self.source().fingerprint_mesh()
+    }
+
     fn contains(&self, point: Point3) -> bool {
         self.source().contains(point)
     }
@@ -134,6 +138,10 @@ impl DistanceSource for StockSource<'_> {
 
     fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
         self.source().outside_radius(point, distance)
+    }
+
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        self.source().open_probe(point, distance)
     }
 }
 

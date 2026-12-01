@@ -39,8 +39,10 @@ fixed blank. Its `commit` returns `StockError::AnalyticCommit`. Call
 | `rest_regions`, `RestRegion` | Six-connected voxel components with nearest-part distance strictly greater than the supplied tolerance. Each result contains voxel bounds, volume, maximum and mean thickness, sorted closest-face IDs, and the centre of a deepest voxel. `finishing_rest_regions` uses the configured `finish_tolerance`. |
 | `engagement`, `engagement_batch`, `EngagementDensity` | Static leading-surface engagement for one or more tool poses and headings with a shared cutting `Profile` and sample density. Configure circumferential, axial and optional path sample spacing. |
 | `Engagement`, `EngagementHeading`, `EngagementBand`, `BandResolution`, `AngleInterval` | Signed angular intervals and resolution per axial ring, max angular coverage, axial contact interval and extent, and equivalent radial immersion for lateral travel. |
+| `StockView::engagement_summary_batch`, `EngagementSummary` | The summary fields of `Engagement` for independent snapshot queries in input order. Convert a full result with `EngagementSummary::from(&engagement)`. |
 | `StockView::commit`, `DexelStock::commit`, `ToolTable`, `CommitOptions` | Validate and replay one `Toolpath`. The trait returns an `Arc<dyn StockView>` successor. The inherent method returns a concrete `DexelStock`. The table maps canonical `ToolId` strings to assemblies and the options carry the tolerance budget, feed assumptions and optional initial spindle RPM. |
 | `commit_with_engagement`, `EngagementSample` | A successor and ordered cutting-pose results against the moving stock. Each sample gives a source span and item, lowered move, time, pose and engagement. |
+| `DexelStock::engagement_along`, `EngagementSeries`, `EngagementSummarySample` | A chronological side table for a candidate `Toolpath` against the incoming stock and the earlier candidate motion. Each sample carries a canonical key, lowered move, time and compact summary. |
 | `CommitRecord`, `StockView::last_commit`, `DexelStock::history` | Latest replay record, when available, with the operation ID, lowered move count, incremental removal estimate, time range, lowering bounds and collision findings. Dexel history is returned in execution order. |
 | `distance_source`, `StockDistance` | A snapshot-bound `chipwise_contact::DistanceSource` for `ObstacleKind::Stock` with point and batch occupancy and nearest-boundary queries. |
 | `StockError` | Non-exhaustive typed failures for invalid or oversized queries, invalid paths, missing tools or RPM, unsupported profiles, analytic commits and geometry/simulator failures. |
@@ -171,11 +173,23 @@ Default spacing, budgets and timing data are in the
 
 ## Engagement convention
 
+### Material, heading and units
+
+Snapshot queries evaluate each pose independently against the same stock,
+using the supplied part-frame tip travel direction. Path queries use the
+local tip and axis motion and the material remaining at the sample time. For
+each path probe, start with the original blank and exclude material where an
+earlier tool envelope contained the point in its **interior strictly before**
+the sample time. This includes the earlier prefix of the current move, earlier
+moves and commits, and removal from rapids and non-cutting tool layers. A
+reversal, overlapping lap, or corner keeps all earlier removal. Contact at the
+sample time itself is eligible to count.
+
 A ring samples the profile boundary at its axial band midpoint. A cutting
 radial face uses concentric rings at the same Z. Side samples use the
 normal proportional to `radial − r′(z)·axis`. A probe counts only where the
-instantaneous velocity faces into that normal and the stock contains the
-probe. Thus a horizontal full slot has a leading 180° angle and a straight
+instantaneous velocity has a positive component along that normal and stock
+contains the probe. A horizontal full slot has a leading 180° angle and a straight
 wall cut at immersion `ae` has `acos(1 − ae/r)` on its material side.
 For simultaneous paths, the local velocity includes the rotating axis.
 Angle zero follows the projected lateral tip heading, with positive
@@ -187,7 +201,10 @@ and swing-only headings carry an explicit reference and have no `ae`.
 A plunge into solid may engage a full disc. A flat plunge can report a
 nonempty zero-height band at the tip.
 
-Every band retains sorted intervals in `[-π,π]`. For dexel stock a ring
+Angles are in radians. Lengths are in millimetres, with axial coordinates
+measured from the tip toward the spindle. Path times are in seconds on the
+incoming stock's clock. Every full-result band retains sorted intervals in
+`[-π,π]`. For dexel stock a ring
 is marked `Unresolved` if its height is within `eₛ` of the profile's
 lowest point or its leading sector centres bracket a material-to-air
 transition within `±eₛ` along the tool axis, with the upper probe still in
@@ -198,9 +215,15 @@ ring. `ae` takes the maximum `r·(1−cos(min(π, coverage)))` over the same
 set. When all engaged rings are unresolved, the two maxima use those rings
 and `summary_uses_unresolved` is true. A thin cut with sampled contact
 therefore still reports a load. `ap` spans all engaged axial bands, including
-intervening gaps and unresolved bands. The ring data stays available for
-feed policies that need a different treatment of uncertain contact.
+intervening gaps and unresolved bands. An air sample has zero angle and depth,
+an absent axial extent, and zero `ae` for lateral feed. A positive `ae_mm` is a
+straight-wall equivalent suitable for `RadialEngagement::WidthMm`.
+Never pass `max_angle_rad` to `RadialEngagement::MaxAngleRad`. That variant
+expects a total symmetric slot-entry angle, which uses a different convention.
 
+### Accuracy
+
+Engagement is an estimate. It provides no certified bound on contact or load.
 Static analytic queries intersect the ring with the blank using linear
 trigonometric roots and polynomial roots for the cylinder side. Static
 dexel queries sample native occupancy. With `N` sectors a feature
@@ -215,20 +238,12 @@ projected occupancy for static dexel queries. Sector-centre probes fill an
 occupancy bitmask for each ring. Transition bisections and the paired floor
 test retain their point order and short circuit.
 
-Run the chronological stock engagement comparison with
-`cargo test --release -p chipwise-stockview --lib stock_batch_timing -- --ignored --nocapture`.
-
-`commit_with_engagement` samples the midpoint of each lowered cutting move.
+Both path queries sample the midpoint of each lowered cutting move by default.
 A `path_step_mm` adds uniformly spaced midpoint samples according to tip
-travel plus tool reach times axis swing. For each probe, start with the
-analytic blank and ask whether any earlier tool envelope contained the
-point's **interior**. A spatial index visits only envelopes overlapping
-the point. The test includes the prefix of the current move, every
-earlier move and commit, and the geometry of rapids and non-cutting
-layers. This is subtraction of the union of earlier envelopes at the
-probe itself. It is independent of the ordering of dexel votes and of
-whether the same trajectory is represented by short chords. A reversal,
-overlapping lap, or corner keeps all actual earlier removal.
+travel plus tool reach times axis swing. Peaks between samples can be missed.
+The swept-prefix test runs at the probe itself, visiting only envelopes that
+overlap the point. The material test is independent of dexel vote order.
+Dexel pitch still sets the unresolved-ring threshold.
 
 For a fixed axis the inside test minimizes a quadratic over the
 intersection of the axial slab and the time prefix. For a changing axis
@@ -244,6 +259,33 @@ Chronological engagement can differ from native stock queries near
 dexel boundaries or where native orientation subdivision moves the
 boundary. The chronological query avoids using that shifted boundary to
 price a leading surface.
+
+### Query conveniences
+
+`engagement_summary_batch` shares the density and validation of
+`engagement_batch`. An invalid pose yields an error at its input index. An
+invalid shared density or profile sample budget yields an error for every
+pose. An empty batch returns an empty vector. Built-in stock views compute the
+same summary fields directly, with batched sector-centre probes for dexel
+stock. The full ring data is available through `engagement` and
+`engagement_batch` for callers that need signed intervals or per-ring radii.
+
+`engagement_along` validates and temporarily replays a candidate using the
+same implementation as `commit_with_engagement`. It returns the side table by
+itself. Sample indices are zero-based. The `item` is a constant-axis move, a
+simultaneous span's destination sample, or a cycle hole. The lowered move
+index counts non-cutting moves too. Cutting moves in air still have samples.
+Leads, plunges, ramps and cuts count as cutting motion. Rapids, links,
+retracts, repositioning and events have no entries. A valid path without
+cutting motion returns an empty series. An empty toolpath is a
+validation error. `samples_for(span, item)` borrows the contiguous group for
+an item. `max_angle_rad(start..end)` returns the largest sampled angle in a
+half-open lexicographic range of canonical keys, or `None` if it has no samples.
+
+Run the chronological stock engagement comparison with
+`cargo test --release -p chipwise-stockview --lib stock_batch_timing -- --ignored --nocapture`.
+Run the full versus compact snapshot comparison with
+`cargo test --release -p chipwise-stockview --lib stock_summary_batch_timing -- --ignored --nocapture`.
 
 ## Replay and rollback
 
@@ -318,8 +360,8 @@ their existing semantics.
 | Consumer | Calls |
 |---|---|
 | WP-15 linker | `occupied` and `distance_source` on the same snapshot for cleared-stock linking. Add the adapter as `ObstacleKind::Stock` and use the clearance result with the stock approximation margin. |
-| WP-17 feeds | `commit_with_engagement`. Use signed intervals, per-ring radii, `ap_mm`, and optional `ae_mm`. Retain candidate ordering when replanning a suffix. |
-| WP-22 adaptive 2D/chart | `section` or `cylinder_section` for material boundaries and islands, and `section_on` and `material_intervals_on` for chart sampling. Preserve lifted coordinates and winding. Publish one accepted stock successor per sequential pass. |
+| WP-17 feeds | `engagement_along` for compact samples, or `commit_with_engagement` for per-ring intervals, radii and a replay successor. Retain candidate ordering when replanning a suffix. |
+| WP-22 adaptive 2D/chart | `engagement_summary_batch` for candidate headings. Use `section` or `cylinder_section` for material boundaries and islands, and `section_on` and `material_intervals_on` for chart sampling. Preserve lifted coordinates and winding. Publish one accepted stock successor per sequential pass. |
 | WP-25 adaptive 3D | `heightfield` and `drop_field` along the current tool axis, plus planar or radial level sections. |
 | WP-28 rest finishing | `rest_regions` or `finishing_rest_regions`, using the target mesh's face IDs and thickness values to scope rest passes. |
 | WP-30 indexed orchestration | Chain commits on a shared part-frame `DexelStock`. Change query/cutter frames with the setup. Review `history` and retained removal before publishing an indexed operation. |

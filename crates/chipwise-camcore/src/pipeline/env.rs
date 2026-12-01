@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use chipwise_contact::ClearanceScene;
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
     Aabb3, Bvh, Point3, TriMesh, Unit3, plane2d::Region2, tolerance::ToleranceBudget,
@@ -95,6 +95,18 @@ pub struct PlanEnv<'a> {
 }
 
 impl PlanEnv<'_> {
+    pub(crate) fn fixture_bounds(&self) -> impl Iterator<Item = Aabb3> + '_ {
+        self.scene
+            .obstacles()
+            .filter(|obstacle| obstacle.kind == ObstacleKind::Fixture)
+            .filter_map(|obstacle| {
+                obstacle
+                    .source
+                    .bounds()
+                    .map(|bounds| bounds.expanded(obstacle.required_clearance))
+            })
+    }
+
     pub(super) fn progress(&self, fraction: f64, stage: Stage) {
         if let Some(progress) = self.progress {
             progress.report(fraction, stage);

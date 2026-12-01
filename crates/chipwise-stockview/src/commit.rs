@@ -1,9 +1,9 @@
 //! Lower canonical part-frame motion and append it to an immutable stock state.
 use crate::{
-    AnalyticStock, Cache, EngagementDensity, EngagementSample, Model, Occupancy, Result,
-    StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
+    AnalyticStock, Cache, EngagementDensity, EngagementSample, EngagementSeries, Model, Occupancy,
+    Result, StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
 };
-use chipwise_cutter::{Assembly, BandSurface, ComponentKind, SegmentRole};
+use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, SegmentRole};
 use chipwise_geom::{
     Aabb3, Point3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage},
@@ -13,7 +13,7 @@ use chipwise_sim::{
         Collision, PoseMove, Settings, StockShape,
         planning::{self, PlanningStock, ProfileSlab, SlabRadius},
     },
-    tool::Component,
+    tool::{Component, RevolvedTool},
 };
 use chipwise_toolpath::{
     CycleKind, Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
@@ -266,12 +266,62 @@ impl DexelStock {
         options: CommitOptions,
         density: EngagementDensity,
     ) -> Result<(Self, Vec<EngagementSample>)> {
+        self.replay_engagement(path, tools, options, density, crate::engagement::along)
+    }
+
+    /// Query compact engagement samples on the incoming stock's timeline.
+    /// Material at a sample is the original blank minus the interior swept
+    /// strictly before its time by prior commits and the candidate's prefix.
+    /// The local heading accounts for tip motion and axis swing.
+    ///
+    /// Samples use each lowered cutting move's midpoint, or evenly spaced
+    /// subdivision midpoints. `path_step_mm` bounds tip travel plus axis
+    /// swing in radians times the sum of the profile's maximum absolute axial
+    /// coordinate and maximum radius. Non-cutting moves have no entries,
+    /// though their removal still affects later samples.
+    /// See [`crate::EngagementSummary`] for units and sampling limits.
+    ///
+    /// Uses the same temporary replay and validation as
+    /// [`Self::commit_with_engagement`]. An empty toolpath is an error. A valid
+    /// path without cutting motion returns an empty series.
+    pub fn engagement_along(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+    ) -> Result<EngagementSeries> {
+        self.replay_engagement(
+            path,
+            tools,
+            options,
+            density,
+            crate::engagement::along_summary,
+        )
+        .map(|(_, series)| series)
+    }
+
+    fn replay_engagement<T>(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        density: EngagementDensity,
+        measure: impl FnOnce(
+            &PlanningStock,
+            StockBlank,
+            &[Motion],
+            &crate::Profile,
+            EngagementDensity,
+            f64,
+        ) -> Result<T>,
+    ) -> Result<(Self, T)> {
         density.validate()?;
         let (next, replay) = self.apply(path, tools, options)?;
         let assembly = tools
             .get(&path.tool)
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
-        let samples = crate::engagement::along(
+        let samples = measure(
             &next.state.sim,
             self.blank(),
             &replay.moves,
@@ -827,6 +877,12 @@ fn slabs(
         {
             return Err("A tool shoulder may touch stock and the simulator cannot distinguish its cutting role from the adjacent side".into());
         }
+    }
+    if matches!(assembly.cutter().shape(), CutterShape::Barrel { .. }) {
+        let exact = RevolvedTool::from(assembly)
+            .slabs()
+            .map_err(|error| error.to_string())?;
+        return Ok((exact, 0.0));
     }
     for ((band, segment), kind) in assembly
         .profile()
