@@ -325,7 +325,9 @@ impl<'a> StandardLinker<'a> {
         } else {
             schedule.len()
         };
-        for chunk in schedule.chunks(batch_size) {
+        let mut cursor = 0;
+        while cursor < schedule.len() {
+            let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
             {
                 // The clearance source follows the latest accepted snapshot.
@@ -405,22 +407,36 @@ impl<'a> StandardLinker<'a> {
                         .map(|item| stats::measure(enabled, || checked_piece(item)))
                         .collect()
                 };
+                let mut linked = 0;
                 for (item, (pass, work)) in chunk.iter().zip(checked) {
                     stats::record(|total| total.merge(work));
-                    state
-                        .piece(&checks, surface, pass?.as_ref(), *item)
-                        .inspect_err(|error| {
+                    match state.piece(&checks, surface, pass?.as_ref(), *item) {
+                        Ok(()) => linked += 1,
+                        // An accepted prefix may already have opened this entry.
+                        // Commit just that prefix and retry the unchanged piece.
+                        Err(error)
+                            if local_stock.is_some()
+                                && simulate
+                                && linked > 0
+                                && error.kind == PlanErrorKind::NoAdmissibleEntry =>
+                        {
+                            break;
+                        }
+                        Err(error) => {
                             if let Some(probe) = probe
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry
                             {
                                 probe.refuse();
                             }
-                        })?;
+                            return Err(error);
+                        }
+                    }
                 }
+                cursor += linked;
                 if probe.is_some() {
                     return Err(inconclusive());
                 }
-                if chunk.last() == schedule.last() {
+                if cursor == schedule.len() {
                     state.finish(&checks, surface)?;
                 }
                 if let (Some(total), Some(stock)) = (&mut local_profile, local_stock) {

@@ -3,7 +3,7 @@ use std::{cell::Cell, time::Instant};
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::StandardLinker,
-    pipeline::{self, OpInput, PlanEnv, PlanOptions},
+    pipeline::{self, OpInput, PlanEnv},
 };
 
 use crate::{Job, OperationPlanningSource, Planned, Planner, analyse_step};
@@ -281,6 +281,7 @@ pub(in crate::engine) fn plan_measured(
         local = chipwise_geom::Bvh::new(input.part);
         &local
     };
+    let options = chain::planning_options(&input.link_options);
     let linker = StandardLinker::new(input.link_options, Some(input.stock));
     let stages = super::timing::StageTiming::default();
     let mut env = PlanEnv {
@@ -298,7 +299,7 @@ pub(in crate::engine) fn plan_measured(
         cancellation: Default::default(),
         progress: Some(&stages),
     };
-    let result = pipeline::plan_with_stats(op, &mut env, &linker, &PlanOptions::default());
+    let result = pipeline::plan_with_stats(op, &mut env, &linker, &options);
     stages.advance(None);
     let (path, stats) = result.map_err(|error| {
         failure(
@@ -307,6 +308,13 @@ pub(in crate::engine) fn plan_measured(
             error.to_string(),
         )
     })?;
-    eprintln!("{} PlanTimings {:?}", op.op.0, stats.timings);
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    eprintln!(
+        "{} PlanTimings {:?}, load {}",
+        op.op.0,
+        stats.timings,
+        load.trim()
+    );
+    eprintln!("{} PlanWork {:?}", op.op.0, stats.work);
     Ok(PlannedOperation::with_path(path, op.allowance))
 }

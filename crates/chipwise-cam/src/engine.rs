@@ -378,6 +378,12 @@ pub(crate) fn run(
         }
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let rolling_blank = (stock_view.is_none()
+            && operation.kind == "rest_rough"
+            && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling)
+            .then(|| stock.initial_query_view(env.stock.blank(), env.tolerance.total()))
+            .transpose()
+            .map_err(invalid)?;
         let input = chain::PlanInput {
             part: &env.part,
             fixtures: &fixtures,
@@ -387,6 +393,7 @@ pub(crate) fn run(
             tolerance: env.tolerance,
             stock: stock_view
                 .as_ref()
+                .or(rolling_blank.as_ref())
                 .map_or(&env.stock as &dyn StockView, |stock| stock),
             link_options,
         };

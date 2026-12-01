@@ -210,6 +210,7 @@ impl NextPlanner for RestPlanner {
         ];
         let mut links = LinkOptions {
             ordering: OrderingMode::ByRegion,
+            local_stock_clearance: true,
             allow_reverse: op.kind != "rest_rough",
             stock_margin: input.job.finish_tolerance_mm,
             lead_in: access_leads.clone(),

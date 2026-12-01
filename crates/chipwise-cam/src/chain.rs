@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
-    link::{ContactPoseClearance, lowering_clearance},
-    pipeline::OpInput,
+    link::{ContactPoseClearance, LinkOptions, lowering_clearance},
+    pipeline::{self, OpInput, PlanOptions},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_cutter::Assembly;
@@ -49,14 +49,24 @@ pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_gate::chain::plan_and_link(operation, input).map_err(|failure| {
-        NextPlanError::Strategy {
-            operation: operation.op.0.clone(),
-            stage: format!("{:?}", failure.stage),
-            location: None,
-            message: failure.detail,
-        }
+    let options = planning_options(&input.link_options);
+    chipwise_gate::chain::with_planning_environment(operation, input, |job, env, linker| {
+        pipeline::plan_with_options(job, env, linker, &options)
     })
+    .map(|(path, scene)| Planned { path, scene })
+    .map_err(|failure| NextPlanError::Strategy {
+        operation: operation.op.0.clone(),
+        stage: format!("{:?}", failure.stage),
+        location: None,
+        message: failure.detail,
+    })
+}
+
+pub(crate) fn planning_options(links: &LinkOptions) -> PlanOptions {
+    PlanOptions {
+        local_stock_bounds: links.local_stock_clearance,
+        ..PlanOptions::default()
+    }
 }
 
 pub struct LowerTool<'a> {
