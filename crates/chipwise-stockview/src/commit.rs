@@ -19,7 +19,10 @@ use chipwise_toolpath::{
     CycleKind, Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 /// Toolpath IDs are strings and have no controller-number semantics.
 #[derive(Clone, Default)]
@@ -86,6 +89,7 @@ struct State {
     bounds: Aabb3,
     settings: Settings,
     sim: PlanningStock,
+    material_fingerprint: OnceLock<[u8; 32]>,
 }
 
 struct History {
@@ -146,6 +150,7 @@ impl DexelStock {
                 },
                 settings,
                 sim,
+                material_fingerprint: OnceLock::new(),
             }),
             cache: Arc::default(),
             history: None,
@@ -176,6 +181,14 @@ impl DexelStock {
     }
     pub fn remaining_mm3(&self) -> f64 {
         self.state.sim.remaining_mm3()
+    }
+
+    /// Identity of the current native stock for planning queries.
+    pub fn material_fingerprint(&self) -> [u8; 32] {
+        *self
+            .state
+            .material_fingerprint
+            .get_or_init(|| self.state.sim.material_fingerprint())
     }
 
     /// Use the current material as the initial stock of an independent replay.
@@ -345,6 +358,7 @@ impl DexelStock {
                 bounds: self.state.bounds,
                 settings: self.state.settings,
                 sim: result.stock,
+                material_fingerprint: OnceLock::new(),
             })
         };
         let history = Some(Arc::new(History {
