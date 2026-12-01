@@ -1253,10 +1253,10 @@ impl<'a> Checks<'a, '_, '_> {
         if cut_here
             && ordinary
             && is_withdrawal
-            && stock_top + margin < flute
             && flute <= self.env.assembly.profile().z_range().1
             && flute <= self.env.assembly.stickout()
-            && self.above_stock(motion, margin, true)
+            && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
+            && self.stock_enclosure_clear(motion, true, margin)
         {
             if !self.line_clear(motion)? {
                 return Ok(None);
@@ -1395,6 +1395,42 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         Ok(breakpoint)
+    }
+
+    fn withdrawal_above_flutes_is_clear(
+        &self,
+        from: ToolPose,
+        stock_top: f64,
+        margin: f64,
+    ) -> bool {
+        let cutter = self.env.assembly.cutter();
+        let flute = cutter.flute_length();
+        if stock_top + margin < flute {
+            return true;
+        }
+        let Some(stock) = self
+            .local_stock
+            .as_ref()
+            .filter(|stock| stock.allows_boundary_fallback())
+        else {
+            return false;
+        };
+        // Stock outside the bore can keep the blank's global enclosure high
+        // after facing. Look for material above the flute end only over the
+        // terminal cutter's footprint. The full cutter radius also covers
+        // a relieved neck that might be narrower than the flutes.
+        let axis = from.axis.get();
+        let bottom = from.tip + axis * (flute - margin);
+        let top = from.tip + axis * (stock_top + margin);
+        let radial = Vec3::new(
+            axis.y.hypot(axis.z),
+            axis.x.hypot(axis.z),
+            axis.x.hypot(axis.y),
+        ) * (cutter.profile().max_radius() + margin);
+        stock.excludes(Aabb3 {
+            min: bottom.min(top) - radial,
+            max: bottom.max(top) + radial,
+        })
     }
 
     pub(super) fn resolved_curves_clear(&self, pass: &ResolvedPass) -> Result<(), PlanError> {

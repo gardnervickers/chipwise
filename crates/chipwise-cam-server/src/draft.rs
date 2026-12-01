@@ -126,8 +126,7 @@ impl Draft {
             serde_json::from_value(settings["coolant"].clone())
                 .map_err(|_| "coolant must be auto, flood, mist, air or off")?
         };
-        // Job settings own the coolant mode and manual output mappings are
-        // preserved in the post settings. Resolve automatic M7 in the engine.
+        // Job settings own the coolant mode. Preserve authored output mappings.
         job.post_options.coolant = None;
 
         let wcs = string(&settings["wcs"], "wcs")?;
@@ -1125,8 +1124,14 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
     }
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
         object(vise, "vise")?;
-        for field in ["gripDepth", "jawWidth", "jawThickness", "clearance"] {
-            let min = if matches!(field, "gripDepth" | "clearance") {
+        for field in [
+            "gripDepth",
+            "jawWidth",
+            "jawThickness",
+            "clearance",
+            "underStockClearance",
+        ] {
+            let min = if matches!(field, "gripDepth" | "clearance" | "underStockClearance") {
                 0.
             } else {
                 0.0001

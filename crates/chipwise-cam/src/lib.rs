@@ -34,8 +34,8 @@ pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
-use chipwise_post::PostOptions;
-use chipwise_toolpath::Toolpath;
+use chipwise_post::{PostOptions, tcp};
+use chipwise_toolpath::{CoolantMode, MachineEvent, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -689,7 +689,13 @@ fn plan_with_assemblies(
     let machine = catalogs::machine_profile(&job.machine)?;
     let kinematics = catalogs::machine_model(&job.machine)?;
     let rotary = !kinematics.rotaries().is_empty();
-    let coolant = settings::coolant_setting(&job, machine);
+    let dialect = tcp::lookup(&job.postprocessor)
+        .ok_or_else(|| format!("Unknown postprocessor {}", job.postprocessor))?;
+    let tcp_options = tcp::Options {
+        air_via_m7: job.post_options.air_via_m7,
+        ..Default::default()
+    };
+    let coolant = settings::coolant_setting(&job, machine, dialect.as_ref(), &tcp_options);
     let effective_coolant = coolant.value;
     let coolant_details = json!(coolant);
     let effective_post_options = settings::post_options(&job, effective_coolant)?;
@@ -1249,6 +1255,42 @@ fn plan_with_assemblies(
         &options.rough_from,
     ));
     let empty = programs.iter().all(|program| program.toolpaths.is_empty());
+    let operations: HashMap<_, _> = job
+        .operations
+        .iter()
+        .map(|op| (op.id.as_str(), op))
+        .collect();
+    let mut coolant_blocked = HashSet::new();
+    for program in &programs {
+        for path in &program.toolpaths {
+            let id = path.op.0.as_str();
+            if coolant_blocked.contains(id) {
+                continue;
+            }
+            let setting = operations
+                .get(id)
+                .and_then(|op| {
+                    serde_json::from_value::<CoolantMode>(op.params["coolant"]["value"].clone())
+                        .ok()
+                })
+                .unwrap_or_else(|| settings::toolpath_coolant(effective_coolant));
+            let events = path.spans.iter().filter_map(|span| match span {
+                Span::Event(MachineEvent::Coolant(mode)) => Some(*mode),
+                _ => None,
+            });
+            if let Some(reason) = std::iter::once(setting).chain(events).find_map(|mode| {
+                settings::coolant_unavailable(mode, machine, dialect.as_ref(), &tcp_options)
+            }) {
+                coolant_blocked.insert(id);
+                let message = format!("{reason}. Select a supported coolant mode.");
+                blocking_reasons.push(format!("{id}: {message}"));
+                blockers.push(json!({
+                    "kind":"unsupported_coolant", "severity":"error", "text":message,
+                    "target":{"op":id, "setup":program.setup},
+                }));
+            }
+        }
+    }
     if empty {
         blocking_reasons.push(NO_TOOLPATHS.into());
     } else {
@@ -1262,6 +1304,14 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    if coolant.value != coolant.recommended
+        && let Some(reason) = &coolant.reason
+    {
+        notes.push(
+            json!({"kind":"coolant_fallback", "severity":"note", "text":reason,
+            "target":{"field":"coolant"}}),
+        );
+    }
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({

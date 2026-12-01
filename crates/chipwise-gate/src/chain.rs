@@ -23,6 +23,7 @@ use chipwise_toolpath::{Span, Toolpath};
 use crate::{ArcCounts, Failure, Stage, failure};
 
 /// A fixture mesh in the part frame.
+#[derive(Clone, Copy)]
 pub struct FixtureMesh<'a> {
     /// Name used in clearance diagnostics.
     pub name: &'a str,

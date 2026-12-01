@@ -113,6 +113,9 @@ impl Fixtures {
             if !(0. ..=1e6).contains(&vise.clearance) {
                 return Err("vise side clearance must be nonnegative millimetres".into());
             }
+            if !(0. ..=1e6).contains(&vise.under_stock_clearance) {
+                return Err("vise clearance under stock must be nonnegative millimetres".into());
+            }
             if [vise.jaw_width, vise.jaw_thickness]
                 .into_iter()
                 .any(|n| !n.is_finite() || !(0.0001..=1e6).contains(&n))
@@ -163,6 +166,9 @@ pub enum JawAxis {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Vise {
     pub grip_depth: Option<f64>,
+    /// Verified vertical clearance beneath the stock at the hole exits.
+    #[serde(default)]
+    pub under_stock_clearance: f64,
     #[serde(default = "vise_clearance")]
     pub clearance: f64,
     #[serde(default = "jaw_width")]
@@ -384,6 +390,7 @@ pub(crate) fn resolve(
     let has_authored_vise = vise.is_some();
     let default_vise = Vise {
         grip_depth: None,
+        under_stock_clearance: 0.0,
         clearance: vise_clearance(),
         jaw_width: jaw_width(),
         axis: JawAxis::X,
@@ -439,6 +446,7 @@ pub(crate) fn resolve(
         setup["vise"] = json!({
             "gripDepth":depth, "jawWidth":vise.jaw_width,
             "axis":vise.axis, "jawThickness":vise.jaw_thickness, "clearance":vise.clearance,
+            "underStockClearance":vise.under_stock_clearance,
             "gripDepthSource":if vise.grip_depth.is_some() {"job"} else {"auto"},
         });
         if depth == 0. {
