@@ -707,6 +707,7 @@ pub struct Section {
     pub start_line: Option<u64>,
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
+    pub spindle_speeds_rpm: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

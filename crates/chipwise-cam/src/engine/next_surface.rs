@@ -313,6 +313,10 @@ struct EntryPrefix<'a> {
 }
 
 impl Pattern for EntryPrefix<'_> {
+    fn requires_containment_overlap(&self) -> bool {
+        self.pattern.requires_containment_overlap()
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.prefix(ctx, || self.pattern.generate(ctx))
     }
