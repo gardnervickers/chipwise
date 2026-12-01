@@ -324,6 +324,7 @@ pub fn operation_catalog() -> Value {
             &[
                 "tool",
                 "plunge_mm_min",
+                "stepdown_mm",
                 "stepover_mm",
                 "radial_allowance_mm",
                 "bottom_allowance_mm",

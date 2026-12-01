@@ -12,9 +12,7 @@ use chipwise_camcore::{
 use chipwise_contact::ClearanceScene;
 use chipwise_geom::{Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
-use chipwise_ops_prismatic::floor::{
-    FloorDirection, FloorFinish, FloorOptions, FloorPattern, link_options,
-};
+use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
 use chipwise_sim::stock::{Settings, StockShape};
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{MoveKind, Span};
@@ -287,7 +285,8 @@ fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
         ..Selection::default()
     };
     let selected = job.with_selection(&selection);
-    let linker = StandardLinker::new(link_options(), Some(&stock));
+    // The 0.40 mm preparation skin can occupy a partial dexel cell.
+    let linker = StandardLinker::new(pattern.link_options(0.50, 0.50), Some(&stock));
     let plan_options = PlanOptions {
         local_stock_bounds: true,
         ..PlanOptions::default()

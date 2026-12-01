@@ -5,7 +5,7 @@ mod geometry;
 use chipwise_camcore::{
     axis::{AxisCtx, AxisFreedom, PassPoint},
     chart::StandardChart,
-    link::{EntryStyle, LinkOptions, StockLinking},
+    link::{EntryStyle, FinishStockLimits, LinkOptions, StockLinking},
     pattern::{
         ChartPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx,
     },
@@ -76,6 +76,27 @@ impl FloorFinish {
     /// Construct a floor pattern. Validation occurs during planning.
     pub const fn new(options: FloorOptions) -> Self {
         Self { options }
+    }
+
+    /// Check the incoming stock and enter through air or ramp within the cut.
+    /// `skin_mm` is the intended thickness to remove across the tool width,
+    /// independent of the floor allowance that this pass leaves on the part.
+    pub fn link_options(&self, max_depth_mm: f64, skin_mm: f64) -> LinkOptions {
+        let ramp_angle = 3.0_f64.to_radians();
+        LinkOptions {
+            stock_linking: StockLinking::Incoming,
+            finish_stock: Some(FinishStockLimits {
+                max_depth_mm,
+                skin_mm,
+                max_width_mm: self.options.stepover_mm,
+            }),
+            local_stock_clearance: true,
+            entry: vec![
+                EntryStyle::RampAlongPass { ramp_angle },
+                EntryStyle::RampFollowingPass { ramp_angle },
+            ],
+            ..LinkOptions::default()
+        }
     }
 
     fn generate_in_scene(
@@ -340,21 +361,6 @@ impl Pattern for FloorFinish {
         env: &PlanEnv<'_>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         Some(self.generate_in_scene(ctx, job, env))
-    }
-}
-
-/// Floor entries use checked axial access through air or a ramp within the
-/// cut geometry. No material plunge or outside extension.
-pub fn link_options() -> LinkOptions {
-    let ramp_angle = 3.0_f64.to_radians();
-    LinkOptions {
-        stock_linking: StockLinking::Incoming,
-        local_stock_clearance: true,
-        entry: vec![
-            EntryStyle::RampAlongPass { ramp_angle },
-            EntryStyle::RampFollowingPass { ramp_angle },
-        ],
-        ..LinkOptions::default()
     }
 }
 

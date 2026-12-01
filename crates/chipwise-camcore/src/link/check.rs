@@ -11,10 +11,8 @@ use chipwise_contact::{
     swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
-use chipwise_geom::{
-    Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
-};
-use chipwise_stockview::{Grid2, StockView, swept_stock_clear};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
+use chipwise_stockview::{StockView, swept_stock_clear};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -26,7 +24,7 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     LinkOptions,
-    stock::{StockScenes, corners},
+    stock::{StockScenes, corners, stock_height},
 };
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
@@ -170,7 +168,8 @@ impl<'a> Checks<'a, '_, '_> {
             "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
         );
         if let Some(height) = self
-            .incoming_height_above(pose)
+            .incoming_stock
+            .and_then(|stock| stock_height(stock, pose.tip, pose.axis))
             .filter(|&height| height >= 0.05)
         {
             error.message.push_str(&format!(
@@ -178,23 +177,6 @@ impl<'a> Checks<'a, '_, '_> {
             ));
         }
         error
-    }
-
-    fn incoming_height_above(&self, pose: ToolPose) -> Option<f64> {
-        let stock = self.incoming_stock?;
-        let (u, v) = pose.axis.any_orthonormal_pair();
-        let frame = Rigid::from_axes(pose.tip, u, v, 1e-9).ok()?;
-        let cell = Grid2::new(
-            Aabb2 {
-                min: -Point2::ONE,
-                max: Point2::ONE,
-            },
-            [1, 1],
-        )
-        .ok()?;
-        // Only the stock column through the failing tip. This is an aid to
-        // choosing a roughing approach, and is never used to certify links.
-        stock.heightfield(&frame, cell).ok()?.heights_mm[0]
     }
 
     pub(super) fn contact(&self, at: Point3, error: chipwise_contact::ContactError) -> PlanError {

@@ -31,6 +31,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
     let enforce_budget =
         std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1");
     let registry = engine::NextRegistry::production();
+    let mut checked_untouched_top = false;
     for (sample, step, expected_floors) in SAMPLES {
         let part = analyse_step(step).unwrap();
         // Resolve the default job's exact operations and feeds without
@@ -56,26 +57,46 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                     .unwrap();
                 let depth = target["flat_levels"][0]["z"].as_f64().unwrap();
                 let stock = precleared_stock(stock_bounds, setup, depth, job.finish_tolerance_mm);
+                let plan = |stock: &engine::stock::JobStock| {
+                    engine::run(
+                        registry.planner(&operation.kind).unwrap(),
+                        operation,
+                        target,
+                        engine::JobInputs {
+                            part: &part,
+                            job,
+                            stock_bounds,
+                            library: &library,
+                            machine: &machine,
+                            setup,
+                            operation_setup: None,
+                            index: None,
+                            chain_geometry: &chain_geometry,
+                            cache_scope: None,
+                            persist_paths: false,
+                        },
+                        stock,
+                    )
+                };
+                if sample == "bracket" && operation.name == "Finish top face Z-1" {
+                    let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
+                    let Err(NextPlanError::Pipeline {
+                        source, message, ..
+                    }) = plan(&blank)
+                    else {
+                        panic!("The untouched 1 mm top skin should refuse floor finishing");
+                    };
+                    assert_eq!(source.kind, PlanErrorKind::ExcessFinishStock);
+                    assert!(
+                        message
+                            .starts_with("Incoming stock stands 1.00 mm above the floor at setup"),
+                        "{message}"
+                    );
+                    assert!(message.contains("Rough this area first"), "{message}");
+                    checked_untouched_top = true;
+                }
                 let start = Instant::now();
-                let result = engine::run(
-                    registry.planner(&operation.kind).unwrap(),
-                    operation,
-                    target,
-                    engine::JobInputs {
-                        part: &part,
-                        job,
-                        stock_bounds,
-                        library: &library,
-                        machine: &machine,
-                        setup,
-                        operation_setup: None,
-                        index: None,
-                        chain_geometry: &chain_geometry,
-                        cache_scope: None,
-                        persist_paths: false,
-                    },
-                    &stock,
-                );
+                let result = plan(&stock);
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let report = match result {
                     Ok(planned) => {
@@ -116,6 +137,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
             "Default {sample} floors with cleared entries"
         );
     }
+    assert!(checked_untouched_top);
 }
 
 fn precleared_stock(

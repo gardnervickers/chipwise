@@ -53,6 +53,8 @@ pub enum PlanErrorKind {
     CollisionUnresolved,
     /// No allowed entry could be certified for the start of this cut.
     NoAdmissibleEntry,
+    /// Incoming stock exceeds the operation's finishing limits.
+    ExcessFinishStock,
     /// The underlying contact query failed.
     Contact(Box<ContactError>),
     /// Canonical toolpath validation failed.

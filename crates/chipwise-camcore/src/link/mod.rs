@@ -3,6 +3,7 @@
 mod check;
 mod clearance;
 mod entry;
+mod finish_stock;
 mod links;
 mod options;
 mod order;
@@ -10,8 +11,8 @@ mod stock;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
-    OrderingMode, StockLinking,
+    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
+    LinkOptions, OrderingMode, StockLinking,
 };
 
 use std::{
@@ -193,6 +194,11 @@ impl<'a> StandardLinker<'a> {
             .first()
             .and_then(|pass| pass.samples.first())
             .map(|s| s.tip);
+        let finish_stock = self
+            .options
+            .finish_stock
+            .map(|limits| finish_stock::Check::new(job, env, self.stock, limits, witness))
+            .transpose()?;
         let probe = self.options.entry_probe.as_ref();
         let inconclusive = || {
             PlanError::new(
@@ -379,8 +385,12 @@ impl<'a> StandardLinker<'a> {
                 };
                 for (item, (pass, work)) in chunk.iter().zip(checked) {
                     stats::record(|total| total.merge(work));
+                    let pass = pass?;
+                    if let Some(check) = &finish_stock {
+                        check.pass(pass.as_ref())?;
+                    }
                     state
-                        .piece(&checks, surface, pass?.as_ref(), *item)
+                        .piece(&checks, surface, pass.as_ref(), *item)
                         .inspect_err(|error| {
                             if let Some(probe) = probe
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry
@@ -439,6 +449,9 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
+        if let Some(check) = &finish_stock {
+            check.entries(&state.spans)?;
+        }
         let path = Toolpath {
             op: job.op.clone(),
             tool: job.tool.clone(),

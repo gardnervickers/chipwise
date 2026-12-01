@@ -54,7 +54,7 @@ const strategies = {
     select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
     ['profileStart','Start point (auto or X, Y)',{}]],
   wallFinish:[direction,stepdown,ra],
-  flatFinish:[ra,stepover,floorPattern,passAngle,linking,direction,walls,floors],
+  flatFinish:[ra,stepover,num('stepdown','Finishing stepdown limit','mm'),floorPattern,passAngle,linking,direction,walls,floors],
   parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:finish3d, finish3d,
   drill, peck:drill, spot:drill, tap:threads, threadMill:threads, bore, counterbore:bore,
   chamfer:[num('chamferWidth','Chamfer width','mm'),num('angle','Angle','°'),num('tipOffset','Tool tip offset','mm'),direction],

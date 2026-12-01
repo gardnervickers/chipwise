@@ -1,6 +1,6 @@
 use chipwise_contact::{PoseCurve, ToolPose};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
-use chipwise_geom::{Aabb3, Vec3};
+use chipwise_geom::{Aabb3, Point3, Vec3};
 
 use crate::StockView;
 
@@ -20,17 +20,6 @@ pub fn swept_stock_clear(
     cutting: bool,
     margin: f64,
 ) -> bool {
-    let Some(bounds) = stock.local_clearance_bounds() else {
-        return false;
-    };
-    if !margin.is_finite()
-        || margin < 0.0
-        || !bounds.min.is_finite()
-        || !bounds.max.is_finite()
-        || !bounds.min.cmplt(bounds.max).all()
-    {
-        return false;
-    }
     let bands = assembly.bounding_cylinders();
     let reach = bands
         .iter()
@@ -42,18 +31,70 @@ pub fn swept_stock_clear(
     {
         return false;
     }
-    Sweep {
-        stock,
-        bounds,
-        path,
-        tip_bounds: path.fixed_axis_bounds().map(|(bounds, _)| bounds),
-        assembly,
-        bands: &bands,
-        cutting,
-        margin,
-        remaining: MAX_BOXES,
+    if !margin.is_finite() || margin < 0.0 {
+        return false;
     }
-    .interval(0.0, 1.0)
+    let Some(mut sweep) = Sweep::new(stock, path, margin) else {
+        return false;
+    };
+    let bands = bands
+        .iter()
+        .zip(assembly.profile().segments())
+        .filter(|(band, _)| !cutting || band.role != SegmentRole::Cutting)
+        .map(|(&band, &segment)| (band, Some(segment)));
+    sweep.interval(0.0, 1.0, bands, &|z| assembly.radius_at(z))
+}
+
+/// A sweep through the stock above a cut, with a witness when stock was found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StockAbove {
+    /// The swept cylinder was certified clear.
+    Clear {
+        /// Maximum possible height of the stock enclosure above any tip on the span.
+        top_bound_mm: f64,
+    },
+    /// A tool pose and a point inside both the cylinder and stock.
+    Occupied { tip: ToolPose, point: Point3 },
+    /// Available bounds or subdivision could not certify a clear sweep.
+    Unresolved,
+}
+
+/// Check a cylinder of the given radius from `height` above the programmed
+/// tool tip to the top of the incoming stock enclosure. The path must have a
+/// constant tool axis. Failure to prove exclusion is reported separately
+/// from a point observed in stock.
+pub fn swept_stock_above(
+    stock: &dyn StockView,
+    path: &dyn PoseCurve,
+    height: f64,
+    radius: f64,
+) -> StockAbove {
+    let Some((tips, axis)) = path.fixed_axis_bounds() else {
+        return StockAbove::Unresolved;
+    };
+    let Some(mut sweep) = Sweep::new(stock, path, 0.0) else {
+        return StockAbove::Unresolved;
+    };
+    let axis = axis.get();
+    let top = (sweep.bounds.max - tips.min).dot(axis.max(Vec3::ZERO))
+        + (sweep.bounds.min - tips.max).dot(axis.min(Vec3::ZERO));
+    if !top.is_finite() || !height.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return StockAbove::Unresolved;
+    }
+    if top <= height {
+        return StockAbove::Clear { top_bound_mm: top };
+    }
+    let band = BoundingCylinder {
+        z_low: height,
+        z_high: top,
+        r_max: radius,
+        role: SegmentRole::Cutting,
+    };
+    if sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius)) {
+        StockAbove::Clear { top_bound_mm: top }
+    } else {
+        sweep.hit.unwrap_or(StockAbove::Unresolved)
+    }
 }
 
 struct Sweep<'a> {
@@ -61,15 +102,33 @@ struct Sweep<'a> {
     bounds: Aabb3,
     path: &'a dyn PoseCurve,
     tip_bounds: Option<Aabb3>,
-    assembly: &'a Assembly,
-    bands: &'a [BoundingCylinder],
-    cutting: bool,
     margin: f64,
     remaining: usize,
+    hit: Option<StockAbove>,
 }
 
-impl Sweep<'_> {
-    fn interval(&mut self, start: f64, end: f64) -> bool {
+impl<'a> Sweep<'a> {
+    fn new(stock: &'a dyn StockView, path: &'a dyn PoseCurve, margin: f64) -> Option<Self> {
+        let bounds = stock.local_clearance_bounds()?;
+        (bounds.min.is_finite() && bounds.max.is_finite() && bounds.min.cmplt(bounds.max).all())
+            .then(|| Self {
+                stock,
+                bounds,
+                path,
+                tip_bounds: path.fixed_axis_bounds().map(|(bounds, _)| bounds),
+                margin,
+                remaining: MAX_BOXES,
+                hit: None,
+            })
+    }
+
+    fn interval(
+        &mut self,
+        start: f64,
+        end: f64,
+        bands: impl Iterator<Item = (BoundingCylinder, Option<ProfileSegment>)> + Clone,
+        radius_at: &impl Fn(f64) -> Option<f64>,
+    ) -> bool {
         let mid = start.midpoint(end);
         let first = self.path.displacement_bound(start, mid);
         let last = self.path.displacement_bound(mid, end);
@@ -87,10 +146,7 @@ impl Sweep<'_> {
             axis.x.hypot(axis.y),
         );
         let mut clear = true;
-        for (&band, &segment) in self.bands.iter().zip(self.assembly.profile().segments()) {
-            if self.cutting && band.role == SegmentRole::Cutting {
-                continue;
-            }
+        for (band, segment) in bands.clone() {
             let first = pose.tip + axis * band.z_low;
             let last = pose.tip + axis * band.z_high;
             let radial = transverse * band.r_max;
@@ -119,7 +175,7 @@ impl Sweep<'_> {
                 min_shift,
                 max_shift,
             };
-            match self.cell(cell, &probe, travel <= MOTION_CELL) {
+            match self.cell(cell, &probe, radius_at, travel <= MOTION_CELL) {
                 Cell::Clear => {}
                 Cell::Occupied => return false,
                 Cell::Unresolved => clear = false,
@@ -130,11 +186,17 @@ impl Sweep<'_> {
                 && travel > MIN_CELL
                 && start < mid
                 && mid < end
-                && self.interval(start, mid)
-                && self.interval(mid, end))
+                && self.interval(start, mid, bands.clone(), radius_at)
+                && self.interval(mid, end, bands, radius_at))
     }
 
-    fn cell(&mut self, cell: Aabb3, probe: &Probe, refine: bool) -> Cell {
+    fn cell(
+        &mut self,
+        cell: Aabb3,
+        probe: &Probe,
+        radius_at: &impl Fn(f64) -> Option<f64>,
+        refine: bool,
+    ) -> Cell {
         if cell.min.cmpge(cell.max).any() {
             return Cell::Clear;
         }
@@ -153,9 +215,13 @@ impl Sweep<'_> {
         let radial = (local - probe.pose.axis.get() * z).length();
         if z >= probe.band.z_low
             && z <= probe.band.z_high
-            && self.assembly.radius_at(z).is_some_and(|r| radial <= r)
+            && radius_at(z).is_some_and(|r| radial <= r)
             && self.stock.occupied(center).is_ok_and(|point| point.inside)
         {
+            self.hit = Some(StockAbove::Occupied {
+                tip: probe.pose,
+                point: center,
+            });
             return Cell::Occupied;
         }
 
@@ -168,8 +234,8 @@ impl Sweep<'_> {
         let mut upper = cell;
         lower.max[axis] = center[axis];
         upper.min[axis] = center[axis];
-        match self.cell(lower, probe, true) {
-            Cell::Clear => self.cell(upper, probe, true),
+        match self.cell(lower, probe, radius_at, true) {
+            Cell::Clear => self.cell(upper, probe, radius_at, true),
             result => result,
         }
     }
@@ -184,7 +250,7 @@ enum Cell {
 struct Probe {
     pose: ToolPose,
     band: BoundingCylinder,
-    segment: ProfileSegment,
+    segment: Option<ProfileSegment>,
     margin: f64,
     min_shift: Vec3,
     max_shift: Vec3,
@@ -207,7 +273,7 @@ impl Probe {
             return true;
         }
         let radius = match self.segment {
-            ProfileSegment::Line { start, end, .. } if end.z > start.z => {
+            Some(ProfileSegment::Line { start, end, .. }) if end.z > start.z => {
                 let radius_at = |z| {
                     let t = (z - start.z) / (end.z - start.z);
                     start.r + (end.r - start.r) * t

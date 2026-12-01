@@ -249,10 +249,10 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
 }
 
 #[tokio::test]
-async fn flat_finish_fresh_samples_use_production_strategy() {
+async fn flat_finish_fresh_samples_require_roughing() {
     let server = App::open(None).unwrap();
     let app = super::super::router_for(server.clone());
-    for sample in ["bracket", "manifold", "mold"] {
+    for (sample, expected_floors) in [("bracket", 4), ("manifold", 6), ("mold", 4)] {
         let start = Instant::now();
         let result = call(
             &app,
@@ -276,35 +276,84 @@ async fn flat_finish_fresh_samples_use_production_strategy() {
             .as_array()
             .unwrap()
             .iter()
-            .flat_map(|setup| setup["ops"].as_array().unwrap())
-            .filter(|op| op["kind"] == "flatFinish" && op["enabled"] == true)
+            .flat_map(|setup| {
+                setup["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|op| op["kind"] == "flatFinish" && op["enabled"] == true)
+                    .map(move |op| (setup, op))
+            })
             .collect();
-        assert!(!floors.is_empty(), "{sample}");
-        let mut statuses = Vec::new();
-        let mut generated = Vec::new();
-        for floor in floors {
+        assert_eq!(floors.len(), expected_floors, "{sample}");
+        let statuses: Vec<_> = floors.iter().map(|(setup, floor)| {
+            json!({"setup":setup["side"],"name":floor["name"],"status":floor["status"],"reason":floor["reason"]})
+        }).collect();
+        eprintln!(
+            "{}",
+            json!({"sample":sample,"plan_ms":plan_ms,"operation_times":operation_times,"floors":statuses})
+        );
+        for (setup, floor) in &floors {
             assert!(floor["params"]["stepover"]["value"].is_number(), "{floor}");
             assert_eq!(floor["params"]["leaveWalls"]["value"], 0.0, "{floor}");
             assert_eq!(floor["params"]["leaveFloors"]["value"], 0.0, "{floor}");
-            let status = floor["status"].as_str().unwrap();
-            statuses.push(json!({"name":floor["name"],"status":status,"reason":floor["reason"]}));
-            assert!(matches!(status, "generated" | "refused"), "{floor}");
-            if status == "refused" {
-                assert_ne!(floor["refusal"]["code"], "no_strategy", "{floor}");
-                let id = floor["id"].as_str().unwrap();
-                let response = call(
-                    &app,
-                    "POST",
-                    &format!("{job}/ops/{id}/next/plan"),
-                    Value::Null,
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                )
-                .await;
-                assert!(response["error"].is_string(), "{response}");
-                assert!(response["details"]["kind"].is_null(), "{response}");
-            } else {
-                generated.push(floor["id"].as_str().unwrap());
+            let expected_z: f64 = floor["name"]
+                .as_str()
+                .unwrap()
+                .rsplit_once(" Z")
+                .unwrap()
+                .1
+                .parse()
+                .unwrap();
+            let facing = setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| {
+                    op["kind"] == "facing"
+                        && op["status"] == "generated"
+                        && op["n"].as_u64().unwrap() < floor["n"].as_u64().unwrap()
+                })
+                .expect("default facing precedes the floor finish");
+            if expected_z == -1.0 {
+                assert_eq!(floor["status"], "generated", "{floor}");
+                continue;
             }
+            assert_eq!(floor["status"], "refused", "{floor}");
+            let refusal = &floor["refusal"];
+            assert_eq!(refusal["code"], "finish_stock", "{floor}");
+            assert_eq!(refusal["at"]["frame"], "setup", "{floor}");
+            let [x, y, z]: [f64; 3] = serde_json::from_value(refusal["at"]["xyz"].clone()).unwrap();
+            assert!((z - expected_z).abs() < 0.01, "{floor}");
+            let expected_top = facing["params"]["floorZ"]["value"].as_f64().unwrap();
+            let detail = refusal["detail"].as_str().unwrap();
+            let (height, remainder) = detail
+                .strip_prefix("Incoming stock stands ")
+                .and_then(|detail| detail.split_once(" mm above the floor at setup "))
+                .unwrap_or_else(|| panic!("{floor}"));
+            let height: f64 = height.parse().unwrap();
+            assert!(
+                (height - (expected_top - expected_z)).abs() <= 0.02,
+                "{floor}"
+            );
+            assert!(
+                remainder.starts_with(&format!("X{x:.2}, Y{y:.2}, Z{z:.2} mm.")),
+                "{floor}"
+            );
+            assert!(detail.contains("Rough this area first"), "{floor}");
+            let id = floor["id"].as_str().unwrap();
+            let response = call(
+                &app,
+                "POST",
+                &format!("{job}/ops/{id}/next/plan"),
+                Value::Null,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+            assert!(
+                response["error"].as_str().unwrap().contains(detail),
+                "{response}"
+            );
         }
         // Posting compares the verifier's snapshot at the start and end of
         // the request. Wait for the import's automatic verification first.
@@ -313,6 +362,8 @@ async fn flat_finish_fresh_samples_use_production_strategy() {
         timeout(Duration::from_secs(60), verification.wait_for_report())
             .await
             .expect("waiting for sample verification before posting");
+        let verified = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+        assert_eq!(verified["readiness"]["state"], "blocked", "{sample}");
         let post = call(
             &app,
             "POST",
@@ -321,28 +372,32 @@ async fn flat_finish_fresh_samples_use_production_strategy() {
             StatusCode::OK,
         )
         .await;
-        let blockers = &post["export"]["blockedReasons"];
+        let export = &post["export"];
         eprintln!(
             "{}",
-            json!({"sample":sample,"plan_ms":plan_ms,"operation_times":operation_times,"floors":statuses,"post_blockers":blockers})
+            json!({"sample":sample,"post_blockers":export["blockedReasons"]})
         );
-        assert!(
-            blockers.as_array().unwrap().iter().all(|reason| !reason
-                .as_str()
-                .unwrap()
-                .contains("no strategy available yet for flat_finish")),
-            "{post}"
-        );
-        for id in generated {
-            let section = post["sections"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|section| section["op"] == id)
-                .unwrap_or_else(|| {
-                    panic!("Generated floor {id} missing from current post: {post}")
-                });
-            assert!(section["spindleSpeedsRpm"][0].is_number(), "{section}");
+        assert_eq!(export["eligible"], false, "{post}");
+        assert_eq!(export["canPostAnyway"], false, "{post}");
+        let blockers = export["mustResolveReasons"].as_array().unwrap();
+        let sections = post["sections"].as_array().unwrap();
+        for (_, floor) in floors {
+            let section = sections.iter().find(|section| section["op"] == floor["id"]);
+            if floor["status"] == "generated" {
+                let section = section.expect("generated top floor present in post preview");
+                assert!(section["spindleSpeedsRpm"][0].is_number(), "{section}");
+                continue;
+            }
+            assert!(section.is_none(), "{floor}: {post}");
+            let name = floor["name"].as_str().unwrap();
+            let detail = floor["refusal"]["detail"].as_str().unwrap();
+            assert!(
+                blockers.iter().any(|reason| {
+                    let reason = reason.as_str().unwrap();
+                    reason.starts_with(name) && reason.contains(detail)
+                }),
+                "{floor}: {post}"
+            );
         }
     }
 }

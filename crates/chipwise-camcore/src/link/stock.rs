@@ -1,7 +1,23 @@
 use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Bvh, Point3};
+use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, Rigid, Unit3};
+use chipwise_stockview::{Grid2, StockView};
+
+/// Height of the single stock column through a point, measured along the tool axis.
+pub(super) fn stock_height(stock: &dyn StockView, point: Point3, axis: Unit3) -> Option<f64> {
+    let (u, v) = axis.any_orthonormal_pair();
+    let frame = Rigid::from_axes(point, u, v, 1e-9).ok()?;
+    let cell = Grid2::new(
+        Aabb2 {
+            min: -Point2::ONE,
+            max: Point2::ONE,
+        },
+        [1, 1],
+    )
+    .ok()?;
+    stock.heightfield(&frame, cell).ok()?.heights_mm[0]
+}
 
 pub(super) fn corners(bounds: Aabb3) -> [Point3; 8] {
     let [min, max] = [bounds.min, bounds.max];

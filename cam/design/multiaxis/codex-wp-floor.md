@@ -32,6 +32,28 @@ surface. Planning uses setup-local heights from the selected mesh faces.
   Stock checks use the incoming snapshot throughout. Material removal can
   open additional links that this conservative mode will decline. A refused
   entry reports the opening or tool-clearance problem.
+- The floor opts into the linker's finishing-stock check for cutting spans
+  and cutting approaches. It sweeps the flat portion of the tool for stock
+  above the finishing stepdown plus planning tolerance. A peripheral band
+  one stepover plus tolerance wide, capped at half the flat radius, is
+  checked for radial engagement. An inconclusive axial sweep refuses the
+  operation.
+- The app models a 0.20 mm removable skin. The finishing stepdown limit
+  defaults to the calculated value and can be set up to 0.60 mm. A full-width
+  opening track is allowed in the thinner of the modeled skin and the
+  finishing stepdown, plus tolerance. Above that skin, sampled radial
+  immersion on the cylindrical flank is limited to the programmed stepover
+  plus tolerance. On bull-nose corner rings, this limit applies when at
+  least 135° of the leading circumference is engaged. Floor and wall
+  allowances specify stock left for a later operation.
+- Floor finishing also checks every cutting span against the incoming stock.
+  The effective finishing stepdown plus planning tolerance bounds material
+  standing above the tool tip. The modeled axial skin is 0.20 mm, reduced
+  when the operator selects a smaller stepdown. Across the tool width, only
+  this skin plus planning tolerance may remain. Above it, the check samples
+  radial immersion along the span and refuses widths over the finishing
+  stepover plus planning tolerance. The programmed floor allowance sets the
+  stock thickness to leave on the part.
 
 ### Acceptance coupons
 
@@ -40,12 +62,14 @@ The stepped annular pocket uses a 1.8 mm flat cutter on two levels. Camcheck
 owns both fixtures, independently authored stock preparation and reference
 paths, and the mutation gates. The prismatic acceptance test replaces the
 reference finish with a planned path and uses the same verification gates.
-The stock preparation leaves 0.40 mm of axial skin.
+The stock preparation leaves 0.40 mm of axial skin. The coupon check allows
+0.50 mm before planning tolerance to accommodate that skin within the
+0.10 mm planning grid.
 
 | Coupon | Generated plan at 1 / 4 Rayon threads | Fast generated L3 and LinuxCNC L4 |
 | --- | ---: | --- |
-| Filleted island, parallel | 1.674 / 1.548 s | 0 mm gouge and scoped leftover, 0 collisions and stock rapid hits |
-| Two levels, inside-out offset | 0.375 / 0.250 s | 0 mm gouge and scoped leftover, 0 collisions and stock rapid hits |
+| Filleted island, parallel | 4.096 / 4.455 s | 0 mm gouge and scoped leftover, 0 collisions and stock rapid hits |
+| Two levels, inside-out offset | 1.988 / 2.042 s | 0 mm gouge and scoped leftover, 0 collisions and stock rapid hits |
 
 Generated full-tier L3 replay measured the same zero results at 0.08 mm.
 The fast L3 and L4 tests use a 0.18 mm verification grid. The planning tests
@@ -69,44 +93,44 @@ snapshot cleared to below the floor. Every planned path has a positive
 spindle event before motion, an axial approach verified against the incoming
 stock, and cutting motion. An automatic cutter diameter limit uses the
 narrowest selected span or a known channel width where available. The app
-test also passes the opt-in 5 s per-operation budget.
+test also passes the opt-in 5 s per-operation budget. Times are from one
+budgeted test run.
 
 | Sample | Setup and operation | Plan time |
 | --- | --- | ---: |
-| Bracket | Top face Z-1 | 51 ms |
-| Bracket | Floor Z-11 | 270 ms |
-| Bracket | Open pocket floor Z-11 | 89 ms |
-| Bracket | Floor Z-18 | 294 ms |
-| Manifold | Top setup, top face Z-1 | 56 ms |
-| Manifold | Top setup, floor Z-7 | 149 ms |
-| Manifold | Top setup, floor Z-16 | 101 ms |
-| Manifold | Top setup, floor Z-23 | 405 ms |
-| Manifold | Bottom setup, top face Z-1 | 53 ms |
-| Manifold | Bottom setup, floor Z-9 | 129 ms |
-| Mold | Top face Z-1 | 49 ms |
-| Mold | Floor Z-5 | 75 ms |
-| Mold | Floor Z-11 | 763 ms |
-| Mold | Floor Z-13 | 81 ms |
+| Bracket | Top face Z-1 | 157 ms |
+| Bracket | Floor Z-11 | 790 ms |
+| Bracket | Open pocket floor Z-11 | 215 ms |
+| Bracket | Floor Z-18 | 1,677 ms |
+| Manifold | Top setup, top face Z-1 | 148 ms |
+| Manifold | Top setup, floor Z-7 | 607 ms |
+| Manifold | Top setup, floor Z-16 | 607 ms |
+| Manifold | Top setup, floor Z-23 | 1,725 ms |
+| Manifold | Bottom setup, top face Z-1 | 153 ms |
+| Manifold | Bottom setup, floor Z-9 | 367 ms |
+| Mold | Top face Z-1 | 232 ms |
+| Mold | Floor Z-5 | 261 ms |
+| Mold | Floor Z-11 | 1,604 ms |
+| Mold | Floor Z-13 | 446 ms |
 
 ### Fresh sample imports and posting
 
 The HTTP test imports each sample with its default stock and operation list.
-The LinuxCNC post preview includes spindle speeds for generated floor
-sections. The table uses timings from one import-and-plan run. The post test
-waits for current-revision verification before checking export blockers.
+**Face stock** clears the Z−1 skin before floor finishing. **Rough stock**
+has no strategy and leaves the deeper floors buried. Each floor refusal
+reports the standing material in millimetres and the setup coordinates, and
+directs the machinist to rough the area first. The LinuxCNC post preview
+omits the refused floors and lists each refusal as a blocker that must be
+resolved before export.
 
-| Sample | Floor outcomes on default stock | Import and plan | Remaining full-export blockers |
-| --- | --- | ---: | --- |
-| Bracket | All 4 generated | 9.15 s | Stock roughing, shoulder walls, 6 mm slot, spot drills, holes, tap, and counterbore |
-| Manifold | All 6 generated | 14.74 s | Stock roughing, shoulder/island/pocket walls, spot drills, holes, and tap |
-| Mold | All 4 generated | 56.81 s | Stock roughing, entry refusals on parallel surface, waterline walls, and rest shallow contours |
+| Sample | Floor outcomes on default stock | Standing stock above the affected floors |
+| --- | --- | --- |
+| Bracket | 1 top face generated, 3 deeper floors refused | 10.01, 10.01, and 17.01 mm |
+| Manifold | 2 top faces generated, 4 deeper floors refused | Top setup 6.01, 15.01, and 22.01 mm. Bottom setup 8.01 mm |
+| Mold | 1 top face generated, 3 deeper floors refused | 4.01, 10.01, and 12.01 mm |
 
-On fresh stock the four Bracket floors planned in 56–682 ms each and the six
-Manifold floors in 122–400 ms each. Mold's Z-1, Z-5, Z-11, and Z-13 floors took
-34, 48, 591, and 64 ms. Mold's existing cross-finish took 31.44 s. Its
-parallel surface and waterline refusals reported 10 and 2.2 mm of stock
-above their entry tips, respectively. Rest finishing also lacked a clear
-approach.
+An untouched 1 mm top skin exceeds the samples' 0.30 mm axial finishing
+limit. The top-face floor paths in the table pass on the stock left by facing.
 
 ### Limits
 
@@ -119,5 +143,6 @@ go through the shared collision checks.
 Ramp candidates follow the checked cut curves and use the incoming stock
 enclosure to choose a safe starting height. Long ramps and confined
 withdrawals may require an earlier roughing operation. WP-22 supplies that
-operation independently. The stock and post results here are from simulated
-replay.
+operation independently. The radial check samples axial bands at 0.10 mm
+or finer and motion at intervals of 0.50 mm or less. It can miss engagements
+between samples. The stock and post results here are from simulated replay.

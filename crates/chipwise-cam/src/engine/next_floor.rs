@@ -9,9 +9,7 @@ use chipwise_camcore::{
     select::Target,
 };
 use chipwise_geom::FaceId;
-use chipwise_ops_prismatic::floor::{
-    FloorDirection, FloorFinish, FloorOptions, FloorPattern, link_options,
-};
+use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
 use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
@@ -152,7 +150,15 @@ impl NextPlanner for Planner {
             direction,
             detect_z,
         });
-        let links = link_options();
+        let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
+        let max_depth = number("stepdown_mm", nominal_skin)?;
+        let cap = 3.0 * nominal_skin;
+        if max_depth <= 0.0 || max_depth > cap {
+            return Err(error(format!(
+                "The finishing stepdown limit must be greater than zero and at most {cap:.2} mm."
+            )));
+        }
+        let links = pattern.link_options(max_depth, nominal_skin.min(max_depth));
         let job = OpInput {
             op: OpId(op.id.clone()),
             tool: ToolId(tool_id.into()),
@@ -217,8 +223,31 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
     if let NextPlanError::Pipeline {
         source, message, ..
     } = &mut error
-        && source.kind == PlanErrorKind::NoAdmissibleEntry
     {
+        if source.kind == PlanErrorKind::ExcessFinishStock {
+            *message = if let Some(point) = source.location
+                && let Ok(transform) = crate::plan::setup_transform(setup)
+            {
+                let [x, y, z] = transform(point.to_array());
+                let at = format!("at setup X{x:.2}, Y{y:.2}, Z{z:.2} mm");
+                if source.message.starts_with("Incoming stock stands ") {
+                    source.message.replacen(
+                        "above the programmed tip.",
+                        &format!("above the floor {at}."),
+                        1,
+                    )
+                } else {
+                    format!("{} Check {at}.", source.message)
+                }
+            } else {
+                source.message.clone()
+            };
+            message.push_str(" Rough this area first by adding or enabling a roughing operation.");
+            return error;
+        }
+        if source.kind != PlanErrorKind::NoAdmissibleEntry {
+            return error;
+        }
         let stock = source
             .message
             .split_once(" Incoming stock stands ")

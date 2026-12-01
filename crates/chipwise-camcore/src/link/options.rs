@@ -40,6 +40,18 @@ pub enum StockLinking {
     Incoming,
 }
 
+/// Engagement limits for fixed-axis finishing against the incoming stock.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishStockLimits {
+    /// Maximum material height over the programmed tip.
+    pub max_depth_mm: f64,
+    /// Thin axial skin allowed across the tool width, including the first track.
+    pub skin_mm: f64,
+    /// Maximum lateral immersion above the skin, normally the finishing stepover.
+    pub max_width_mm: f64,
+}
+
 /// Records a refused entry in a prefix of an incoming-stock plan.
 #[derive(Clone, Debug, Default)]
 pub struct EntryProbe(Arc<AtomicBool>);
@@ -188,6 +200,9 @@ pub enum EntryStyle {
 pub struct LinkOptions {
     /// Stock policy for this operation. Default is rolling replay.
     pub stock_linking: StockLinking,
+    /// Refuse cuts that exceed the configured finishing engagement limits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_stock: Option<FinishStockLimits>,
     /// For incoming stock, use local swept-band exclusion when supported by
     /// the stock model. Inconclusive bounds decline the candidate.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -243,6 +258,7 @@ impl Default for LinkOptions {
         let ramp_angle = 3.0_f64.to_radians();
         Self {
             stock_linking: StockLinking::Rolling,
+            finish_stock: None,
             local_stock_clearance: false,
             entry_probe: None,
             ordering: OrderingMode::AsGiven,
@@ -281,6 +297,13 @@ impl LinkOptions {
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
         let angle = |v: f64| positive(v) && v < std::f64::consts::FRAC_PI_2;
         (!self.local_stock_clearance || self.stock_linking == StockLinking::Incoming)
+            && self.finish_stock.is_none_or(|limit| {
+                self.stock_linking == StockLinking::Incoming
+                    && nonnegative(limit.skin_mm)
+                    && positive(limit.max_depth_mm)
+                    && limit.skin_mm <= limit.max_depth_mm
+                    && positive(limit.max_width_mm)
+            })
             && [
                 self.max_stay_down_distance,
                 self.direct_link_max_length,
