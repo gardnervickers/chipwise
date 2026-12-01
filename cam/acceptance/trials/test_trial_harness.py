@@ -28,6 +28,7 @@ def test_seeded_bracket_only_round_preserves_step_and_does_not_overwrite(tmp_pat
         manifest = load(round_dir / "manifest.json")
         assert manifest["server_commit"] == "served-commit"
         assert manifest["seed"] == 42
+        assert Path(manifest["server_event_dir"]) == tmp_path / "server" / name / "jobs"
         trial, = manifest["trials"]
         assignments.append(trial)
         part = round_dir / trial["part_file"]
@@ -69,6 +70,7 @@ def test_score_records_missing_program_and_runs_checker_with_explicit_stock(tmp_
     report = trial / "checks/score.json"
     assert result.returncode == 2, result.stderr
     assert load(report)["status"] == "NO_PROGRAM"
+    assert load(report)["event_log"]["status"] == "UNAVAILABLE"
 
     (trial / "final.ngc").write_text("G21 G90\nG0 X0 Y0 Z5\nS9000 M3 M7\nG1 Z0 F100\nM2\n",
                                     encoding="utf-8")
@@ -84,3 +86,48 @@ def test_score_records_missing_program_and_runs_checker_with_explicit_stock(tmp_
     assert score["simulator"]["final.ngc"]["status"] == "SKIPPED"
     checked, = load(trial / "checks/check-ngc.json")["results"]
     assert checked["stock_mm"] == [[-60, -40, -27], [60, 40, 0]]
+
+
+def test_score_captures_and_summarizes_round_events_without_a_program(tmp_path):
+    source = tmp_path / "server-events"
+    run = cli("new_round.py", "events", "--part", "bracket", "--seed", "42",
+              "--output-root", tmp_path, "--server-event-dir", source)
+    assert run.returncode == 0, run.stderr
+    round_dir = Path(run.stdout.strip())
+    trial = round_dir / load(round_dir / "manifest.json")["trials"][0]["id"]
+    job = "74d2cc64-68c5-41ec-a6a4-1d4138681d76"
+    lab = "lab-8ed2d708-18d3-494c-81d8-32befe23a7ba"
+    fixtures = {
+        job: [
+            {"source": "server", "event": "op_refused"},
+            {"source": "server", "event": "op_refused"},
+            {"source": "client", "event": "refusal_shown"},
+            {"source": "client", "event": "stuck_pending"},
+        ],
+        lab: [
+            {"source": "client", "event": "seek_timeout"},
+            {"source": "client", "event": "seek_timeout", "version": 2},
+        ],
+    }
+    expected_logs = {}
+    for session, records in fixtures.items():
+        path = source / session / "events.jsonl"
+        path.parent.mkdir(parents=True)
+        complete = "".join(json.dumps({"version": 1, "ts_ms": 1700000000000, "job_id": session,
+                                       "revision": 3, **record}) + "\n" for record in records)
+        path.write_text(complete + '{"version":1,', encoding="utf-8")
+        expected_logs[session] = complete
+
+    # Re-scoring replaces snapshots instead of counting their contents twice.
+    for _ in range(2):
+        result = cli("score_trial.py", trial)
+        assert result.returncode == 2, result.stderr
+        assert load(trial / "checks/score.json")["event_log"] == {
+            "scope": "round", "status": "CAPTURED", "refusals": 2, "stuck_pending": 1, "seek_timeouts": 1,
+        }
+    for session, expected in expected_logs.items():
+        assert (round_dir / "events" / session / "events.jsonl").read_text(encoding="utf-8") == expected
+    summary = (round_dir / "events/summary.md").read_text(encoding="utf-8")
+    assert "| Operation refusals | Stuck-pending episodes | Seek timeouts |" in summary
+    assert "| 2 | 1 | 1 |" in summary
+    assert "(events/summary.md)" in (round_dir / "summary.md").read_text(encoding="utf-8")
