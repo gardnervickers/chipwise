@@ -1,5 +1,6 @@
-import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, directions, displayNumber, featureLabel, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, calculatedValue, check, choices, coolantModes, directions, displayNumber, featureLabel, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, quantity, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
+import { axisPatch } from './axis-panel.js';
 import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary } from './geometry-panels.js';
 import { wearControls, wearPatch, wearSummary } from './wear.js';
 import { isTargetPanel, matchesFilter, targetControls, targetDraft, targetPatch, targetRow, targetSummary } from './target-panel.js';
@@ -96,12 +97,13 @@ export function startPanel(s, op, row, bounds) {
   const mode = draft.features?.length ? 'Features' : draft.edges?.length || op.kind === 'chamfer' ||
     key === 'walls' && !draft.faces?.length ? 'Edges' : 'Faces';
   return {...row,opId:op.id,rev:s.job.rev,draft,initial:structuredClone(draft),mode,
-    filter:mode.toLowerCase(),query:''};
+    filter:mode.toLowerCase(),query:'',tangent:false,angle:5};
 }
 
 export function panelPatch(s, op, panel) {
   const {key,draft,initial} = panel;
   if (isTargetPanel(key)) return targetPatch(panel);
+  if (key === 'axis') return axisPatch(s,op,panel);
   if (key === 'compensation') return initial.mode === draft.mode ? null : wearPatch(draft.mode);
   return geometryPatch(s,op,key,draft);
 }
@@ -147,16 +149,21 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   let value = p?.value ?? fallback;
   if (['tapMode','mode'].includes(key) && value === 'floating_holder') value = 'floating';
   if (key === 'linking' && value === 'one-way') value = 'oneWay';
-  const regionValues = value == null ? (op.regions || []).map((region) => region[key]).filter(Number.isFinite) : [];
-  const regionRange = regionValues.length ? [...new Set([Math.min(...regionValues),Math.max(...regionValues)].map(Math.round))].join('–') : '';
-  const placeholder = regionRange ? `${regionRange} by region` : 'Unset';
+  const calculated = calculatedValue(p,fallback);
+  const regionValues = calculated == null ? (op.regions || []).map((region) =>
+    calculatedValue(region.params?.[key],p?.source === 'override' ? undefined : region[key])).filter(Number.isFinite) : [];
+  const regionRange = regionValues.length ? [...new Set([Math.min(...regionValues),Math.max(...regionValues)]
+    .map((n) => quantity(n,attrs.unit || p?.unit)))].join('–') : '';
+  const placeholder = calculated ?? (regionRange ? `${regionRange} by region` : 'Unset');
   const source = p?.source;
   const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
     key === 'springPasses' && op.kind !== 'threadMill';
   const synchronized = op.kind === 'tap' && op.params?.tapMode?.value !== 'threadMill' && ['feed','plunge'].includes(key);
   const readOnly = synchronized || !editable || attrs.disabled || ['coolant','totalDepth'].includes(key) || source === 'job' && presetField;
-  return field(`param-${key}`,label,value,{
-    ...attrs, type:synchronized ? 'text' : attrs.type, extra:value == null && attrs.type === 'number' ? `placeholder="${h(placeholder)}"` : undefined, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
+  const numeric = attrs.type === 'number' && !readOnly;
+  return field(`param-${key}`,label,numeric && source !== 'override' ? '' : value,{
+    ...attrs, type:synchronized ? 'text' : attrs.type, placeholder:numeric || value == null && attrs.type === 'number' ? placeholder : undefined,
+    disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
   }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
@@ -267,7 +274,7 @@ export function opPanel(s) {
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};

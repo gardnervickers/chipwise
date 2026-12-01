@@ -416,6 +416,16 @@ pub(super) fn parse_with_rotary(
         None => raw,
     };
     let (code, comments) = split_comments(raw)?;
+    if comments.last.is_some_and(|comment| {
+        comment
+            .split_once(',')
+            .is_some_and(|(directive, _)| directive.trim_ascii().eq_ignore_ascii_case("ABORT"))
+    }) {
+        return Err(Problem::new(
+            "unsupported_code",
+            "ABORT outside a posted wear guard",
+        ));
+    }
     let mut body = code.trim_matches(COMMENT);
     if let Some(ndigits) = body.strip_prefix('N') {
         fn after_digits(input: &str) -> Result<&str, Problem> {

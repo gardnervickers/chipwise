@@ -166,7 +166,9 @@ pub(crate) fn region(
     if let Some(stickout) =
         crate::settings::parameters(values, &serde_json::Map::new()).get("stickout")
     {
-        params.insert("stickout_mm".into(), stickout.clone());
+        params
+            .entry("stickout_mm")
+            .or_insert_with(|| stickout.clone());
     }
     if let Some(rpm) = params.get_mut("spindle_rpm") {
         let hints: Vec<_> = values["explanations"]

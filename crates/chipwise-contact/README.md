@@ -342,6 +342,54 @@ For swept motion, `SweepStatus::Clear` certifies the full move. Pose reports
 carry sampled witnesses and conservative bounds. See the clearance module
 documentation for the surface rules and the kinematics and stock interfaces.
 
+### Accessibility maps
+
+`clearance::accessibility_map` takes a scene, a complete tool assembly, and a
+batch of `AccessPoint`s. Each point gives an outward normal and an optional
+fixed part-frame offset to the programmed tip. `MapOptions` configures the
+angular cone about the normal, target cap radius, and distance tolerance.
+The defaults are a hemisphere, a 2° cap radius, and 0.003 mm. A zero-width
+cone queries the exact normal only. The angular resolution ranges from 0.5°
+through 180°.
+
+The grid starts with the eight faces of an octahedron. Great-circle edge
+midpoints split each triangle into four. Roots have stable IDs and two bits
+per subdivision encode the child. A triangle's largest corner angle encloses
+the projected spherical triangle in a cap. The map skips caps disjoint from
+the normal cone and uses the cone again when looking up an exact direction.
+
+- `Clear` means the clearance lower bound is nonnegative throughout the
+  cell. A separating plane or a center-pose bound can prove this. Rotating
+  an axially symmetric solid by at most `a` around the programmed tip moves
+  each of its points by at most `2 R sin(a/2)`, where `R` encloses the
+  solid around the tip. The center certificate pays this distance plus
+  roundoff. The boundary field and coherent closed-source probe distances
+  are 1-Lipschitz. For open sources the clearance calculation also accounts
+  for possible occupancy changes using their certified exterior radii.
+- `Blocked` provides an actual clearance-violation witness at the cell
+  center. A witness outside the intended contact ball can stop subdivision
+  early if it remains negative after adding the cap's travel bound.
+- `Unknown` is a cell at the requested resolution without either proof.
+  `certified_margin` can also use an independently checked cell center or
+  exact normal. These point certificates cover only that direction.
+
+The cutting exception is the same fixed contact ball as in `accessibility`.
+With a zero tip offset it remains invariant in the tool frame, so burial
+probes on clipped tool material can track the same rigid rotation. With a
+nonzero offset, or cutting removal volumes, the point query still checks
+exact samples and the map needs an enclosing-plane proof for an entire
+cutting cell. A conservative result can leave nearby directions unresolved.
+Custom obstacle sources must represent a fixed snapshot, return their
+complete modeled boundary, and enclose their occupied material in their
+bounds when providing the closed-source signed-distance guarantee.
+
+The returned work counters track evaluated, refined, cone-pruned, and reused
+cells. Mask-independent plane certificates can transfer to the next point
+after debiting its tip translation. Batches use fixed chunks and stable
+traversal order. The cell and counter data are independent of Rayon thread
+count. Maps describe clearance of stationary poses, so interpolation and
+lowered machine motion still require swept checks.
+
 ## WP-11 level sections
 
 `LevelContact` applies allowance once, in the programmed tool frame, and

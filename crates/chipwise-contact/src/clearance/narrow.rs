@@ -503,12 +503,18 @@ fn distance_impl(
                         "The obstacle returned an invalid occupancy bound",
                     ));
                 }
-                result.open_probe = Some(OpenProbe {
+                let mut probe = OpenProbe {
                     unsigned: distance + pad,
                     inside,
                     outside_radius,
                     threshold: 0.0,
-                });
+                };
+                if let Some(previous) = result.open_probe {
+                    probe.unsigned = probe.unsigned.max(previous.unsigned);
+                    probe.inside |= previous.inside;
+                    probe.outside_radius = probe.outside_radius.min(previous.outside_radius);
+                }
+                result.open_probe = Some(probe);
             }
         }
     }

@@ -316,6 +316,22 @@ pub(super) fn query(
     evaluate(scene, tool, pose, tol, mode, None, threshold::enabled())
 }
 
+pub(super) fn intersects_convex_removal(
+    scene: &ClearanceScene<'_>,
+    placed: &PlacedTool,
+    solid: &Solid,
+    tolerance: f64,
+) -> bool {
+    if scene.authorized_removal.is_empty() {
+        return false;
+    }
+    let bounds = placed.bounds(solid).expanded(tolerance);
+    scene
+        .authorized_removal
+        .cells()
+        .any(|cell| cell.bounds().intersects(&bounds))
+}
+
 pub(super) fn evaluate(
     scene: &ClearanceScene<'_>,
     tool: &Prepared,
@@ -380,15 +396,7 @@ pub(super) fn evaluate(
             } else {
                 f64::NEG_INFINITY
             };
-            let overlaps_convex = || {
-                !scene.authorized_removal.is_empty() && {
-                    let bounds = placed.bounds(solid).expanded(tol);
-                    scene
-                        .authorized_removal
-                        .cells()
-                        .any(|cell| cell.bounds().intersects(&bounds))
-                }
-            };
+            let overlaps_convex = || intersects_convex_removal(scene, &placed, solid, tol);
             let distance = if pilot_margin >= precision.cutoff {
                 narrow::Distance {
                     witness: None,
@@ -512,7 +520,12 @@ pub(super) fn evaluate(
     })
 }
 
-fn contact(witness: Witness, feature: Feature, obstacle: &Obstacle<'_>, debit: f64) -> Contact {
+pub(super) fn contact(
+    witness: Witness,
+    feature: Feature,
+    obstacle: &Obstacle<'_>,
+    debit: f64,
+) -> Contact {
     Contact {
         obstacle_name: obstacle.name.clone(),
         obstacle_kind: obstacle.kind,

@@ -443,6 +443,14 @@ pub(crate) fn run(
         operation_chain.with_input(op, link_options, |input| {
             if operation.kind == "edge_chamfer" {
                 chamfer::checked_path(op, input, inputs.contact_backend)
+            } else if crate::finish_selection::supports_kind(&operation.kind) {
+                let (path, trimmed) = chain::plan_finishing(op, input, inputs.contact_backend)?;
+                let mut planned = PlannedOperation::with_path(path, op.allowance);
+                planned.execution = Some(OperationExecution {
+                    readouts: serde_json::json!({ "trimmed": trimmed }),
+                    notes: Vec::new(),
+                });
+                Ok(planned)
             } else {
                 let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
                 Ok(PlannedOperation::with_path(planned.path, op.allowance))

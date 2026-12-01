@@ -3,6 +3,7 @@ use crate::{Job, Operation, OperationTargets, Part, TargetFilter};
 use std::cell::OnceCell;
 
 mod edge_faces;
+mod edge_loop;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -256,13 +257,8 @@ pub(crate) fn geometry(
         "tap" if nominal_tap => "holes",
         _ => kind,
     };
-    let surface_faces = if surface_kind(kind) {
+    let surface_faces = if crate::finish_selection::supports_kind(kind) {
         surface.faces(targets)?
-    } else if kind == "scallop_finish" && !targets.faces.is_empty() {
-        if targets.filter.is_some() || !targets.edges.is_empty() || !targets.features.is_empty() {
-            return Err("3D finishing face targets cannot be combined with other selectors".into());
-        }
-        targets.faces.clone()
     } else {
         Vec::new()
     };
@@ -391,10 +387,7 @@ pub(crate) fn geometry(
     if !missing_faces.is_empty() || !missing_features.is_empty() {
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
     }
-    if matches!(
-        kind,
-        "parallel_finish" | "waterline_finish" | "scallop_finish"
-    ) {
+    if crate::finish_selection::supports_kind(kind) {
         // The parallel template carries the full protected mesh even if the
         // automatic shallow pass cuts only a band of contact slopes.
         for candidate in &mut matches {
@@ -463,10 +456,6 @@ pub(crate) fn geometry(
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),
     }
-}
-
-pub(crate) fn surface_kind(kind: &str) -> bool {
-    matches!(kind, "parallel_finish" | "waterline_finish")
 }
 
 pub(crate) struct SurfaceTargets<'a> {
@@ -658,10 +647,7 @@ pub(crate) fn retarget(
         .as_array()
         .cloned()
         .unwrap_or_else(|| vec![template.clone()]);
-    let surface_finish = matches!(
-        scoped.kind.as_str(),
-        "parallel_finish" | "waterline_finish" | "scallop_finish"
-    );
+    let surface_finish = crate::finish_selection::supports_kind(&scoped.kind);
     if surface_finish {
         scoped.kind = "parallel_finish".into();
         for candidate in &mut templates {
