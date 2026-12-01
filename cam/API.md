@@ -41,19 +41,21 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
 | `POST /api/jobs/{id}/setups/suggest-indexes` | `{tool,setup?,faces?,maxIndexes?,minGainFraction?,allowedNormalAngleRad?}` with optional `If-Match` | Read-only ranked fixed-index coverage suggestions. |
 
-Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress. The Bracket sample starts with 6 mm of clearance between the stock bottom and the modeled vise base.
+Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
 A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 
 An enabled operation with a planner refusal or an unavailable strategy
 includes `refusal:{code,stage,title,detail,at?,actions}`. The original planner
 message remains in `reason`. Codes are `entry_blocked`, `stock_too_large`,
-`empty_region`, `wear_lead`, `unreachable`, `no_strategy`, and `unspecified`
+`empty_region`, `wear_lead`, `breakthrough_fixture`, `unreachable`, `no_strategy`, and `unspecified`
 when the planner gives no specific cause. When supplied,
 `at:{frame:"setup",xyz:[x,y,z]}` is in millimetres in the operation's owning
 setup, including for indexed operations. Each action has a `label`. A `field`
 opens an editor. A `patch` can be submitted as the body of
 `PATCH /ops/{opId}` at the displayed revision.
+For `breakthrough_fixture`, actions can open the fixture editor to clear the
+exit or limit drill tip depth when a single shallower depth applies to the operation.
 
 Each parameter appears as `{value,source,calc,valid,unit,message,suggested,reason,explanations}`
 with optional values where available. Sources are `calc`, `override`, `job`
@@ -308,7 +310,7 @@ The Job setup workholding setting is `settings.workholding` with `none`, `vise`,
 - Use `{id,kind,center:[x,y],size:[sx,sy],height}` for a box that starts at stock top. For explicit Z bounds, supply `zMin,zMax` in place of `height`.
 - Box bounds can also use XY `min,max` with height or a Z range, or XYZ `min,max` on their own.
 - Use `{id,kind:"keepout",corner:"-X-Y",size:[sx,sy],depth:"all"}` to anchor a keep-out to the indicated part corner. Corner values are `-X-Y`, `+X-Y`, `-X+Y`, and `+X+Y`. A positive depth in millimetres starts at part top. An omitted depth or `"all"` protects the full stock depth.
-- A `vise` setup defaults to the greater of 6 mm and 15% of its stock height for grip, with 150 mm jaws along X and 15 mm jaw thickness. The default side clearance is 1 mm above the jaw top. `fixtures.vise` can override `{gripDepth,jawWidth,axis,jawThickness,clearance,underStockClearance}`. Explicit `gripDepth:0` turns off the jaw geometry and side depth limit. For drilling and tapping, `underStockClearance` is the measured vertical clearance beneath the stock at the hole exits, in millimetres, and defaults to zero. Model parallels with fixture boxes so the planner also checks their positions. The snapshot carries the resolved vise dimensions on each applicable setup.
+- A `vise` setup defaults to the greater of 6 mm and 15% of its stock height for grip, with 150 mm jaws along X and 15 mm jaw thickness. The default side clearance is 1 mm above the jaw top. `fixtures.vise` can override `{gripDepth,jawWidth,axis,jawThickness,clearance,underStockClearance}`. Explicit `gripDepth:0` turns off the jaw geometry and side depth limit. An automatic vise on a job with no authored fixtures derives its under-stock clearance from the planned fixed-axis through drills. It places parallels in clear stock-edge strips where both fit and otherwise models an open underside held by the jaws. For an authored vise, `underStockClearance` records measured clearance at the hole exits in millimetres and defaults to zero. Model authored parallels with fixture boxes to check their positions. The snapshot carries the resolved vise dimensions and fixture boxes for each setup.
 
 The workbench JSON carries the native job under the existing `engine` envelope key, along with workbench settings, fixture definitions and operation edits. Legacy job-wide and per-operation engine choice fields are ignored when the native job is decoded. `--workspace DIR` persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. To open a portable draft as a new job, send `{"saved":draft}` using the draft returned by `GET /api/jobs/{id}/file`. The server validates the indexed STEP by SHA-256. If necessary, it also checks the original filename in the workspace and indexes a matching file. If neither file matches, the API returns **404** with `details.file:{name,sha256}`. Submit the selected STEP and draft together with multipart. A mismatched upload returns **422** with the same expected-file details. An existing job ID can also be opened after a restart. History and posted file URLs are scoped to the running server.
 

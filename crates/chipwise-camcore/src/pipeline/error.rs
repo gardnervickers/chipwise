@@ -62,6 +62,15 @@ pub enum PlanErrorKind {
     AccessiblePath(Box<AccessRefusal>),
     /// A pose or sweep did not meet or could not certify clearance.
     CollisionUnresolved,
+    /// A fixture witness blocked an axial hole cycle.
+    HoleFixtureCollision {
+        /// Scene obstacle name.
+        fixture: String,
+        /// Contact witness on the fixture in the part frame.
+        contact_at: Point3,
+        /// Axial withdrawal that would place the entire assembly above this fixture.
+        lift_mm: Option<f64>,
+    },
     /// No allowed entry could be certified for the start of this cut.
     NoAdmissibleEntry,
     /// The underlying contact query failed.

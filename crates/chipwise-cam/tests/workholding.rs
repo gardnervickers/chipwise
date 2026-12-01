@@ -22,14 +22,19 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
     );
     assert_eq!(setup["vise"]["gripDepth"], 6.);
     assert_eq!(setup["vise"]["gripDepthSource"], "auto");
-    assert_eq!(setup["fixtures"].as_array().unwrap().len(), 2);
-    assert!(
-        setup["fixtures"]
-            .as_array()
-            .unwrap()
+    let fixtures = setup["fixtures"].as_array().unwrap();
+    assert_eq!(
+        fixtures
             .iter()
-            .all(|item| item["kind"] == "vise")
+            .filter(|item| item["kind"] == "vise")
+            .count(),
+        2
     );
+    assert_eq!(
+        fixtures.iter().filter(|item| item["kind"] == "box").count(),
+        2
+    );
+    assert_eq!(setup["parallels"], true);
     assert_eq!(
         setup["vise_lowest_side_z"]["value"],
         setup["stock"]["min"][2].as_f64().unwrap() + 7.

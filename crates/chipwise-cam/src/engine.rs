@@ -27,7 +27,7 @@ mod contour;
 pub mod environment;
 mod facing;
 mod holes;
-pub(crate) use holes::hole_notes;
+pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
 mod next_surface;
 mod next_swarf;
@@ -115,6 +115,13 @@ pub enum NextPlanError {
         stage: String,
         message: String,
     },
+    BreakthroughFixture {
+        operation: String,
+        location: [f64; 3],
+        fixture: String,
+        raise_mm: Option<f64>,
+        depth_limit_z_mm: Option<f64>,
+    },
     Strategy {
         operation: String,
         stage: String,
@@ -151,6 +158,12 @@ impl fmt::Display for NextPlanError {
                 message,
                 ..
             } => write!(f, "{} ({stage}): {message}", source.op.0),
+            Self::BreakthroughFixture {
+                operation, fixture, ..
+            } => write!(
+                f,
+                "{operation} (Linking): The drill breakthrough contacts fixture {fixture}."
+            ),
             Self::Strategy {
                 operation,
                 stage,

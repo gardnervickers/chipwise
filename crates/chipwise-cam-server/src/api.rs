@@ -346,7 +346,7 @@ async fn create(
         if let Some(draft) = saved {
             (app.reopen(draft, Some(bytes))?, false)
         } else {
-            (app.create(&filename, bytes, None)?, true)
+            (app.create(&filename, bytes)?, true)
         }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
@@ -359,24 +359,17 @@ async fn create(
             })?;
         match serde_json::from_slice(&body).map_err(ApiError::internal_json)? {
             Import::Sample(sample) => {
-                let (step, fixtures): (&[u8], _) = match sample.as_str() {
-                    // Model space below the blank for the drill points to clear its underside.
-                    "bracket" => (
-                        include_bytes!("../../../cam/samples/bracket.step"),
-                        Some(json!({"vise":{"underStockClearance":6.0},"items":[]})),
-                    ),
-                    "manifold" => (include_bytes!("../../../cam/samples/manifold.step"), None),
-                    "mold" => (include_bytes!("../../../cam/samples/mold.step"), None),
+                let step: &[u8] = match sample.as_str() {
+                    "bracket" => include_bytes!("../../../cam/samples/bracket.step"),
+                    "manifold" => include_bytes!("../../../cam/samples/manifold.step"),
+                    "mold" => include_bytes!("../../../cam/samples/mold.step"),
                     _ => {
                         return Err(ApiError::invalid(
                             "Select the bracket, manifold or mold sample",
                         ));
                     }
                 };
-                (
-                    app.create(&format!("{sample}.step"), step.to_vec(), fixtures)?,
-                    true,
-                )
+                (app.create(&format!("{sample}.step"), step.to_vec())?, true)
             }
             Import::Saved(draft) => (app.reopen(*draft, None)?, false),
         }

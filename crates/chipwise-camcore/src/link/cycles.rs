@@ -1,13 +1,13 @@
 //! Checked fixed-axis cycle approaches, withdrawals and transfers.
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chipwise_contact::{ClearanceChecker, SweepOptions, ToolPose};
+use chipwise_contact::{ClearanceChecker, ObstacleKind, SweepOptions, SweepStatus, ToolPose};
 use chipwise_geom::{Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Move, MoveKind, Span, Toolpath};
 
 use crate::{
-    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, validation_options},
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage, stats, validation_options},
     select::obstacles::AvoidMeshes,
 };
 
@@ -215,13 +215,10 @@ impl StandardLinker<'_> {
                     )
                 })?;
             if !checks.checked(plunge, true, self.options.stock_margin)? {
-                return Err(checks.avoid_error(pass).unwrap_or_else(|| {
-                    checks.error(
-                        bottom,
-                        PlanErrorKind::CollisionUnresolved,
-                        "The hole's plunge or withdrawal cannot clear the retained part, fixture or non-cutting assembly. Check the hole axis, cutter diameter and reach.",
-                    )
-                }));
+                if let Some(error) = checks.avoid_error(pass) {
+                    return Err(error);
+                }
+                return Err(plunge_error(&checks, plunge));
             }
 
             // Only group the straight, equal-level transfers also represented by
@@ -276,6 +273,59 @@ impl StandardLinker<'_> {
         })?;
         Ok(path.spans)
     }
+}
+
+fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
+    let bottom = plunge.end().tip;
+    let failure = fixture_hit(checks, plunge).unwrap_or(PlanErrorKind::CollisionUnresolved);
+    checks.error(
+        bottom,
+        failure,
+        "The hole's plunge or withdrawal cannot clear the retained part, fixture or non-cutting assembly. Check the hole axis, cutter diameter and reach.",
+    )
+}
+
+fn fixture_hit(checks: &Checks<'_, '_, '_>, plunge: Motion) -> Option<PlanErrorKind> {
+    // Refusal diagnosis uses a witnessed collision. An unresolved sweep or an
+    // incoming-stock failure alone cannot identify a fixture as the cause.
+    let options = SweepOptions {
+        tolerance: checks.env.tolerance.share(ToleranceStage::Contact),
+        ..SweepOptions::default()
+    };
+    checks.count.fetch_add(1, Ordering::Relaxed);
+    let report = checks.fixed.swept_clearance(&plunge.path(), options).ok()?;
+    stats::sweep_evaluations(report.evaluations);
+    let SweepStatus::Violation { report, .. } = report.status else {
+        return None;
+    };
+    let (obstacle, hit) = checks
+        .env
+        .scene
+        .obstacles()
+        .zip(report.per_obstacle)
+        .filter(|(obstacle, _)| obstacle.kind == ObstacleKind::Fixture)
+        .filter_map(|(obstacle, report)| Some((obstacle, report.worst?)))
+        .find(|(_, hit)| hit.margin < options.required_margin)?;
+    let lift_mm = obstacle.source.bounds().and_then(|bounds| {
+        let axis = plunge.axis.get();
+        let bottom = plunge.end().tip;
+        let top = corners(bounds)
+            .iter()
+            .map(|point| (*point - bottom).dot(axis))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let tool_bottom = checks
+            .bands
+            .iter()
+            .map(|band| band.z_low)
+            .fold(0.0, f64::min);
+        let lift = top - tool_bottom + obstacle.required_clearance + checks.env.tolerance.total();
+        (lift.is_finite() && lift > 0.0).then_some(lift)
+    });
+    Some(PlanErrorKind::HoleFixtureCollision {
+        fixture: hit.obstacle_name,
+        contact_at: hit.witness_part_point,
+        lift_mm,
+    })
 }
 
 fn return_tip(hole: HoleTarget, axis: Unit3) -> Point3 {

@@ -1609,6 +1609,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         key,
         "clearance"
             | "clearance_z_mm"
+            | "depthZ"
             | "floorZ"
             | "floor_z_mm"
             | "retract"

@@ -109,6 +109,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     let part = analyse_step(BRACKET).unwrap();
     let mut job = sample_job("bracket");
     job.workholding = Some(Workholding::Vise);
+    job.fixtures = serde_json::from_value(json!({"vise":{"underStockClearance":0.0}})).unwrap();
     job.stock = Stock::Offsets {
         min: [2., 2., 1.],
         max: [2., 2., 1.],
@@ -146,6 +147,11 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert_eq!(location["frame"], "setup", "{result:?}");
     let tip_z = location["xyz"][2].as_f64().unwrap();
     assert!((tip_z - (-29.703872785624)).abs() < 1e-9, "{result:?}");
+    assert_eq!(result["diagnostic"]["code"], "breakthrough_fixture");
+    let raise = result["diagnostic"]["raiseMm"].as_f64().unwrap();
+    assert!(raise > -27.0 - tip_z, "{result:?}");
+    let limit = result["diagnostic"]["depthLimitZ"].as_f64().unwrap();
+    assert!((-27.0..-26.0).contains(&limit), "{result:?}");
 
     let [x, y, _]: [f64; 3] = serde_json::from_value(location["xyz"].clone()).unwrap();
     let with_parallels = |y: f64| {
@@ -169,6 +175,9 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
         "{result:?}"
     );
     assert_eq!(&result["diagnostic"]["at"], location);
+    assert_eq!(result["diagnostic"]["code"], "breakthrough_fixture");
+    assert!(result["diagnostic"]["raiseMm"].is_null(), "{result:?}");
+    assert_eq!(result["diagnostic"]["depthLimitZ"], limit);
 
     job.fixtures = with_parallels(y - 10.);
     let raised = plan(job);
