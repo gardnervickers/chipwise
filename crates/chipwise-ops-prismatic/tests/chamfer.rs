@@ -323,8 +323,15 @@ fn upright_bosses_chamfer_to_width_in_posted_stock() {
                 .install(|| {
                     let pattern = pattern(edges.clone(), Selection::default());
                     let start = Instant::now();
-                    let path =
-                        plan(&case, &pattern, Rigid::identity(), &blank(case.stock)).unwrap();
+                    let (path, _) = plan_with_authorization(
+                        &case,
+                        &pattern,
+                        Rigid::identity(),
+                        &blank(case.stock),
+                        false,
+                        true,
+                    )
+                    .unwrap();
                     let elapsed = start.elapsed();
                     assert!(pattern.notes().is_empty(), "{:?}", pattern.notes());
                     (path, elapsed.as_secs_f64() * 1000.0)
@@ -826,8 +833,10 @@ fn native_sharp_boss_cuts_only_the_authorized_bevel() {
     };
     let (path, removal, ms) = run(4);
     let (single_thread, single_volume, _) = run(1);
-    assert_eq!(path, single_thread);
-    assert_eq!(removal, single_volume);
+    assert_eq!(
+        serde_json::to_vec(&(&path, &removal)).unwrap(),
+        serde_json::to_vec(&(&single_thread, &single_volume)).unwrap()
+    );
     eprintln!("sharp boss cold against committed stock {ms:.3} ms");
     assert!(ms < 100.0, "{ms:.3} ms");
     assert!(!removal.is_empty());
