@@ -15,7 +15,8 @@ use axum::{
     routing::get,
 };
 use chipwise_camcheck::{
-    Case, Tier, cases,
+    Case, Tier,
+    coupon::selectable_cases,
     lab::{self, CaseEntry, CaseIndex},
 };
 use futures_util::future::{BoxFuture, FutureExt, Shared};
@@ -102,7 +103,7 @@ impl Lab {
         let (cases, _) = self
             .cases
             .get(|| {
-                Ok(cases()
+                Ok(selectable_cases()
                     .into_iter()
                     .map(|case| {
                         Arc::new(CaseSlot {
@@ -309,7 +310,10 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            cases().into_iter().map(|case| case.id).collect::<Vec<_>>()
+            selectable_cases()
+                .into_iter()
+                .map(|case| case.id)
+                .collect::<Vec<_>>()
         );
         assert!(entries.iter().all(|entry| entry["passed"].is_null()));
 

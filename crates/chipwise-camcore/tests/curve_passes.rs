@@ -13,7 +13,8 @@ use chipwise_camcore::{
     pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve},
     pipeline::{
         CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
-        PlanErrorKind, Projection, SplitReason, Stage, plan, resolve,
+        PlanErrorKind, PlanOptions, Projection, SplitReason, Stage, plan, resolve,
+        resolve_with_options,
     },
 };
 use chipwise_contact::{
@@ -911,7 +912,7 @@ fn check_only_tilt_away_keeps_the_tip_on_the_original_guide() {
         max_tilt: 0.24,
         directions: 16,
     };
-    let recovered = resolve(&job, &env).unwrap();
+    let recovered = resolve_with_options(&job, &env, &PlanOptions::for_setup()).unwrap();
     assert_eq!(recovered.passes.len(), 1);
     for sample in &recovered.passes[0].samples {
         assert_eq!(sample.tip.y, 0.0);
@@ -992,6 +993,21 @@ fn midpoint_fixture_is_caught_in_resolution_and_in_both_linkers() {
     assert_eq!(resolution_error.stage, Stage::Clearance);
     assert_eq!(resolution_error.kind, PlanErrorKind::CollisionUnresolved);
     assert!(resolution_error.location.unwrap().distance(at(0.5).tip) < 0.002);
+
+    let trimmed = resolve_with_options(&job, &blocked, &PlanOptions::for_setup()).unwrap();
+    assert_eq!(trimmed.fixture_leftovers, ["overhanging fixture"]);
+    assert_eq!(trimmed.passes.len(), 2);
+    assert_eq!(
+        trimmed.passes[0].split_after,
+        Some(SplitReason::FixtureAvoid)
+    );
+    assert_eq!(
+        trimmed.passes[1].split_before,
+        Some(SplitReason::FixtureAvoid)
+    );
+    for piece in &trimmed.passes {
+        assert!(matches!(piece.curves.as_slice(), [Curve3::Arc { .. }]));
+    }
 
     // Resolve in the clear scene once, then pass that result to the
     // independent linker checks with the fixture installed.

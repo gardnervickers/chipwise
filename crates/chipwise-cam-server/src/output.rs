@@ -495,6 +495,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn setup_sheet_lists_fixture_leftover_once_after_verification() {
+        let text = chipwise_cam::verification::fixture_leftover_message("K1");
+        let mut job = json!({
+            "rev":11, "file":{"name":"part.step"},
+            "readiness":{"notes":[
+                {"kind":"left", "severity":"note", "text":text,
+                 "target":{"op":"face","setup":"top","fixture":"K1"}}
+            ]},
+            "setups":[{"id":"top", "ops":[{"id":"face", "name":"Face stock"}]}],
+        });
+        let sheet = setup_sheet(job.clone(), None, None, "", &json!({})).unwrap();
+        assert!(sheet.checks.iter().any(|note| note.text == text));
+
+        job["readiness"]["notes"][0]["target"]["problem"] = json!(1);
+        let verify = json!({"rev":11,"current":true,"problems":[
+            {"id":1,"kind":"left","severity":"note","text":text,
+             "op":"face","setup":"top","fixture":"K1"}
+        ]});
+        let sheet = setup_sheet(job, Some(&verify), None, "", &json!({})).unwrap();
+        let checks: Vec<_> = sheet
+            .checks
+            .iter()
+            .filter(|note| note.text.contains(text.trim_end_matches('.')))
+            .collect();
+        assert_eq!(checks.len(), 1, "{checks:#?}");
+        assert!(checks[0].text.contains("setup 1, op 1"));
+    }
+
+    #[test]
     fn setup_sheet_uses_posted_z_and_preserves_structured_targets() {
         let job = json!({
             "rev":11, "file":{"name":"part.step"},

@@ -886,6 +886,36 @@ async fn wear_refusal_patch_replans_the_contour() {
 }
 
 #[tokio::test]
+async fn barrel_catalog_edits_derive_taper_diameter() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let added = job
+        .edit(
+            "PUT",
+            "/tools/taper-barrel",
+            json!({
+                "name":"Taper barrel","type":"barrel_mill","tip_diameter":4.,"taper_angle":12.,
+                "flutes":3,"flute_length":8.,"overall_length":55.,"shank_diameter":8.,
+                "stickout":25.,"holder_diameter":20.,"holder_length":30.,
+                "barrel":{"form":"taper","profile_radius":50.,"contact_zone_length":5.}
+            }),
+            rev(&initial),
+        )
+        .await;
+    assert_eq!(added["toolId"], "taper-barrel");
+    let tool = added["job"]["toolLibrary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "taper-barrel")
+        .unwrap();
+    assert_eq!(tool["kind"], "barrel");
+    assert!(tool["diameter"].as_f64().is_some_and(|d| d > 4.));
+    assert_eq!(tool["barrel"]["profile_radius"], 50.);
+    assert_eq!(tool["barrel"]["contact_zone_length"], 5.);
+}
+
+#[tokio::test]
 async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;

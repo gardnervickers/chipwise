@@ -1,4 +1,7 @@
 {
+  "coupon/barrel-cylinder/taper-barrel": "barrel",
+  "coupon/barrel-plane/taper-barrel": "barrel",
+  "coupon/barrel-sphere/taper-barrel": "barrel",
   "coupon/cone-frustum/flat0.9": "waterline",
   "coupon/helical-groove/ball4": "reference",
   "coupon/pocket-box/flat6": "reference",

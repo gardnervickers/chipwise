@@ -5,6 +5,7 @@
 //! A feasible modeled steady cut does not establish physical machining safety,
 //! workholding capacity, transient engagement or entry-load validity. Diagnostic
 //! fields retain those boundaries for adapters and user interfaces.
+#![forbid(unsafe_code)]
 
 pub mod calculator;
 pub mod coolant;
@@ -24,6 +25,7 @@ pub mod path_feed;
 pub mod ramp_feed;
 pub mod reach;
 pub mod surface_finish;
+pub mod surface_rates;
 
 pub use calculator::{
     calculate, resolve_defaults, CalculationOptions, CalculationOutcome, DefaultOptions,
@@ -66,3 +68,4 @@ pub use surface_finish::{
     clamp_cut_for_ra, ra_for_stepover, stepover_for_ra, FinishSurface, RaClampRequest,
     RaClampResult, RaLimit, RaPrediction, RaPredictionRequest, RaRequest, RaResult, RaToolGeometry,
 };
+pub use surface_rates::{surface_rates, SurfaceRates, SurfaceRatesInput};

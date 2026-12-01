@@ -10,6 +10,8 @@ use chipwise_kinematics::{Point, Pose, add, dot, scale, sub};
 
 use crate::tool::{Layer, Radius};
 
+mod circular;
+
 const EPSILON: f64 = 1e-10;
 
 #[derive(Clone, Copy, Debug)]
@@ -105,8 +107,13 @@ impl Sweep {
         e[direction] = 1.0;
         RayIntersection {
             sweep: self,
+            e,
             terms: DirectionTerms::new(self, e),
         }
+    }
+
+    fn quadratic_ray(&self, p: Point, e: Point, limits: Range) -> Option<Range> {
+        self.intersect_ray(DirectionTerms::new(self, e)?.at(self, p), limits)
     }
 
     fn intersect_ray(&self, polynomial: Polynomial, limits: Range) -> Option<Range> {
@@ -207,6 +214,9 @@ impl Sweep {
             Radius::Sphere { radius, center } => {
                 (sub(p, scale(self.axis, center)), d, radius + pad, 0.0)
             }
+            Radius::Circular(arc) => {
+                return circular::first_contact(arc, p, d, self.axis, cap, time, pad).is_some();
+            }
         };
         if radius.min(radius + dr * until) <= 0.0 {
             let Some(positive) = time.affine(radius, dr, Range::new(0.0, f64::INFINITY)) else {
@@ -229,7 +239,18 @@ impl Sweep {
     }
 
     pub fn first_contact(&self, point: Point) -> Option<f64> {
-        let poly = DirectionTerms::new(self, [0.0; 3]).at(self, point);
+        if let Radius::Circular(arc) = self.radius {
+            return circular::first_contact(
+                arc,
+                sub(point, self.start),
+                scale(self.delta, -1.0),
+                self.axis,
+                self.slab,
+                Range::new(0.0, 1.0),
+                0.0,
+            );
+        }
+        let poly = DirectionTerms::new(self, [0.0; 3])?.at(self, point);
         Range::new(0.0, 1.0)
             .affine(poly.h0, poly.hf, self.slab)?
             .quadratic(poly.iff, 2.0 * poly.if0, poly.i00)
@@ -243,13 +264,20 @@ impl Sweep {
 /// The polynomial terms shared by all parallel rays through a sweep.
 pub(crate) struct RayIntersection<'a> {
     sweep: &'a Sweep,
-    terms: DirectionTerms,
+    e: Point,
+    /// Absent for circular-segment sweeps, which intersect rays directly.
+    terms: Option<DirectionTerms>,
 }
 
 impl RayIntersection<'_> {
     pub(crate) fn at(&self, point: Point, limits: Range) -> Option<Range> {
-        self.sweep
-            .intersect_ray(self.terms.at(self.sweep, point), limits)
+        match (&self.terms, self.sweep.radius) {
+            (Some(terms), _) => self
+                .sweep
+                .intersect_ray(terms.at(self.sweep, point), limits),
+            (None, Radius::Circular(arc)) => circular::ray(self.sweep, arc, point, self.e, limits),
+            (None, _) => None,
+        }
     }
 }
 
@@ -266,7 +294,7 @@ struct DirectionTerms {
 }
 
 impl DirectionTerms {
-    fn new(sweep: &Sweep, direction: Point) -> Self {
+    fn new(sweep: &Sweep, direction: Point) -> Option<Self> {
         let n = sweep.axis;
         let d = scale(sweep.delta, -1.0);
         let hs = dot(direction, n);
@@ -279,8 +307,9 @@ impl DirectionTerms {
                 slope * hf,
             ),
             Radius::Sphere { .. } => (direction, d, 0.0, 0.0),
+            Radius::Circular(_) => return None,
         };
-        Self {
+        Some(Self {
             hs,
             hf,
             e,
@@ -290,7 +319,7 @@ impl DirectionTerms {
             iss: dot(e, e) - rs * rs,
             isf: dot(e, d) - rs * rf,
             iff: dot(d, d) - rf * rf,
-        }
+        })
     }
 
     fn at(&self, sweep: &Sweep, point: Point) -> Polynomial {
@@ -302,6 +331,7 @@ impl DirectionTerms {
                 (sub(p, scale(n, h0)), at_low + slope * (h0 - sweep.slab.low))
             }
             Radius::Sphere { radius, center } => (sub(p, scale(n, center)), radius),
+            Radius::Circular(_) => unreachable!("circular sweeps have no polynomial terms"),
         };
         Polynomial {
             slab: sweep.slab,

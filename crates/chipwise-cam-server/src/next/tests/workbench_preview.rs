@@ -51,7 +51,7 @@ async fn workbench_preview_mold() {
 }
 
 async fn workbench_preview(sample: &str, expected: Digests) {
-    let server = App::open(None).unwrap();
+    let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let started = Instant::now();
     let created = call(

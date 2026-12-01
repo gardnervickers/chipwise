@@ -528,7 +528,7 @@ impl TriMesh {
         normalized(sum)
     }
 
-    fn incident_triangles(&self, vertex: u32) -> Option<&[u32]> {
+    pub(crate) fn incident_triangles(&self, vertex: u32) -> Option<&[u32]> {
         let offsets = self.vertex_use_offsets.get(vertex as usize..)?.get(..2)?;
         Some(&self.vertex_uses[offsets[0]..offsets[1]])
     }

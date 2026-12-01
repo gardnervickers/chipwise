@@ -225,6 +225,37 @@ travel bounds or witness errors return `ContactError::Precision`.
 The bounds cover refinement against the supplied mesh, with separate
 floating-point roundoff and tessellation terms.
 
+### Barrel circle segments
+
+`Locator::new` uses an accelerated directional solver for off-axis circular
+cutting bands on barrel cutters. This includes the tangent and taper
+flanks and the lens blend. The lens's central spherical arc uses the
+existing sphere equations. Axial locate and `Locator::from_profile` use the
+regular solvers.
+
+For an edge, the sweep plane cuts the meridian along an affine line on
+each side of the spindle axis. Intersecting that line with the meridian
+circle gives trial points for the chord endpoints. Differentiating the
+circle and the resulting chord gives Newton steps for the cast extrema.
+Vertex casts use the radial ray's closest point as a trial interior
+witness and the analytic signed-gap derivative for Newton steps. The
+same signed gap or derivative as in the reference solver verifies
+each bracket. Grazing and numerically unresolved trials fall back to
+the bracketed solver.
+
+The ignored timing test casts single poses against an exported blade
+mesh. It checks the fast and reference results within the locate
+tolerance, alternates solver order and reports the median of seven runs.
+On a Ryzen 9 5950X with the optimized CI profile, 604 blade poses took
+432.3 ms with the accelerated solver and 505.7 ms with the reference
+solver, a 1.17× speedup. Across 3,072 differential poses, the largest
+travel delta was 6.5 × 10⁻¹⁴ mm.
+
+```sh
+nix develop ~/src/github.com/gardnervickers/chipwise -c cargo run --profile ci -p chipwise-camcheck -- stl --case coupon/turbine-blade/ball4 --out /tmp/chipwise-barrel-contact-blade.stl
+nix develop ~/src/github.com/gardnervickers/chipwise -c env CHIPWISE_BLADE_STL=/tmp/chipwise-barrel-contact-blade.stl RAYON_NUM_THREADS=1 cargo test --profile ci -p chipwise-contact --lib barrel_locate_blade_timing -- --ignored --nocapture
+```
+
 ### Push-cutter fibres
 
 `locate_push_fibres` requires `d` perpendicular to `u`. For every input

@@ -1,5 +1,6 @@
 //! Deterministic analytic coupons and their handwritten reference paths.
 
+pub mod barrel;
 pub mod blade;
 mod cone;
 mod groove;
@@ -13,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_geom::{Curve3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
 use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag};
-use chipwise_tools::{Geometry, Holder, HolderSegment, Tool, ToolKind};
+use chipwise_tools::{BarrelGeometry, BarrelKind, Geometry, Holder, HolderSegment, Tool, ToolKind};
 
 use crate::{Case, Error, ToolDefinition, case::geom_error};
 
@@ -27,6 +28,15 @@ pub fn cases() -> Vec<Case> {
         sphere::build().expect("built-in sphere cap geometry is valid"),
         stepped::build().expect("built-in stepped block geometry is valid"),
         blade::build().expect("built-in turbine blade geometry is valid"),
+        barrel::build(barrel::Surface::Plane)
+            .expect("built-in barrel plane is valid")
+            .0,
+        barrel::build(barrel::Surface::Cylinder)
+            .expect("built-in barrel cylinder is valid")
+            .0,
+        barrel::build(barrel::Surface::Sphere)
+            .expect("built-in barrel sphere is valid")
+            .0,
         scallop::acceptance_case(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
         scallop::acceptance_case(scallop::Surface::Sphere)
             .expect("built-in scallop sphere is valid"),
@@ -36,6 +46,14 @@ pub fn cases() -> Vec<Case> {
         swarf::cone().expect("built-in swarf cone is valid"),
         swarf::twisted().expect("built-in twisted ruled wall is valid"),
     ]
+}
+
+/// Cases available for explicit selection and Lab display, including the full
+/// prepared blade comparison in addition to the default replay corpus.
+pub fn selectable_cases() -> Vec<Case> {
+    let mut cases = cases();
+    cases.push(blade::barrel_case().expect("built-in turbine blade barrel finish is valid"));
+    cases
 }
 
 #[derive(Default)]
@@ -153,6 +171,35 @@ pub(super) fn tool(
             ..Holder::default()
         }),
     }
+}
+
+pub(super) fn taper_barrel(
+    id: &str,
+    tip_diameter: f64,
+    profile_radius: f64,
+    flute_length: f64,
+    contact_zone_length: f64,
+) -> ToolDefinition {
+    let mut tool = tool(
+        id,
+        1,
+        ToolKind::BarrelEndmill,
+        tip_diameter,
+        flute_length,
+        flute_length + 10.0,
+        None,
+    );
+    let geometry = &mut tool.definition.geometry;
+    geometry.diameter = None;
+    geometry.tip_diameter = Some(tip_diameter);
+    geometry.taper_angle = Some(8.0);
+    geometry.barrel = Some(BarrelGeometry {
+        form: BarrelKind::Taper,
+        profile_radius,
+        contact_zone_length,
+        crown_height: None,
+    });
+    tool
 }
 
 pub(super) fn line(from: Point3, to: Point3, kind: MoveKind, feed: Feed) -> Result<Move, Error> {

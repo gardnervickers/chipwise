@@ -178,6 +178,7 @@ pub(crate) fn tool_description(tool: &Value) -> String {
         Some("face_mill") => "face mill",
         Some("ball_mill") => "ball end mill",
         Some("bull_mill") => "corner-radius end mill",
+        Some("barrel_mill") => "barrel end mill",
         Some("chamfer_mill") => "chamfer mill",
         Some("thread_mill") => "thread mill",
         Some("spot_drill") => "spot drill",
