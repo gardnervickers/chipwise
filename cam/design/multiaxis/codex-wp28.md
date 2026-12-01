@@ -160,6 +160,102 @@ across thread counts):
 
 ## Status
 
+### Pass 4 plan
+
+Resolve the pending main merge and verify the rest, pencil, chamfer and
+stock paths along with the operations panel. Run the unchanged timing gates
+serially with four Rayon threads and record host load and CPU time. If
+roughing remains above budget, profile the verified stages and reuse exact
+batch and motion certificates where their inputs match. Finish with the
+fast check on the frozen candidate.
+
+### Pass 4 results
+
+Merge `afdd20e9` integrates `a7578098`. Rest and pencil use main's
+backend selection and shared part mesh. The standard gate supplies local
+stock bounds when the link options request the scoped source. The app
+retains typed refusals, the skipped-rest readouts, and the plan-keyed
+stock cache. The operations panel retains the rest controls and exposes
+catalog-supported boundaries and depth in the new geometry panel.
+
+The merge built in the project Nix shell. Focused rest, pencil, chamfer,
+stock, cache and workbench registration tests passed. Both changed
+JavaScript modules passed `node --check` and 68 workbench unit tests
+passed.
+
+Main already batches the resolver's check-only poses and unresolved
+chords. The fixed-axis rest job uses no orientation smoother. Its
+`Smoothing` time measures chart-arc joins. The join pass now distributes
+independent work, validates candidate geometry and selection, then sends
+eligible joins through the same collision and gouge thresholds in main's
+batch backend. Avoid-zone joins retain their ordered checks and witnesses.
+
+The linker retains its station checks and rolling replay. For multi-motion
+entries it first applies the existing swept stock enclosure or per-motion
+stock checks, then batches the fixed-scene sweeps that still need proof.
+The operation-scoped cache covers exact line endpoints and tool axis in an
+immutable scene. A repeated line can reuse that certificate while still
+checking the current stock snapshot. A planar level footprint alone
+cannot certify the full assembly.
+
+The timing gates ran one test at a time with four Rayon threads and
+`CHIPWISE_ENFORCE_PLAN_BUDGET=1`. Operation wall and stage times are in
+seconds. CPU includes the planning thread or the complete process as shown.
+
+| Shallow mold roughing | Pattern | Clearance | Arc joins | Linking | Plan wall | Plan thread CPU | Process CPU | Load |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Merged baseline | 0.771 | 1.580 | 2.033 | 2.102 | 6.638 | 0.922 | 12.676 | 70.75 / 57.06 / 51.62 |
+| Paired merged baseline | 1.807 | 2.647 | 2.602 | 3.462 | 10.856 | 1.186 | 14.628 | 72.25 / 72.75 / 62.38 |
+| Paired batch trial | 1.392 | 2.886 | 0.837 | 3.297 | 8.679 | 1.425 | 14.953 | 72.15 / 72.73 / 62.60 |
+| Frozen candidate | 3.727 | 4.809 | 2.076 | 7.086 | 18.149 | 1.511 | 15.247 | 124.03 / 93.20 / 71.78 |
+| Frozen lighter repeat | 1.363 | 1.903 | 0.550 | 2.147 | 6.229 | 1.057 | 13.838 | 57.76 / 65.97 / 76.96 |
+
+The paired batch trial showed shorter arc-join wall time. CPU demand was
+similar. The frozen mold used 246 short stay-down transfers and 111
+minimum-lift transfers, with 1,610 sweep or bound certificates in total.
+Its six rolling stock commits took 4.759 s at load 124.03 / 93.20 / 71.78.
+The frozen process CPU gives idealized four-worker estimates of 3.812 s
+at the heavier load and 3.460 s at the lighter load above. The 3 s mold
+gate remains open. No clearance, replay or timing threshold changed.
+
+| Other frozen gates | Pattern | Clearance | Arc joins | Linking | Plan wall | Plan thread CPU | Process CPU | Load | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Shallow mold finish | 1.121 | 0.091 | 0.002 | 2.231 | 3.507 | 0.387 | 1.126 | 129.09 / 95.83 / 72.99 | Missed 3 s |
+| Draft-well mold pencil | 0.214 | 0.033 | <0.001 | 0.052 | 0.299 | 0.097 | 0.249 | 124.92 / 99.81 / 75.45 | Passed |
+| In-process pocket | 0.373 | 0.542 | 0.023 | 1.006 | 1.964 | 0.441 | 1.543 | 124.92 / 99.81 / 75.45 | Missed 1 s |
+| Rest finish coupon | 0.185 | 0.246 | 0.002 | 0.314 | 0.794 | 0.043 | 0.303 | 124.92 / 99.81 / 75.45 | Passed |
+| Pencil coupon | 0.889 | 0.093 | 0.003 | 0.155 | 1.165 | 0.058 | 0.231 | 119.64 / 99.14 / 75.36 | Missed 1 s |
+| Shallow mold finish, lighter repeat | 0.353 | 0.043 | 0.001 | 0.316 | 0.754 | 0.292 | 0.926 | 54.49 / 65.16 / 76.64 | Passed |
+| Draft-well mold pencil, lighter repeat | 0.114 | 0.014 | <0.001 | 0.038 | 0.175 | 0.072 | 0.164 | 54.89 / 64.55 / 76.19 | Passed |
+| In-process pocket, lighter repeat | 0.203 | 0.147 | 0.006 | 0.531 | 0.900 | 0.372 | 1.451 | 54.89 / 64.55 / 76.19 | Passed |
+| Reference pocket, lighter repeat | 0.216 | 0.098 | 0.004 | 0.507 | 0.831 | 0.358 | 1.317 | 54.89 / 64.55 / 76.19 | Passed |
+| Rest finish coupon, lighter repeat | 0.022 | 0.033 | <0.001 | 0.150 | 0.218 | 0.031 | 0.280 | 55.14 / 64.44 / 76.10 | Passed |
+| Pencil coupon, lighter repeat | 0.109 | 0.018 | <0.001 | 0.014 | 0.141 | 0.061 | 0.247 | 55.14 / 64.44 / 76.10 | Passed |
+
+The frozen roughing coupon test stopped at its in-process timing
+assertion before timing the reference source. On the merged baseline,
+shallow finish passed in 0.948 s at load 66.70 / 56.65 / 51.54. The pencil
+coupon passed in 0.258 s at load 64.57 / 56.79 / 51.70. The lighter repeat
+ran while the fast retry was in shared contact and gate tests. Only the
+shallow mold roughing gate missed in that repeat.
+
+Both frozen roughing coupon paths matched the merged baseline's canonical
+bytes and passed independent replay. The generated tilted and avoid-zone
+tests passed. The full draft-well chain posted 694,703 bytes and passed
+independent replay with zero gouge, collisions and rapids through stock.
+The R2 witnesses retained 0.008, 0.006 and 0.010 mm excess and the typed
+unreachable query reported 9.814 mm³.
+
+The first fast run hit the workbench contour setup-sheet test's STEP
+upload timeout with four Rust test threads. The one-minute load was
+above 130. The same test passed alone in 11.48 s at start load
+95.40 / 113.91 / 103.90. The fast retry used one Rust test thread and the
+same assertions and timeouts. It passed `scripts/check.sh --fast` with all
+16 CAM cases and zero failing baseline comparisons, 2,072 Python tests,
+and matching frozen feeds fixtures. Total check-step wall time was
+2,688.82 s at start load 93.77 / 112.97 / 103.70 and exit load
+21.07 / 36.10 / 57.38.
+
 ### Pass 3 plan
 
 Merge main, then profile the shallow mold and roughing coupon. Reuse level
@@ -530,10 +626,11 @@ unreachable volume.
   cutter profiles still needs the adaptive kernel. Levels whose
   contact-derived footprints cannot be constructed still need repaired
   input for coverage.
-- The shallow mold roughing time gate remains open. Rolling native-grid
-  replay and the swept verification of dense chart paths are the largest
-  remaining costs. The pocket timing gate passed at lighter load and
-  missed on a loaded repeat.
+- The shallow mold roughing time gate remains open after the main merge
+  and batching pass. Rolling native-grid replay and verification of dense
+  cutting geometry still dominate the frozen loaded run. The four-worker
+  CPU estimate leaves work to remove even without host contention.
+  The pocket timing gate is sensitive to host load.
 - Rounded reference envelopes use finite contact probes. Volume notes
   measure incoming-stock components before applying the rounded reference
   mask. Exact component volumes for the reference-only source and
