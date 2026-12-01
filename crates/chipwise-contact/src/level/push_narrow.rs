@@ -40,6 +40,7 @@ impl PushNarrow {
             cz,
             r,
             outer: true,
+            ..
         } = first.meridian
         else {
             return None;

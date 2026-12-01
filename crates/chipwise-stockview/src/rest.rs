@@ -32,6 +32,23 @@ pub(crate) fn regions(
         model,
         part,
         tolerance,
+        None,
+        #[cfg(test)]
+        false,
+    )
+}
+
+pub(crate) fn regions_in(
+    model: &impl Model,
+    part: &TriMesh,
+    tolerance: f64,
+    bounds: Aabb3,
+) -> Result<Vec<RestRegion>> {
+    regions_with::<true, _>(
+        model,
+        part,
+        tolerance,
+        Some(bounds),
         #[cfg(test)]
         false,
     )
@@ -41,6 +58,7 @@ fn regions_with<const OPTIMIZED: bool, M: Model>(
     model: &M,
     part: &TriMesh,
     tolerance: f64,
+    clip: Option<Aabb3>,
     #[cfg(test)] report: bool,
 ) -> Result<Vec<RestRegion>> {
     #[cfg(test)]
@@ -60,6 +78,29 @@ fn regions_with<const OPTIMIZED: bool, M: Model>(
             .to_array()
             .map(|extent| ((extent / requested).ceil() as usize).max(1))
     });
+    let pitch = bounds.extent() / Vec3::from_array(dims.map(|n| n as f64));
+    let mut origin = [0; 3];
+    let mut stop = dims;
+    if let Some(clip) = clip {
+        if !clip.min.is_finite() || !clip.max.is_finite() {
+            return Err(StockError::InvalidInput(
+                "Rest review bounds must be finite",
+            ));
+        }
+        if !clip.intersects(&bounds) {
+            return Ok(Vec::new());
+        }
+        // Keep the native lattice and include cells whose centre is in the box.
+        for axis in 0..3 {
+            let grid_index = |coord: f64| {
+                (((coord - bounds.min[axis]) / pitch[axis] - 0.5_f64).ceil() as usize)
+                    .min(dims[axis])
+            };
+            origin[axis] = grid_index(clip.min[axis]);
+            stop[axis] = grid_index(clip.max[axis].next_up());
+        }
+    }
+    let dims: [usize; 3] = std::array::from_fn(|axis| stop[axis].saturating_sub(origin[axis]));
     let n = dims
         .into_iter()
         .try_fold(1usize, usize::checked_mul)
@@ -67,10 +108,19 @@ fn regions_with<const OPTIMIZED: bool, M: Model>(
         .ok_or(StockError::LimitExceeded(
             "Rest review exceeds the voxel budget",
         ))?;
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     let [nx, ny, nz] = dims;
-    let pitch = bounds.extent() / Vec3::new(nx as f64, ny as f64, nz as f64);
-    let point =
-        |x, y, z| bounds.min + pitch * Vec3::new(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
+    let point = |x, y, z| {
+        bounds.min
+            + pitch
+                * Vec3::new(
+                    (origin[0] + x) as f64 + 0.5,
+                    (origin[1] + y) as f64 + 0.5,
+                    (origin[2] + z) as f64 + 0.5,
+                )
+    };
     // Column-major internally so we can share one parity classification per
     // XY column. Scan and accumulate each component in a fixed order.
     let mut cells = vec![Cell::default(); n];
@@ -323,13 +373,13 @@ mod tests {
             load();
         }
         let start = Instant::now();
-        let optimized = regions_with::<true, _>(&stock, &part, 0.15, baseline)?;
+        let optimized = regions_with::<true, _>(&stock, &part, 0.15, None, baseline)?;
         if baseline {
             println!("rest indexed {:.3} s", start.elapsed().as_secs_f64());
             load();
         }
         let start = Instant::now();
-        let reference = regions_with::<false, _>(&stock, &part, 0.15, baseline)?;
+        let reference = regions_with::<false, _>(&stock, &part, 0.15, None, baseline)?;
         if baseline {
             println!("rest baseline {:.3} s", start.elapsed().as_secs_f64());
             load();
@@ -344,6 +394,26 @@ mod tests {
     #[test]
     fn rest_index_preserves_all_mold_region_bits() {
         comparison(0.85, false).unwrap();
+    }
+
+    #[test]
+    fn rest_query_preserves_the_lattice_when_clipped() {
+        let part = mold();
+        let bounds = part.bounds();
+        let stock = DexelStock::new(StockBlank::Box(bounds), settings(0.85)).unwrap();
+        let full = super::regions(&stock, &part, 0.15).unwrap();
+        let enclosed = super::regions_in(&stock, &part, 0.15, bounds).unwrap();
+        assert_eq!(enclosed, full);
+        let mut clip = bounds;
+        clip.min.z = 33.0;
+        clip.min.x = 20.0;
+        let local = super::regions_in(&stock, &part, 0.15, clip).unwrap();
+        assert!(!local.is_empty());
+        assert!(local.iter().all(|r| clip.contains_point(r.representative)));
+        assert!(
+            local.iter().map(|r| r.volume_mm3).sum::<f64>()
+                < full.iter().map(|r| r.volume_mm3).sum()
+        );
     }
 
     #[test]

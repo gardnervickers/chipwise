@@ -337,6 +337,7 @@ fn tilted_and_simultaneous_lowering_matches_native_replay() {
                 tip_diameter: 0.0,
                 neck_diameter: None,
                 neck_length: None,
+                revolved: None,
             },
         )]),
         None,

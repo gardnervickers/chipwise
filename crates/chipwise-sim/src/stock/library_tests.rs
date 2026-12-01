@@ -2,6 +2,9 @@ use std::{collections::BTreeSet, f64::consts::TAU};
 
 use chipwise_geom::{Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
 use chipwise_kinematics::{IDENTITY, Xyz};
+use chipwise_tools::{
+    BarrelGeometry, BarrelKind, Geometry, Holder, HolderSegment, ToolKind as LibraryKind,
+};
 
 use super::*;
 use crate::{
@@ -51,8 +54,114 @@ fn tools() -> BTreeMap<u32, Tool> {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         },
     )])
+}
+
+fn barrel() -> Tool {
+    let definition = chipwise_tools::Tool {
+        id: "tangent6".into(),
+        kind: LibraryKind::BarrelEndmill,
+        geometry: Geometry {
+            diameter: Some(6.0),
+            flute_length: Some(4.0),
+            shank_diameter: Some(6.0),
+            neck_diameter: Some(3.0),
+            neck_length: Some(1.0),
+            barrel: Some(BarrelGeometry {
+                form: BarrelKind::Tangent,
+                profile_radius: 10.0,
+                contact_zone_length: 3.0,
+                crown_height: Some(2.0),
+            }),
+            ..Geometry::default()
+        },
+        stickout: Some(8.0),
+        ..chipwise_tools::Tool::default()
+    };
+    let holder = Holder {
+        segments: vec![HolderSegment {
+            lower_diameter: 4.0,
+            upper_diameter: 8.0,
+            height: 2.0,
+        }],
+        ..Holder::default()
+    };
+    let tool = Tool::from_definition(1, &definition, Some(&holder)).unwrap();
+    // The replay wire profile contains the neck even though legacy metadata
+    // intentionally omits it from the serialized stock-view tool.
+    serde_json::from_str(&serde_json::to_string(&tool).unwrap()).unwrap()
+}
+
+#[test]
+fn tilted_barrel_leaves_the_meridian_circle_in_native_stock() {
+    let cos: f64 = 0.1;
+    let sin = (1.0 - cos.powi(2)).sqrt();
+    let axis = [sin, 0.0, cos];
+    let radial = [cos, 0.0, -sin];
+    // Put the center of the revolved meridian in the probe plane at (0, 10),
+    // using the lower side of its radius-10 circle to finish the plane.
+    let tip = add(sub([0.0, -1.0, 10.0], scale(axis, 2.0)), scale(radial, 7.0));
+    let sim = simulate_poses(
+        &[cut(axis, tip, add(tip, [0.0, 2.0, 0.0]), 0, 0.0)],
+        StockShape::Box {
+            min: [-0.75, -0.8, -0.25],
+            max: [0.75, 0.8, 0.125],
+        },
+        &BTreeMap::from([(1, barrel())]),
+        None,
+        Settings {
+            spacing: Some(0.04),
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    assert!(sim.collisions.is_empty());
+    let grid = sim.sampling_grid();
+    for i in 0..grid.dims[0] {
+        let x = grid.min[0] + (i as f64 + 0.5) * grid.pitch[0];
+        let expected = 10.0 - (100.0 - x * x).sqrt();
+        let mut ray = sim.dexel_intervals(2, [i, grid.dims[1] / 2]).unwrap();
+        let [_, actual] = ray.next().unwrap();
+        assert!(
+            (expected - actual).abs() < 2e-8,
+            "x={x}, {expected} vs {actual}"
+        );
+        assert!(ray.next().is_none());
+    }
+}
+
+#[test]
+fn barrel_assembly_replay_distinguishes_holder_taper_and_shank() {
+    let tools = BTreeMap::from([(1, barrel())]);
+    let movement = cut([0.0, 0.0, 1.0], [0.0; 3], [0.1, 0.0, 0.0], 0, 0.0);
+    for (low, high, expected) in [
+        (4.3, 4.7, None),
+        (5.2, 5.7, Some(Component::Shank)),
+        (8.1, 8.3, None),
+        (9.6, 9.8, Some(Component::Holder)),
+    ] {
+        let sim = simulate_poses(
+            &[movement],
+            StockShape::Box {
+                min: [2.5, -0.15, low],
+                max: [2.75, 0.15, high],
+            },
+            &tools,
+            None,
+            Settings {
+                spacing: Some(0.08),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(sim.collisions.len(), usize::from(expected.is_some()));
+        assert_eq!(
+            sim.collisions.first().map(|collision| collision.component),
+            expected
+        );
+    }
 }
 
 fn target_with_internal_cavity() -> PartMesh {

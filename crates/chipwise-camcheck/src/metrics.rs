@@ -521,23 +521,28 @@ fn deviation(sweep: &Sweep, volume_sim: &Simulation, scope: Scope<'_>) -> Result
     let mut location = None;
     if leftover_max_mm > 0.0 {
         if after_last {
-            // The simulator's region witness is the worst voxel of its connected
-            // component. When a component crosses face sets, query the scope
-            // directly to obtain the scoped worst voxel.
-            let keep = |_, nearest: &chipwise_sim::part::SurfaceHit| {
-                scope.ids.is_none_or(|ids| ids.contains(&nearest.face))
-                    && nearest.distance > scope.allowance_mm
+            // The replay already grouped the unfiltered final stock. A face
+            // scope or allowance can change which voxels connect.
+            let review;
+            let regions = if scope.ids.is_none() && scope.allowance_mm == 0.0 {
+                &sim.regions
+            } else {
+                let keep = |_, nearest: &chipwise_sim::part::SurfaceHit| {
+                    scope.ids.is_none_or(|ids| ids.contains(&nearest.face))
+                        && nearest.distance > scope.allowance_mm
+                };
+                review = sim
+                    .leftover_review_where(
+                        keep,
+                        |_, _| false,
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                    .map_err(Error::Oracle)?;
+                &review.regions
             };
-            let review = sim
-                .leftover_review_where(
-                    keep,
-                    |_, _| false,
-                    &std::sync::atomic::AtomicBool::new(false),
-                )
-                .map_err(Error::Oracle)?;
-            location = review
-                .regions
+            location = regions
                 .iter()
+                .filter(|r| r.kind == RegionKind::Leftover)
                 .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm))
                 .map(|r| Location::at(Point3::from_array(r.location)));
         } else if let Some((i, height)) =

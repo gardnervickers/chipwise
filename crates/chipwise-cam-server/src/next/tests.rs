@@ -19,7 +19,10 @@ use chipwise_gcode::{
 };
 use chipwise_geom::{Point2, Point3, Polyline2, Rigid, Unit3, glam::DQuat};
 use chipwise_toolpath::{OpId, ToolId, ValidateOptions};
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::broadcast::error::RecvError,
+    time::{sleep, timeout},
+};
 use tower::ServiceExt;
 
 use super::*;
@@ -95,6 +98,12 @@ async fn upload(
     step: &[u8],
     saved: Option<&Value>,
 ) -> (String, Value) {
+    let job = submit_step(app, filename, step, saved).await;
+    let snapshot = wait_for_plan(app, &job).await;
+    (job, snapshot)
+}
+
+async fn submit_step(app: &Router, filename: &str, step: &[u8], saved: Option<&Value>) -> String {
     let mut body = format!(
         "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"
     )
@@ -117,9 +126,7 @@ async fn upload(
     )
     .await;
     let created: Value = serde_json::from_slice(&created).unwrap();
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
-    let snapshot = wait_for_plan(app, &job).await;
-    (job, snapshot)
+    format!("/api/jobs/{}", created["jobId"].as_str().unwrap())
 }
 
 #[tokio::test]
@@ -240,7 +247,10 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "holes",
             "outside_profile",
             "parallel_finish",
+            "pencil",
             "reaming",
+            "rest",
+            "rest_rough",
             "roughing",
             "scallop_finish",
             "spot",
@@ -300,10 +310,10 @@ impl NextPlanner for FacingPlanner {
         input: NextPlanInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
-        // A single WP-14a planar trace across the bracket's flat upper face.
+        // A single WP-14a planar trace on the cube's upper face.
         let depth = input.part.bbox.max[2];
         let pattern = TraceCurve::new(
-            Polyline2::new(vec![Point2::new(-50., -24.), Point2::new(-39., -24.)]).unwrap(),
+            Polyline2::new(vec![Point2::new(7., 12.7), Point2::new(18., 12.7)]).unwrap(),
             depth,
         );
         chain(
@@ -353,7 +363,23 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
         json!(["facing"])
     );
-    let (job, snapshot) = create_job(&app, "bracket.step", BRACKET).await;
+    // The cube still recognizes facing and keeps both stock replays small.
+    let job = submit_step(&app, "cube.step", CUBE, None).await;
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    // Subscribe before checking the state so a plan published during setup
+    // can either be observed immediately or wake the waiter.
+    let (_, mut events) = session.subscribe().unwrap();
+    timeout(Duration::from_secs(60), async {
+        while session.lock().unwrap().working {
+            if let Err(RecvError::Closed) = events.recv().await {
+                panic!("job event stream closed during planning");
+            }
+        }
+    })
+    .await
+    .expect("planning uploaded STEP");
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    assert_eq!(snapshot["planRevision"], snapshot["rev"], "{snapshot}");
     let setup = &snapshot["setups"][0];
     let setup_id = setup["id"].as_str().unwrap();
     let operation = setup["ops"]
@@ -386,7 +412,6 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
     .await;
     assert_eq!(preview["rev"], snapshot["rev"]);
     let document = ToolpathDocument::from_json_str(&preview["toolpath"].to_string()).unwrap();
-    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
     let program = planned
         .programs

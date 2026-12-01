@@ -539,11 +539,7 @@ impl Ray {
     }
 
     fn has_material(&self, range: Range) -> bool {
-        let first = self.intervals.partition_upper(|high| high <= range.low);
-        self.intervals
-            .from(first)
-            .take_while(|interval| interval.range.low < range.high)
-            .any(|interval| interval.source == UNCUT)
+        self.intervals.has_material(range)
     }
 }
 
@@ -2336,6 +2332,7 @@ mod tests {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         }];
         let shape = StockShape::Box {
             min: [0.0; 3],
@@ -2392,6 +2389,7 @@ mod tests {
             tip_diameter: 0.0,
             neck_diameter: None,
             neck_length: None,
+            revolved: None,
         }];
         let shape = StockShape::Box {
             min: [0.0; 3],

@@ -683,7 +683,9 @@ impl PolicySampler<'_, '_, '_> {
         let fractions = PROBES.map(|t| (end.fraction - start.fraction).mul_add(t, start.fraction));
         let [left, middle, right] = fractions.map(|fraction| edge.vertex(fraction));
         let [incoming, outgoing] = edge.tangents;
-        let contact = self.locator.is_some() && self.job.policy.needs_contact_normal();
+        let contact = self.locator.is_some()
+            && self.job.policy.needs_contact_normal()
+            && !self.job.policy.controls_contact(self.env.assembly.cutter());
         let interpolated =
             PROBES.map(|fraction| slerp(start.direction.axis, end.direction.axis, fraction));
         let tangent = |vertex, fraction| {

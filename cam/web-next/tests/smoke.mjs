@@ -267,15 +267,19 @@ async function run() {
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
   await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
   if (native) {
-    // The K1 corner covers part of the profile. Planning refuses those paths instead of cutting into it.
+    // The K1 corner covers part of the profile. Planning trims those paths around it and reports the leftover.
     const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
     const job = await (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
-    const refused = job.setups.flatMap(({ops}) => ops).filter(({status}) => status === 'refused');
-    assert.ok(['facing','contour'].every((kind) => refused.some((op) => op.kind === kind)));
-    assert.ok(refused.every(({refusal}) => refusal.stage === 'Clearance'),JSON.stringify(refused.map(({refusal}) => refusal)));
-    await page.locator('#step-post').click();
-    await page.locator('#download:disabled').waitFor();
-    assert.equal(await page.locator('#post-anyway').count(),0);
+    const operations = job.setups.flatMap(({ops}) => ops);
+    const leftovers = job.readiness.notes
+      .filter(({kind}) => kind === 'left')
+      .flatMap(({target,targets}) => targets || [target]);
+    for (const kind of ['facing','contour']) {
+      const op = operations.find((op) => op.kind === kind && op.enabled);
+      assert.equal(op?.status,'generated',op?.reason || `Expected K1 to leave a generated ${kind} path`);
+      assert.ok(leftovers.some((target) => target?.op === op.id && target.fixture === 'K1'),
+        `Expected K1 to be named in the ${kind} leftover note`);
+    }
     await setupSection('fixtures');
     // Move K1 clear of the part, keeping its size for the checks below.
     const {corner,depth,...moved} = job.fixtures.items.find(({id}) => id === 'K1');

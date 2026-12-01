@@ -18,11 +18,12 @@ mod section;
 mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
-pub use clearance::{StockDistance, swept_stock_clear};
+pub use clearance::{LocalClearanceStats, LocalStockClearance, StockDistance, swept_stock_clear};
 pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
-    EngagementHeading, EngagementSample,
+    EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
+    EngagementSummarySample,
 };
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
@@ -33,7 +34,6 @@ pub use chipwise_sim::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
-use rayon::prelude::*;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -157,6 +157,26 @@ pub trait StockView: Send + Sync {
     }
 
     fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>>;
+
+    /// Identify excess stock within a part-frame box using the stock's native
+    /// sampling pitch. Components can be split at the queried box's boundary.
+    fn rest_regions_in(
+        &self,
+        part: &TriMesh,
+        tolerance: f64,
+        bounds: Aabb3,
+    ) -> Result<Vec<RestRegion>> {
+        if bounds.is_empty() {
+            return Ok(Vec::new());
+        }
+        // An external implementation can conservatively return intersecting
+        // components if it cannot restrict the underlying classification.
+        Ok(self
+            .rest_regions(part, tolerance)?
+            .into_iter()
+            .filter(|region| bounds.intersects(&region.bounds))
+            .collect())
+    }
     fn engagement(
         &self,
         cutter: &Profile,
@@ -175,6 +195,30 @@ pub trait StockView: Send + Sync {
         queries
             .iter()
             .map(|&(pose, heading)| self.engagement(cutter, pose, heading, density))
+            .collect()
+    }
+
+    /// A part-frame enclosure for current material. An empty snapshot has
+    /// no enclosure. Implementations may return the original blank bounds.
+    fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
+        use chipwise_contact::DistanceSource;
+        self.distance_source().map(|source| source.bounds())
+    }
+
+    /// Sample leading-surface engagement independently at each pose on this
+    /// snapshot. Headings are part-frame tip travel directions. Results use
+    /// the order, density and per-pose errors of [`Self::engagement_batch`].
+    /// The optional path step is validated here and only used for path queries.
+    /// An empty query returns an empty result without validating the density.
+    fn engagement_summary_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<EngagementSummary>> {
+        self.engagement_batch(cutter, queries, density)
+            .into_iter()
+            .map(|result| result.map(|engagement| EngagementSummary::from(&engagement)))
             .collect()
     }
 
@@ -202,6 +246,13 @@ pub trait StockView: Send + Sync {
     /// An enclosing box available without constructing the sampled boundary.
     /// When unavailable, callers can use the bounds of the distance source.
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
+        None
+    }
+
+    /// Project the initial blank onto this part-frame axis to propose entry
+    /// heights. The linker independently checks the resulting motion against
+    /// the current stock. An unsupported estimate falls back to the enclosure.
+    fn entry_support_height(&self, _axis: Unit3) -> Option<f64> {
         None
     }
 
@@ -436,6 +487,15 @@ impl<M: Model + Send> StockView for M {
         rest::regions(self, part, tolerance)
     }
 
+    fn rest_regions_in(
+        &self,
+        part: &TriMesh,
+        tolerance: f64,
+        bounds: Aabb3,
+    ) -> Result<Vec<RestRegion>> {
+        rest::regions_in(self, part, tolerance, bounds)
+    }
+
     fn engagement(
         &self,
         cutter: &Profile,
@@ -452,19 +512,24 @@ impl<M: Model + Send> StockView for M {
         queries: &[(Pose, Unit3)],
         density: EngagementDensity,
     ) -> Vec<Result<Engagement>> {
-        if queries.is_empty() {
-            return Vec::new();
-        }
-        let prepared = match engagement::Prepared::cached(self, cutter, density) {
-            Ok(prepared) => prepared,
-            Err(error) => return vec![Err(error); queries.len()],
-        };
-        let evaluate = |&(pose, heading): &(Pose, Unit3)| prepared.at(self, pose, heading);
-        if queries.len() < 16 || rayon::current_num_threads() == 1 {
-            queries.iter().map(evaluate).collect()
-        } else {
-            queries.par_iter().with_min_len(8).map(evaluate).collect()
-        }
+        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
+            prepared.at(self, pose, heading)
+        })
+    }
+
+    fn engagement_summary_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<EngagementSummary>> {
+        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
+            prepared.summary_at(self, pose, heading)
+        })
+    }
+
+    fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
+        Ok((!self.is_empty()).then(|| Model::bounds(self)))
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {
@@ -498,6 +563,16 @@ impl<M: Model + Send> StockView for M {
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
         Some(self.bounds())
+    }
+
+    fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
+        if let Some(analytic) = self.analytic() {
+            return Some(analytic.blank().support_height(axis));
+        }
+        // A ray can represent points up to half of a transverse cell diagonal
+        // away from its centre. Account for that displacement in the estimate.
+        self.dexel_blank()
+            .map(|blank| blank.support_height(axis) + self.pitch() / 2.0_f64.sqrt())
     }
 
     fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {

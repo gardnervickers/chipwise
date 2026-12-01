@@ -144,6 +144,18 @@ pub struct OperationOutcome {
     pub planning: Option<OperationPlanning>,
 }
 
+impl OperationOutcome {
+    /// Fixtures that trimmed this operation's published cutting path.
+    pub fn fixture_leftovers(&self) -> impl Iterator<Item = &str> {
+        self.value["fixture_leftovers"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+}
+
 impl std::ops::Deref for OperationOutcome {
     type Target = Value;
 
@@ -500,34 +512,46 @@ pub fn operation_catalog() -> Value {
     }).collect();
     catalog.extend(
         [
-            ("rest", "Rest pocket"),
-            ("restRough", "Rest rough"),
-            ("pencil", "Pencil"),
+            (
+                "rest",
+                "Rest finishing",
+                &[
+                    "finish_strategy",
+                    "rest_slope_deg",
+                    "pass_angle_deg",
+                    "stepdown_mm",
+                ][..],
+            ),
+            ("rest_rough", "Rest roughing", &["stepdown_mm"][..]),
+            ("pencil", "Pencil finishing", &["offset_passes"][..]),
         ]
         .into_iter()
-        .map(|(id, name)| {
-            json!({
-                "id":id, "display_name":name, "editable_params":[],
-                "available":false, "reason":unavailable_operation_reason(id),
-            })
+        .map(|(id, name, extra)| {
+            let fields = cut
+                .iter()
+                .chain(
+                    [
+                        "tool",
+                        "plunge_mm_min",
+                        "stepover_mm",
+                        "floor_z_mm",
+                        "clearance_z_mm",
+                        "slope_from_deg",
+                        "slope_to_deg",
+                    ]
+                    .iter(),
+                )
+                .chain(operation_settings::REST_FIELDS)
+                .chain(extra)
+                .collect::<Vec<_>>();
+            json!({"id": id, "display_name": name, "editable_params": fields})
         }),
     );
     Value::Array(catalog)
 }
 
-pub fn unavailable_operation_reason(kind: &str) -> Option<&'static str> {
-    match kind {
-        "rest" | "rest_pocket" => Some(
-            "Rest pocket cannot yet limit a pass to stock left by a previous pocket. Select the remaining floor for a flat finish with a smaller cutter.",
-        ),
-        "restRough" | "rest_rough" | "rest-rough" => Some(
-            "Rest roughing cannot yet generate cuts from verified remaining stock. Limit a roughing operation to the remaining region.",
-        ),
-        "pencil" => Some(
-            "Pencil finishing cannot yet trace concave intersections. Select the affected faces for a 3D finish with a smaller cutter.",
-        ),
-        _ => None,
-    }
+pub fn unavailable_operation_reason(_kind: &str) -> Option<&'static str> {
+    None
 }
 
 /// An enabled operation without a strategy would be silently missing from
@@ -1051,6 +1075,9 @@ fn plan_with_assemblies(
                             }
                             if result.path.is_some() {
                                 outcome["status"] = json!("planned");
+                                if !result.fixture_leftovers.is_empty() {
+                                    outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
+                                }
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
@@ -1064,6 +1091,12 @@ fn plan_with_assemblies(
                                 };
                             }
                             Some(result)
+                        }
+                        Err(engine::NextPlanError::NoRest { readouts, .. }) => {
+                            outcome["status"] = json!("skipped");
+                            outcome["reason"] = json!("No rest cuts in the selected region.");
+                            outcome["readouts"] = readouts;
+                            None
                         }
                         Err(error) => {
                             outcome["status"] = json!("refused");
@@ -1119,6 +1152,12 @@ fn plan_with_assemblies(
                     }
                     toolpaths.push(path);
                 }
+            }
+            if let Some(notes) = outcome
+                .get("readouts")
+                .and_then(|readouts| readouts.get("restNotes"))
+            {
+                operation.readouts["restNotes"] = notes.clone();
             }
             publish_operation(operation, &outcome);
             if let Some(notes) = outcome.get("chamfer_notes") {
@@ -1208,6 +1247,9 @@ fn plan_with_assemblies(
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
+        if let Some(fields) = outcome.value.as_object_mut() {
+            fields.shift_remove("fixture_leftovers");
+        }
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
@@ -1294,18 +1336,33 @@ fn plan_with_assemblies(
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
     };
+    let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    notes.extend(operation_outcomes.iter().flat_map(|outcome| {
+        outcome.fixture_leftovers().map(|fixture| {
+            json!({
+                "kind":"left", "severity":"note",
+                "text":verification::fixture_leftover_message(fixture),
+                "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
+            })
+        })
+    }));
+    let mut readiness = json!({
+        "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
+        "message": empty.then_some(NO_TOOLPATHS),
+        "blockers": blockers,
+        "notes": notes,
+    });
+    let leftovers = verification::leftover_count(&notes);
+    if leftovers > 0 {
+        readiness["leftoverCount"] = json!(leftovers);
+    }
     Ok(Planned {
         job,
         plan: geometry,
         setup_geometry,
         programs,
         operation_outcomes,
-        readiness: json!({
-            "state": if empty { "empty" } else if export.eligible { "ready" } else { "blocked" },
-            "message": empty.then_some(NO_TOOLPATHS),
-            "blockers": blockers,
-            "notes": warnings,
-        }),
+        readiness,
         warnings,
         export,
         effective_post_options,
@@ -1341,7 +1398,11 @@ fn normalize_operations(
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
-        if operation.targets.is_some() {
+        if operation.targets.is_some()
+            || operation.geometry.is_some()
+                && operation_targets::canonical_kind(&operation.kind)
+                    .is_some_and(operation_targets::rest_kind)
+        {
             operation_targets::roughing_alias(&operation.kind, &mut operation.overrides);
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
@@ -1697,6 +1758,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         ],
         "counterbore" => &["centers", "diameter", "top_z", "floor_z"],
         "slot" => &["a", "b", "width", "top_z", "floor_z", "bottom"],
+        "rest" | "rest_rough" | "pencil" => &["floor_z"],
         "swarf_finish" => &["lower_guide", "upper_guide"],
         "roughing" | "parallel_finish" => {
             geometry = roughing

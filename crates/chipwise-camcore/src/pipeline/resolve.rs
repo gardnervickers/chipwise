@@ -1,16 +1,16 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use chipwise_contact::{
     AdaptiveInterval, AdaptiveOptions, AdaptivePath, ClearanceChecker, Guide, GuideAxes,
-    GuideProjection, LinearMove, LocateContact, Locator, PoseCurve, PoseReport, SweepOptions,
-    SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
+    GuideProjection, LinearMove, LocateContact, Locator, ObstacleKind, PoseCurve, PoseReport,
+    SweepOptions, SweepStatus, ToolPose, gouge, swept_clearance, swept_gouge,
 };
-use chipwise_cutter::BoundingCylinder;
+use chipwise_cutter::{BoundingCylinder, ProfilePoint, SegmentRole};
 use chipwise_geom::{
-    Aabb3, Curve3, Point3, Polyline3, Unit3,
+    Aabb3, Curve3, Point2, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::{CompensationSide, Contact, Feed, MoveKind, MoveTag, PoseSample};
@@ -35,7 +35,7 @@ use super::{
     measure_stage,
     orientation::{GuideSpec, PolicyField, check_located_axes, orient_guide, slerp},
     policy_normal::ContactNormals,
-    precedence::{GuideCast, cast, displacement, request, select},
+    precedence::{GuideCast, cast, contact_floor, displacement, request, select},
     stats,
     sweeps::scene_sweeps,
 };
@@ -43,6 +43,7 @@ use super::{
 mod accessible;
 mod curves;
 mod explicit;
+mod fixtures;
 mod planar_clearance;
 mod selection;
 
@@ -74,6 +75,8 @@ pub enum SplitReason {
     SweepCollision,
     /// The pose or chord entered an avoid zone.
     Avoid,
+    /// A setup fixture blocked an interval of the programmed path.
+    FixtureAvoid,
     /// The tool centre or compensated cutter footprint left chart containment.
     OutsideContainment,
     /// A located witness is absent or lies on an unselected face.
@@ -113,6 +116,13 @@ pub struct ResolvedPass {
     pub split_after: Option<SplitReason>,
 }
 
+impl ResolvedPass {
+    pub(crate) fn has_fixture_split(&self) -> bool {
+        self.split_before == Some(SplitReason::FixtureAvoid)
+            || self.split_after == Some(SplitReason::FixtureAvoid)
+    }
+}
+
 /// Sample and chord rejections while resolving generated passes. Geometry
 /// already clipped by the pattern never reaches this stage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +147,9 @@ pub struct ResolvedOperation {
     pub trimmed: SelectionTrim,
     /// Checked pieces in pattern order.
     pub passes: Vec<ResolvedPass>,
+    /// Setup fixture IDs that blocked otherwise programmed cutting motion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixture_leftovers: Vec<String>,
     /// Bounds recorded in each planning stage, in mm.
     pub tolerance: ToleranceUse,
     /// Largest policy-to-machine projection angle, including flexible retargeting.
@@ -384,6 +397,16 @@ pub(super) fn resolve_inner(
     };
     let checker = ClearanceChecker::new(env.scene, env.assembly, context.sweep)
         .map_err(|err| PlanError::contact(&job.op, Stage::Clearance, None, err))?;
+    let trim_fixtures = if options.trim_setup_fixtures
+        && matches!(job.chart.standard(), Some(StandardChart::Plane(_)))
+        && matches!(
+            job.collision_response,
+            CollisionResponse::Fail | CollisionResponse::Trim
+        ) {
+        fixtures::TrimFixtures::new(context)?
+    } else {
+        fixtures::TrimFixtures::default()
+    };
     let has_located_guides = prepared.iter().any(|work| {
         matches!(&work.geometry, PreparedGeometry::Guide(guide) if guide.projection != Projection::CheckOnly)
     });
@@ -418,6 +441,7 @@ pub(super) fn resolve_inner(
         planar_clearance: planar_clearance::Levels::default(),
         stock_bounds,
         avoids: avoids.as_ref(),
+        trim_fixtures: &trim_fixtures,
         has_filters,
         regions: &regions,
         normals,
@@ -550,32 +574,39 @@ pub(super) fn resolve_inner(
     } else {
         checked
     };
+    let checked = collect_stage(
+        checked,
+        &mut stats,
+        |times| &mut times.smoothing_ms,
+        |(work, mut checked)| {
+            env.cancellation.check(&job.op, Stage::Smoothing)?;
+            if let WorkGeometry::Guide(guide) = &work.geometry
+                && guide.projection == Projection::CheckOnly
+            {
+                for piece in &mut checked.passes {
+                    context.join_chart_arcs(&mut piece.pass, guide)?;
+                }
+            }
+            Ok::<_, PlanError>((work, checked))
+        },
+    );
     let mut passes = Vec::new();
+    let min_length = context.selection_min_length();
+    let mut fixture_leftovers = BTreeSet::new();
     let mut trimmed = SelectionTrim::default();
-    for (work, mut checked) in checked {
+    for item in checked {
+        let (work, mut checked) = item?;
         trimmed.boundary += checked.trimmed.boundary;
         trimmed.avoid += checked.trimmed.avoid;
         trimmed.faces += checked.trimmed.faces;
         trimmed.height += checked.trimmed.height;
         trimmed.slope += checked.trimmed.slope;
-        env.cancellation.check(&job.op, Stage::Smoothing)?;
         access_refusals.append(&mut checked.access_refusals);
         tolerance.merge(&checked.tolerance);
+        fixture_leftovers.append(&mut checked.fixture_leftovers);
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        if let WorkGeometry::Guide(guide) = &work.geometry
-            && guide.projection == Projection::CheckOnly
-        {
-            for piece in &mut checked.passes {
-                measure_stage(
-                    &mut stats,
-                    |times| &mut times.smoothing_ms,
-                    || context.join_chart_arcs(&mut piece.pass, guide),
-                )?;
-            }
-        }
-        let min_length = context.selection_min_length();
         passes.extend(
             checked
                 .passes
@@ -587,6 +618,18 @@ pub(super) fn resolve_inner(
         );
     }
     if passes.is_empty() {
+        if !fixture_leftovers.is_empty() {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Clearance,
+                None,
+                PlanErrorKind::RegionEmpty,
+                format!(
+                    "No continuous cutting motion can be certified clear of setup fixtures: {}.",
+                    fixture_leftovers.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
         if let Some(&refusal) = access_refusals.first() {
             return Err(PlanError::new(
                 &job.op,
@@ -619,6 +662,7 @@ pub(super) fn resolve_inner(
     })?;
     Ok(ResolvedOperation {
         passes,
+        fixture_leftovers: fixture_leftovers.into_iter().collect(),
         trimmed,
         tolerance,
         max_projection_error_rad,
@@ -856,6 +900,79 @@ impl WorkGuide {
     }
 }
 
+// The locator parameterizes the transformed tip floors by arc length. Keep
+// the original guide parameterization for policy and pass attribution.
+struct SeededGuide {
+    path: Polyline3,
+    parameters: Vec<(f64, f64)>,
+    directions: Vec<Unit3>,
+}
+
+impl SeededGuide {
+    fn new(guide: &WorkGuide, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<Self, PlanError> {
+        let origin = guide.path.points()[0];
+        let invalid = |err: chipwise_geom::GeomError| {
+            PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(origin),
+                PlanErrorKind::InvalidInput,
+                err.to_string(),
+            )
+        };
+        let mut floors = Vec::with_capacity(guide.axes.len());
+        let mut directions = Vec::with_capacity(guide.axes.len());
+        let mut parameters = Vec::with_capacity(guide.axes.len());
+        for (i, axis) in guide.axes.iter().copied().enumerate() {
+            let s = guide.path.param_of_vertex(i).map_err(invalid)?;
+            let (point, projection) = guide.field.at(job, s)?;
+            let (floor, cast) = contact_floor(job, env, &point, axis, projection)?;
+            let direction = match cast {
+                GuideCast::Direction(direction) => direction,
+                _ => axis,
+            };
+            floors.push(floor);
+            directions.push(direction);
+            parameters.push((0.0, s));
+        }
+        let path = Polyline3::new(floors).map_err(invalid)?;
+        if path.points().len() < 2 || path.points().len() != parameters.len() {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(origin),
+                PlanErrorKind::InvalidInput,
+                "Two consecutive contact guides seed the same tool tip.",
+            ));
+        }
+        for (i, (s, _)) in parameters.iter_mut().enumerate() {
+            *s = path.param_of_vertex(i).map_err(invalid)?;
+        }
+        if parameters.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(origin),
+                PlanErrorKind::ToleranceNotAchievable,
+                "Contact guide arc lengths are not strictly increasing.",
+            ));
+        }
+        Ok(Self {
+            path,
+            parameters,
+            directions,
+        })
+    }
+
+    fn guide_parameter(&self, s: f64) -> f64 {
+        let i = self.parameters.partition_point(|(tip_s, _)| *tip_s < s);
+        let i = i.clamp(1, self.parameters.len() - 1);
+        let [(ta, a), (tb, b)] = [self.parameters[i - 1], self.parameters[i]];
+        let fraction = ((s - ta) / (tb - ta)).clamp(0.0, 1.0);
+        (b - a).mul_add(fraction, a)
+    }
+}
+
 struct Located {
     samples: Vec<PoseSample>,
     policy_normals: Vec<Option<Unit3>>,
@@ -893,6 +1010,7 @@ struct Checked {
     passes: Vec<CheckedPass>,
     tolerance: ToleranceUse,
     explicit_projection_rad: f64,
+    fixture_leftovers: BTreeSet<String>,
     access_refusals: Vec<AccessRefusal>,
 }
 
@@ -901,6 +1019,7 @@ struct CheckedPass {
     policy_normals: Vec<Option<Unit3>>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ResolveCtx<'a, 'job, 'env> {
     pub job: &'a OpInput<'job>,
     pub env: &'a PlanEnv<'env>,
@@ -913,6 +1032,7 @@ pub(super) struct PassResolver<'a, 'job, 'env> {
     planar_clearance: planar_clearance::Levels,
     stock_bounds: Option<Aabb3>,
     pub(super) avoids: Option<&'a AvoidScenes<'a>>,
+    trim_fixtures: &'a fixtures::TrimFixtures<'a>,
     has_filters: bool,
     regions: &'a BTreeMap<u64, SelectionRegion>,
     normals: ContactNormals,
@@ -1048,38 +1168,51 @@ impl PassResolver<'_, '_, '_> {
                     ));
                 };
                 let fixed = axes.iter().all(|axis| *axis == first_axis);
-                let directions = match work_guide.projection {
-                    Projection::PerVertex(_) | Projection::ChartNormal => (0..path.points().len())
-                        .map(|i| {
-                            let s = path.param_of_vertex(i).map_err(|err| {
-                                PlanError::new(
-                                    &job.op,
-                                    Stage::Contact,
-                                    Some(first),
-                                    PlanErrorKind::InvalidInput,
-                                    err.to_string(),
-                                )
-                            })?;
-                            match work_guide.cast_at(job, s)? {
-                                GuideCast::Direction(direction) => Ok(direction),
-                                _ => Err(PlanError::new(
-                                    &job.op,
-                                    Stage::Contact,
-                                    Some(first),
-                                    PlanErrorKind::InvalidInput,
-                                    "Missing guide projection direction.",
-                                )),
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
+                let seeded = job
+                    .policy
+                    .controls_contact(env.assembly.cutter())
+                    .then(|| SeededGuide::new(work_guide, job, env))
+                    .transpose()?;
+                let path = seeded.as_ref().map_or(path, |seeded| &seeded.path);
+                let first = path.points()[0];
+                let directions = match (&seeded, &work_guide.projection) {
+                    (None, Projection::PerVertex(_) | Projection::ChartNormal) => {
+                        (0..path.points().len())
+                            .map(|i| {
+                                let s = path.param_of_vertex(i).map_err(|err| {
+                                    PlanError::new(
+                                        &job.op,
+                                        Stage::Contact,
+                                        Some(first),
+                                        PlanErrorKind::InvalidInput,
+                                        err.to_string(),
+                                    )
+                                })?;
+                                match work_guide.cast_at(job, s)? {
+                                    GuideCast::Direction(direction) => Ok(direction),
+                                    _ => Err(PlanError::new(
+                                        &job.op,
+                                        Stage::Contact,
+                                        Some(first),
+                                        PlanErrorKind::InvalidInput,
+                                        "Missing guide projection direction.",
+                                    )),
+                                }
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    }
                     _ => Vec::new(),
                 };
-                let projection = match work_guide.projection {
-                    Projection::Fixed(direction) => GuideProjection::Fixed(direction),
-                    Projection::PerVertex(_) | Projection::ChartNormal => {
-                        GuideProjection::PerVertex(&directions)
+                let projection = if let Some(seeded) = &seeded {
+                    GuideProjection::PerVertex(&seeded.directions)
+                } else {
+                    match work_guide.projection {
+                        Projection::Fixed(direction) => GuideProjection::Fixed(direction),
+                        Projection::PerVertex(_) | Projection::ChartNormal => {
+                            GuideProjection::PerVertex(&directions)
+                        }
+                        _ => GuideProjection::ToolAxis,
                     }
-                    _ => GuideProjection::ToolAxis,
                 };
                 let constant_direction = match projection {
                     GuideProjection::ToolAxis => fixed.then_some(first_axis),
@@ -1124,7 +1257,10 @@ impl PassResolver<'_, '_, '_> {
                     },
                     projection,
                     t_min: 0.0,
-                    t_max: above + job.clearance_margin + job.allowance,
+                    t_max: above
+                        + job.clearance_margin
+                        + job.allowance
+                        + seeded.as_ref().map_or(0.0, |_| env.assembly.reach()),
                 };
                 let options = AdaptiveOptions {
                     initial_spacing: if self.contact_selection() {
@@ -1149,6 +1285,19 @@ impl PassResolver<'_, '_, '_> {
                         .map_err(|_| orientation_budget_error(job, first))?;
                 }
                 let path = sample_guide(locator, &guide, &options, &budget).map_err(error)?;
+                if seeded.is_some() {
+                    for sample in &path.samples {
+                        if !valid_contact(job, env, locator, sample.axis, &sample.contact) {
+                            return Err(PlanError::new(
+                                &job.op,
+                                Stage::Contact,
+                                Some(sample.contact.cc_point),
+                                PlanErrorKind::ToleranceNotAchievable,
+                                "The located contact is outside the active cutter contact zone.",
+                            ));
+                        }
+                    }
+                }
                 let mut tolerance = ToleranceUse::default();
                 record(
                     job,
@@ -1170,10 +1319,15 @@ impl PassResolver<'_, '_, '_> {
                 let guide_parameters = Some(
                     path.samples
                         .iter()
-                        .map(|sample| *original_start + sample.s)
+                        .map(|sample| {
+                            *original_start
+                                + seeded
+                                    .as_ref()
+                                    .map_or(sample.s, |seeded| seeded.guide_parameter(sample.s))
+                        })
                         .collect(),
                 );
-                let policy_normals = if job.policy.needs_contact_normal() {
+                let policy_normals = if job.policy.needs_contact_normal() && seeded.is_none() {
                     path.samples
                         .iter()
                         .map(|sample| self.normals.at(env.part, sample.axis, &sample.contact))
@@ -1274,6 +1428,32 @@ impl PassResolver<'_, '_, '_> {
                 explicit_mm.max(work.orientation_mm),
             )?;
         }
+        let at_planar_level = || {
+            job.chart
+                .lift(Point2::ZERO, work.info.depth)
+                .is_ok_and(|level| {
+                    located.samples.iter().all(|sample| {
+                        (sample.tip - level.point).dot(level.normal.get()).abs()
+                            <= env.tolerance.share(ToleranceStage::Contact)
+                    })
+                })
+        };
+        // Accessibility changes are indexed by the located samples, which
+        // fixture trimming would rebuild.
+        let trim_fixtures = !self.trim_fixtures.is_empty()
+            && located.access.is_none()
+            && located
+                .samples
+                .windows(2)
+                .all(|pair| pair[0].axis == pair[1].axis)
+            && (located.explicit
+                || check_only
+                || (!FILTER && !job.policy.needs_contact() && at_planar_level()));
+        let trim = if trim_fixtures {
+            self.trim_fixtures.clip(self.context, work, &mut located)?
+        } else {
+            fixtures::TrimResult::default()
+        };
         let mut pieces = Pieces {
             trimmed: SelectionTrim::default(),
             info: work.info,
@@ -1287,7 +1467,7 @@ impl PassResolver<'_, '_, '_> {
             last_recovered: false,
             last_contact_guide: None,
             last_clearance_margin: f64::NEG_INFINITY,
-            before: work.split_before,
+            before: trim.before.or(work.split_before),
             min_length: self.selection_min_length(),
         };
         let orientation_certified =
@@ -1467,7 +1647,8 @@ impl PassResolver<'_, '_, '_> {
                         "The located chord exceeds the allowance for an exact policy axis.",
                     ));
                 }
-                if job.policy.needs_contact() {
+                if job.policy.needs_contact() && !job.policy.controls_contact(env.assembly.cutter())
+                {
                     let certified = orientation_certified;
                     if certified + (residual + selected.exact_mm).max(work.orientation_mm) > share {
                         if locator.is_some()
@@ -1577,6 +1758,19 @@ impl PassResolver<'_, '_, '_> {
                 .as_ref()
                 .filter(|report| avoid.is_some() || !self.pose_clear(report))
             {
+                // A pose between two contact gaps cannot contribute a
+                // cutting chord. Ignore setup fixture blockage there.
+                if trim_fixtures
+                    && avoid.is_none()
+                    && i.checked_sub(1).is_none_or(|j| located.splits[j].is_some())
+                    && located.splits.get(i).is_none_or(Option::is_some)
+                    && report.gouge.lower_bound >= -env.tolerance.total()
+                    && report.clearance.per_obstacle.iter().all(|body| {
+                        body.obstacle_kind == ObstacleKind::Fixture || body.lower_bound >= 0.0
+                    })
+                {
+                    continue;
+                }
                 let reason = if avoid.is_some() {
                     SplitReason::Avoid
                 } else {
@@ -1743,7 +1937,10 @@ impl PassResolver<'_, '_, '_> {
                 {
                     let bound = self.recheck_contact_chord(
                         locator,
-                        [prior, (point.guide, projection)],
+                        [
+                            prior,
+                            contact_floor(job, env, &point, sample.axis, projection)?,
+                        ],
                         [previous, &sample],
                         Stage::Clearance,
                     )?;
@@ -1777,6 +1974,10 @@ impl PassResolver<'_, '_, '_> {
                 }
                 pieces.retain_curve(curve, sample.tip);
             }
+            let contact_guide = query
+                .filter(|_| lift.is_none())
+                .map(|(point, projection)| contact_floor(job, env, &point, sample.axis, projection))
+                .transpose()?;
             pieces.samples.push(sample);
             previous_index = Some(i);
             if self.keep_policy_normals && !located.policy_normals.is_empty() {
@@ -1788,16 +1989,14 @@ impl PassResolver<'_, '_, '_> {
             pieces.off_contact.push(lift);
             pieces.last_recovered = recovered || graph_changed;
             pieces.last_clearance_margin = clearance_margin;
-            pieces.last_contact_guide = query
-                .filter(|_| lift.is_none())
-                .map(|(point, projection)| (point.guide, projection));
+            pieces.last_contact_guide = contact_guide;
             if let (Some(piece), Some(original)) =
                 (&mut pieces.guide_parameters, &located.guide_parameters)
             {
                 piece.push(original[i]);
             }
         }
-        pieces.finish(work.split_after);
+        pieces.finish(trim.after.or(work.split_after));
         if pieces.passes.is_empty()
             && let Some(at) = unresolved_policy
         {
@@ -1808,6 +2007,7 @@ impl PassResolver<'_, '_, '_> {
             passes: pieces.passes,
             tolerance: located.tolerance,
             explicit_projection_rad,
+            fixture_leftovers: trim.leftovers,
             access_refusals: access.map_or_else(Vec::new, |mut changes| {
                 changes.refusals.sort_by_key(|refusal| refusal.sample);
                 changes.refusals
@@ -2017,7 +2217,7 @@ impl PassResolver<'_, '_, '_> {
     pub(super) fn try_relocate(
         &self,
         sample: &PoseSample,
-        guide: Point3,
+        point: &PassPoint,
         axis: Unit3,
         locator: Option<&Locator<'_>>,
         projection: GuideCast,
@@ -2029,6 +2229,9 @@ impl PassResolver<'_, '_, '_> {
             return Ok(Some((updated, None)));
         }
         let Some(locator) = locator else {
+            return Ok(None);
+        };
+        let Ok((guide, projection)) = contact_floor(job, env, point, axis, projection) else {
             return Ok(None);
         };
         let contact = match cast(job, env, locator, guide, axis, projection) {
@@ -2046,6 +2249,9 @@ impl PassResolver<'_, '_, '_> {
                 _ => return Err(error),
             },
         };
+        if !valid_contact(job, env, locator, axis, &contact) {
+            return Ok(None);
+        }
         let mut updated = sample.clone();
         updated.tip = contact.tip;
         updated.axis = axis;
@@ -2144,12 +2350,20 @@ impl PassResolver<'_, '_, '_> {
             }
             _ => GuideProjection::ToolAxis,
         };
+        let controls_contact = job.policy.controls_contact(env.assembly.cutter());
         let guide_query = Guide {
             path: &guide,
             axes: GuideAxes::PerVertex(&axes),
             projection,
             t_min: 0.0,
-            t_max: top + job.clearance_margin + job.allowance,
+            t_max: top
+                + job.clearance_margin
+                + job.allowance
+                + if controls_contact {
+                    env.assembly.reach()
+                } else {
+                    0.0
+                },
         };
         for fraction in [1.0, 0.5, 0.25, 0.125] {
             let mut shares = ToleranceStage::ALL.map(|stage| env.tolerance.share(stage));
@@ -2179,6 +2393,14 @@ impl PassResolver<'_, '_, '_> {
                 ) => return Ok(None),
                 Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
             };
+            if controls_contact
+                && adapted
+                    .samples
+                    .iter()
+                    .any(|sample| !valid_contact(job, env, locator, sample.axis, &sample.contact))
+            {
+                return Ok(None);
+            }
             // Combine each subchord's own certificate with its own endpoint
             // residual. Further subdivision may reduce proof slack without
             // changing the chord being certified.
@@ -2353,7 +2575,7 @@ impl PassResolver<'_, '_, '_> {
             env,
             |i, axis| {
                 let Some((sample, _)) =
-                    self.try_relocate(&baseline[i], points[i].0.guide, axis, locator, points[i].1)?
+                    self.try_relocate(&baseline[i], &points[i].0, axis, locator, points[i].1)?
                 else {
                     return Ok(None);
                 };
@@ -2478,8 +2700,14 @@ impl PassResolver<'_, '_, '_> {
                         let Some(contact_bound) = self.recheck_contact_chord(
                             locator,
                             [
-                                (points[i].0.guide, points[i].1),
-                                (points[i + 1].0.guide, points[i + 1].1),
+                                contact_floor(job, env, &points[i].0, from.axis, points[i].1)?,
+                                contact_floor(
+                                    job,
+                                    env,
+                                    &points[i + 1].0,
+                                    to.axis,
+                                    points[i + 1].1,
+                                )?,
                             ],
                             [from, to],
                             Stage::Smoothing,
@@ -2623,6 +2851,33 @@ impl PoseMargins {
     }
 }
 
+fn valid_contact(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    locator: &Locator<'_>,
+    axis: Unit3,
+    contact: &LocateContact,
+) -> bool {
+    let cutter = env.assembly.cutter();
+    if !job.policy.controls_contact(cutter) {
+        return true;
+    }
+    let Some(normal) = contact.tool_normal else {
+        return false;
+    };
+    if !contact.touched || contact.role != SegmentRole::Cutting {
+        return false;
+    }
+    let offset = contact.cc_point - contact.tip - job.allowance * normal.get();
+    let z = offset.dot(axis.get());
+    let r = (offset - z * axis.get()).length();
+    job.policy.permits_contact(
+        cutter,
+        ProfilePoint::new(r, z),
+        2.0 * locator.numerical_tolerance(),
+    )
+}
+
 fn witness(contact: &LocateContact) -> Option<Contact> {
     contact.cc_normal.map(|normal| Contact {
         point: contact.cc_point,
@@ -2698,9 +2953,13 @@ impl Pieces {
         if samples.len() >= 2
             && (self.min_length == 0.0 || piece_length(&samples, &curves) >= self.min_length)
         {
+            let mut info = self.info;
+            if self.before == Some(SplitReason::FixtureAvoid) {
+                info.prepared_entry = false;
+            }
             self.passes.push(CheckedPass {
                 pass: ResolvedPass {
-                    info: self.info,
+                    info,
                     samples,
                     curves,
                     guide_parameters,

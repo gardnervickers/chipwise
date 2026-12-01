@@ -11,8 +11,8 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
-    extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State},
-    http::{HeaderMap, StatusCode, Uri, header},
+    extract::{DefaultBodyLimit, FromRequest, MatchedPath, Multipart, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{
         IntoResponse, Response, Sse,
@@ -23,13 +23,15 @@ use axum::{
 use chipwise_cam::{NO_TOOLPATHS, Planned};
 use futures_util::stream;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
+use uuid::Uuid;
 
 use crate::{
     ApiError, JsonInput, MAX_STEP_BYTES, check_filename,
     draft::Draft,
+    event_log::{ClientBatch, MAX_CLIENT_BODY},
     geometry, output, presentation,
     sessions::{App, JobState, Session, log_timing, problem_key},
     simulation::{DEFAULT_RESOLUTION, SetupSimulation},
@@ -43,7 +45,15 @@ mod next;
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
-    Ok(router_for(App::open(workspace)?))
+    router_with_event_log(workspace, None)
+}
+
+/// Use an explicit event-log root (or "off") instead of the environment default.
+pub fn router_with_event_log(
+    workspace: Option<PathBuf>,
+    event_log_dir: Option<PathBuf>,
+) -> io::Result<Router> {
+    Ok(router_for(App::open(workspace, None, event_log_dir)?))
 }
 
 fn router_for(app: Arc<App>) -> Router {
@@ -55,7 +65,17 @@ fn router_for(app: Arc<App>) -> Router {
             )),
         )
         .route("/api/jobs/{id}", get(job))
-        .route("/api/jobs/{id}/events", get(events))
+        .route(
+            "/api/jobs/{id}/events",
+            get(events)
+                .post(client_events)
+                .layer(DefaultBodyLimit::max(MAX_CLIENT_BODY)),
+        )
+        .route("/api/event-log", get(event_log_config))
+        .route(
+            "/api/lab/events/{session}",
+            post(lab_events).layer(DefaultBodyLimit::max(MAX_CLIENT_BODY)),
+        )
         .route("/api/jobs/{id}/mesh", get(mesh))
         .route("/api/jobs/{id}/features", get(features))
         .route("/api/jobs/{id}/toolpaths", get(toolpaths))
@@ -102,8 +122,72 @@ fn router_for(app: Arc<App>) -> Router {
         .merge(next::router())
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
+        .layer(middleware::from_fn_with_state(app.clone(), log_api_errors))
         .layer(middleware::from_fn(local_request))
         .with_state(app)
+}
+
+async fn log_api_errors(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let Some(log) = &app.event_log else {
+        return next.run(request).await;
+    };
+    if !request.uri().path().starts_with("/api/") {
+        return next.run(request).await;
+    }
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let job_id = request
+        .uri()
+        .path()
+        .strip_prefix("/api/jobs/")
+        .and_then(|path| path.split('/').next())
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .map(str::to_owned);
+    let requested_revision = request
+        .headers()
+        .get(header::IF_MATCH)
+        .and_then(header_revision)
+        .or_else(|| {
+            request
+                .uri()
+                .query()?
+                .split('&')
+                .find_map(|field| field.strip_prefix("rev=")?.parse::<u64>().ok())
+        });
+    let method = match *request.method() {
+        Method::GET => "GET",
+        Method::POST => "POST",
+        Method::PATCH => "PATCH",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        _ => "other",
+    };
+    let response = next.run(request).await;
+    let status = response.status();
+    let route = route.as_ref().map_or("/api/*", MatchedPath::as_str);
+    let telemetry_upload =
+        method == "POST" && matches!(route, "/api/jobs/{id}/events" | "/api/lab/events/{session}");
+    if !telemetry_upload && (status.is_client_error() || status.is_server_error()) {
+        let job = job_id
+            .as_deref()
+            .or_else(|| {
+                response
+                    .extensions()
+                    .get::<ErrorJob>()
+                    .map(|job| job.0.as_str())
+            })
+            .and_then(|id| app.known_job(id));
+        let revision = job.as_ref().and_then(|job| Some(job.lock().ok()?.rev));
+        log.server(
+            job.as_ref().map(|job| job.id.as_str()),
+            revision,
+            "api_error",
+            json!({
+                "route":route,
+                "method":method, "status":status.as_u16(), "requested_revision":requested_revision,
+            }),
+        );
+    }
+    response
 }
 
 async fn local_request(request: Request, next: Next) -> Response {
@@ -145,6 +229,7 @@ async fn asset(uri: Uri) -> Response {
         "index.html",
         "app.js",
         "api.js",
+        "event-log.js",
         "workbench.js",
         "setup.js",
         "ui.js",
@@ -292,6 +377,7 @@ async fn create(
         StatusCode::ACCEPTED,
         Json(json!({
             "jobId": job.id, "rev": 1, "progress": format!("/api/jobs/{}/events", job.id),
+            "eventLogEnabled": app.event_log.is_some(),
             "changed": {"opsRecalculated": 0, "opsNoTool": [], "cycleTime": {"before":0,"after":0}},
         })),
     ))
@@ -299,7 +385,62 @@ async fn create(
 
 async fn job(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let job = app.find(&id)?;
-    Ok(Json(job.lock()?.snapshot(&id)))
+    let mut state = job.lock()?;
+    Ok(Json(job.client_snapshot(&mut state, "poll")))
+}
+
+async fn event_log_config(State(app): State<Arc<App>>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"enabled":app.event_log.is_some()})),
+    )
+}
+
+type ClientEvents = Vec<Map<String, Value>>;
+
+fn invalid_events() -> ApiError {
+    ApiError::invalid("Invalid client events")
+}
+
+fn event_result(written: bool) -> Result<StatusCode, ApiError> {
+    if written {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Event log unavailable or full",
+        ))
+    }
+}
+
+async fn client_events(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    JsonInput(events): JsonInput<ClientEvents>,
+) -> Result<StatusCode, ApiError> {
+    let Some(log) = &app.event_log else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    // Telemetry must not resume a persisted job or enqueue planning.
+    let job = app
+        .known_job(&id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown CAM job"))?;
+    let revision = job.lock()?.rev;
+    let batch = ClientBatch::validate(events, Some(revision)).ok_or_else(invalid_events)?;
+    event_result(log.client(&job.id, batch))
+}
+
+async fn lab_events(
+    State(app): State<Arc<App>>,
+    Path(session): Path<String>,
+    JsonInput(events): JsonInput<ClientEvents>,
+) -> Result<StatusCode, ApiError> {
+    let Some(log) = &app.event_log else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let id = Uuid::parse_str(&session).map_err(|_| invalid_events())?;
+    let batch = ClientBatch::validate(events, None).ok_or_else(invalid_events)?;
+    event_result(log.lab(id, batch))
 }
 
 async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ApiError> {
@@ -511,14 +652,15 @@ async fn toolpath_json_is_streamed_in_bounded_chunks() {
     assert_eq!(decoded["ops"][0]["segments"], expected);
 }
 
+fn header_revision(value: &HeaderValue) -> Option<u64> {
+    value.to_str().ok()?.trim().trim_matches('"').parse().ok()
+}
+
 fn expected(headers: &HeaderMap, body: &mut Value) -> Result<Option<u64>, ApiError> {
     let header = headers
         .get(header::IF_MATCH)
         .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.trim().trim_matches('"').parse::<u64>().ok())
+            header_revision(value)
                 .ok_or_else(|| ApiError::invalid("If-Match must be a job revision"))
         })
         .transpose()?;
@@ -680,7 +822,7 @@ async fn mutate(
     };
     log_timing(rev, "authoring mutation", started);
     let snapshot = app
-        .start_plan(&job, rev, None)
+        .start_plan(&job, rev, None, edit.action)
         .await
         .map_err(ApiError::internal)?;
     // The snapshot describes this committed edit even if another client has
@@ -820,21 +962,24 @@ targeted_edit!(duplicate, "duplicate", "Duplicate operation");
 targeted_edit!(delete_op, "delete", "Delete operation");
 targeted_edit!(accept, "accept", "Accept verification note");
 
+#[derive(Clone)]
+struct ErrorJob(String);
+
 macro_rules! history {
     ($handler:ident, $label:literal) => {
         async fn $handler(
             State(app): State<Arc<App>>,
             headers: HeaderMap,
             JsonInput(mut body): JsonInput<Value>,
-        ) -> Result<Json<Value>, ApiError> {
+        ) -> Result<Json<Value>, Response> {
             let id = body
                 .as_object_mut()
                 .and_then(|body| body.remove("jobId"))
                 .and_then(|id| id.as_str().map(str::to_owned))
-                .ok_or_else(|| ApiError::invalid("jobId is required"))?;
+                .ok_or_else(|| ApiError::invalid("jobId is required").into_response())?;
             mutate(
                 app,
-                id,
+                id.clone(),
                 headers,
                 Edit {
                     action: stringify!($handler),
@@ -844,6 +989,11 @@ macro_rules! history {
                 },
             )
             .await
+            .map_err(|error| {
+                let mut response = error.into_response();
+                response.extensions_mut().insert(ErrorJob(id));
+                response
+            })
         }
     };
 }
@@ -855,7 +1005,13 @@ async fn read_file(
     Path(id): Path<String>,
 ) -> Result<Json<Draft>, ApiError> {
     let job = app.find(&id)?;
-    Ok(Json(job.lock()?.draft.clone()))
+    let state = job.lock()?;
+    job.record(
+        state.rev,
+        "export_downloaded",
+        || json!({"kind":"job_file"}),
+    );
+    Ok(Json(state.draft.clone()))
 }
 
 async fn verification(
@@ -1116,6 +1272,11 @@ async fn post_program(
     let job = app.find(&id)?;
     let (rev, part, planned, verification, snapshot, key) = {
         let mut state = job.lock()?;
+        job.record(
+            state.rev,
+            "post_requested",
+            || json!({"confirmed":confirmation.is_some(), "requested_revision":requested_rev}),
+        );
         check_rev(&state, requested_rev)?;
         let planned = state.require_plan()?;
         if !planned.has_toolpaths() {
@@ -1142,6 +1303,7 @@ async fn post_program(
         };
         if let Some(response) = state.saved_post(&key).map(|post| post.response.clone()) {
             state.latest_post = Some(key);
+            record_post(&job, rev, &response, true, confirmation.is_some());
             return Ok(Json(response));
         }
         let snapshot = state.snapshot(&id);
@@ -1203,7 +1365,15 @@ async fn post_program(
         state.latest_post = Some(key);
     }
     job.phase(&mut state, "posting", 100);
+    record_post(&job, rev, &response, false, confirmation.is_some());
     Ok(Json(response))
+}
+
+fn record_post(job: &Session, rev: u64, response: &Value, cached: bool, confirmed: bool) {
+    job.record(rev, "post_completed", || json!({
+        "eligible":response["export"]["eligible"], "file_count":response["files"].as_array().map_or(0, Vec::len),
+        "cached":cached, "confirmed":confirmed,
+    }));
 }
 
 async fn program(
@@ -1211,12 +1381,22 @@ async fn program(
     Path((id, key, name)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let text = job
-        .lock()?
+    let state = job.lock()?;
+    let (revision, text) = state
         .saved_post(&key)
-        .and_then(|post| post.files.iter().find(|(file, _)| *file == name))
-        .map(|(_, text)| text.clone())
+        .and_then(|post| {
+            post.files
+                .iter()
+                .find(|(file, _)| *file == name)
+                .map(|(_, text)| {
+                    (
+                        post.response["rev"].as_u64().unwrap_or(state.rev),
+                        text.clone(),
+                    )
+                })
+        })
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown posted file"))?;
+    job.record(revision, "export_downloaded", || json!({"kind":"program"}));
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
 }
 
@@ -1233,7 +1413,7 @@ async fn setup_sheet(
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let (job, verification, post) = {
+    let (snapshot, verification, post) = {
         let state = job.lock()?;
         let posted = match &query.post {
             Some(key) => Some(
@@ -1257,8 +1437,9 @@ async fn setup_sheet(
             posted.cloned(),
         )
     };
+    let revision = snapshot["rev"].as_u64().expect("job snapshot revision");
     let sheet = output::setup_sheet(
-        job,
+        snapshot,
         verification.as_ref(),
         post.as_deref(),
         &chipwise_report::generated_at(),
@@ -1288,6 +1469,11 @@ async fn setup_sheet(
             chipwise_report::render_text(&sheet),
         )
     };
+    if !uri.path().ends_with("/summary.txt") {
+        job.record(revision, "export_downloaded", || {
+            json!({"kind":"setup_sheet", "download":html_download || uri.path().ends_with("/setup-sheet.txt")})
+        });
+    }
     let mut response = (
         [
             (header::CONTENT_TYPE, content_type),

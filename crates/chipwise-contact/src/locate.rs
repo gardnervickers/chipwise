@@ -9,7 +9,9 @@ mod polynomial;
 mod surface;
 mod triangle;
 
-use chipwise_cutter::{BoundingCylinder, Cutter, Profile, ProfileSegment, SegmentRole};
+use chipwise_cutter::{
+    BoundingCylinder, Cutter, CutterShape, Profile, ProfileSegment, SegmentRole,
+};
 use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
 use chipwise_geom::{Bvh, Part, Point3, Rigid, Tool, TriMesh, Unit3, Vec3, VecIn};
 use rayon::prelude::*;
@@ -193,7 +195,11 @@ impl<'m> Locator<'m> {
         allowance: f64,
         budget: &ToleranceBudget,
     ) -> Result<Self, ContactError> {
-        Self::from_profile(bvh, cutter.profile(), allowance, budget)
+        let mut locator = Self::from_profile(bvh, cutter.profile(), allowance, budget)?;
+        if matches!(cutter.shape(), CutterShape::Barrel { .. }) {
+            directional::enable_circle_segments(&mut locator.directional_bands);
+        }
+        Ok(locator)
     }
 
     /// Prepares an arbitrary profile (including an assembly profile).

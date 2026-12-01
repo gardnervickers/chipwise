@@ -103,13 +103,32 @@ impl State {
                 "Wear compensation requires a fixed axis throughout the profile.",
             ));
         }
-        let mut selected = None;
         let leads = entry::leads(checks, pass, true);
+        let bare = leads.last().copied().filter(|lead| {
+            checks.options.prefer_local_link
+                && wear.is_none()
+                && self.end.is_some()
+                && lead.selection == super::LeadSelection::None
+        });
+        let mut selected = if let Some(lead) = bare
+            && valid_lead(checks, lead, true, false)?
+        {
+            self.connect(checks, surface, pass, lead, &tag, false)?
+                .map(|connection| (lead, connection))
+        } else {
+            None
+        };
         for cutting in [false, true]
             .into_iter()
             .take(1 + usize::from(wear.is_some()))
         {
+            if selected.is_some() {
+                break;
+            }
             for &lead in &leads {
+                if bare.is_some() && lead.motion.is_none() {
+                    continue;
+                }
                 if valid_lead(checks, lead, true, cutting)?
                     && let Some(connection) =
                         self.connect(checks, surface, pass, lead, &tag, cutting)?
@@ -117,9 +136,6 @@ impl State {
                     selected = Some((lead, connection));
                     break;
                 }
-            }
-            if selected.is_some() {
-                break;
             }
         }
         let Some((lead, connection)) = selected else {
@@ -149,7 +165,14 @@ impl State {
         }
 
         let last = &pass.samples[pass.samples.len() - 1];
-        let exit_choices = entry::leads(checks, pass, false);
+        let mut exit_choices = entry::leads(checks, pass, false);
+        if checks.options.prefer_local_link
+            && exit_choices
+                .last()
+                .is_some_and(|lead| lead.selection == super::LeadSelection::None)
+        {
+            exit_choices.rotate_right(1);
+        }
         let upper = raise(surface, checks.options.retract_distance);
         let mut exit_lead = None;
         for cutting in [false, true]
@@ -313,6 +336,17 @@ impl State {
                     {
                         return Ok(Some(connection));
                     }
+                }
+            }
+        }
+        if checks.fixture_relink && lead.motion.is_none() {
+            for access in entry::fixture_ramps(checks, pass) {
+                stats::link_candidate();
+                if checks.station_air(access.start, checks.options.stock_margin)?
+                    && checks.path(&access.moves, true, 0.0)?
+                    && let Some(connection) = self.access(checks, surface, &access, tag)?
+                {
+                    return Ok(Some(connection));
                 }
             }
         }
@@ -493,6 +527,11 @@ impl State {
         if let Some(previous) = self.end
             && previous.pose().axis == target.axis
         {
+            if checks.options.prefer_local_link
+                && let Some(connection) = self.local_entry(checks, previous, access, tag)?
+            {
+                return Ok(Some(connection));
+            }
             stats::link_candidate();
             if let Some(connector) = self.minimum_lift(checks, previous, access, tag)? {
                 return Ok(Some(connector));
@@ -574,6 +613,43 @@ impl State {
             return Ok(Some(connection));
         }
         Ok(None)
+    }
+
+    fn local_entry(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        previous: Endpoint,
+        access: &Access,
+        tag: &MoveTag,
+    ) -> Result<Option<Connection>, PlanError> {
+        let from = previous.pose();
+        let to = access.start;
+        let delta = to.tip - from.tip;
+        let rise = delta.dot(from.axis.get());
+        if rise <= CURVE_EPS || delta.length() > checks.options.max_stay_down_distance {
+            return Ok(None);
+        }
+        stats::link_candidate();
+        // The approach has already certified the entry station and ramp.
+        // Lift to its height and verify the actual shift and withdrawal
+        // against the current stock before accepting the short route.
+        let lifted = raised(from, rise);
+        let shift = Motion::line(lifted.tip, to.tip, from.axis, MoveKind::Link);
+        if let Some(shift) = shift
+            && !checks.checked(shift, false, checks.options.stock_margin)?
+        {
+            return Ok(None);
+        }
+        let Some(withdrawal) = checks.release(from, lifted, previous.cut_here, MoveKind::Link)?
+        else {
+            return Ok(None);
+        };
+        let mut connection = Connection::new(LinkKind::StayDown);
+        connection.add(withdrawal, checks, tag);
+        connection.add(shift, checks, tag);
+        connection.add(access.moves.iter().copied(), checks, tag);
+        connection.entry = Some(access.selection);
+        Ok(Some(connection))
     }
 
     fn minimum_lift(

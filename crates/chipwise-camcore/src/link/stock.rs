@@ -2,14 +2,15 @@ use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
     ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Bvh, Point3, Unit3};
-use chipwise_stockview::{StockDistance, StockView};
+use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, Unit3};
+use chipwise_stockview::{LocalStockClearance, StockDistance, StockView};
 use std::sync::{Arc, OnceLock};
 
 /// Stock at a fixed-axis operation boundary, with an optional lazy mesh
 /// fallback for hole making.
 pub(super) struct LocalStock<'a> {
     pub(super) view: &'a dyn StockView,
+    pub(super) scoped: Option<&'a LocalStockClearance<'a>>,
     backend: ContactBackend,
     fallback: Option<OnceLock<Result<StockScenes<'a>, String>>>,
 }
@@ -22,9 +23,15 @@ impl<'a> LocalStock<'a> {
     ) -> Self {
         Self {
             view,
+            scoped: None,
             backend,
             fallback: allow_boundary_fallback.then(OnceLock::new),
         }
+    }
+
+    pub(super) fn with_scope(mut self, scoped: Option<&'a LocalStockClearance<'a>>) -> Self {
+        self.scoped = scoped;
+        self
     }
 
     pub(super) fn allows_boundary_fallback(&self) -> bool {
@@ -75,7 +82,6 @@ pub(super) fn corners(bounds: Aabb3) -> [Point3; 8] {
 
 #[derive(Clone)]
 pub(super) enum StockSource<'a> {
-    Borrowed(&'a dyn DistanceSource),
     Distance(&'a StockDistance<'a>),
     Shared(Arc<StockDistance<'a>>),
 }
@@ -83,7 +89,6 @@ pub(super) enum StockSource<'a> {
 impl StockSource<'_> {
     fn source(&self) -> &dyn DistanceSource {
         match self {
-            Self::Borrowed(source) => *source,
             Self::Distance(source) => *source,
             Self::Shared(source) => source.as_ref(),
         }
@@ -92,7 +97,6 @@ impl StockSource<'_> {
     /// Analytic support of a cylindrical blank, when the stock model has one.
     pub(super) fn cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
         match self {
-            Self::Borrowed(_) => None,
             Self::Distance(source) => source.cylinder_support(origin, direction),
             Self::Shared(source) => source.cylinder_support(origin, direction),
         }
@@ -124,6 +128,10 @@ impl DistanceSource for StockSource<'_> {
         self.source().boundary_bvh()
     }
 
+    fn fingerprint_mesh(&self) -> Option<&TriMesh> {
+        self.source().fingerprint_mesh()
+    }
+
     fn contains(&self, point: Point3) -> bool {
         self.source().contains(point)
     }
@@ -138,6 +146,10 @@ impl DistanceSource for StockSource<'_> {
 
     fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
         self.source().outside_radius(point, distance)
+    }
+
+    fn open_probe(&self, point: Point3, distance: f64) -> (bool, f64) {
+        self.source().open_probe(point, distance)
     }
 }
 

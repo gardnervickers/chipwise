@@ -1,6 +1,7 @@
 //! In-process stock is one part-frame state for the job, in setup order and
 //! then operation order. Refixturing leaves that frame unchanged. The first
-//! operation sees the analytic blank. Each successor sees the blank swept by
+//! operation sees the blank. Rolling roughing materializes its replay grid
+//! before linking. Each successor sees the blank swept by
 //! every previously accepted canonical path with its own tool assembly.
 //! Replay is deferred until another operation needs its incoming stock or a
 //! caller requests final stock. Disabled, unavailable and refused operations
@@ -145,16 +146,28 @@ impl JobStock {
             .map(|stock| stock.dexels.fresh_query_view())
     }
 
+    pub(super) fn initial_query_view(
+        &self,
+        blank: StockBlank,
+        tolerance: f64,
+    ) -> Result<DexelStock, String> {
+        self.initial_snapshot(blank, tolerance)
+            .map(DexelStock::fresh_query_view)
+    }
+
+    fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&DexelStock, String> {
+        self.initial
+            .get_or_init(|| discretize(blank, self.bounds, tolerance))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
         let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
         let _timing = label.as_deref().map(crate::timing::stage);
         let incoming = match &self.committed {
             Some(stock) => &stock.dexels,
-            None => self
-                .initial
-                .get_or_init(|| discretize(sweep.blank, self.bounds, sweep.budget.total()))
-                .as_ref()
-                .map_err(Clone::clone)?,
+            None => self.initial_snapshot(sweep.blank, sweep.budget.total())?,
         };
         let mut tools = ToolTable::new();
         tools.insert(path.tool.clone(), sweep.assembly.clone());

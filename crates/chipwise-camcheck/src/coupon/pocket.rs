@@ -108,6 +108,7 @@ pub(super) fn build() -> Result<Case, Error> {
             operation(round, &["round-floor", "round-wall"]),
         ],
         tolerance_mm: TOLERANCE,
+        fast_replay_spacing_mm: None,
         full_replay_spacing_mm: None,
         validation_budget: None,
         expectations: expectations(),

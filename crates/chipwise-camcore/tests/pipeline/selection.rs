@@ -380,6 +380,7 @@ fn selection_splits_a_chord_crossing_a_notch_between_retained_poses() {
     assert!(region.signed_clearance(Point2::ZERO) < -0.03);
     let resolved = resolve(&job.with_selection(&selection).as_input(), &env).unwrap();
     assert_eq!(resolved.passes.len(), 2, "cutting chord crossed the notch");
+    assert_eq!(resolved.trimmed.boundary, 1);
     let before = &resolved.passes[0];
     let after = &resolved.passes[1];
     assert_eq!(before.split_after, Some(SplitReason::OutsideContainment));

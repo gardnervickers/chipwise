@@ -25,6 +25,8 @@ use chipwise_toolpath::{
 };
 use std::{f64::consts::FRAC_PI_2, sync::Mutex};
 
+#[path = "pipeline/barrel.rs"]
+mod barrel;
 #[path = "pipeline/selection.rs"]
 mod selection;
 #[path = "pipeline/stats.rs"]

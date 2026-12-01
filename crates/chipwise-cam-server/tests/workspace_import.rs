@@ -9,7 +9,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use chipwise_cam_server::router;
+use chipwise_cam_server::{router, router_with_event_log};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
@@ -131,6 +131,205 @@ fn plan_files(workspace: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "plan"))
         .collect()
+}
+
+fn event_rows(root: &Path, session: &str) -> Vec<Value> {
+    fs::read_to_string(root.join(session).join("events.jsonl"))
+        .unwrap()
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn event_log_records_generated_and_refused_plans_and_client_state() {
+    let workspace = tempfile::tempdir().unwrap();
+    let events = tempfile::tempdir().unwrap();
+    let app = router_with_event_log(
+        Some(workspace.path().to_owned()),
+        Some(events.path().to_owned()),
+    )
+    .unwrap();
+    let created = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+    assert_eq!(created["eventLogEnabled"], true);
+    let id = created["jobId"].as_str().unwrap();
+    let job = route(&created);
+    let planned = wait_for_plan(&app, &job).await;
+    let facing = planned["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == "facing")
+        .unwrap();
+    let op_route = format!("{job}/ops/{}", facing["id"].as_str().unwrap());
+    let edit = json_request(
+        &app,
+        "PATCH",
+        &op_route,
+        json!({"rev":1, "name":"Private operation label", "params":{"floorZ":-0.00001}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(edit["op"]["refusal"]["code"], "empty_region");
+    assert_eq!(edit["job"]["planning"], false);
+    assert_eq!(edit["job"]["planRevision"], 2);
+    json_request(
+        &app,
+        "PATCH",
+        &op_route,
+        json!({"rev":1}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let rows = event_rows(events.path(), id);
+    for row in &rows {
+        assert_eq!(row["version"], 1);
+        assert_eq!(row["job_id"], id);
+        assert_eq!(row["session_id"], id);
+        assert!(row["ts_ms"].as_u64().is_some());
+        assert!(!row.to_string().contains("Private operation label"));
+    }
+    let successful = rows
+        .iter()
+        .filter(|row| row["revision"] == 1)
+        .collect::<Vec<_>>();
+    let order = [
+        "plan_requested",
+        "plan_revision",
+        "plan_queued",
+        "plan_started",
+        "op_generated",
+        "plan_completed",
+        "job_state",
+    ];
+    let mut observed = successful.iter();
+    for event in order {
+        assert!(observed.any(|row| row["event"] == event), "missing {event}");
+    }
+    assert!(rows.iter().any(|row| row["revision"] == 2
+        && row["event"] == "op_refused"
+        && row["reason"] == "empty_region"
+        && row["stage"].is_string()
+        && row["op_index"] == edit["op"]["n"]));
+    assert!(rows.iter().any(|row| row["revision"] == 2
+        && row["event"] == "job_state"
+        && row["via"] == "edit"
+        && row["planning"] == false));
+    assert!(rows.iter().any(|row| row["revision"] == 2
+        && row["event"] == "api_error"
+        && row["route"] == "/api/jobs/{id}/ops/{op}"
+        && row["status"] == 409));
+    assert!(!workspace.path().join(id).exists());
+}
+
+#[tokio::test]
+async fn event_log_endpoint_bounds_and_validates_client_batches() {
+    let workspace = tempfile::tempdir().unwrap();
+    let app = router_with_event_log(None, Some(workspace.path().to_owned())).unwrap();
+    let created = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+    let id = created["jobId"].as_str().unwrap();
+    let path = format!("{}/events", route(&created));
+    let last_move = json!({
+        "revision":1, "event":"seek_timeout", "seek_id":1, "target_time":12.5,
+        "move_index":2, "move_total":3, "origin":"scrub", "elapsed_ms":3000,
+    });
+    let refusal = json!({"revision":1,"event":"refusal_shown","op_index":3});
+    let pending = json!({
+        "revision":1, "event":"stuck_pending", "state":"planning", "elapsed_ms":15000,
+        "queued":false, "editing":false, "server_planning":true, "snapshot_revision":null,
+    });
+    let mut extra = refusal.clone();
+    extra["xyz"] = json!([1, 2, 3]);
+    let mut bad_revision = refusal.clone();
+    bad_revision["revision"] = json!(2);
+    let mut bad_move = last_move.clone();
+    bad_move["move_index"] = json!(3);
+    for invalid in [
+        json!([]),
+        json!(vec![refusal.clone(); 33]),
+        json!([last_move, extra]),
+        json!([bad_revision]),
+        json!([bad_move]),
+        json!([{"revision":1,"event":"plan_completed"}]),
+    ] {
+        request(
+            &app,
+            "POST",
+            &path,
+            "application/json",
+            invalid.to_string(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    request(
+        &app,
+        "POST",
+        &path,
+        "application/json",
+        " ".repeat(16 * 1024 + 1),
+        StatusCode::PAYLOAD_TOO_LARGE,
+    )
+    .await;
+    assert!(
+        event_rows(workspace.path(), id)
+            .iter()
+            .all(|row| row["source"] == "server")
+    );
+    request(
+        &app,
+        "POST",
+        &path,
+        "application/json",
+        json!([last_move, refusal, pending]).to_string(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let rows = event_rows(workspace.path(), id);
+    assert_eq!(
+        rows.iter().filter(|row| row["source"] == "client").count(),
+        3
+    );
+    assert!(rows.iter().any(|row| row["source"] == "client"
+        && row["event"] == "seek_timeout"
+        && row["revision"] == 1
+        && row["move_index"] == 2
+        && row["move_total"] == 3));
+
+    let lab_session = "271e8444-4988-44f2-bce5-6017325f11e3";
+    let lab_seek = json!([{"event":"load_error","stage":"lab_case","status":404}]);
+    request(
+        &app,
+        "POST",
+        &format!("/api/lab/events/{lab_session}"),
+        "application/json",
+        lab_seek.to_string(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let lab = event_rows(workspace.path(), &format!("lab-{lab_session}"));
+    assert_eq!(lab[0]["event"], "load_error");
+    assert!(lab[0]["job_id"].is_null());
+    assert!(lab[0]["revision"].is_null());
+
+    // Exhaust the client budget without writing many synthetic requests.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(workspace.path().join(id).join("events.jsonl"))
+        .unwrap()
+        .set_len(1024 * 1024)
+        .unwrap();
+    request(
+        &app,
+        "POST",
+        &path,
+        "application/json",
+        json!([refusal]).to_string(),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
 }
 
 #[tokio::test]

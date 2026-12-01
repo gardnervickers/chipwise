@@ -1,7 +1,7 @@
 //! Stock adapter for part-frame clearance scenes.
 mod sweep;
 
-pub use sweep::swept_stock_clear;
+pub use sweep::{LocalClearanceStats, LocalStockClearance, swept_stock_clear};
 
 use crate::{
     Model, Result, StockBlank, StockError,
