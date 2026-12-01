@@ -21,6 +21,11 @@ pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
 
 const POWER_FRACTION: f64 = 0.85;
 pub(crate) const SOLID_ENTRY_ROUGHING_STEP_RATIO: f64 = 0.35;
+pub(crate) const PLASTIC_SPRING_PASS_NOTE: &str = "Spring passes retrace the finished surface at 0.0000 mm nominal chip thickness and may rub or heat the plastic.";
+
+pub(crate) fn is_low_chip_note(note: &str) -> bool {
+    note.starts_with("Actual maximum chip thickness ")
+}
 
 fn reserve_power(machine: &mut MachineProfile) {
     machine.power_scale = machine.power_scale.min(POWER_FRACTION);
@@ -260,12 +265,14 @@ impl CutData {
         op: &Value,
         overrides: &Value,
         machine: &MachineProfile,
-    ) -> (Value, bool) {
+    ) -> (Value, bool, Option<String>) {
         if let Some(tap) = &self.tap {
-            return tap.readouts(op, machine);
+            let (readouts, exceeds) = tap.readouts(op, machine);
+            return (readouts, exceeds, None);
         }
         let Some((request, base, conversion)) = &self.model else {
-            return self.holemaking_readouts(op, overrides);
+            let (readouts, exceeds) = self.holemaking_readouts(op, overrides);
+            return (readouts, exceeds, None);
         };
         let kind = op["kind"].as_str().unwrap_or("");
         let stepdown = op["stepdown_mm"].as_f64().unwrap_or(base.doc_mm);
@@ -309,7 +316,11 @@ impl CutData {
             values["peakPowerPct"] = json!(100. * peak.power_kw / machine.spindle_power_kw);
             exceeds |= exceeds_load(&peak, check_deflection);
         }
-        (values, exceeds)
+        let rubbing = result
+            .warnings
+            .into_iter()
+            .find(|note| is_low_chip_note(note));
+        (values, exceeds, rubbing)
     }
 
     fn holemaking_readouts(&self, operation: &Value, overrides: &Value) -> (Value, bool) {
@@ -800,6 +811,12 @@ fn calculate_cut(
     } else {
         (adaptive && !long && fixed_doc.is_none()).then_some(max_doc.min(diameter * 1.5))
     };
+    let compensated_finish = matches!(
+        cutting_profile,
+        "wall_finishing" | "floor_finishing" | "surface_finishing" | "chamfering"
+    );
+    let plastic_finish =
+        chipwise_feeds::plastic_finish_profile(&snapshot.material.name, cutting_profile);
     let options = ProfiledOptions {
         operation: kind.into(),
         cutting_profile: cutting_profile.into(),
@@ -811,11 +828,8 @@ fn calculate_cut(
         fixed_woc_mm: authored_width.or(fixed_woc),
         surface_speed: face_overrides.and_then(|limits| limits.surface_speed_m_min),
         facing_limits: tool.get("facing_limits").cloned(),
-        radial_chip_thinning: (!chipwise_feeds::plastic_finish_profile(
-            &snapshot.material.name,
-            cutting_profile,
-        ))
-        .then_some(adaptive),
+        radial_chip_thinning: (!plastic_finish).then_some(adaptive || compensated_finish),
+        enforce_min_chip_thickness: compensated_finish,
         max_deflection_mm: long.then_some(snapshot.tool.max_deflection_mm),
         restarts: 8,
         ..Default::default()
@@ -837,6 +851,15 @@ fn calculate_cut(
             })
         {
             options.min_doc_mm = None;
+            cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+        }
+        if compensated_finish
+            && !plastic_finish
+            && cut.as_ref().is_ok_and(|cut| cut.outcome.result.is_none())
+        {
+            // A feed-limited machine can rule out the compensated default.
+            // Keep a feasible cut and flag its actual chip thickness.
+            options.radial_chip_thinning = Some(false);
             cut = calculate_profiled_with_coolant(profiles, &options, coolant);
         }
         cut.map_err(|error| error.to_string())

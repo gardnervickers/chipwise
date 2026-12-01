@@ -1804,6 +1804,19 @@ fn plan_with_assemblies(
             "target":{"field":"coolant"}}),
         );
     }
+    notes.extend(
+        job.operations
+            .iter()
+            .filter(|op| op.enabled && !op.tool_ids.is_empty())
+            .flat_map(|op| {
+                operation_metadata::rubbing_notes(op).map(move |text| {
+                    json!({
+                        "kind":"rubbing", "severity":"warning", "text":text,
+                        "target":{"op":op.id, "setup":op.setup},
+                    })
+                })
+            }),
+    );
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({

@@ -491,6 +491,7 @@ pub(crate) fn snapshot(
                                     | "flip_needed"
                                     | "flip_workholding_refused"
                                     | "chip_evacuation"
+                                    | "rubbing"
                             )
                         ) || (verification.is_none() && note["kind"] == "left")
                     })

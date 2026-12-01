@@ -122,6 +122,8 @@ pub struct ProfiledOptions {
     pub chipload: Option<Range>,
     pub rpm_cap: Option<f64>,
     pub radial_chip_thinning: Option<bool>,
+    /// Try to meet the minimum actual chip thickness within the cutting envelope.
+    pub enforce_min_chip_thickness: bool,
     pub max_deflection_mm: Option<f64>,
     pub max_cusp_height_mm: Option<f64>,
     pub min_relative_tool_life: Option<f64>,
@@ -149,6 +151,7 @@ impl Default for ProfiledOptions {
             chipload: None,
             rpm_cap: None,
             radial_chip_thinning: None,
+            enforce_min_chip_thickness: false,
             max_deflection_mm: None,
             max_cusp_height_mm: None,
             min_relative_tool_life: None,
@@ -565,9 +568,10 @@ fn calculate_profiled_adjusted(
         .max_deflection_mm
         .unwrap_or(profile_deflection)
         .min(profile_deflection);
-    let enforce_min_chip_thickness =
-        plastic_finish_profile(&profiles.material.name, profile["id"].as_str().unwrap())
-            && options.radial_chip_thinning != Some(false);
+    let plastics_finish =
+        plastic_finish_profile(&profiles.material.name, profile["id"].as_str().unwrap());
+    let enforce_min_chip_thickness = (plastics_finish || options.enforce_min_chip_thickness)
+        && options.radial_chip_thinning != Some(false);
     let radial_chip_thinning = options
         .radial_chip_thinning
         .unwrap_or(strategy.resolved_radial_chip_thinning());
@@ -664,7 +668,7 @@ fn calculate_profiled_adjusted(
                 let slowed = solve(&mut slower);
                 if feasible_profile_cut(&slowed) {
                     warnings.push(format!(
-                        "The plastics finish allows cutting speed below the {:.1} m/min starting range to maintain minimum chip thickness at this radial engagement.",
+                        "The finish allows cutting speed below the {:.1} m/min starting range to maintain minimum chip thickness at this radial engagement.",
                         surface.minimum,
                     ));
                     request = slower;

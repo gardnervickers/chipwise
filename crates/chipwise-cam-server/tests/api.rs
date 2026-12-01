@@ -585,6 +585,16 @@ async fn operations_the_user_disables_are_not_reported_as_switched_off() {
     }
 }
 
+fn assert_no_rubbing(job: &str, snapshot: &Value) {
+    let notes: Vec<_> = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "rubbing")
+        .collect();
+    assert!(notes.is_empty(), "{job}: {notes:?}");
+}
+
 #[tokio::test]
 async fn default_sample_jobs_generate_every_enabled_operation() {
     for (name, expected_thread) in [
@@ -594,6 +604,7 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
     ] {
         let job = Job::sample(name).await;
         let snapshot = job.plan(1).await;
+        assert_no_rubbing(name, &snapshot);
         assert_eq!(snapshot["programEmpty"], false, "{name}");
         assert_default_holes_generated(&snapshot);
         let enabled: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == true).collect();
@@ -924,6 +935,7 @@ async fn default_challenge_flip_posts_and_replays_both_setups() {
 
 async fn assert_default_flip(job: Job, name: &str) {
     let plan = job.plan(1).await;
+    assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
     let [primary, flip] = setups.as_slice() else {
@@ -1340,6 +1352,7 @@ async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip
         let job = Job::upload_step(name, &step).await;
         job.plan(1).await;
         let plan = job.settings(json!({"material":"acetal"}), 1).await;
+        assert_no_rubbing(name, &plan);
         assert_eq!(plan["settings"]["prefs"]["plasticFinish"], true, "{name}");
         let profile = ops(&plan)
             .find(|op| op["name"] == "Mill outside profile")
@@ -1359,6 +1372,13 @@ async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip
 
         let posted =
             json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        assert!(
+            posted["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|check| check["status"] == "pass")
+        );
         let section = posted["sections"]
             .as_array()
             .unwrap()
@@ -1396,28 +1416,116 @@ async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip
         .await;
         let start = section["startLine"].as_u64().unwrap() as usize;
         let end = section["endLine"].as_u64().unwrap() as usize;
+        let program = std::str::from_utf8(&bytes).unwrap();
+        let mut previous_tip = None;
+        for line in program.lines() {
+            let code = line.split('(').next().unwrap();
+            let words = code.split_whitespace();
+            assert!(
+                words
+                    .clone()
+                    .all(|word| !matches!(word, "G4" | "G82" | "G89")),
+                "{name}: {line}"
+            );
+            assert!(
+                words
+                    .filter_map(|word| word.strip_prefix('F')?.parse::<f64>().ok())
+                    .all(|feed| feed > 0.0),
+                "{name}: {line}"
+            );
+            if code
+                .split_whitespace()
+                .any(|word| matches!(word, "G81" | "G83"))
+            {
+                assert!(
+                    !code.split_whitespace().any(|word| word.starts_with('P')),
+                    "{line}"
+                );
+            }
+            let motion = code
+                .split_whitespace()
+                .find(|word| matches!(*word, "G0" | "G1" | "G2" | "G3"));
+            if let Some(motion) = motion {
+                let tip = ['X', 'Y', 'Z'].map(|axis| {
+                    code.split_whitespace()
+                        .find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+                });
+                if let [Some(x), Some(y), Some(z)] = tip {
+                    if motion == "G1" {
+                        assert_ne!(previous_tip, Some([x, y, z]), "{name}: {line}");
+                    }
+                    previous_tip = Some([x, y, z]);
+                } else {
+                    previous_tip = None;
+                }
+            } else if code
+                .split_whitespace()
+                .any(|word| matches!(word, "M6" | "G28" | "G80" | "G81" | "G83"))
+            {
+                previous_tip = None;
+            }
+        }
         let mut finish_moves = 0;
-        for line in std::str::from_utf8(&bytes)
-            .unwrap()
-            .lines()
-            .skip(start - 1)
-            .take(end - start + 1)
-        {
+        let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+        let mut min_chip = f64::INFINITY;
+        for line in program.lines().skip(start - 1).take(end - start + 1) {
             let word = |prefix| {
                 line.split_whitespace()
                     .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
             };
             if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
                 assert!((word('Z').unwrap() + depth).abs() < 1e-6, "{name}: {line}");
-                let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
                 let max_chip = feed / (rpm * flutes) * factor;
                 // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
                 assert!(max_chip >= 0.0044 * diameter, "{name}: {max_chip:.8} mm");
+                min_chip = min_chip.min(max_chip);
                 finish_moves += 1;
             }
         }
         // Each rectangular sample has four straight sides and four corner arcs.
         assert_eq!(finish_moves, 8, "{name}: expected one finish loop");
+        eprintln!(
+            "{name} Delrin: Z−{depth:.1} mm, one finish circuit, {min_chip:.4} mm chip versus {:.4} mm minimum",
+            0.0044 * diameter
+        );
+
+        if name == "mold.step" {
+            let id = profile["id"].as_str().unwrap();
+            let edited = job
+                .edit(
+                    "PATCH",
+                    &format!("/ops/{id}"),
+                    json!({"params":{"feed":finish_feed / 100.0, "springPasses":1}}),
+                    rev(&plan),
+                )
+                .await;
+            assert_eq!(edited["op"]["status"], "generated", "{}", edited["op"]);
+            let rubbing = edited["job"]["readiness"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|note| note["kind"] == "rubbing")
+                .expect("rubbing readiness group");
+            let notes: Vec<_> = rubbing["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|target| target["op"] == id)
+                .filter_map(|target| target["text"].as_str())
+                .collect();
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.starts_with("Actual maximum chip thickness ")),
+                "{notes:?}"
+            );
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.contains("0.0000 mm nominal chip thickness")),
+                "{notes:?}"
+            );
+        }
     }
 }
 
@@ -1458,7 +1566,8 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
     assert_eq!(speeds.len(), 1, "{section}");
     let posted_rpm = speeds[0].as_f64().unwrap();
-    assert!((posted_rpm - planned_rpm).abs() < 1e-6, "{section}");
+    // The inspector displays RPM rounded to a whole number.
+    assert_eq!(posted_rpm.round(), planned_rpm, "{section}");
     assert_eq!(
         section["pathControl"],
         json!({"mode":"G64","toleranceMm":0.005}),
