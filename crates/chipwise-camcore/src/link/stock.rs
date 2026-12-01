@@ -1,5 +1,6 @@
 use chipwise_contact::{
-    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactError, DistanceSource, ObstacleKind,
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
+    ObstacleKind,
 };
 use chipwise_geom::{Aabb3, Bvh, Point3};
 use chipwise_stockview::StockDistance;
@@ -26,6 +27,10 @@ impl DistanceSource for BorrowedDistance<'_> {
         self.0.nearest_boundary(point)
     }
 
+    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
+        self.0.nearest_boundary_batch(points)
+    }
+
     fn boundary_candidates(
         &self,
         bounds: &Aabb3,
@@ -40,6 +45,10 @@ impl DistanceSource for BorrowedDistance<'_> {
 
     fn contains(&self, point: Point3) -> bool {
         self.0.contains(point)
+    }
+
+    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
+        self.0.contains_batch(points)
     }
 
     fn signed_distance_is_lipschitz(&self) -> bool {
@@ -58,9 +67,12 @@ pub(super) struct StockScenes<'a> {
 }
 
 impl<'a> StockScenes<'a> {
-    pub(super) fn new(source: &'a StockDistance<'a>) -> Result<Self, ContactError> {
-        let mut solid = ClearanceScene::new();
-        let mut cuttable = ClearanceScene::new();
+    pub(super) fn new(
+        source: &'a StockDistance<'a>,
+        backend: ContactBackend,
+    ) -> Result<Self, ContactError> {
+        let mut solid = ClearanceScene::with_backend(backend);
+        let mut cuttable = ClearanceScene::with_backend(backend);
         solid.add_source(
             "remaining stock",
             ObstacleKind::Fixture,

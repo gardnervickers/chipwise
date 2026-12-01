@@ -1,5 +1,6 @@
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Point3, Unit3};
+use rayon::prelude::*;
 
 use super::{
     pose_query::{Certificate, PoseReport, Query, evaluate, query},
@@ -135,10 +136,19 @@ impl<'scene> ClearanceChecker<'scene> {
 
     /// Detailed gouge and collision reports at the same pose.
     pub fn pose_report(&self, tip: Point3, axis: Unit3) -> Result<PoseReport, ContactError> {
+        self.report(ToolPose { tip, axis })
+    }
+
+    /// Detailed gouge and collision reports for prepared poses, in input order.
+    pub fn pose_report_batch(&self, poses: &[ToolPose]) -> Vec<Result<PoseReport, ContactError>> {
+        poses.par_iter().map(|&pose| self.report(pose)).collect()
+    }
+
+    fn report(&self, pose: ToolPose) -> Result<PoseReport, ContactError> {
         query(
             self.scene,
             &self.solids,
-            ToolPose { tip, axis },
+            pose,
             self.options.tolerance,
             Query::All,
         )

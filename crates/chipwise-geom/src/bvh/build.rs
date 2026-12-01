@@ -1,19 +1,19 @@
 use crate::{Aabb3, Point3};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Primitive {
     pub bounds: Aabb3,
     pub center: Point3,
     pub triangle: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Children {
     Leaf { start: usize, count: usize },
     Branch { right: usize },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Node {
     pub bounds: Aabb3,
     pub children: Children,
@@ -21,7 +21,7 @@ pub(super) struct Node {
 
 const BINS: usize = 12;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Bin {
     bounds: Aabb3,
     count: usize,
@@ -52,6 +52,7 @@ pub(super) fn build_node(
     start: usize,
     leaf_size: usize,
     depth: usize,
+    parallel: bool,
 ) {
     let mut bounds = Aabb3::empty();
     let mut centers = Aabb3::empty();
@@ -110,9 +111,39 @@ pub(super) fn build_node(
         mid
     };
     let (left, right) = primitives.split_at_mut(pivot);
-    build_node(nodes, left, start, leaf_size, depth + 1);
-    nodes[index].children = Children::Branch { right: nodes.len() };
-    build_node(nodes, right, start + pivot, leaf_size, depth + 1);
+    const PARALLEL_MIN: usize = 4_096;
+    if parallel && left.len() >= PARALLEL_MIN && right.len() >= PARALLEL_MIN {
+        let (_, mut right_nodes) = rayon::join(
+            || build_node(nodes, left, start, leaf_size, depth + 1, parallel),
+            || {
+                let mut subtree = Vec::new();
+                build_node(
+                    &mut subtree,
+                    right,
+                    start + pivot,
+                    leaf_size,
+                    depth + 1,
+                    parallel,
+                );
+                subtree
+            },
+        );
+        let offset = nodes.len();
+        nodes[index].children = Children::Branch { right: offset };
+        // The right subtree was built with local node offsets. The primitive
+        // offsets were absolute from the start, and both splits ran on
+        // disjoint primitive ranges after the exact serial partition.
+        for node in &mut right_nodes {
+            if let Children::Branch { right } = &mut node.children {
+                *right += offset;
+            }
+        }
+        nodes.append(&mut right_nodes);
+    } else {
+        build_node(nodes, left, start, leaf_size, depth + 1, parallel);
+        nodes[index].children = Children::Branch { right: nodes.len() };
+        build_node(nodes, right, start + pivot, leaf_size, depth + 1, parallel);
+    }
 }
 
 // Build-time boxes are finite and use the inverted empty sentinel. Union

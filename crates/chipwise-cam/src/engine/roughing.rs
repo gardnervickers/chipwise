@@ -120,8 +120,8 @@ impl NextPlanner for Planner {
             .map_err(|error| invalid(error.to_string()))?;
         let chart = PlaneChart::new(frame);
         let axis = Fixed(unit(z)?);
-        let part = environment::part_mesh(input.part).map_err(invalid)?;
-        let planar = PlanarLevels { part: &part };
+        let part = input.part_mesh().map_err(invalid)?;
+        let planar = PlanarLevels { part };
         let levels: &dyn LevelFamily = &planar;
         #[cfg(test)]
         let closed = tests::ClosedEdges(levels);

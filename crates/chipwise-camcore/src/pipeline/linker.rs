@@ -1,7 +1,7 @@
 //! Linker boundary and the direct retract reference.
 
 use chipwise_contact::{
-    ClearanceScene, PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge,
+    ClearanceScene, LinearMove, PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceBudget};
@@ -13,9 +13,11 @@ use chipwise_toolpath::{
 use crate::select::obstacles::{AvoidMeshes, AvoidScenes};
 
 use super::{
-    OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage,
+    OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, ResolvedPass, Stage,
     resolve::{bad_parameter, linear_move, pose, sweep_options},
-    stats, validation_options,
+    stats,
+    sweeps::{SweepBlock, scene_sweeps},
+    validation_options,
 };
 
 #[cfg(test)]
@@ -97,6 +99,20 @@ pub(crate) struct FixedAxisCurve {
     length: f64,
     travel: f64,
     roundoff: f64,
+}
+
+pub(super) enum KnownMotion {
+    Fixed(FixedAxisCurve),
+    Linear(LinearMove),
+}
+
+impl KnownMotion {
+    pub(super) fn curve(&self) -> &dyn PoseCurve {
+        match self {
+            Self::Fixed(motion) => motion,
+            Self::Linear(motion) => motion,
+        }
+    }
 }
 
 impl FixedAxisCurve {
@@ -189,7 +205,7 @@ impl Linker for DirectRetractLinker {
         let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoids = avoid_meshes
             .as_ref()
-            .map(|meshes| meshes.scenes(job, Stage::Linking))
+            .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
             .transpose()?;
         let mut linker = Direct {
             job,
@@ -238,29 +254,54 @@ impl Linker for DirectRetractLinker {
                 tip: last.tip,
                 axis: if fixed { first.axis } else { last.axis },
             };
-            for (index, pair) in pass.samples.windows(2).enumerate() {
-                let curve = resolved_curve(pass, index, pair);
-                let axis = if fixed { first.axis } else { pair[0].axis };
-                if !matches!(curve, Curve3::Line { .. }) {
-                    env.cancellation.check(&job.op, Stage::Linking)?;
-                    let motion = FixedAxisCurve::new(curve, axis);
-                    linker.checked_path(&motion, curve.start())?;
-                } else if fixed && pair.iter().any(|sample| sample.axis != first.axis) {
-                    env.cancellation.check(&job.op, Stage::Linking)?;
-                    linker.checked(
-                        ToolPose {
-                            tip: pair[0].tip,
-                            axis,
-                        },
-                        ToolPose {
-                            tip: pair[1].tip,
-                            axis,
-                        },
-                    )?;
-                } else if !pair[1].kind.is_cutting() && linker.avoids.is_some() {
-                    linker.checked(pose(&pair[0]), pose(&pair[1]))?;
+            let checks = pass
+                .samples
+                .windows(2)
+                .enumerate()
+                .filter_map(|(index, pair)| {
+                    let curve = resolved_curve(pass, index, pair);
+                    let axis = if fixed { first.axis } else { pair[0].axis };
+                    let cancel = || env.cancellation.check(&job.op, Stage::Linking);
+                    let linear = |from: ToolPose, to| {
+                        linear_move(job, env, Stage::Linking, from, to)
+                            .map(|motion| (KnownMotion::Linear(motion), from.tip))
+                    };
+                    if !matches!(curve, Curve3::Line { .. }) {
+                        Some(cancel().map(|()| {
+                            (
+                                KnownMotion::Fixed(FixedAxisCurve::new(curve, axis)),
+                                curve.start(),
+                            )
+                        }))
+                    } else if fixed && pair.iter().any(|sample| sample.axis != first.axis) {
+                        Some(cancel().and_then(|()| {
+                            linear(
+                                ToolPose {
+                                    axis,
+                                    ..pose(&pair[0])
+                                },
+                                ToolPose {
+                                    axis,
+                                    ..pose(&pair[1])
+                                },
+                            )
+                        }))
+                    } else if !pair[1].kind.is_cutting() && linker.avoids.is_some() {
+                        Some(linear(pose(&pair[0]), pose(&pair[1])))
+                    } else {
+                        None
+                    }
+                });
+            const MOTIONS_PER_BATCH: usize = 64;
+            let mut batch = Vec::new();
+            for check in checks {
+                batch.push(check);
+                if batch.len() == MOTIONS_PER_BATCH {
+                    linker.checked_paths(&batch)?;
+                    batch.clear();
                 }
             }
+            linker.checked_paths(&batch)?;
             let top = linker.retract(start)?;
             let tag = MoveTag {
                 pass: Some(pass.info.id),
@@ -337,11 +378,7 @@ impl Direct<'_, '_, '_> {
             swept_clearance(self.env.scene, self.env.assembly, motion, options).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
         if let Some(s) = bad_parameter(report.status) {
-            return Err(self.error(
-                Some(motion.pose(s).tip),
-                PlanErrorKind::CollisionUnresolved,
-                "The direct link cannot clear the tool assembly.",
-            ));
+            return Err(self.sweep_error(motion, SweepBlock::Collision(s)));
         }
         let report = swept_gouge(
             self.env.scene,
@@ -355,13 +392,87 @@ impl Direct<'_, '_, '_> {
         .map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
         if let Some(s) = bad_parameter(report.status) {
-            return Err(self.error(
-                Some(motion.pose(s).tip),
-                PlanErrorKind::CollisionUnresolved,
-                "The direct link cannot clear the part and its machining allowance.",
-            ));
+            return Err(self.sweep_error(motion, SweepBlock::Gouge(s)));
         }
         Ok(())
+    }
+
+    fn checked_paths(
+        &self,
+        checks: &[Result<(KnownMotion, Point3), PlanError>],
+    ) -> Result<(), PlanError> {
+        if let [check] = checks {
+            let (motion, start) = check.as_ref().map_err(Clone::clone)?;
+            return self.checked_path(motion.curve(), *start);
+        }
+        let options = sweep_options(self.env);
+        let mut results: Vec<_> = checks
+            .iter()
+            .map(|check| {
+                (
+                    check.as_ref().map(|_| ()).map_err(Clone::clone),
+                    PlanWork::default(),
+                )
+            })
+            .collect();
+        let mut pending: Vec<_> = checks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, check)| {
+                let (motion, start) = check.as_ref().ok()?;
+                Some((i, motion.curve(), *start))
+            })
+            .collect();
+        let map =
+            |start, error| PlanError::contact(&self.job.op, Stage::Linking, Some(start), error);
+        if let Some(avoid) = self.avoids {
+            let curves: Vec<_> = pending.iter().map(|&(_, curve, _)| curve).collect();
+            let hits = avoid.sweep_hits(self.env.assembly, &curves, options);
+            for (&(i, _, start), (hit, work)) in pending.iter().zip(hits) {
+                results[i].1.merge(work);
+                results[i].0 = match hit {
+                    Err(error) => Err(map(start, error)),
+                    Ok(Some(hit)) => Err(hit.error(self.job, Stage::Linking, self.pass)),
+                    Ok(None) => Ok(()),
+                };
+            }
+            pending.retain(|&(i, _, _)| results[i].0.is_ok());
+        }
+        let curves: Vec<_> = pending.iter().map(|&(_, curve, _)| curve).collect();
+        let reports = scene_sweeps(
+            self.env.scene,
+            self.env.assembly,
+            &curves,
+            options,
+            self.env.tolerance.total(),
+        );
+        for ((i, curve, start), (report, work)) in pending.into_iter().zip(reports) {
+            results[i].1.merge(work);
+            results[i].0 = match report {
+                Err(error) => Err(map(start, error)),
+                Ok(Some(block)) => Err(self.sweep_error(curve, block)),
+                Ok(None) => Ok(()),
+            };
+        }
+        for (result, work) in results {
+            stats::record(|total| total.merge(work));
+            result?;
+        }
+        Ok(())
+    }
+
+    fn sweep_error(&self, motion: &dyn PoseCurve, block: SweepBlock) -> PlanError {
+        let message = match block {
+            SweepBlock::Collision(_) => "The direct link cannot clear the tool assembly.",
+            SweepBlock::Gouge(_) => {
+                "The direct link cannot clear the part and its machining allowance."
+            }
+        };
+        self.error(
+            Some(motion.pose(block.parameter()).tip),
+            PlanErrorKind::CollisionUnresolved,
+            message,
+        )
     }
 
     fn axial(
