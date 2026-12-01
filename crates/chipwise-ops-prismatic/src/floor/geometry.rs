@@ -1,0 +1,363 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use chipwise_camcore::{
+    pattern::PatternCtx,
+    pipeline::{PlanError, Stage},
+    select::Target,
+};
+use chipwise_geom::{
+    Aabb2, Chart, Part, Point2, Point3, PointIn, Rigid, SurfaceHint, TriMesh,
+    plane2d::{BooleanOp, OffsetOptions, Region2},
+    tolerance::ToleranceStage,
+};
+
+use super::{combine, invalid, planar_at};
+
+pub(super) struct Level {
+    pub(super) z: f64,
+    triangles: Vec<usize>,
+}
+
+pub(super) struct Floors<'a> {
+    mesh: &'a TriMesh,
+    local: Vec<Point3>,
+    epsilon: f64,
+}
+
+impl<'a> Floors<'a> {
+    pub(super) fn new(mesh: &'a TriMesh, frame: Rigid<Part, Chart>) -> Self {
+        let local: Vec<_> = mesh
+            .vertices()
+            .iter()
+            .map(|&point| frame.apply_point(PointIn::new(point)).into_inner())
+            .collect();
+        let magnitude = local
+            .iter()
+            .map(|p| p.abs().max_element())
+            .fold(1.0, f64::max);
+        Self {
+            mesh,
+            local,
+            epsilon: 256.0 * f64::EPSILON * magnitude,
+        }
+    }
+
+    pub(super) fn levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        target: &Target,
+        wanted: Option<f64>,
+    ) -> Result<Vec<Level>, PlanError> {
+        let selected = match target {
+            Target::WholePart => None,
+            Target::Faces(faces) => {
+                for face in faces {
+                    if self.mesh.face_triangle_ranges(*face).is_empty() {
+                        return Err(invalid(
+                            ctx,
+                            format!("Selected floor face {} has no triangles.", face.0),
+                        ));
+                    }
+                }
+                Some(faces.iter().copied().collect::<BTreeSet<_>>())
+            }
+        };
+        let hints: BTreeMap<_, _> = self
+            .mesh
+            .faces()
+            .iter()
+            .map(|face| (face.id, face.hint))
+            .collect();
+        let mut floors = Vec::new();
+        for (index, (&triangle, face)) in self
+            .mesh
+            .triangles()
+            .iter()
+            .zip(self.mesh.face_of())
+            .enumerate()
+        {
+            if index % 4096 == 0 {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            }
+            if selected.as_ref().is_some_and(|faces| !faces.contains(face))
+                || !matches!(
+                    hints.get(face),
+                    None | Some(SurfaceHint::Plane { .. } | SurfaceHint::Freeform)
+                )
+            {
+                continue;
+            }
+            let [a, b, c] = triangle.map(|vertex| self.local[vertex as usize]);
+            let normal = (b - a).cross(c - a);
+            let high = a.z.max(b.z).max(c.z);
+            let low = a.z.min(b.z).min(c.z);
+            if normal.z <= 0.0
+                || normal.truncate().length() > normal.z * 1.0e-6
+                || high - low > self.epsilon
+                || wanted
+                    .is_some_and(|z| (z - high).abs() > ctx.tolerance.total().max(self.epsilon))
+            {
+                continue;
+            }
+            floors.push((high, index));
+        }
+        floors.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut levels: Vec<Level> = Vec::new();
+        for (z, triangle) in floors {
+            if let Some(level) = levels.last_mut()
+                && (level.z - z).abs() <= self.epsilon
+            {
+                level.triangles.push(triangle);
+            } else {
+                levels.push(Level {
+                    z,
+                    triangles: vec![triangle],
+                });
+            }
+        }
+        if let Some(z) = wanted
+            && let Some(nearest) = levels
+                .iter()
+                .min_by(|a, b| (a.z - z).abs().total_cmp(&(b.z - z).abs()))
+        {
+            let nearest = nearest.z;
+            levels.retain(|level| level.z == nearest);
+        }
+        Ok(levels)
+    }
+
+    pub(super) fn region(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: Level,
+        tip: f64,
+        corner: f64,
+        wall: f64,
+        options: OffsetOptions,
+    ) -> Result<Region2, PlanError> {
+        let mut region = Region2::from_projected_triangles(
+            level.triangles.into_iter().map(|index| {
+                self.mesh.triangles()[index].map(|vertex| self.local[vertex as usize].truncate())
+            }),
+            options.tolerance_mm,
+        )
+        .map_err(|error| planar_at(ctx, "selected floor outline", error))?;
+
+        // Free edges stay open: only the part that stands above the tip
+        // gets a cutter offset. Vertical faces have zero projected area.
+        // On a closed part their material-side projection is already
+        // supplied by the cap or overhanging geometry above them.
+        let radius = ctx.cutter.profile().max_radius();
+        let near = region
+            .bounds()
+            .expanded(radius + wall + 4.0 * options.tolerance_mm);
+        let obstacles: Vec<_> = self
+            .mesh
+            .triangles()
+            .iter()
+            .map(|triangle| triangle.map(|vertex| self.local[vertex as usize]))
+            .filter(|triangle| {
+                triangle.iter().any(|p| p.z > tip + self.epsilon)
+                    && near.intersects(&Aabb2::from_points(triangle.map(Point3::truncate)))
+                    && has_area(triangle.map(Point3::truncate))
+            })
+            .collect();
+
+        region = self.subtract_shadow(
+            ctx,
+            region,
+            &obstacles,
+            [tip + corner, f64::INFINITY],
+            radius + wall,
+            options,
+        )?;
+        if corner == 0.0 || region.components().is_empty() {
+            return Ok(region);
+        }
+
+        // The bull nose radius increases monotonically over the corner, then
+        // is constant. Clip the mesh to bands spaced in radius, using the exact
+        // circle inverse to place their Z boundaries. Dilating each band by
+        // its upper radius conservatively bounds the true cutter footprint.
+        let radial_error = ctx.tolerance.share(ToleranceStage::Contact) * 0.5;
+        let count = (corner / radial_error).ceil().max(1.0);
+        let low_obstacles: Vec<_> = obstacles
+            .into_iter()
+            .filter(|triangle| triangle.iter().any(|point| point.z < tip + corner))
+            .collect();
+        if low_obstacles.is_empty() {
+            return Ok(region);
+        }
+        if !count.is_finite() || count > 8192.0 {
+            return Err(invalid(
+                ctx,
+                "The bull-nose corner requires more resolution than this finish tolerance supports.",
+            ));
+        }
+        let elevation = |radial: f64| {
+            let radial = radial.min(corner);
+            tip + radial * radial / (corner + ((corner - radial) * (corner + radial)).sqrt())
+        };
+        for band in (1..=count as u32).rev() {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let high = corner * f64::from(band) / count;
+            let low = corner * f64::from(band - 1) / count;
+            let upper_radius = ctx
+                .cutter
+                .profile()
+                .radius_at(elevation(high) - tip)
+                .unwrap_or(radius - corner + high);
+            region = self.subtract_shadow(
+                ctx,
+                region,
+                &low_obstacles,
+                [elevation(low), elevation(high)],
+                upper_radius + wall,
+                options,
+            )?;
+            if region.components().is_empty() {
+                break;
+            }
+        }
+        Ok(region)
+    }
+
+    fn subtract_shadow(
+        &self,
+        ctx: &PatternCtx<'_>,
+        region: Region2,
+        obstacles: &[[Point3; 3]],
+        [low, high]: [f64; 2],
+        radius: f64,
+        options: OffsetOptions,
+    ) -> Result<Region2, PlanError> {
+        let shadow = Region2::from_projected_triangles(
+            obstacles
+                .iter()
+                .filter(|triangle| {
+                    triangle.iter().any(|point| point.z > low + self.epsilon)
+                        && triangle.iter().any(|point| point.z <= high)
+                })
+                .flat_map(|triangle| {
+                    let lower = clip(triangle, low, true);
+                    let clipped = if high.is_finite() {
+                        clip(&lower, high, false)
+                    } else {
+                        lower
+                    };
+                    let first = clipped.first().copied().unwrap_or(Point3::ZERO).truncate();
+                    (1..clipped.len().saturating_sub(1))
+                        .map(move |i| [first, clipped[i].truncate(), clipped[i + 1].truncate()])
+                })
+                .filter(|triangle| has_area(*triangle)),
+            options.tolerance_mm,
+        )
+        .map_err(|error| planar_at(ctx, "shadow of the part above the floor", error))?;
+        if shadow.components().is_empty() {
+            return Ok(region);
+        }
+        let padding = 4.0 * options.tolerance_mm + shadow.approximation().total_error_mm();
+        let exclusion = shadow
+            .offset(radius + padding, options)
+            .map_err(|error| planar_at(ctx, "wall clearance offset", error))?
+            .region;
+        combine(ctx, &region, &exclusion, BooleanOp::Difference, options)
+    }
+}
+
+fn has_area([a, b, c]: [Point2; 3]) -> bool {
+    (b - a).perp_dot(c - a).abs()
+        > 64.0 * f64::EPSILON * (b - a).length_squared().max((c - a).length_squared())
+}
+
+fn clip(polygon: &[Point3], z: f64, above: bool) -> Vec<Point3> {
+    let mut output = Vec::with_capacity(5);
+    let inside = |p: Point3| if above { p.z >= z } else { p.z <= z };
+    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        if inside(a) != inside(b) && a.z != z && b.z != z {
+            // A shared edge yields the same intersection in either winding.
+            let (low, high) = if a.z < b.z { (a, b) } else { (b, a) };
+            let mut point = low.lerp(high, (z - low.z) / (high.z - low.z));
+            point.z = z;
+            output.push(point);
+        }
+        if inside(b) {
+            output.push(b);
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_camcore::chart::PlaneChart;
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{FaceId, FaceInfo, glam::DQuat, tolerance::ToleranceBudget};
+    use chipwise_toolpath::OpId;
+
+    use super::*;
+
+    #[test]
+    fn floor_shadow_uses_bull_corner_at_the_programmed_axial_allowance() {
+        // A short ledge above the floor intersects the torus, below the flank.
+        let rectangle = |x0, x1, z| {
+            [
+                Point3::new(x0, 0.0, z),
+                Point3::new(x1, 0.0, z),
+                Point3::new(x1, 10.0, z),
+                Point3::new(x0, 10.0, z),
+            ]
+        };
+        let mesh = TriMesh::new(
+            [rectangle(0.0, 10.0, 0.0), rectangle(4.0, 10.0, 0.2)].concat(),
+            vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+            vec![FaceId(1), FaceId(1), FaceId(2), FaceId(2)],
+            [FaceId(1), FaceId(2)]
+                .into_iter()
+                .map(|id| FaceInfo {
+                    id,
+                    hint: SurfaceHint::Freeform,
+                })
+                .collect(),
+            Default::default(),
+        )
+        .unwrap();
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(
+            CutterShape::Bull {
+                diameter: 2.0,
+                corner_radius: 0.5,
+            },
+            3.0,
+        )
+        .unwrap();
+        let budget = ToleranceBudget::finishing();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let geometry = Floors::new(&mesh, frame.inverse());
+        for (axial, x_boundary) in [(0.0, 2.95), (0.1, 3.05)] {
+            let level = geometry
+                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .unwrap()
+                .remove(0);
+            let region = geometry
+                .region(&ctx, level, axial, 0.5, 0.15, OffsetOptions::default())
+                .unwrap();
+            assert!(region.signed_clearance(Point2::new(x_boundary - 0.002, 5.0)) > 0.0);
+            assert!(region.signed_clearance(Point2::new(x_boundary + 0.002, 5.0)) < 0.0);
+            assert!(
+                region.signed_clearance(Point2::new(0.01, 5.0)) > 0.0,
+                "Free edge stays accessible"
+            );
+        }
+    }
+}

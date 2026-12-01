@@ -163,6 +163,11 @@ pub enum EntryStyle {
         /// Maximum descent angle.
         ramp_angle: f64,
     },
+    /// Descend by following the checked planar cut in alternating directions.
+    RampFollowingPass {
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
     /// Extend backward along the pass into air before cutting the approach.
     FromOutsideStock {
         /// Maximum backward extension.
@@ -310,7 +315,8 @@ impl LinkOptions {
                     ramp_angle,
                 } => positive(*radius_fraction) && angle(*ramp_angle),
                 EntryStyle::RampAlongPass { ramp_angle }
-                | EntryStyle::RampZigzag { ramp_angle } => angle(*ramp_angle),
+                | EntryStyle::RampZigzag { ramp_angle }
+                | EntryStyle::RampFollowingPass { ramp_angle } => angle(*ramp_angle),
                 EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
                 EntryStyle::Predrilled { points } => points.iter().all(|p| p.is_finite()),
                 EntryStyle::Plunge => true,

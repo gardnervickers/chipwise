@@ -152,8 +152,9 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
-    /// Optionally generate exact, already located poses using the part and tool
-    /// assembly. These passes must supply surface witnesses for face filters.
+    /// Optionally generate passes using the part and tool assembly. The pattern
+    /// handles face selection itself for check-only guides. Explicit pose
+    /// passes can supply surface witnesses for the resolver's face filters.
     /// The resolver still applies containment, avoid, machine, and clearance
     /// checks. Ordinary patterns use the chart-based generation methods.
     fn generate_scene_poses(

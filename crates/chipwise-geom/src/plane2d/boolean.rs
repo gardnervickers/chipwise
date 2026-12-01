@@ -3,9 +3,9 @@
 // Ported from camlib src/planar.rs at d05c0df. See LICENSE.camlib.md.
 
 use super::{Approximation, OffsetOptions, Plane2dError, Region2, Result, kernel};
-use crate::Point2;
+use crate::{Aabb2, Point2};
 use cavalier_contours::polyline::{self, *};
-use clipper2_rust::{ClipType, Clipper64, FillRule};
+use clipper2_rust::{ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType};
 use serde::{Deserialize, Serialize};
 
 mod difference;
@@ -191,4 +191,62 @@ fn integer_boolean(
     approximation.chord_error_mm += chord;
     approximation.quantization_grid_mm += grid;
     kernel::integer_result(closed, origin, grid, tol, approximation)
+}
+
+pub(super) fn union_projected_triangles(triangles: &[[Point2; 3]], tol: f64) -> Result<Region2> {
+    let bounds = Aabb2::from_points(triangles.iter().flatten());
+    let origin = kernel::origin(bounds);
+    let grid = (tol / 128.0).max(1.0e-9);
+    let mut subject = Vec::with_capacity(triangles.len());
+    for &[a, b, c] in triangles {
+        let coordinate = |p| kernel::integer_coordinate(p, origin, grid);
+        let (a, mut b, mut c) = (coordinate(a)?, coordinate(b)?, coordinate(c)?);
+        let cross = i128::from(b.x - a.x) * i128::from(c.y - a.y)
+            - i128::from(b.y - a.y) * i128::from(c.x - a.x);
+        if cross < 0 {
+            std::mem::swap(&mut b, &mut c);
+        }
+        if cross != 0 {
+            subject.push(vec![a, b, c]);
+        }
+    }
+    let mut clipper = Clipper64::new();
+    clipper.add_subject(&subject);
+    clipper.set_preserve_collinear(false);
+    let mut closed = Vec::new();
+    if !clipper.execute(ClipType::Union, FillRule::NonZero, &mut closed, None) {
+        return Err(Plane2dError::Kernel("integer triangle union failed"));
+    }
+    let approximation = Approximation {
+        quantization_grid_mm: grid,
+        ..Approximation::default()
+    };
+    if let Ok(region) = kernel::integer_result(closed.clone(), origin, grid, tol, approximation) {
+        return Ok(region);
+    }
+    // A union from close tessellation seams can still contain a slit or a
+    // hole touching the outer loop. Close tolerance-sized contacts before
+    // asking the region type for simple closed boundaries.
+    let dilation = tol * 0.5;
+    let chord = tol / 16.0;
+    let mut offset = ClipperOffset::new(2.0, chord / grid, false, false);
+    offset.add_paths(&closed, JoinType::Round, EndType::Polygon);
+    let mut repaired = Vec::new();
+    offset.execute(dilation / grid, &mut repaired);
+    if offset.error_code() != 0 {
+        return Err(Plane2dError::Kernel(
+            "triangle union could not close tessellation seams",
+        ));
+    }
+    kernel::integer_result(
+        repaired,
+        origin,
+        grid,
+        tol,
+        Approximation {
+            chord_error_mm: chord,
+            quantization_grid_mm: 2.0 * grid,
+            normalization_error_mm: dilation,
+        },
+    )
 }
