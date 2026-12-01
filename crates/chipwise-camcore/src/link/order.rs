@@ -109,6 +109,7 @@ pub(super) fn order(
         }
         let unsplit = pass.split_before.is_none() && pass.split_after.is_none();
         let mut reversible = options.allow_reverse
+            && pass.info.wear.is_none()
             && (options.ordering == OrderingMode::ShortestLink
                 || options.winding_balance.is_some())
             && unsplit

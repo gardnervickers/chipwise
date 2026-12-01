@@ -4,6 +4,8 @@ mod coupons;
 mod oracle;
 #[path = "contour/stock.rs"]
 mod stock;
+#[path = "contour/wear.rs"]
+mod wear;
 
 use std::collections::BTreeSet;
 
@@ -18,7 +20,7 @@ use chipwise_geom::{
     Curve3, Point2, Point3, PointIn, Rigid, Unit3, Vec3,
     plane2d::{Contour2, Seg2, TabPlacement, TabShape},
 };
-use chipwise_ops_prismatic::contour::{Compensation, Lead, Side, Tabs};
+use chipwise_ops_prismatic::contour::{Lead, Side, Tabs};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use coupons::{boss, compound_mount, groove, inside_pocket, lead_plate, tab_coupon};
@@ -158,51 +160,6 @@ fn wrong_side_and_missing_radius_gouge_in_replay() {
         let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
         oracle::fails(&case, path, &run, "gouge/tolerance");
     }
-}
-
-#[test]
-fn nominal_radius_in_wear_mode() {
-    let (case, mut contour) = inside_pocket();
-    let run = Run::xyz();
-    let chart = oracle::plane();
-    let computer = plan(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
-    contour.compensation = Compensation::Wear;
-    let wear = plan(&case, &contour, &run, &Fixed(Unit3::Z), &chart).unwrap();
-    assert_eq!(
-        cuts(&computer)
-            .map(|movement| movement.curve.clone())
-            .collect::<Vec<_>>(),
-        cuts(&wear)
-            .map(|movement| movement.curve.clone())
-            .collect::<Vec<_>>(),
-    );
-    let tool_radius = case.tools[0].simulator().unwrap().diameter / 2.0;
-    let nominal_radius = coupons::POCKET_RADIUS - tool_radius;
-    assert!(cuts(&wear).all(|movement| {
-        (movement.curve.start().truncate().length() - nominal_radius).abs() < 1e-8
-    }));
-}
-
-#[test]
-#[ignore = "TCP posting does not interpret canonical cutter compensation"]
-fn wear_compensation_is_enabled_and_cancelled_in_nc() {
-    let (mut case, mut contour) = inside_pocket();
-    let run = Run::xyz();
-    contour.compensation = Compensation::Wear;
-    let path = plan(&case, &contour, &run, &Fixed(Unit3::Z), &oracle::plane()).unwrap();
-    oracle::assign(&mut case, path, &["pocket-wall"]);
-    let nc = oracle::post(&case, &run);
-    let lines: Vec<_> = nc.lines().collect();
-    let on = lines.iter().position(|line| {
-        line.split_whitespace()
-            .any(|word| matches!(word, "G41" | "G42"))
-    });
-    let on = on.expect("enable wear compensation on the lead");
-    assert!(
-        lines[on + 1..]
-            .iter()
-            .any(|line| line.split_whitespace().any(|word| word == "G40"))
-    );
 }
 
 #[test]

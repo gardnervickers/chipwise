@@ -21,6 +21,7 @@ const floors = num('leaveFloors','Leave on floors','mm');
 const engagement = num('radialEngagementPct','Radial engagement','%');
 const ra = num('ra','Surface finish Ra','µm');
 const lead = num('lead','Lead in/out','mm');
+const profileLeads = choices(['line','Line'],['arc','Arc'],['arc_with_line','Arc with line'],['none','None']);
 const entry = select('entry','Entry',options('helix','ramp','plunge'));
 const pocket = [engagement,stepdown,direction,walls,floors,entry,['restFrom','Rest from',{}]];
 const rough = [engagement,stepdown,stepover,direction,walls,floors];
@@ -41,8 +42,9 @@ const strategies = {
     num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
     select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
     num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,num('breakthrough','Breakthrough','mm'),
-    select('leadInType','Lead in',options('line','arc','none')),num('leadInSize','Lead-in length or radius','mm'),
-    select('leadOutType','Lead out',options('line','arc','none')),num('leadOutSize','Lead-out length or radius','mm'),
+    select('compensation','Compensation',options('computer','wear')),
+    select('leadInType','Lead in',profileLeads),num('leadInSize','Lead-in length or radius','mm'),
+    select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
     ['profileStart','Start point (auto or X, Y)',{}]],
   wallFinish:[direction,stepdown,ra],
   flatFinish:[ra,stepover,pattern,passAngle,linking,direction,num('leave','Stock to leave','mm'),
@@ -64,7 +66,7 @@ const common = [
   num('stickout','Stickout','mm'),num('clearance','Clearance Z','mm'),num('retract','Retract Z','mm'),lead,
   select('coolant','Coolant',choices(['job','Job setting'],...coolantModes)),
 ];
-const advancedProfile = new Set(['breakthrough','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
+const advancedProfile = new Set(['breakthrough','compensation','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
 
 function operationKind(s, kind) {
   return s.operationKinds?.find((entry) => entry.id === kind);

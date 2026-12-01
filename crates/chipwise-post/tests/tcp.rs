@@ -28,6 +28,8 @@ mod events;
 mod simultaneous;
 #[path = "tcp/timing.rs"]
 mod timing;
+#[path = "tcp/wear.rs"]
+mod wear;
 
 struct Job {
     machine: MachineModel,

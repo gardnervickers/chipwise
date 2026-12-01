@@ -152,6 +152,10 @@ pub trait Dialect: Send + Sync {
     }
     /// Capabilities and fixed blocks.
     fn descriptor(&self) -> Descriptor;
+    /// Accepts G41/G42 with a tool-number D register for diameter wear.
+    fn supports_wear_compensation(&self) -> bool {
+        false
+    }
     /// Select and validate the controller's TCP switches.
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String>;
 }
@@ -196,6 +200,9 @@ impl Dialect for Iso {
     fn descriptor(&self) -> Descriptor {
         ISO
     }
+    fn supports_wear_compensation(&self) -> bool {
+        true
+    }
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
         if !options.controller.is_empty() {
             return Err("ISO TCP does not define additional controller options".into());
@@ -239,6 +246,9 @@ impl Dialect for LinuxCnc {
             cycles: &CYCLES[..6],
             ..ISO
         }
+    }
+    fn supports_wear_compensation(&self) -> bool {
+        true
     }
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
         if !options.controller.is_empty() {

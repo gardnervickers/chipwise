@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
-use chipwise_toolpath::{MoveKind, PoseSample};
+use chipwise_toolpath::{MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
 
 use crate::pipeline::{PlanError, ResolvedPass};
 
@@ -19,7 +19,20 @@ const MAX_ENTRY_TURNS: u32 = 256;
 pub(super) struct Lead {
     pub(super) outer: ToolPose,
     pub(super) motion: Option<Motion>,
+    pub(super) extension: Option<Motion>,
     pub(super) selection: LeadSelection,
+}
+
+impl Lead {
+    pub(super) fn motions(self, incoming: bool) -> impl Iterator<Item = Motion> {
+        if incoming {
+            [self.extension, self.motion]
+        } else {
+            [self.motion, self.extension]
+        }
+        .into_iter()
+        .flatten()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -87,7 +100,7 @@ impl EndFrame {
         }
     }
 
-    fn lead(self, style: LeadStyle, size: f64, side: Vec3, incoming: bool) -> Option<Motion> {
+    fn lead(self, style: LeadStyle, size: f64, side: Vec3, incoming: bool) -> Option<Lead> {
         let p = self.pose.tip;
         let u = self.pose.axis.get();
         let t = self.tangent.get();
@@ -98,9 +111,13 @@ impl EndFrame {
             Curve3::line(a, b).ok()
         };
         let curve = match style {
-            LeadStyle::TangentArc { radius, vertical } => {
+            LeadStyle::TangentArc { radius, .. } | LeadStyle::TangentArcWithLine { radius, .. } => {
                 let r = radius * size;
-                let side = if vertical { u } else { side };
+                let side = if matches!(style, LeadStyle::TangentArc { vertical: true, .. }) {
+                    u
+                } else {
+                    side
+                };
                 let (a, b) = endpoints(p + (t * direction + side) * r);
                 Curve3::arc_from_center(a, b, p + side * r, Unit3::new(t.cross(side))?, CURVE_EPS)
                     .ok()
@@ -123,10 +140,35 @@ impl EndFrame {
             }
             LeadStyle::None => None,
         }?;
-        Some(Motion {
+        let motion = Motion {
             axis: self.pose.axis,
             curve,
             kind: MoveKind::Lead,
+        };
+        let outer_end = |motion: Motion| {
+            if incoming {
+                motion.start()
+            } else {
+                motion.end()
+            }
+        };
+        let end = outer_end(motion);
+        let extension = if let LeadStyle::TangentArcWithLine { length, .. } = style {
+            let outside = end.tip + side * (length * size);
+            let (from, to) = if incoming {
+                (outside, end.tip)
+            } else {
+                (end.tip, outside)
+            };
+            Some(Motion::line(from, to, self.pose.axis, MoveKind::Lead)?)
+        } else {
+            None
+        };
+        Some(Lead {
+            outer: extension.map_or(end, outer_end),
+            motion: Some(motion),
+            extension,
+            selection: LeadSelection::None,
         })
     }
 }
@@ -138,10 +180,12 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
     } else {
         &samples[samples.len() - 1]
     };
-    if pass.info.prepared_entry {
+    let wear = pass.info.wear.is_some();
+    if pass.info.prepared_entry && !wear {
         return vec![Lead {
             outer: at(sample),
             motion: None,
+            extension: None,
             selection: LeadSelection::None,
         }];
     }
@@ -174,26 +218,43 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
                     2
                 },
             ) {
-                if let Some(motion) = frame.lead(style, scale, side, incoming) {
-                    candidates.push(Lead {
-                        outer: if incoming {
-                            motion.start()
-                        } else {
-                            motion.end()
-                        },
-                        motion: Some(motion),
-                        selection: LeadSelection::Style { index, scale },
-                    });
+                if let Some(mut lead) = frame.lead(style, scale, side, incoming)
+                    && (!wear || valid_wear_lead(lead, incoming, checks))
+                {
+                    lead.selection = LeadSelection::Style { index, scale };
+                    candidates.push(lead);
                 }
             }
         }
     }
-    candidates.push(Lead {
-        outer: at(sample),
-        motion: None,
-        selection: terminal,
-    });
+    if !wear {
+        candidates.push(Lead {
+            outer: at(sample),
+            motion: None,
+            extension: None,
+            selection: terminal,
+        });
+    }
     candidates
+}
+
+fn valid_wear_lead(lead: Lead, incoming: bool, checks: &Checks<'_, '_, '_>) -> bool {
+    let Some(transition) = lead.extension.or(lead.motion) else {
+        return false;
+    };
+    let delta = transition.curve.end() - transition.curve.start();
+    let minimum = if incoming {
+        MAX_WEAR_RADIUS_MM
+    } else {
+        2.0 * MAX_WEAR_RADIUS_MM
+    };
+    let post_allowance = checks
+        .env
+        .tolerance
+        .share(chipwise_geom::tolerance::ToleranceStage::Post);
+    matches!(transition.curve, Curve3::Line { .. })
+        && delta.dot(transition.axis.get()).abs() <= CURVE_EPS
+        && delta.length() > minimum + post_allowance
 }
 
 pub(super) struct Access {
@@ -230,15 +291,36 @@ pub(super) fn candidates(
     checks: &Checks<'_, '_, '_>,
     pass: &ResolvedPass,
     index: usize,
+    lead: Option<Lead>,
 ) -> Result<Vec<Access>, PlanError> {
     let samples = &pass.samples;
-    let target = at(&samples[0]);
+    let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
     let rise = (checks.stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
-    let frame = EndFrame::new(pass, true);
+    let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
+    let frame = if let Some(motion) = first_lead {
+        let tangent = motion.curve.tangent_at(0.0);
+        Unit3::new(target.axis.get().cross(tangent.get())).map(|side| EndFrame {
+            pose: target,
+            tangent,
+            side,
+        })
+    } else {
+        EndFrame::new(pass, true)
+    };
     let diameter = 2.0 * checks.env.assembly.cutter().profile().max_radius();
     let mut choices = Vec::new();
     let style = &checks.options.entry[index];
+    // The linear portion of the selected lead supplies a checked ramp runway.
+    // Other entry styles use the cut endpoint and its frame.
+    if lead.is_some()
+        && !matches!(
+            style,
+            EntryStyle::RampAlongPass { .. } | EntryStyle::RampZigzag { .. }
+        )
+    {
+        return Ok(choices);
+    }
     let mut add = |path: Vec<Motion>| {
         if let Some(first) = path.first() {
             choices.push(Access {
@@ -284,13 +366,18 @@ pub(super) fn candidates(
         EntryStyle::RampAlongPass { ramp_angle } | EntryStyle::RampZigzag { ramp_angle } => {
             if let Some(frame) = frame {
                 let length = rise / ramp_angle.tan();
-                let travel = straight_run(
-                    pass,
-                    frame,
-                    checks
-                        .env
-                        .tolerance
-                        .share(chipwise_geom::tolerance::ToleranceStage::Contact),
+                let travel = first_lead.map_or_else(
+                    || {
+                        straight_run(
+                            pass,
+                            frame,
+                            checks
+                                .env
+                                .tolerance
+                                .share(chipwise_geom::tolerance::ToleranceStage::Contact),
+                        )
+                    },
+                    |motion| motion.curve.length(),
                 );
                 if length <= travel {
                     if let Some(motion) = Motion::line(

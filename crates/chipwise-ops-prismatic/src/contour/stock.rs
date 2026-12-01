@@ -440,14 +440,14 @@ impl Contour {
                                 clip_ring(&ring, &incoming.region, radius + air_margin, tol)
                                     .map_err(geometry_error)?
                             {
-                                if access.is_closed() {
+                                if access.is_closed() && info.wear.is_none() {
                                     add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
                                         .map_err(geometry_error)?;
                                 } else {
                                     path.segments = access.segments().to_vec();
                                 }
                             }
-                        } else {
+                        } else if info.wear.is_none() {
                             add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
                                 .map_err(geometry_error)?;
                         }

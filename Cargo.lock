@@ -471,6 +471,7 @@ dependencies = [
  "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-sim",

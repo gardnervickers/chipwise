@@ -1,5 +1,8 @@
 use super::*;
-use chipwise_camcore::axis::{AxisCtx, AxisFreedom, AxisRequest, Interpolated, PassPoint};
+use chipwise_camcore::{
+    axis::{AxisCtx, AxisFreedom, AxisRequest, Interpolated, LeadLean, PassPoint},
+    pipeline::{PlanOptions, Projection, resolve_with_stats},
+};
 
 struct AimAt(Point3);
 
@@ -269,6 +272,48 @@ fn unresolvable_policy_reports_tolerance_at_the_refinement_depth_cap() {
     assert_eq!(error.stage, Stage::AxisPolicy);
     assert_eq!(error.kind, PlanErrorKind::ToleranceNotAchievable);
     assert!(error.location.is_some_and(|p| (p.x - 0.137).abs() < 0.001));
+}
+
+#[test]
+fn converged_contact_axes_with_a_jump_get_one_sided_pieces() {
+    struct ContactJump;
+    impl AxisPolicy for ContactJump {
+        fn axis(&self, at: &PassPoint, ctx: &AxisCtx<'_>) -> AxisRequest {
+            if at.contact_normal.is_some() {
+                Discontinuous.axis(at, ctx)
+            } else {
+                AxisRequest::new(at.chart_normal, AxisFreedom::Flexible)
+            }
+        }
+
+        fn needs_contact_normal(&self) -> bool {
+            true
+        }
+    }
+
+    let (part, assembly, chart) = (flat_part(), ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let result = resolve(
+        &op(&chart, &linear_guide(), &ContactJump),
+        &env(&bvh, &scene, &assembly, &Admissible::All),
+    )
+    .unwrap();
+    let [left, right] = result.passes.as_slice() else {
+        panic!("expected two one-sided pieces");
+    };
+    assert_eq!(left.split_after, Some(SplitReason::PolicyDiscontinuity));
+    assert_eq!(right.split_before, Some(SplitReason::PolicyDiscontinuity));
+    let a = *left.guide_parameters.as_ref().unwrap().last().unwrap();
+    let b = right.guide_parameters.as_ref().unwrap()[0];
+    assert!(a < 4.137 && b >= 4.137);
+    assert!(b - a <= BUDGET.share(ToleranceStage::Contact) / 8.0);
+    for (pass, row) in [(left, -2.0), (right, 2.0)] {
+        assert!(pass.samples.iter().all(|sample| {
+            axis_error_mm(sample.axis, row_axis(row), assembly.reach())
+                <= BUDGET.share(ToleranceStage::Orientation)
+        }));
+    }
 }
 
 struct FeedLean(f64);
@@ -636,6 +681,80 @@ fn contact_policy_with_no_fixed_point_reports_its_sample() {
     assert_eq!(error.stage, Stage::AxisPolicy);
     assert_eq!(error.kind, PlanErrorKind::ToleranceNotAchievable);
     assert_eq!(error.location, Some(Point3::new(-4.0, 0.0, -1.0)));
+}
+
+#[test]
+fn ball_lead_lean_splits_a_concave_crease_between_certified_shoulders() {
+    let half_angle = 15.0_f64.to_radians();
+    let z = 4.0 * half_angle.tan();
+    let part = mesh(
+        vec![
+            Point3::new(-4.0, -3.0, z),
+            Point3::new(0.0, -3.0, 0.0),
+            Point3::new(4.0, -3.0, z),
+            Point3::new(-4.0, 3.0, z),
+            Point3::new(0.0, 3.0, 0.0),
+            Point3::new(4.0, 3.0, z),
+        ],
+        vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
+    );
+    let (assembly, chart) = (ball(), chart());
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let pattern = guide(&[Point3::new(-2.0, 0.0, -0.5), Point3::new(2.0, 0.0, -0.5)]);
+    let mut job = op(
+        &chart,
+        &pattern,
+        &LeadLean {
+            lead: 0.12,
+            lean: 0.0,
+        },
+    );
+    job.projection = Projection::Fixed(Unit3::Z);
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let (resolved, stats) =
+                    resolve_with_stats(&job, &env, &PlanOptions::default()).unwrap();
+                (resolved, stats.work)
+            })
+    };
+    let (resolved, work) = run(1);
+    assert_eq!((resolved.clone(), work), run(4));
+    assert_eq!(work.policy_splits, 1);
+    let [left, right] = resolved.passes.as_slice() else {
+        panic!(
+            "expected the two certified crease shoulders, got {:?}",
+            resolved
+                .passes
+                .iter()
+                .map(|pass| (pass.split_before, pass.split_after))
+                .collect::<Vec<_>>()
+        );
+    };
+    assert_eq!(left.split_after, Some(SplitReason::PolicyDiscontinuity));
+    assert_eq!(right.split_before, Some(SplitReason::PolicyDiscontinuity));
+    let left_s = left.guide_parameters.as_ref().unwrap();
+    let right_s = right.guide_parameters.as_ref().unwrap();
+    assert_eq!(left_s[0], 0.0);
+    assert_eq!(right_s.last().copied(), Some(4.0));
+    // The ball center shifts by radius * axis.x. Around the join,
+    // either flank's requested axis casts the ball onto the other flank.
+    let gap = right_s[0] - left_s.last().unwrap();
+    assert!(gap > 0.1 && gap < 0.35, "{gap}");
+    for (piece, tilt) in [(left, 0.12 + half_angle), (right, 0.12 - half_angle)] {
+        let expected = Unit3::new(Vec3::new(tilt.sin(), 0.0, tilt.cos())).unwrap();
+        for sample in &piece.samples {
+            assert!(
+                axis_error_mm(sample.axis, expected, assembly.reach())
+                    <= BUDGET.share(ToleranceStage::Orientation)
+            );
+        }
+    }
 }
 
 #[test]
