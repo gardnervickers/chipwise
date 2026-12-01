@@ -595,11 +595,15 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
             let z = hole["top_z"].as_f64()?;
             let diameter = hole["diameter"].as_f64()?;
             let depth = (diameter * 0.1).clamp(0.1, 0.8);
-            Some(json!({
+            let mut spot = json!({
                 "kind": "spot", "target_key": format!("spot-{z}-{diameter}"),
                 "diameter":diameter, "top_z":z, "depth_z":r(z - depth),
                 "centers":hole["centers"], "features":hole["features"],
-            }))
+            });
+            if hole["thread"]["optional_thread"] == false {
+                spot["thread"] = hole["thread"].clone();
+            }
+            Some(spot)
         })
         .collect()
 }
