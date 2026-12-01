@@ -9,6 +9,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, ComponentKind, SegmentRole};
 use chipwise_geom::{Aabb3, Point3, Vec3};
+use chipwise_sim::stock::PoseMove;
 use chipwise_toolpath::Pose;
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +132,13 @@ fn scene_collisions(
     Ok(found)
 }
 
+#[derive(Default)]
+struct ClearanceBatch<'a> {
+    moves: Vec<&'a PoseMove>,
+    curves: Vec<LinearMove>,
+    chord_bound_mm: f64,
+}
+
 pub(super) fn collect_collisions(
     scene: &ClearanceScene<'_>,
     assembly: &Assembly,
@@ -140,8 +148,7 @@ pub(super) fn collect_collisions(
     separation: Option<(&[Aabb3], &[BoundingCylinder])>,
     found: &mut Vec<FixtureCollision>,
 ) -> Result<(), Error> {
-    let mut moves = Vec::new();
-    let mut curves = Vec::new();
+    let mut batches = [ClearanceBatch::default(), ClearanceBatch::default()];
     for (movement, source) in motion.moves.iter().zip(&motion.origins) {
         if movement.tool != Some(tool) {
             continue;
@@ -153,43 +160,58 @@ pub(super) fn collect_collisions(
         let curve = LinearMove::new(tool_pose(source.from), tool_pose(source.to), assembly)
             .map_err(oracle_error)?;
         if separation.is_some_and(|(bounds, bands)| {
-            swept_bounds_clear(&curve, bounds, bands, options.tolerance)
+            swept_bounds_clear(
+                &curve,
+                bounds,
+                bands,
+                options.tolerance + options.required_margin + source.chord_bound_mm,
+            )
         }) {
             continue;
         }
-        curves.push(curve);
-        moves.push(movement);
+        let batch = &mut batches[usize::from(source.chord_bound_mm > 0.0)];
+        batch.chord_bound_mm = batch.chord_bound_mm.max(source.chord_bound_mm);
+        batch.curves.push(curve);
+        batch.moves.push(movement);
     }
-    let results = swept_clearance_batch(scene, assembly, &curves, options);
-    for ((movement, curve), report) in moves.into_iter().zip(curves).zip(results) {
-        let unresolved = |s| {
-            (
-                s,
-                curve.pose(s).tip,
-                "fixture scene".into(),
-                "unresolved".into(),
-            )
+    for batch in batches.into_iter().filter(|batch| !batch.moves.is_empty()) {
+        // A fixed tool axis makes the chord error a translation bound for
+        // every point on the assembly. Reserve it in the clearance margin.
+        let options = SweepOptions {
+            required_margin: options.required_margin + batch.chord_bound_mm,
+            ..options
         };
-        let (s, point_mm, fixture, component) = match report.map_err(oracle_error)?.status {
-            SweepStatus::Clear => continue,
-            SweepStatus::Violation { s, report } => match report.worst {
-                Some(witness) => (
+        let results = swept_clearance_batch(scene, assembly, &batch.curves, options);
+        for ((movement, curve), report) in batch.moves.into_iter().zip(batch.curves).zip(results) {
+            let unresolved = |s| {
+                (
                     s,
-                    witness.witness_part_point,
-                    witness.obstacle_name,
-                    component_name(witness.tool_component).into(),
-                ),
-                None => unresolved(s),
-            },
-            SweepStatus::Unknown { s_range: [a, b] } => unresolved(a.midpoint(b)),
-        };
-        found.push(FixtureCollision {
-            line: movement.line,
-            time_s: movement.t0 + s * (movement.t1 - movement.t0),
-            point_mm,
-            fixture,
-            component,
-        });
+                    curve.pose(s).tip,
+                    "fixture scene".into(),
+                    "unresolved".into(),
+                )
+            };
+            let (s, point_mm, fixture, component) = match report.map_err(oracle_error)?.status {
+                SweepStatus::Clear => continue,
+                SweepStatus::Violation { s, report } => match report.worst {
+                    Some(witness) => (
+                        s,
+                        witness.witness_part_point,
+                        witness.obstacle_name,
+                        component_name(witness.tool_component).into(),
+                    ),
+                    None => unresolved(s),
+                },
+                SweepStatus::Unknown { s_range: [a, b] } => unresolved(a.midpoint(b)),
+            };
+            found.push(FixtureCollision {
+                line: movement.line,
+                time_s: movement.t0 + s * (movement.t1 - movement.t0),
+                point_mm,
+                fixture,
+                component,
+            });
+        }
     }
     Ok(())
 }

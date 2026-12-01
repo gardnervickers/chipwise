@@ -87,6 +87,12 @@ pub fn assign_feeds(
                 false
             }
             Span::ConstantAxis { moves, .. } => assign_moves(moves, feeds, policy),
+            Span::Spline { kind, feed, .. } => {
+                if policy.replace(*feed, kind.is_cutting()) {
+                    *feed = feeds.feed(*kind);
+                }
+                kind.is_cutting()
+            }
             Span::Simultaneous { samples, .. } => {
                 let mut cutting = false;
                 for sample in samples.iter_mut().skip(1) {

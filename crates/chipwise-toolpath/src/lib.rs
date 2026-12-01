@@ -7,6 +7,7 @@
 
 mod document;
 mod model;
+mod spline;
 mod validation;
 
 mod geometry {
@@ -15,4 +16,5 @@ mod geometry {
 
 pub use document::{DocumentError, ToolpathDocument};
 pub use model::*;
+pub use spline::{CubicSpline, SplineError, SplinePolyline};
 pub use validation::{ValidateOptions, ValidationCode, ValidationError};

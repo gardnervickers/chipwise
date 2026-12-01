@@ -581,6 +581,10 @@ mod tests {
                 Span::Simultaneous { samples, .. } => {
                     assert_eq!(samples[origin.item].tag, origin.tag)
                 }
+                Span::Spline { tag, .. } => {
+                    assert_eq!(origin.item, 0);
+                    assert_eq!(*tag, origin.tag);
+                }
                 Span::Cycle { holes, .. } => assert!(origin.item < holes.len()),
                 Span::Reposition { .. } => {}
                 Span::Event(_) => panic!("Event emitted a replay segment"),

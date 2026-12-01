@@ -591,6 +591,7 @@ fn replay_mold_rest(
             machine: "xyz",
             dialect: "linuxcnc-tcp",
             setup: Some("workbench"),
+            native_splines: false,
         },
     )
     .unwrap();
@@ -666,6 +667,7 @@ fn check_mold_pencil_residue(mut case: Case, post: &chipwise_camcheck::posted::P
             machine: "xyz",
             dialect: "linuxcnc-tcp",
             setup: Some("workbench"),
+            native_splines: false,
         },
     )
     .unwrap()

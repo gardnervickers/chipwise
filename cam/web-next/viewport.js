@@ -741,9 +741,9 @@ export class Viewport {
       const end = i === index ? fraction : 1;
       const sweep = sweepAt(timeline,i);
       const offset = i*timeline.joints.length;
-      let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI));
+      let steps = Math.max(1,Math.ceil(Math.abs(sweep)*12/Math.PI),timeline.splineSteps?.[i] ?? 0);
       // In TCP the trail is already in the part frame. Rotary motion only
-      // changes the tool axis there, so the tip needs arc tessellation alone.
+      // changes the tool axis there, so only curved tip paths need tessellation.
       if (timeline.interp[i] !== 1) {
         for (const { index:axis } of timeline.rotary) {
           const change = timeline.to[offset+axis] - timeline.from[offset+axis];

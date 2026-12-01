@@ -1,9 +1,10 @@
-use crate::Toolpath;
+use crate::{Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const FORMAT: &str = "chipwise-toolpath";
-const VERSION: u32 = 1;
+const LINEAR_VERSION: u32 = 1;
+const SPLINE_VERSION: u32 = 2;
 
 /// Versioned on-disk collection of part-frame toolpaths in millimetres.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11,7 +12,7 @@ const VERSION: u32 = 1;
 pub struct ToolpathDocument {
     /// File format identifier, `"chipwise-toolpath"`.
     pub format: String,
-    /// Schema version, currently 1.
+    /// Schema version. Version 2 adds spline spans to version 1.
     pub version: u32,
     /// Toolpaths in execution order, in the right-handed part frame.
     pub toolpaths: Vec<Toolpath>,
@@ -31,6 +32,8 @@ pub enum DocumentError {
         /// Identifier found in the document.
         found: String,
     },
+    /// A spline span appeared under the version 1 schema.
+    SplineRequiresVersion2,
     /// Unsupported schema version.
     UnsupportedVersion {
         /// Version found in the document.
@@ -45,9 +48,10 @@ impl fmt::Display for DocumentError {
             Self::WrongFormat { found } => {
                 write!(f, "Expected toolpath format {FORMAT:?}, found {found:?}")
             }
+            Self::SplineRequiresVersion2 => f.write_str("Spline spans require toolpath version 2"),
             Self::UnsupportedVersion { found } => write!(
                 f,
-                "Unsupported toolpath version {found}, expected {VERSION}"
+                "Unsupported toolpath version {found}, expected {LINEAR_VERSION} or {SPLINE_VERSION}"
             ),
         }
     }
@@ -64,25 +68,37 @@ impl From<serde_json::Error> for DocumentError {
 }
 
 impl ToolpathDocument {
-    /// Wraps part-frame toolpaths with the current format and schema version.
+    /// Wraps toolpaths in the oldest schema that can represent them.
     pub fn new(toolpaths: Vec<Toolpath>) -> Self {
         Self {
             format: FORMAT.to_owned(),
-            version: VERSION,
+            version: if has_splines(&toolpaths) {
+                SPLINE_VERSION
+            } else {
+                LINEAR_VERSION
+            },
             toolpaths,
         }
     }
 
     /// Writes canonical compact JSON for the part-frame toolpaths.
     pub fn to_json_string(&self) -> Result<String, DocumentError> {
-        check_header(&self.format, self.version)?;
+        self.check_schema()?;
         Ok(serde_json::to_string(self)?)
     }
 
     /// Writes canonical JSON with two-space indentation for the part-frame toolpaths.
     pub fn to_pretty_json_string(&self) -> Result<String, DocumentError> {
-        check_header(&self.format, self.version)?;
+        self.check_schema()?;
         Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    fn check_schema(&self) -> Result<(), DocumentError> {
+        check_header(&self.format, self.version)?;
+        if self.version == LINEAR_VERSION && has_splines(&self.toolpaths) {
+            return Err(DocumentError::SplineRequiresVersion2);
+        }
+        Ok(())
     }
 
     /// Reads part-frame toolpaths and checks the format and schema version.
@@ -90,7 +106,7 @@ impl ToolpathDocument {
     pub fn from_json_str(json: &str) -> Result<Self, DocumentError> {
         match serde_json::from_str::<Self>(json) {
             Ok(document) => {
-                check_header(&document.format, document.version)?;
+                document.check_schema()?;
                 Ok(document)
             }
             Err(error) => {
@@ -116,8 +132,16 @@ pub(crate) fn check_header(format: &str, version: u32) -> Result<(), DocumentErr
             found: format.to_owned(),
         });
     }
-    if version != VERSION {
+    if !matches!(version, LINEAR_VERSION | SPLINE_VERSION) {
         return Err(DocumentError::UnsupportedVersion { found: version });
     }
     Ok(())
+}
+
+fn has_splines(toolpaths: &[Toolpath]) -> bool {
+    toolpaths.iter().any(|path| {
+        path.spans
+            .iter()
+            .any(|span| matches!(span, Span::Spline { .. }))
+    })
 }
