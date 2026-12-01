@@ -55,7 +55,11 @@ impl NextPlanner for Planner {
                 "Facing feeds and spindle speed must be positive.".into(),
             ));
         }
-        let floor = number("floor_z_mm")?;
+        let floor = op.params["floor_z_mm"]
+            .get("value")
+            .and_then(Value::as_f64)
+            .filter(|floor| floor.is_finite())
+            .map_or_else(|| number("floor_z_mm"), Ok)?;
         let pattern_direction = match parameter(op, "pattern").and_then(Value::as_str) {
             Some("zigzag") => LineDirection::Zigzag,
             Some("parallel" | "one-way") => LineDirection::OneWay,

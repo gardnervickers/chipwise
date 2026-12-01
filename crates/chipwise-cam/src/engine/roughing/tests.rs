@@ -783,8 +783,8 @@ fn adaptive_clears_only_a_picked_pocket() {
         .iter()
         .filter(|p| p.x > -60.0 && p.x < -29.0 && p.y.abs() < 6.0)
         .count();
-    // Region growth is one cutter diameter, so allow the cutter radius on top.
-    let reach = 8.0 + 4.0 + 0.5;
+    // Air entry can extend from the open end in negative X.
+    let reach = 4.0 + 0.5;
     let stray: Vec<_> = cuts
         .iter()
         .filter(|p| p.x > -29.0 + reach || p.y.abs() > 6.0 + reach)
@@ -794,6 +794,6 @@ fn adaptive_clears_only_a_picked_pocket() {
         stray.is_empty(),
         "{} cuts away from the pocket, first {:?}",
         stray.len(),
-        stray[0]
+        stray.first()
     );
 }

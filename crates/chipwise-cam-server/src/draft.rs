@@ -1438,6 +1438,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("angle", "angle_deg"),
     ("finishStrategy", "finish_strategy"),
     ("floorZ", "floor_z_mm"),
+    ("totalDepth", "total_depth_mm"),
     ("slopeMin", "slope_from_deg"),
     ("slopeMax", "slope_to_deg"),
     ("floorOffset", "floor_offset_mm"),

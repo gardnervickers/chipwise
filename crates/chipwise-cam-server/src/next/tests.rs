@@ -31,6 +31,10 @@ use super::*;
 mod bottom_roughing;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/picked_facing.rs"]
+mod picked_facing;
+#[path = "tests/picked_roughing.rs"]
+mod picked_roughing;
 
 const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
