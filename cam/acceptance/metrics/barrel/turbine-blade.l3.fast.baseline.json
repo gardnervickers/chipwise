@@ -1,0 +1,26 @@
+{
+  "case_id": "coupon/turbine-blade/taper-barrel",
+  "tier": "fast",
+  "level": "l3",
+  "pitch_mm": 0.18,
+  "nominal_cycle_time_s": 894.247265,
+  "sweep_move_count": 38932,
+  "gouge_max_mm": 0.0,
+  "gouge_volume_mm3": 0.0,
+  "collisions": 0,
+  "cusp_height_mm": {
+    "airfoil-pressure": {
+      "max_mm": 0.129005,
+      "coverage": 1.0,
+      "max_gap_mm": 1.519318,
+      "penetration_mm": -0.052936
+    },
+    "airfoil-suction": {
+      "max_mm": 0.133029,
+      "coverage": 1.0,
+      "max_gap_mm": 1.519318,
+      "penetration_mm": -0.050574
+    }
+  },
+  "passed": true
+}
