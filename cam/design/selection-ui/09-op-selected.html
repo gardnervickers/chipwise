@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Merged screen at rest</title>
+<html lang="en"><head><meta charset="utf-8"><title>Operation selected</title>
 <link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
 <script src="mock.js"></script></head><body><script>
-shell({merged:1, sel:5, vp:'vp-rest2', mode:'Toolpaths',
- review:'tabs: 4 → 3 · timeline 44 px · stock data loads on first play',
- dock: dockBar({time:'0:00 <small>/ 18:49</small>', sel:'Dome top and dish', state:`<button class="btn link">3 not simulated</button>`}),
+shell({merged:1, sel:5, vp:'vp-sim-op', caption:'<span>Stock before operation 5 · 2–4 not cut</span>',
+ review:'real stock at the start of operation 5 · only its path and band',
+ dock: dockBar({ total:844, bands:DOME, time:'0:00 <small>/ 14:04</small>'}),
  inspector: heading(5,'Dome top and dish','Generated','ok')+`<div class="pbody op-inspector">
  <div class="sel-rows">${row('Faces','2 picked')}${row('Boundary','Whole part','def')}${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
  <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}

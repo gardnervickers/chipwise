@@ -1,11 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Playing one operation</title>
+<html lang="en"><head><meta charset="utf-8"><title>Alternative: stock after the operation</title>
 <link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
 <script src="mock.js"></script></head><body><script>
-shell({merged:1, sel:5, vp:'vp-sim-play', mode:'Stock', ops:{5:{ph:1}},
- review:'stock at 7:42 is real simulation output · no server request per scrub',
- dock: dockBar({playing:1, at:462, total:845, bands:[['Dome top and dish',0,845,'#45c06f']], time:'7:42 <small>/ 14:05</small>', state:'25×',
-  row2:`<span class="chip">Dome top and dish only ×</span>${stepBtns()}<span class="mono">T10  X 34.86  Y 47.05  Z −2.90</span>`}),
+shell({merged:1, sel:5, vp:'vp-sim-op-after', caption:'<span>Stock after operation 5 · 2–4 not cut</span>',
+ review:'alternative, not recommended: 09 shows the stock before',
+ dock: dockBar({ total:844, bands:DOME, at:844, time:'14:04 <small>/ 14:04</small>'}),
  inspector: heading(5,'Dome top and dish','Generated','ok')+`<div class="pbody op-inspector">
  <div class="sel-rows">${row('Faces','2 picked')}${row('Boundary','Whole part','def')}${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
  <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}

@@ -3,7 +3,7 @@
 Mockups: `*.html` (PNG in `screens/`). For sign-off before any product code changes.
 Dashed purple tags and the purple strip are reviewer notes, not UI. "server" and "engine" mark controls that
 cannot work today. Facts were checked on commit `e6c341a`, partly by driving a scratch server with the mold sample.
-Screens 08-11c add the merged workflow asked for on 30 November; see "Merged toolpaths and simulation".
+Screens 08-11c show simulation inside Toolpaths; see "Toolpaths with simulation".
 Part images are the real workbench viewport with drawn overlays. Where an overlay shows something Chipwise does not compute yet
 (boundaries, avoid, axes, wear band), it is drawn geometry, not output.
 
@@ -23,56 +23,101 @@ Part images are the real workbench viewport with drawn overlays. Where an overla
 
 The only theme in `cam/web-next` is dark, with a light viewport field. No light theme exists, so none is mocked.
 
-## Merged toolpaths and simulation
+## Toolpaths with simulation
 
-**Recommendation: merge, with 08 (a 44 px timeline always visible).** No correctness or posting rule depends on the Simulate tab today, so removing it removes no check. The alternative, 08b, shows the timeline only after a Simulate button. It is quieter, but hides finding markers and the out-of-date state, which are the reasons to merge.
+**Recommendation: selection drives everything (08, 09).** A setup shows all its paths over the stock before its first operation. An operation shows only its path over the stock it meets. Play runs what is selected, in place. No correctness or posting rule depends on the Simulate tab, so removing it removes no check.
+
+**Changed from the first merged draft.** Removed: Toolpaths/Stock switch, scope chip, second timeline row, "3 not simulated" link, dimmed bands of other operations, stock on first use. Added: selectable setup row with its own inspector, stock as the resting background, see-through stock while picking, stock caption. Screens 08b, the old 09 and 09b, and the merged 10 and 11 to 11c are replaced.
 
 ### What happens today (read in source, times measured on the mold sample)
 
 | Question | Fact |
 |---|---|
-| What runs when | Every edit plans inside the request, then verification starts by itself (`sessions.rs` `start_verification`). Verification **is** the simulation: both use one cache per revision and setup (`simulation_evidence`). Opening Simulate only downloads results (`app.js` `syncSimulation`). |
-| How long | Plan 0.1 to 11 s depending on what is downstream (boundary edit 6.6 s; stepover on the first operation 7.4 s). Check 0.25 to 0.9 s. Manifest 1.6 MB in 7 ms. Stock at 384: 54 MB in 0.1 s; at 192: 6.9 MB. Simulate tab ready 0.9 s after the click. |
-| Scrubbing | All in the browser. The volume stores when each voxel is removed. |
-| Can it be stale | Not playable when stale: the server answers 409 for an old revision and the client drops it when a newer revision is announced. Old **toolpaths** do stay on screen in full colour while planning (F12). |
-| Findings | Cutter in a rapid, shank or holder contact, and gouge carry operation, time and place. A refused operation has an operation but **no time**, and no toolpath, so it is not in the simulation. Fixtures and NC lines are deferred (`simulation.rs`). |
-| Acceptance | Only notes and stock-left warnings (`output/verification.rs` `can_accept`). Errors cannot be accepted. Gouge, collision, rapid and stock-left blockers can be overridden by typed confirmation in Post (`post_override_allowed`). Accepting is an edit: new revision, plan and check again. |
-| Posting | Needs a current check at this revision, no unresolved blocker, and an eligible export (`output.rs` `post`, `views.js` `canDownload`). Visiting Simulate is not a condition. |
-| Setups | One simulation per setup, each from 0:00. There is no whole-job timeline. Toolpaths shows all setups in one frame; Simulate shows one setup in its own frame, and switching reloads mesh, paths and features (`useDisplaySetup`). |
-| Inspectors | Toolpaths: the operation. Simulate: setup, problems, verification settings, jump list. |
+| What runs when | Every edit plans inside the request, then verification starts by itself (`sessions.rs` `start_verification`). Verification **is** the simulation: both use one cache per revision and setup (`simulation_evidence`). Opening Simulate only downloads results. |
+| How long | Plan 0.1 to 11 s depending on what is downstream (boundary edit 6.6 s; stepover on the first operation 7.4 s). Check 0.25 to 0.9 s. |
+| Stock at any moment | One volume per setup holds the removal time of every voxel. Another moment is one shader value, no request. Times are rounded up to 1/65534 of the setup's length (4 to 17 ms). |
+| Start of an operation | Manifest `ops[].t0,t1`, only for operations with a path. |
+| Can it be stale | The server answers 409 for an old revision and the client drops it when a newer one is announced. Old **toolpaths** stay in full colour while planning (F12). |
+| Findings | Rapid, shank or holder contact and gouge carry operation, time and place. A refused operation has no time and no path. Fixtures and NC lines are deferred (`simulation.rs`). |
+| Acceptance | Only notes and stock-left warnings (`can_accept`). Gouge, collision, rapid and stock-left blockers can be overridden by typed confirmation in Post. Accepting is an edit: new revision, plan and check again. |
+| Posting | Needs a current check at this revision, no unresolved blocker, and an eligible export. Visiting Simulate is not a condition. |
+| Picking | Rays hit the part only. Simulate disables picking and hides the Selection layer. |
+| Setups | One simulation per setup, each from 0:00. Toolpaths shows all setups in one frame; Simulate shows one, and switching reloads mesh, paths and features (`useDisplaySetup`). |
 
 ### Design
 
-1. **Tabs: Job setup, Toolpaths, Post (08).** The timeline sits under the viewport only, so tree and inspector keep their height. It needs the manifest at rest; stock loads on the first play, scrub or Stock click, to avoid 54 MB per edit.
-2. **Toolpaths or Stock (09).** One switch. Play or scrub turns Stock on; picking or opening a panel turns Toolpaths on and pauses, keeping the playhead. Tool, trail and colouring are under Display. Plain colour by default (F14).
-3. **Scope (09, 09b).** Selecting an operation highlights its band. Play from a selected operation plays only it, from the stock earlier operations left, and stops at its end; the chip's × returns to the setup. Whole-setup play never changes the selection: the tree marks the playhead with a triangle and the inspector stays where you are editing.
-4. **Findings (10).** Timed findings appear in three places with one jump: marker, tree row, inspector. Findings without a time (refusals) appear on the row and in the inspector as in 07, and as "3 not simulated" on the timeline, because the stock shown is as if those operations were skipped.
-5. **Editing (11, 11b, 11c).** An open panel changes nothing, so the simulation is current and says "Before this edit". After Apply: band hatched, playback off, time blank, stock hidden, old path grey and labelled, every row "…" because the server reports all operations as planning. When the plan returns: rows show old → new only where the time changed. Timeline and stock return once the check is done.
-6. **Keys.** Space and arrows drive the timeline only when focus is on the timeline or viewport; in the tree and in fields they keep their present meaning.
-7. **Where Simulate's inspector goes.** Problems: Readiness details for the job, inspector for the operation. Setup selector: the selected operation's setup. Colour and tolerance: Display. Run verification: Readiness details. Jump list: replaced by the tree. Machine or Part view: View menu, Part view at rest.
+1. **Setup selected (08).** Its row in the tree is selectable. All its paths, stock at 0:00, one band per operation. Inspector: what it starts from, work offset, workholding, cycle time, problems. Values are edited in Job setup. The tree foot's actions become Setup actions.
+2. **Operation selected (09).** Only its path, band, markers and findings; the timeline is the operation's own time. Other rows keep their own status, which is how their problems are reached. Parts of the path inside stock are drawn faintly through it. The caption names the stock and lists earlier operations it lacks ("2-4 not cut").
+3. **Play (09b, 08c).** The tool appears at the start and moves; camera, layout and inspector do not change. The caption line adds the tool position. Setup play marks the running operation in the tree and does not change the selection.
+4. **End of play.** Stops on the last move with the tool and the cut stock showing; Play becomes replay. Esc, or clicking the selected row again, returns to the start. This is how the stock after an operation is seen.
+5. **Changing selection mid-play** stops playback and shows the new selection at rest. Opening a picking panel also stops and returns to the start. Apply stops.
+6. **Picking with stock in the way (11).** Opening Faces, Boundary, Limits or Tool axis makes the stock see-through with the solid part beneath; clicks land on the part, never on stock. Closing restores solid stock. Wear and feeds keep it solid. Hovering a row may preview its faces through the stock.
+7. **Findings (10, 10b).** With an operation focused: marker, tree row, inspector, one jump. With the setup focused: all markers, and a Problems list with timed and untimed findings; a row selects its operation and jumps. Times are operation times when an operation is focused (3:13) and setup times when the setup is (4:11).
+8. **Keys.** Space and arrows drive the timeline only when focus is on the timeline or viewport.
+9. **Where Simulate's inspector goes.** Problems: setup or operation inspector, and Readiness details for the job. Colour, tolerance, tool and trail: Display. Run verification: Readiness details. Jump list: the tree. Machine or Part view: View menu.
 
-**Whole job.** With several setups the timeline shows the selected operation's setup and names it. A job-wide timeline would be a new server feature and is not proposed.
+**Before or after.** Autodesk's page on automatic in-process stock says selecting a toolpath shows the current state of the machined model. I read that as stock **after** it; no page says before or after in plain words (`research.md`). The coordinator and I read Gardner's "remaining stock for the given toolpath" as before. Recommended: before (09), because it is what the cutter meets and Play can start without a jump. After (09c) is a real alternative: it shows the result at a glance, but the path floats in cut air and Play must jump back. Cost is equal: the moment is one value.
 
-**Narrow windows** (not mocked). Below 1000 px: tree 220 px as today, second timeline row opens as an overlay and telemetry is dropped. Below 760 px (stacked layout): viewport, timeline, tree, inspector; the timeline keeps Play, track and time, and sticks to the bottom edge.
+**Later setups.** Setup 2 starts from setup 1's result; observed on the manifold sample, where part of setup 2's stock is already gone at 0:00. Limits (read): only from the setup immediately before; that setup must have a simulation and no machine-limit error in it; the turn between the two must be in steps of 90 degrees along the axes. Otherwise it starts from its stock box with a note, and an empty setup breaks the chain. Refused operations in setup 1 do not break it; their material is simply still there. The setup inspector's "Starts from" row must state which case applies.
 
-### Where the merged screen is worse
+**What each state shows**
 
-- The simulation picture is narrower: 850 px beside tree and inspector against 1109 px today at 1440. A collapse-side-panels key is the fix if it matters; not mocked.
-- All setups' toolpaths can no longer be seen at once, or selecting across setups reloads the scene. This is a real loss.
-- Edits now visibly take the simulation away for the planning time, up to 11 s on this small part.
-- A separate tab is a habit that says "review before posting". It never enforced anything.
-- 11b needs a new kind of state, and it is the part most likely to go wrong.
+| State | Path | Stock | Play |
+|---|---|---|---|
+| Generated | Its own | Before it | On |
+| Refused (10c) | None | What it would meet, labelled | Off, "No path" |
+| Disabled | None | What it would meet, labelled "Off" | Off |
+| No strategy, or check failed | None, or its path | None if there is no check; the part is shown instead | Off |
+| Panel open, nothing applied (11) | Current | Current, see-through | On; a picking panel returns it to the start |
+| Planning after Apply (11b) | Old, grey | Old, see-through, "from before your change" | Off |
+| Planned, check running | New | None yet; the part is shown | Off, "Checking" |
+| Checked (11c) | New | New, solid | On |
+
+For refused and disabled operations the moment is derived by the client: the end of the last earlier operation in the setup that has a path, or 0:00. The planner's own incoming stock is a separate calculation from the simulation, so the two can differ slightly.
+
+**Stale, precisely.** The stock before operation E is unchanged only if the stock box, part, frames and tools are unchanged, and every earlier operation in the setup, and the result of earlier setups, is unchanged. The server states this only after planning (`planning.source: "reused"`), never during. So while planning, nothing is shown as current: old stock and path stay only as grey, see-through, labelled context, for position. Solid stock returns when the new revision's volume has loaded. Showing the old stock as current as soon as the plan returns is possible under that rule, but it saves only the check (0.25 to 0.9 s) and adds a correctness claim. Not recommended.
+
+### What stock at rest costs
+
+Mold sample, M4 Max, headless browser on Metal, median of five:
+
+| | 192 | 384 |
+|---|---|---|
+| Size, uncompressed as sent today | 6.9 MB | 54.3 MB |
+| Voxel on 114 mm stock | 0.59 mm | 0.30 mm |
+| Server builds the volume, once per revision | 16 ms | 92 ms |
+| Download and decode | 13-19 ms | 33-40 ms |
+| Upload to GPU | 126-146 ms | 527-674 ms |
+| zlib level 1 (measured offline, not sent today) | 0.44 MB | 2.3 MB |
+
+- **Another operation, same setup: 5 to 10 ms, one frame.** No request. Already instant.
+- **Another setup:** 750 ms the first time, 45 to 50 ms when cached, at 384.
+- **After an edit:** the volume must be reloaded: about 0.2 s at 192. The manifest is 1.6 MB, 5 to 21 ms.
+- The browser drops its volumes on every job revision, so accepting a note reloads them although the plan did not change.
+
+**Recommended:** load 192 for the selected setup as soon as the check finishes; replace it with 384 when idle; load other setups at 192 in the background; key the cache by plan revision. 54 MB stays in GPU memory for each setup kept at 384, so keep only the selected one at 384. The 384 upload can hitch a frame for over half a second; upload it in slices, or wait for a pause. Compression matters only over a network. Nothing new is required from the server.
+
+### Where this is worse
+
+- The picture is narrower: 850 px beside tree and inspector against 1109 px on today's Simulate, at 1440.
+- All setups' toolpaths can no longer be seen at once.
+- Solid stock hides the part's target surfaces at rest; they are seen by opening a panel or hovering a row.
+- Edits take the stock away for the planning time, up to 11 s on this small part.
+- Every edit now downloads stock even if no one looks: 6.9 MB, then 54 MB when idle.
+- Planning (11b) needs a new kind of state, and it is the part most likely to go wrong.
+
+**Narrow windows** (not mocked). Below 1000 px the caption's tool position is dropped. Below 760 px: viewport, timeline, tree, inspector; the timeline keeps Play, track and time.
 
 ### Readiness, acceptance and posting
 
 Assumptions: one job revision at a time; the server decides whether a check is current; the browser may miss or receive events late.
 
-- **Correctness.** (a) Nothing labelled current may come from another revision: stock, playhead, findings, times and paths are all keyed to the plan revision. (b) Posting still needs a current check and no blocker, enforced by the server; unchanged. (c) The timeline states when operations are missing from it. (d) Jump opens the setup the finding belongs to and positions are converted to that frame, which today happens only on the Simulate step (`ui.js` `simulationProblems`).
-- **Availability.** If the stock or GPU path fails, timeline and tool playback still work as today, and editing never depends on simulation loading. A failed check shows Run verification in Readiness details.
-- **Operational.** Compact timeline, operation scope, old → new times, one jump. Keeping the playhead when a new revision has the same plan, for example after accepting a note.
-- **Misuse safeguards.** The inspector does not follow the playhead, so an edit cannot land on an operation that happened to be playing. Playback is disabled, not hidden, when out of date. No acceptance control on the timeline. Optional: a "not played since this plan" note in Post. I would not add it; it guards a habit and checks nothing.
+- **Correctness.** (a) Stock, playhead, findings, times and paths labelled current all come from one plan revision. (b) Posting needs a current check and no blocker, enforced by the server; unchanged. (c) The stock caption names operations missing from it, because the stock is as if they were skipped. (d) Only the selected setup's frame is used for findings, which today is ensured only on Simulate (`ui.js` `simulationProblems`). (e) A later setup says when it starts from its box. (f) A pick records a part face, never a stock surface.
+- **Availability.** If the stock or GPU path fails, paths over the part, timeline and tool playback still work, and editing never waits for stock. A failed check shows Run verification in Readiness details.
+- **Operational.** Stock at rest, single-operation play, old → new times, resolution upgrade, cache kept across revisions with the same plan.
+- **Misuse safeguards.** Play never changes the selection, so an edit cannot land on an operation that happened to be playing. Playback is disabled, not hidden, when out of date. No acceptance control on the timeline. Optional: a "not played since this plan" note in Post; I would not add it.
 
-The readiness bar keeps its place and wording. While planning it says posting waits for the check; it stays the only place that answers "can I post".
+The readiness bar keeps its place and wording and stays the only answer to "can I post".
 
 ### F1 rerun on a clean server
 
@@ -111,12 +156,18 @@ Stock ends at X114. **F1 reproduces.** The check does not catch it either, becau
 | Refusal cause | Typed kind, stage, location | Flattened to text | Red paragraph, generic "Review tools" | Server (structured) |
 | Fix button | - | `fix` for kind `limit` | Readiness drawer | Server and UI |
 | Timeline in Toolpaths | - | Manifest per setup | Simulate step only | UI |
-| Stock at any moment | Yes | Volume per setup | Simulate step only | UI |
+| Stock at any moment | Yes | Volume per setup | Simulate step only | UI: load after check, at rest |
+| Path inside stock drawn faintly; see-through stock | - | - | Shader has no transparency; lines are depth-tested | UI |
+| Selectable setup, setup inspector | - | Setup data exists | Heading only | UI |
+| Whether a setup starts from the previous result | Yes | Only a note when it does not | Note in list | Server field, or read the note |
 | One-operation playback | Start and end per operation | Manifest `ops[].t0,t1` | Jump only | UI |
+| Stock a refused or disabled operation would meet | - | No `t0` without a path | None | UI derives it |
 | Playhead mark in the tree | - | Operation per segment | No tree on Simulate | UI |
 | Finding on row, timeline, inspector | Contact and gouge, with time | `problems[]` | Row `!`, marker, Simulate list | UI |
 | What was replanned | Reuse per operation | `op.planning.source` after the plan | Hidden hint | UI; per-operation progress needs server |
 | Out-of-date state | - | 409 on old revisions | Simulation cleared, paths unmarked | UI |
+| Volume cache across equal plans | - | `planRevision` | Cleared on every job revision | UI |
+| Compressed volume | - | Sent uncompressed | - | Server; optional |
 | Whole-job timeline | - | None | None | Server; not proposed |
 
 ## Faults found, for Codex to confirm
@@ -156,9 +207,9 @@ Assumptions: one user edits one job; the server plans every revision, and the pl
 3. **Wear guard:** reminder only, or also a range check in the posted LinuxCNC program? Recommend both, guard in its own slice.
 4. **Empty field = calculated** for all fields, or only overrides in these panels? Recommend all, separate slice.
 5. **Tool axis:** replace the plain angle fields that branch `wp30` adds with the panel in 05 (angles stay editable inside it), or keep the fields and add face picking later? Recommend the panel.
-6. **Merge Toolpaths and Simulate?** Recommend yes, with 08 rather than 08b.
-7. **Stock loading:** on first use (recommended), or after every plan for instant scrubbing at 54 MB per edit?
-8. **Several setups:** show one setup at a time (recommended), or keep all setups' toolpaths visible at rest and switch only when playing?
+6. **Stock at rest: before the operation (09, recommended), or after it as Fusion appears to do (09c)?**
+7. **Stock solid with the path drawn faintly inside (recommended), or see-through all the time?** Solid reads better as remaining material; see-through always shows the part.
+8. **One setup shown at a time** follows from this model. Is losing the all-setups view acceptable? Recommend yes.
 9. **Missing roughing:** should Ready cover stock left over (F10)? Recommend yes, at least as a note.
 
 ## Implementation slices
@@ -179,24 +230,28 @@ Sizes: S under a day, M one to two days, L three or more. Each is one Codex task
 | 9 | Tool-axis endpoint | `cam-server/src/api.rs`, `sessions.rs`; builds on branch `wp30` | `POST /ops/{id}/axis-preview {face,flip}` returns `{angles, errorDeg, inTravel, codes}` | Reachable, unreachable, wrapped A, flipped | L |
 | 10 | Tool-axis panel | `operations.js`, `viewport.js` | Uses 9 | Apply disabled when unreachable; nothing hard-coded for one machine | M |
 | 11 | Empty = calculated fields | `operations.js`, `inspector.css` | None | Clear restores; Reset still works | M |
-| 12 | Simulation state independent of the step, no visual change | `app.js`, `workbench.js`, `ui.js`, `views.js` | None; replace every `step === 'sim'` with one predicate, and key findings' frame to the display setup | `simulation.test.mjs`, `simulation-setups.mjs`, `session.mjs`: a saved Simulate step reopens as Toolpaths | M |
-| 13 | Merged layout and compact timeline (08) | `views.js`, `app.js`, `workbench.css`, `simulate.css` | Manifest at rest, stock on demand | `smoke.mjs`, `browser.mjs`: three tabs; no volume request before use; 1000 and 760 px layouts | M |
-| 14 | Toolpaths or Stock, picking and key rules (09) | `app.js`, `viewport.js`, `views.js` | None | Pick pauses and restores; Space in a field types a space; tree arrows unchanged; `playback-perf.mjs` | M |
-| 15 | Operation scope and playhead mark (09, 09b) | `app.js`, `views.js`, `simulation.js` | None | Scope ends at `t1`; stock at `t0` equals full playback at that time; selection unchanged by play | M |
-| 16 | Findings in three places (10); move Simulate's inspector contents | `views.js`, `ui.js`, `app.js` | Uses slice 1 for refusals | `problems.test.mjs`: timed, untimed and other-setup findings; accept unchanged; `post.test.mjs` | M |
-| 17 | Out-of-date state and old → new (11-11c) | `workbench.js`, `app.js`, `viewport.js`, `views.js` | None; optional per-operation progress later | Late event, failed plan, two quick edits, undo during planning: never playable while stale; playhead kept when `planRevision` is equal | L |
-| 18 | One setup shown at a time, by selection | `workbench.js`, `app.js` | None | `simulation-setups.mjs`: switching cancels loads; finding in setup 2 opens setup 2 | M |
+| 12 | Simulation state independent of the step, no visual change | `app.js`, `workbench.js`, `ui.js`, `views.js` | None; replace every `step === 'sim'` with one predicate; findings' frame keyed to the display setup | `simulation.test.mjs`, `simulation-setups.mjs`, `session.mjs`: a saved Simulate step reopens as Toolpaths | M |
+| 13 | Stock loading: 192 after check, 384 when idle, cache by plan revision, other setups in background | `app.js`, `simulation.js`, `viewport.js` | None | Note acceptance reloads nothing; a newer revision cancels loads; one setup at 384; `playback-perf.mjs` | M |
+| 14 | Setup selection and setup inspector; one setup shown (08) | `workbench.js`, `views.js`, `app.js`, `workbench.css` | `startsFrom` per setup, or use the existing note | `simulation-setups.mjs`: switching cancels loads; "Starts from" in both cases; keyboard selection of the row | M |
+| 15 | Operation focus, timeline and Play in place (09, 09b, 08c) | `app.js`, `views.js`, `simulation.js`, `simulate.css` | None | Stock at `t0` equals full playback at that time; ends at `t1`; selection change mid-play; camera unchanged; refused and disabled moments; 1000 and 760 px | L |
+| 16 | Path through stock, see-through stock and picking (11) | `viewport.js`, `app.js` | None | Pick over stock returns the part face; panel open and close restore; rest with GPU path unavailable; software fallback | M |
+| 17 | Findings on focus (10, 10b, 10c); move Simulate's inspector contents; remove the tab | `views.js`, `ui.js`, `app.js` | Uses slice 1 for refusals | `problems.test.mjs`: timed, untimed and other-setup findings; no other operation's finding while one is focused; accept unchanged; `post.test.mjs` | M |
+| 18 | Out-of-date state and old → new (11b, 11c) | `workbench.js`, `app.js`, `viewport.js`, `views.js` | None; per-operation progress later | Late event, failed plan, failed check, two quick edits, undo and added operation during planning: never solid or playable while stale | L |
 | 19 | Same total in tree and timeline (F13) | `cam-server/src/simulation.rs`, `views.js` | Manifest reports tool-change time, or tree labels it | API test: totals reconcile | S |
 
-**Effect on 0-11.** 1, 5, 6, 8, 9 and 11: none. 2: its tree row text and jump are reused by 16, so do 2 first. 3, 4, 7 and 10: opening a panel selects Toolpaths and pauses; build them after 14 to avoid doing that twice. 0: add F12 only if 17 is declined.
+**Size against the first draft:** still eight slices, two L and one S. Gone: switch, chip and second row. New work: 13 and 16. The old scope and setup slices are now 14 and 15.
 
-Revised order: 0, 1, 2, 12, 13, 14, 3, 4, 5, 18, 15, 16, 17, 19, then 6 and 7, 8, 11. Ship 13 to 18 together or behind a setting: the tab must not disappear until 14, 16, 17 and 18 work. Before this section the order was: 0, 1, 2, 3, 4, 5, then 6 and 7 together, then 8, then 11. Slices 9 and 10 wait for `wp30` to reach main. Slices 0 and 1 are the most valuable; 2 depends on 1.
+**Effect on 0-11.** 1, 5, 6, 8, 9 and 11: none. 2: its tree text and jump are reused by 17, so do 2 first. 3, 4, 7 and 10 open picking panels: build them after 16. 0: add F12 only if 18 is declined.
+
+Revised order: 0, 1, 2, 12, 13, 14, 15, 16, 3, 4, 5, 17, 18, 19, then 6 and 7, 8, 11. Ship 13 to 18 together or behind a setting: the tab must not disappear until 15 to 18 work. Slices 9 and 10 wait for `wp30` to reach main. Slices 0 and 1 are the most valuable; 2 depends on 1.
 
 ## Not verified
 
-- A real collision, gouge or rapid finding: the planner refused every attempt (6 mm stickout, clearance at Z−8, depth limit Z−12) on the mold job. Screen 10 is illustrative; its stock, tool position and colours are real, the finding is not.
-- Loading time when switching setups, GPU memory with two setups' stock, and behaviour on a large part. All measurements are the mold sample on this Mac.
-- A rotary job in Machine view inside the merged screen.
+- A real collision, gouge or rapid finding: the planner refused every attempt (6 mm stickout, clearance at Z−8, depth limit Z−12) on the mold job. Screens 10 and 10b are illustrative; their stock and tool are real, the finding is not.
+- GPU memory with several setups, behaviour on a large part, a slow GPU, a network. All measurements are two small samples on one fast Mac.
+- See-through stock and the path inside it were patched into a scratch copy of the viewport for the captures; frame time with them was not measured. The boundary rectangle (11, 11b) and entry cutter (10c) are drawn.
+- Setup transfer was observed only for the manifold; the refusal cases were read. No setup 2 is mocked.
+- A rotary job in Machine view inside Toolpaths.
 - Whether an operation before the edited one can ever change. In the boundary edit the server reused only operation 1, the one before it that has a path.
 
 - F2's cause, and why `face-17` with `face-28` plans while `face-26` alone does not.

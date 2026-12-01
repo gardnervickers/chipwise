@@ -1,15 +1,13 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>A finding on timeline, tree and inspector</title>
+<html lang="en"><head><meta charset="utf-8"><title>Finding on the focused operation</title>
 <link rel="stylesheet" href="../../web-next/chipwise.css"><link rel="stylesheet" href="../../web-next/workbench.css"><link rel="stylesheet" href="../../web-next/inspector.css"><link rel="stylesheet" href="../../web-next/simulate.css"><link rel="stylesheet" href="mock.css">
 <script src="mock.js"></script></head><body><script>
-shell({merged:1, sel:5, vp:'vp-sim-find', mode:'Stock', ready:'Posting blocked · 4 operations · 4 notes',
- ops:{5:{g:'!',why:'Gouge at 4:11',ph:1}}, scene: lab(566,462,'Gouge 0.12 mm','red'),
+shell({merged:1, sel:5, vp:'vp-sim-find', ready:'Posting blocked · 4 operations · 4 notes', ops:{5:{g:'!',why:'Gouge 0.12 mm'}}, scene: lab(612,482,'Gouge 0.12 mm','red'), caption:'<span>Operation 5 at 3:13 · 2–4 not cut</span><span class="mono">T10  X 81.42  Y 47.52  Z −7.23</span>',
  review:'illustrative finding: none could be produced on the sample',
- dock: dockBar({at:251, time:'4:11 <small>/ 18:49</small>', state:`<button class="btn link">3 not simulated</button>`, markers:[[251,'blocking',1]],
-  row2:`<span class="chip">Setup 1</span>${stepBtns(1)}<span class="mono">T10  X 81.42  Y 47.52  Z −7.23</span>`}),
+ dock: dockBar({ total:844, bands:DOME, at:193, time:'3:13 <small>/ 14:04</small>', markers:[[193,'blocking',1]]}),
  inspector: heading(5,'Dome top and dish','Generated · 1 problem','bad')+`<div class="pbody op-inspector">
- <div class="finding"><h3>Cutter goes 0.12 mm into the part <span>4:11</span></h3><p>Dish wall, setup X81.42 Y47.52 Z−7.23. Blocks posting. Cannot be accepted.</p>
-  <div class="actions"><button class="btn small">Jump to 4:11</button><button class="btn small">Zoom to place</button></div></div>
+ <div class="finding"><h3>Cutter goes 0.12 mm into the part <span>3:13</span></h3><p>Dish wall, setup X81.42 Y47.52 Z−7.23. Blocks posting. Cannot be accepted as a note.</p>
+  <div class="actions"><button class="btn small">Jump to 3:13</button><button class="btn small">Zoom to place</button></div></div>
  <div class="sel-rows">${row('Faces','2 picked')}${row('Boundary','Whole part','def')}${row('Limits','Z to −8.78','def')}${row('Tool axis','Setup Z','def')}</div>
  <section class="sect"><h3>Cutting parameters<button class="btn link">Tool library…</button></h3>${tool('T10 · 6 mm 3-flute corner-radius end mill, R1')}
  ${field('Stepover','','mm','0.72')}${field('Stepdown','','mm','0.2')}</section>
