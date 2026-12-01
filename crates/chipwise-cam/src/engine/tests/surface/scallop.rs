@@ -555,7 +555,7 @@ impl Chart for BladeChart {
 }
 
 #[test]
-#[ignore = "needs WP-14e"]
+#[ignore = "blade LeadLean replays but its nominal cycle time is 1.07e6 s against 1800 s; follow-up"]
 fn scallop_blade_lead_lean_posts_and_replays() {
     let mut case = coupon(BLADE_CASE_ID);
     case.cusp.clear();
