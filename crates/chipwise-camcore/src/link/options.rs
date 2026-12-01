@@ -200,6 +200,10 @@ pub struct LinkOptions {
     pub lead_in: Vec<LeadStyle>,
     /// Lead-out styles, in priority order. Default is no lateral lead.
     pub lead_out: Vec<LeadStyle>,
+    /// Prefer checked connections at cut endpoints and nearby air-entry stations.
+    /// Uncompensated passes that allow bare endpoints try those before lateral leads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_local_link: bool,
     /// Preferred side for horizontal lead motion. Default is automatic.
     pub lead_side: LeadSide,
     /// Permit a lead's cutting surfaces to enter stock. Its outer endpoint
@@ -244,6 +248,7 @@ impl Default for LinkOptions {
             allow_reverse: false,
             lead_in: vec![LeadStyle::None],
             lead_out: vec![LeadStyle::None],
+            prefer_local_link: false,
             lead_side: LeadSide::Auto,
             cutting_leads: false,
             entry: vec![

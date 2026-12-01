@@ -20,6 +20,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
@@ -46,6 +47,7 @@ use self::{
 };
 
 const BATCH_PIECES: usize = 16;
+const LOCAL_BATCH_PIECES: usize = 64;
 
 #[cfg(test)]
 #[path = "../../tests/link/mutations.rs"]
@@ -77,6 +79,34 @@ pub enum LinkKind {
     FullRetract,
     /// Axis-only pivot through cleared space.
     Pivot,
+}
+
+#[derive(Default)]
+struct LinkProfile {
+    // Accepted links, certificate calls, and maximum certificate calls for one piece.
+    by_kind: [(usize, usize, usize); 6],
+    retry_queries: usize,
+    commit_time: Duration,
+}
+
+impl LinkProfile {
+    fn accept(&mut self, kind: LinkKind, queries: usize) {
+        let (links, total, max) = &mut self.by_kind[kind as usize];
+        *links += 1;
+        *total += queries;
+        *max = (*max).max(queries);
+    }
+
+    fn log(self, op: &str, commits: usize, queries: usize) {
+        let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+        eprintln!(
+            "chipwise-camcore: {op} links [start, direct, stay-down, minimum-lift, full-retract, pivot] {:?} (links, certs, max certs/link), {queries} sweep/bound certs, {} on retries, {commits} stock commits in {:.3?}, load {}",
+            self.by_kind,
+            self.retry_queries,
+            self.commit_time,
+            load.trim()
+        );
+    }
 }
 
 /// Accepted lead fallback.
@@ -177,6 +207,36 @@ impl<'a> StandardLinker<'a> {
     }
 
     fn link_pieces(
+        &self,
+        passes: &[ResolvedPass],
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        verified_arcs: bool,
+    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+        let result = self.link_once(passes, job, env, verified_arcs);
+        if self.options.prefer_local_link
+            && result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.kind,
+                    PlanErrorKind::CollisionUnresolved | PlanErrorKind::NoAdmissibleEntry
+                )
+            })
+        {
+            // A bare exit may make a later connection unavailable. Reuse the
+            // resolved cuts and try the configured leads from the same incoming
+            // snapshot. The speculative rolling commits were private.
+            let mut fallback = Self::new(self.options.clone(), self.stock);
+            fallback.options.prefer_local_link = false;
+            #[cfg(test)]
+            {
+                fallback.test_fault = self.test_fault;
+            }
+            return fallback.link_once(passes, job, env, verified_arcs);
+        }
+        result
+    }
+
+    fn link_once(
         &self,
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
@@ -305,6 +365,7 @@ impl<'a> StandardLinker<'a> {
         let mut local_profile = (local_scope.is_some()
             && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some())
         .then(LocalClearanceStats::default);
+        let mut link_profile = local_profile.is_some().then(LinkProfile::default);
         let add_local_stats = |total: &mut LocalClearanceStats, stock: &LocalStockClearance<'_>| {
             let batch = stock.stats();
             total.cache_hits += batch.cache_hits;
@@ -326,7 +387,11 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        let batch_size = if rolling {
+        let batch_size = if rolling && local_scope.is_some() && self.options.prefer_local_link {
+            // A scoped stock checker can retry as soon as the available
+            // snapshot blocks an entry. Amortize commits while it stays useful.
+            LOCAL_BATCH_PIECES
+        } else if rolling {
             BATCH_PIECES
         } else {
             schedule.len()
@@ -416,8 +481,22 @@ impl<'a> StandardLinker<'a> {
                 let mut linked = 0;
                 for (item, (pass, work)) in chunk.iter().zip(checked) {
                     stats::record(|total| total.merge(work));
-                    match state.piece(&checks, surface, pass?.as_ref(), *item) {
-                        Ok(()) => linked += 1,
+                    let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
+                    let result = state.piece(&checks, surface, pass?.as_ref(), *item);
+                    let profile = link_profile
+                        .as_mut()
+                        .zip(before)
+                        .map(|(profile, before)| (profile, count.load(Ordering::Relaxed) - before));
+                    match result {
+                        Ok(()) => {
+                            linked += 1;
+                            if let Some((profile, queries)) = profile {
+                                profile.accept(
+                                    state.reports.last().expect("accepted link").incoming,
+                                    queries,
+                                );
+                            }
+                        }
                         // An accepted prefix may already have opened this entry.
                         // Commit just that prefix and retry the unchanged piece.
                         Err(error)
@@ -426,6 +505,9 @@ impl<'a> StandardLinker<'a> {
                                 && linked > 0
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry =>
                         {
+                            if let Some((profile, queries)) = profile {
+                                profile.retry_queries += queries;
+                            }
                             break;
                         }
                         Err(error) => {
@@ -459,14 +541,19 @@ impl<'a> StandardLinker<'a> {
                         spans: state.spans[from..].to_vec(),
                         tolerance: ToleranceUse::default(),
                     };
-                    match source.commit(
+                    let start = link_profile.as_ref().map(|_| Instant::now());
+                    let result = source.commit(
                         &path,
                         &tools,
                         CommitOptions {
                             budget: env.tolerance,
                             ..CommitOptions::default()
                         },
-                    ) {
+                    );
+                    if let Some((profile, start)) = link_profile.as_mut().zip(start) {
+                        profile.commit_time += start.elapsed();
+                    }
+                    match result {
                         Ok(next) => {
                             if let Some(collision) = next
                                 .last_commit()
@@ -497,6 +584,9 @@ impl<'a> StandardLinker<'a> {
                 add_local_stats(&mut work, stock);
             }
             eprintln!("chipwise-camcore: {} local stock boxes {work:?}", job.op.0);
+        }
+        if let Some(profile) = link_profile {
+            profile.log(&job.op.0, stock_commits, count.load(Ordering::Relaxed));
         }
 
         let path = Toolpath {

@@ -553,7 +553,25 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        let check = |motion: &Motion| self.checked(*motion, cutting, margin);
+        let stock_clear = motions.len() >= 4
+            && self.local_stock.is_some()
+            && motions.iter().all(|motion| motion.axis == motions[0].axis)
+            && self.swept_box_clear(
+                motions
+                    .iter()
+                    .map(|motion| motion.curve.bounds())
+                    .reduce(|a, b| a.union(&b)),
+                motions[0].axis,
+                cutting,
+                margin,
+            );
+        let check = |motion: &Motion| {
+            if stock_clear {
+                Ok(motion.curve.validate(CURVE_EPS).is_ok() && self.scene_clear(&motion.path())?)
+            } else {
+                self.checked(*motion, cutting, margin)
+            }
+        };
         if motions.len() < 4 {
             for motion in motions {
                 if !check(motion)? {
@@ -584,6 +602,48 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         Ok(true)
+    }
+
+    // A single swept enclosure can certify the stock side of a fixed-axis
+    // batch. Keep the per-motion narrow-phase fallback and scene checks.
+    fn swept_box_clear(
+        &self,
+        tips: Option<Aabb3>,
+        axis: Unit3,
+        cutting: bool,
+        margin: f64,
+    ) -> bool {
+        let (Some(tips), Some(stock)) = (tips, self.local_stock) else {
+            return false;
+        };
+        if !tips.min.is_finite() || !tips.max.is_finite() {
+            return false;
+        }
+        let axis = axis.get();
+        let cross = Vec3::new(
+            axis.y.hypot(axis.z),
+            axis.x.hypot(axis.z),
+            axis.x.hypot(axis.y),
+        );
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.bands
+            .iter()
+            .filter(|band| !cutting || band.role == SegmentRole::NonCutting)
+            .all(|band| {
+                let low = axis * band.z_low;
+                let high = axis * band.z_high;
+                let pad = 128.0
+                    * f64::EPSILON
+                    * (1.0
+                        + tips.min.abs().max(tips.max.abs()).max_element()
+                        + band.z_low.abs().max(band.z_high.abs())
+                        + band.r_max);
+                let r = cross * band.r_max + Vec3::splat(margin + pad);
+                stock.excludes_box(Aabb3 {
+                    min: tips.min + low.min(high) - r,
+                    max: tips.max + low.max(high) + r,
+                })
+            })
     }
 
     pub(super) fn release(

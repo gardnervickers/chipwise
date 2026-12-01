@@ -215,6 +215,7 @@ impl NextPlanner for RestPlanner {
             stock_margin: input.job.finish_tolerance_mm,
             lead_in: access_leads.clone(),
             lead_out: access_leads,
+            prefer_local_link: op.kind == "rest_rough",
             stock_linking: if op.kind == "rest_rough" {
                 StockLinking::Rolling
             } else {
