@@ -11,12 +11,13 @@ use chipwise_contact::{LevelContact, LevelOptions, PlanarLevel, build_level};
 use chipwise_geom::{
     Aabb2, Bvh, Point2, Point3,
     plane2d::{
-        BooleanOp, Contour2, EdgeKind, OffsetOptions, Plane2dError, Region2, Seg2,
-        classify_open_contour,
+        BooleanOp, Contour2, ContourClassifier, EdgeKind, OffsetOptions, Plane2dError, Region2,
+        Seg2,
     },
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Contact, Feed, MoveKind, MoveTag, PoseSample};
+use rayon::prelude::*;
 
 use crate::rest::{
     ReferenceTool, Residue, RestNote, RestNoteKind, RestSettings, RestSource, contact_error,
@@ -110,22 +111,52 @@ impl Pattern for RestRough<'_> {
                 return Err(invalid(ctx, "Rest roughing needs too many levels."));
             }
             if top >= bottom {
-                for i in 1..=(count as usize).max(1) {
-                    ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-                    let height = (top - i as f64 * self.stepdown_mm).max(bottom);
-                    let level = match level_region(
-                        &residue,
-                        self.part,
-                        &contact,
-                        reference_floor.as_ref(),
-                        domain,
-                        height,
-                        spacing,
-                        options,
-                    )? {
-                        LevelOutcome::Ready(level) => level,
-                        LevelOutcome::OpenPartSection { location } => {
-                            // The part section is shared by components at this height.
+                // Every level uses the same incoming snapshot. Collect in
+                // descending height order before assigning the final pass IDs.
+                let levels: Vec<_> = (1..=(count as usize).max(1))
+                    .into_par_iter()
+                    .map(|index| {
+                        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                        let height = (top - index as f64 * self.stepdown_mm).max(bottom);
+                        let spec = RingLevel {
+                            domain,
+                            height,
+                            spacing,
+                            options,
+                        };
+                        match level_region(
+                            &residue,
+                            self.part,
+                            &contact,
+                            reference_floor.as_ref(),
+                            domain,
+                            height,
+                            spacing,
+                            options,
+                        )? {
+                            LevelOutcome::Ready(level) => self
+                                .level_passes(&residue, selection, &level, spec)
+                                .map(LevelPasses::Ready),
+                            LevelOutcome::OpenPartSection { location } => {
+                                Ok(LevelPasses::OpenPartSection { height, location })
+                            }
+                        }
+                    })
+                    .collect();
+                for level in levels {
+                    match level? {
+                        LevelPasses::Ready(passes) => {
+                            for mut pass in passes {
+                                let info = match &mut pass {
+                                    Pass::Chart { info, .. }
+                                    | Pass::Guide { info, .. }
+                                    | Pass::Poses { info, .. } => info,
+                                };
+                                info.id = result.len() as u32;
+                                result.push(pass);
+                            }
+                        }
+                        LevelPasses::OpenPartSection { height, location } => {
                             if open_levels.insert(height.to_bits()) {
                                 residue.notes.push(RestNote {
                                     kind: RestNoteKind::OpenPartSection { level_z_mm: height },
@@ -134,78 +165,6 @@ impl Pattern for RestRough<'_> {
                                     max_thickness_mm: 0.0,
                                 });
                             }
-                            continue;
-                        }
-                    };
-                    if level.centres.components().is_empty() {
-                        continue;
-                    }
-                    let mut stock_front = level.front.clone();
-                    let count = (domain.extent().max_element() / spacing).ceil();
-                    if count > 10_000.0 {
-                        return Err(invalid(ctx, "Rest roughing needs too many offset rings."));
-                    }
-                    // Trace material-offset rings without turning their clipped
-                    // portions into fresh cutting chords along the part wall.
-                    // The wall pass runs once the shallower radial cuts are open.
-                    for index in 0..=count as usize {
-                        if stock_front.components().is_empty() {
-                            break;
-                        }
-                        for ring in stock_front
-                            .components()
-                            .iter()
-                            .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
-                        {
-                            for run in clipped_ring(ctx, ring, &level.free, options)? {
-                                append_ring(
-                                    &residue,
-                                    self.part,
-                                    selection,
-                                    &run,
-                                    height,
-                                    spacing,
-                                    self.cut_feed,
-                                    &mut result,
-                                )?;
-                            }
-                        }
-                        // Measure each offset from the original section
-                        // to avoid accumulating roundoff and short edges.
-                        stock_front = level
-                            .front
-                            .offset(-spacing * (index + 1) as f64, options)
-                            .map_err(|error| {
-                                PlanError::new(
-                                    ctx.op,
-                                    Stage::Pattern,
-                                    Some(residue.frame.point(domain.center(), height)),
-                                    PlanErrorKind::ToleranceNotAchievable,
-                                    format!(
-                                        "Could not construct rest roughing ring {}. {error}",
-                                        index + 1
-                                    ),
-                                )
-                            })?
-                            .region;
-                    }
-                    for ring in level
-                        .free
-                        .components()
-                        .iter()
-                        .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
-                    {
-                        for run in clipped_ring(ctx, ring, &level.front, options)? {
-                            append_ring(
-                                &residue,
-                                self.part,
-                                selection,
-                                &run,
-                                height,
-                                spacing,
-                                self.cut_feed,
-                                &mut result,
-                            )?;
                         }
                     }
                 }
@@ -225,6 +184,139 @@ impl Pattern for RestRough<'_> {
             .map_err(|error| invalid(ctx, error.to_string()))? = residue.notes;
         Ok(result)
     }
+}
+
+#[derive(Clone, Copy)]
+struct RingLevel {
+    domain: Aabb2,
+    height: f64,
+    spacing: f64,
+    options: OffsetOptions,
+}
+
+enum LevelPasses {
+    Ready(Vec<Pass>),
+    OpenPartSection { height: f64, location: Point3 },
+}
+
+impl RestRough<'_> {
+    fn level_passes(
+        &self,
+        residue: &Residue<'_>,
+        selection: &Selection,
+        level: &LevelRegion,
+        spec: RingLevel,
+    ) -> Result<Vec<Pass>, PlanError> {
+        let RingLevel {
+            domain,
+            height,
+            spacing,
+            options,
+        } = spec;
+        let ctx = residue.ctx;
+        if level.centres.components().is_empty() {
+            return Ok(Vec::new());
+        }
+        let count = (domain.extent().max_element() / spacing).ceil();
+        if count > 10_000.0 {
+            return Err(invalid(ctx, "Rest roughing needs too many offset rings."));
+        }
+        let geometry = |error: Plane2dError| invalid(ctx, error.to_string());
+        let free =
+            ContourClassifier::new(&level.free, -options.tolerance_mm * 0.1).map_err(geometry)?;
+        let front =
+            ContourClassifier::new(&level.front, -options.tolerance_mm * 0.1).map_err(geometry)?;
+        let mut stock_front = level.front.clone();
+        let mut result = Vec::new();
+        let mut append = |region: &Region2, allowed: &ContourClassifier<'_>| {
+            for ring in region
+                .components()
+                .iter()
+                .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
+            {
+                for run in clipped_ring(ctx, ring, allowed, options)? {
+                    append_ring(
+                        residue,
+                        self.part,
+                        selection,
+                        run,
+                        height,
+                        spacing,
+                        self.cut_feed,
+                        &mut result,
+                    )?;
+                }
+            }
+            Ok::<_, PlanError>(())
+        };
+        // Trace material-offset rings without turning their clipped portions
+        // into cutting chords along the part wall. Sweep the wall last.
+        for index in 0..=count as usize {
+            if stock_front.components().is_empty() {
+                break;
+            }
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            append(&stock_front, &free)?;
+            stock_front = next_ring(&level.front, &stock_front, spacing, index, options).map_err(
+                |error| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        Some(residue.frame.point(domain.center(), height)),
+                        PlanErrorKind::ToleranceNotAchievable,
+                        format!(
+                            "Could not construct rest roughing ring {}. {error}",
+                            index + 1
+                        ),
+                    )
+                },
+            )?;
+        }
+        append(&level.free, &front)?;
+        Ok(result)
+    }
+}
+
+fn next_ring(
+    front: &Region2,
+    previous: &Region2,
+    spacing: f64,
+    index: usize,
+    options: OffsetOptions,
+) -> chipwise_geom::plane2d::Result<Region2> {
+    let depth = spacing * (index + 1) as f64;
+    if index > 0 {
+        // Erosion by a disk composes by adding radii. Eroding the previous
+        // ring avoids reprocessing the stock scallops already removed from it.
+        let incremental_options = OffsetOptions {
+            tolerance_mm: (options.tolerance_mm * 0.5).max(1e-7),
+        };
+        if let Ok(candidate) = previous.offset(-spacing, incremental_options) {
+            let candidate = candidate.region;
+            let added_error =
+                candidate.approximation().total_error_mm() - front.approximation().total_error_mm();
+            // Bound cumulative construction error, and check each boundary
+            // against the original front as for a direct offset. Check possible
+            // collapse by offsetting the original front as well.
+            if !candidate.components().is_empty()
+                && added_error <= options.tolerance_mm
+                && candidate
+                    .components()
+                    .iter()
+                    .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
+                    .flat_map(|contour| contour.segments())
+                    .all(|segment| {
+                        [0.0, 0.5].into_iter().all(|fraction| {
+                            let distance = front.signed_clearance(segment.point_at(fraction));
+                            (distance - depth).abs() <= options.tolerance_mm
+                        })
+                    })
+            {
+                return Ok(candidate);
+            }
+        }
+    }
+    Ok(front.offset(-depth, options)?.region)
 }
 
 fn free_region(
@@ -460,15 +552,13 @@ pub(crate) fn level_region(
 fn clipped_ring(
     ctx: &PatternCtx<'_>,
     ring: &Contour2,
-    allowed: &Region2,
+    allowed: &ContourClassifier<'_>,
     options: OffsetOptions,
 ) -> Result<Vec<Vec<Seg2>>, PlanError> {
     let geometry = |error: chipwise_geom::plane2d::Plane2dError| invalid(ctx, error.to_string());
     let mut runs = Vec::new();
     let mut run = Vec::new();
-    for edge in
-        classify_open_contour(ring, allowed, -options.tolerance_mm * 0.1).map_err(geometry)?
-    {
+    for edge in allowed.classify(ring).map_err(geometry)? {
         if edge.kind != EdgeKind::Closed {
             if !run.is_empty() {
                 runs.push(std::mem::take(&mut run));
@@ -484,6 +574,13 @@ fn clipped_ring(
     if !run.is_empty() {
         runs.push(run);
     }
+    // A connected cut can straddle the contour's arbitrary starting vertex.
+    // Keep that cut together when the formerly separated runs share an endpoint.
+    if runs.len() > 1 && runs[0][0].from() == runs.last().unwrap().last().unwrap().to() {
+        let mut tail = runs.pop().unwrap();
+        tail.append(&mut runs[0]);
+        runs[0] = tail;
+    }
     Ok(runs)
 }
 
@@ -491,7 +588,7 @@ fn append_ring(
     residue: &Residue<'_>,
     part: &Bvh<'_>,
     selection: &Selection,
-    ring: &[Seg2],
+    mut ring: Vec<Seg2>,
     height: f64,
     spacing: f64,
     cut_feed: f64,
@@ -506,9 +603,29 @@ fn append_ring(
         && selection.height.is_none()
         && (filtered_by_level || matches!(residue.settings.source, RestSource::InProcess))
     {
+        // A closed ring can start at any of its vertices without changing its
+        // path or winding. Use the nearest vertex to the previous cut at this
+        // level, preserving shell order and leaving linking to the verifier.
+        if ring.first().unwrap().from() == ring.last().unwrap().to()
+            && let Some(Pass::Chart { info, path, .. }) = result.last()
+            && info.depth == height
+            && let Some(previous) = path.segments.last()
+        {
+            let end = previous.to();
+            let seam = ring
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    a.from()
+                        .distance_squared(end)
+                        .total_cmp(&b.from().distance_squared(end))
+                })
+                .map_or(0, |(index, _)| index);
+            ring.rotate_left(seam);
+        }
         result.push(Pass::Chart {
             info,
-            path: ChartPath::new(ring.to_vec()),
+            path: ChartPath::new(ring),
             projection: Some(Projection::CheckOnly),
         });
         return Ok(());
@@ -579,4 +696,58 @@ fn append_ring(
     }
     flush(&mut samples, result);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_rings_track_original_erosion_through_split_and_collapse() {
+        let options = OffsetOptions {
+            tolerance_mm: 0.001,
+        };
+        let contour = Contour2::from_bulges(
+            &[
+                [0.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [5.0, 2.0, 0.0],
+                [8.0, 2.0, 0.0],
+                [8.0, 0.0, 0.0],
+                [13.0, 0.0, 0.0],
+                [13.0, 5.0, 0.0],
+                [8.0, 5.0, 0.0],
+                [8.0, 3.0, 0.0],
+                [5.0, 3.0, 0.0],
+                [5.0, 5.0, 0.0],
+                [0.0, 5.0, 0.0],
+            ],
+            true,
+            options.tolerance_mm,
+        )
+        .unwrap();
+        let front = Region2::from_contours(vec![contour], options.tolerance_mm).unwrap();
+        let spacing = 0.3;
+        let mut previous = front.clone();
+        for index in 0..9 {
+            let incremental = next_ring(&front, &previous, spacing, index, options).unwrap();
+            let depth = spacing * (index + 1) as f64;
+            let direct = front.offset(-depth, options).unwrap().region;
+            assert_eq!(incremental.components().len(), direct.components().len());
+            for ring in incremental
+                .components()
+                .iter()
+                .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes))
+            {
+                for segment in ring.segments() {
+                    for fraction in [0.0, 0.25, 0.5, 0.75] {
+                        let point = segment.point_at(fraction);
+                        assert!(direct.signed_clearance(point).abs() <= options.tolerance_mm);
+                    }
+                }
+            }
+            previous = incremental;
+        }
+        assert!(previous.components().is_empty());
+    }
 }
