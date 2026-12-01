@@ -280,7 +280,7 @@ pub(super) fn axial_approach(
     let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
         return Ok(Some(Vec::new()));
     };
-    if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
+    if checks.approach_stock_clear(motion)? && checks.line_clear(motion)? {
         if checks.options.allow_rapids_inside_stock_bound {
             let clear = checks.rapid_axial_breakpoint(to, from)?;
             let rapid = Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid);
