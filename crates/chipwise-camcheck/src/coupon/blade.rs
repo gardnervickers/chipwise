@@ -32,6 +32,8 @@ pub const AIRFOIL_FACES: [&str; 4] = [
 ];
 /// Nominal finishing cutter radius in mm.
 pub const BALL_RADIUS_MM: f64 = 2.0;
+/// Relieved flat end mill for independent flank milling experiments.
+pub const SWARF_TOOL_ID: &str = "blade-swarf-flat4";
 
 const PRESSURE: u32 = 1;
 const SUCTION: u32 = 2;
@@ -337,6 +339,17 @@ pub(super) fn build() -> Result<Case, Error> {
         31.0,
         Some((12.0, 10.0)),
     )];
+    let mut flank_tool = tool(
+        SWARF_TOOL_ID,
+        2,
+        ToolKind::FlatEndmill,
+        4.0,
+        72.0,
+        76.0,
+        Some((12.0, 10.0)),
+    );
+    flank_tool.definition.geometry.shank_diameter = Some(1.5);
+    case.tools.push(flank_tool);
     case.tolerance_mm = 0.10;
     case.operations
         .push(reference_operation(Some(WindingBalance { axis: Unit3::Z })));
