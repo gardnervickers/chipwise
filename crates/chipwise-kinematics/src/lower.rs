@@ -1,6 +1,15 @@
 //! Lower canonical part-frame motion to explicit TCP commands.
 #![warn(missing_docs)]
 
+use chipwise_contact::{
+    ContactBackend,
+    clearance::{BodyAssembly, SceneObstacle},
+};
+
+use crate::{
+    MachineBodyChecker, MachineCollision, MachineGeometry, machine_clearance::stock_obstacle,
+};
+
 use std::{
     collections::BTreeMap,
     fmt,
@@ -129,6 +138,10 @@ pub trait PoseClearance: Send + Sync {
     /// Certify each adjacent pair using its supplied material travel bound
     /// in mm. Return the index of the first unproved interval.
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize>;
+    /// Supply the active assembly and carried obstacles for moving machine geometry.
+    fn machine_geometry(&self, _tool: &str) -> Option<MachineGeometry<'_>> {
+        None
+    }
     /// Substitute an operation's incoming stock and active tool assembly.
     fn for_operation(&self, _operation: &str) -> Option<&dyn PoseClearance> {
         None
@@ -206,6 +219,17 @@ pub enum LoweringError {
         /// Source location.
         at: Location,
     },
+    /// Machine body motion failed its clearance check.
+    MachineCollision {
+        /// Source location and part-frame tip at the witness.
+        at: Location,
+        /// Body names and witness.
+        collision: MachineCollision,
+        /// Whether this was the last attempted clearance reposition.
+        reposition: bool,
+    },
+    /// The active assembly could not be prepared for machine clearance.
+    MachineGeometry(String),
     /// A fixed-index operation changed orientation without a canonical boundary.
     MissingIndexReposition {
         /// Start of the operation that requires the boundary.
@@ -253,6 +277,20 @@ impl fmt::Display for LoweringError {
                 write!(f, "Cannot tessellate curve within tolerance at {at}")
             }
             Self::RepositionBlocked { at } => write!(f, "Reposition is blocked at {at}"),
+            Self::MachineCollision {
+                at,
+                collision,
+                reposition,
+            } => {
+                if *reposition {
+                    write!(f, "Reposition is blocked at {at}. {collision}")
+                } else {
+                    write!(f, "{collision} at {at}")
+                }
+            }
+            Self::MachineGeometry(error) => {
+                write!(f, "Cannot prepare machine clearance geometry: {error}")
+            }
             Self::MissingIndexReposition { at } => write!(f, "Missing index reposition at {at}"),
             Self::TravelExceeded {
                 at,
@@ -390,6 +428,7 @@ pub struct LoweredSpline {
     pub chord_tolerance_mm: f64,
     /// The exact curve joins the incoming tip and its full control hull fits
     /// the known carriage limits with post rounding reserve at fixed orientation.
+    /// If machine bodies are configured, the exact curve also passed clearance.
     #[serde(default)]
     pub native_travel_checked: bool,
 }
@@ -543,6 +582,8 @@ pub fn lower_with_control(
     let principal = machine
         .principal_kinematics(setup)
         .map_err(LoweringError::Kinematics)?;
+    let has_machine_bodies = !machine.bodies().is_empty();
+    let mut machine_checkers = [None, None];
     let admissible = Admissible::for_machine(machine, setup);
     let mut result = Lowered::default();
     let mut current = setup.start_joints.map(|mut joints| {
@@ -589,13 +630,50 @@ pub fn lower_with_control(
                 .findings
                 .push(LoweringFinding::LinearTravelSkipped { op });
         }
+        let clearance =
+            clearance.map(|provider| provider.for_operation(&path.op.0).unwrap_or(provider));
+        let geometry = has_machine_bodies
+            .then(|| clearance.and_then(|provider| provider.machine_geometry(&path.tool.0)))
+            .flatten();
+        let backend = geometry
+            .as_ref()
+            .map_or_else(ContactBackend::default, |geometry| geometry.scene.backend());
+        let machine_checker = if has_machine_bodies {
+            let slot = &mut machine_checkers[match backend {
+                ContactBackend::Scalar => 0,
+                ContactBackend::Simd => 1,
+            }];
+            if slot.is_none() {
+                *slot = Some(
+                    MachineBodyChecker::with_backend(machine, setup, backend)
+                        .map_err(LoweringError::Kinematics)?,
+                );
+            }
+            slot.as_ref()
+        } else {
+            None
+        };
+        let assembly = geometry
+            .as_ref()
+            .map(|geometry| BodyAssembly::with_backend(geometry.assembly, backend))
+            .transpose()
+            .map_err(|error| LoweringError::MachineGeometry(error.to_string()))?;
+        let obstacles = geometry.as_ref().map_or_else(Vec::new, |geometry| {
+            geometry
+                .scene
+                .obstacles()
+                .chain(geometry.stock.map(stock_obstacle))
+                .collect()
+        });
         let mut context = Context {
             result: &mut result,
             machine,
             setup,
             options,
-            clearance: clearance
-                .map(|provider| provider.for_operation(&path.op.0).unwrap_or(provider)),
+            clearance,
+            machine_checker,
+            assembly: assembly.as_ref(),
+            obstacles: &obstacles,
             kin: kin.as_ref(),
             timing_kin: timing_kin.as_ref(),
             timing_frame,
@@ -746,6 +824,9 @@ struct Context<'a> {
     setup: &'a Setup,
     options: &'a LowerOptions,
     clearance: Option<&'a dyn PoseClearance>,
+    machine_checker: Option<&'a MachineBodyChecker<'a>>,
+    assembly: Option<&'a BodyAssembly>,
+    obstacles: &'a [SceneObstacle<'a>],
     kin: &'a dyn Kinematics,
     timing_kin: &'a dyn Kinematics,
     timing_frame: crate::math::Frame,

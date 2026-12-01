@@ -4,17 +4,19 @@ use std::collections::BTreeMap;
 
 use chipwise_cutter::AxialCylinder;
 use chipwise_geom::{Part, Rigid, Vec3, glam::DQuat};
-use chipwise_kinematics::{Joints, LoweredItem, RotaryTravel, TcpMove, jerk_time};
+use chipwise_kinematics::{BodyMount, Joints, LoweredItem, RotaryTravel, TcpMove, jerk_time};
 use chipwise_sim::{lowered::joint_moves, motion::MoveKind as SimMove};
 use chipwise_toolpath::{MachineEvent, MoveKind, RepositionReason, Span};
 use chipwise_tools::RotarySide;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::Serialize;
+
+use super::Mesh;
 
 use crate::{
     Case, Error,
     case::map_point,
     coupon::blade::{BARREL_CASE_ID, BLADE_CASE_ID},
-    posted::{lower_case, stock_bounds},
+    posted::{lower_case, machine::spindle_nose, stock_bounds},
     sweep::Motion,
 };
 
@@ -25,6 +27,7 @@ pub(super) struct Replay {
     work_offset: [f64; 3],
     joints: Vec<Joint>,
     rotaries: Vec<Rotary>,
+    table_linear: [bool; 3],
     bodies: Vec<Body>,
     spindle_nose: Option<AxialCylinder>,
     total_s: f64,
@@ -50,26 +53,12 @@ struct Rotary {
     sign: f64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct Body {
-    // Fixed work frame or a named rotary, in its zero-angle frame.
+    name: String,
     mount: String,
-    center: [f64; 3],
-    #[serde(flatten)]
-    shape: Shape,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "shape", rename_all = "snake_case")]
-enum Shape {
-    Box {
-        size: [f64; 3],
-    },
-    Cylinder {
-        diameter: f64,
-        length: f64,
-        axis: [f64; 3],
-    },
+    clearance_mm: f64,
+    mesh: Mesh,
 }
 
 #[derive(Serialize)]
@@ -353,18 +342,29 @@ fn project(
         });
     }
     joints[3..].sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    let read_geometry = |name| machine.machine().additional_fields.get(name);
     Ok(Replay {
         profile: machine.machine().name.clone(),
         work_from_part: setup.work_from_part,
         work_offset: offset,
         joints,
         rotaries,
-        bodies: read_geometry("lab_bodies")
-            .map(geometry)
-            .transpose()?
-            .unwrap_or_default(),
-        spindle_nose: read_geometry("spindle_nose").map(geometry).transpose()?,
+        table_linear: machine.table_linear(),
+        bodies: machine
+            .bodies()
+            .iter()
+            .map(|body| Body {
+                name: body.name.clone(),
+                mount: match body.mount {
+                    BodyMount::Fixed => "fixed".into(),
+                    BodyMount::Linear(joint) | BodyMount::Rotary(joint) => {
+                        joint.as_str().to_ascii_uppercase()
+                    }
+                },
+                clearance_mm: body.clearance_mm,
+                mesh: Mesh::from(&body.mesh),
+            })
+            .collect(),
+        spindle_nose: spindle_nose(machine)?,
         total_s: lowered.total_time_s,
         cycle_time_jerk_s: jerk_time::estimate(lowered, machine, 0.0, |_| true)
             .ok()
@@ -372,12 +372,6 @@ fn project(
         moves,
         events,
     })
-}
-
-fn geometry<T: DeserializeOwned>(value: &impl Serialize) -> Result<T, Error> {
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(|error| Error::Invalid(format!("Machine display geometry: {error}")))
 }
 
 fn tip([x, y, z, ..]: Joints) -> [f64; 3] {
