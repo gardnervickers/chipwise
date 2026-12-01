@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { drawPanelPreview } from './selection-preview.js';
-import { cutterProfile, jointsAt, poseAt, sweepAt, volumeBrickSize } from './simulation.js';
+import { cutterProfile, jointsAt, poseAt, revolvedSections, sweepAt, volumeBrickSize } from './simulation.js';
 
 const axes = {
   Iso: [1, -1.35, 1.05], Top: [0, 0, 1], Front: [0, -1, 0], Right: [1, 0, 0],
@@ -41,6 +41,25 @@ function offsetPartDepth(material, bias) {
 }
 
 function toolModel(tool) {
+  if (tool.revolved) {
+    const model = new THREE.Group();
+    const colors = {cutter:0xc8d9eb, neck:0xacbaca, shank:0xacbaca, holder:0x78899c};
+    let radius = 0, length = 0;
+    for (const {kind, points} of revolvedSections(tool)) {
+      const profile = points.map((p) => new THREE.Vector2(...p));
+      const mesh = new THREE.Mesh(
+        new THREE.LatheGeometry(profile,24),
+        new THREE.MeshStandardMaterial({color:colors[kind] ?? colors.holder,metalness:.24,roughness:.43}),
+      );
+      mesh.rotation.x = Math.PI/2;
+      model.add(mesh);
+      radius = points.reduce((maximum, [r]) => Math.max(maximum,r), radius);
+      length = Math.max(length,points.at(-1)[1]);
+    }
+    model.userData.radius = radius;
+    model.userData.length = length;
+    return model;
+  }
   const { radius, corner } = cutterProfile(tool);
   const length = tool.fluteLength;
   const points = [new THREE.Vector2(0,0)];
@@ -133,7 +152,15 @@ export class Viewport {
     host.append(this.renderer.domElement, this.marker);
     new ResizeObserver(() => this.render()).observe(host);
     const canvas = this.renderer.domElement;
-    canvas.addEventListener('webglcontextlost',() => this.disposeVolumeCache());
+    canvas.addEventListener('webglcontextlost',() => {
+      this.contextLost = true;
+      this.disposeVolumeCache();
+      this.onRenderError?.();
+    });
+    canvas.addEventListener('webglcontextrestored',() => {
+      this.contextLost = false;
+      this.render();
+    });
     canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       this.host.closest('main').focus();
@@ -770,15 +797,22 @@ export class Viewport {
   render() {
     if (this.frame) return;
     this.frame = requestAnimationFrame((now) => {
-      const again = this.onFrame?.(now);
-      this.draw();
-      this.frame = null;
+      let again;
+      try {
+        again = this.onFrame?.(now);
+        if (this.draw()) this.onDrawn?.();
+      } catch (error) {
+        this.onRenderError?.();
+        throw error;
+      } finally {
+        this.frame = null;
+      }
       if (again) this.render();
     });
   }
 
   draw() {
-    if (!this.renderer) return;
+    if (!this.renderer || this.contextLost) return;
     const { clientWidth:width, clientHeight:height } = this.host;
     if (!width || !height) return;
     const resized = this.width !== width || this.height !== height;
@@ -804,6 +838,7 @@ export class Viewport {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene,this.camera);
+    return true;
   }
 }
 

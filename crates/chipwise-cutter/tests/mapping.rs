@@ -1,11 +1,84 @@
 use chipwise_cutter::{Assembly, Cutter, CutterError, CutterShape, SegmentRole};
 use chipwise_tools::{
-    Geometry, Holder, HolderRef, HolderSegment, Library, Tool, ToolKind, import_default,
-    import_fusion,
+    Geometry, Holder, HolderRef, HolderSegment, Library, Severity, Tool, ToolKind, export_chipwise,
+    import_chipwise, import_default, import_fusion,
 };
+use serde_json::json;
 
 fn near(actual: f64, expected: f64) {
     assert!((actual - expected).abs() <= 1e-9, "{actual} != {expected}");
+}
+
+#[test]
+fn native_barrel_forms_preserve_the_catalog_and_contact_zone() {
+    for (form, dimensions) in [
+        (
+            "tangent",
+            json!({"diameter":8.0,"corner_radius":0.15,"crown":4.0}),
+        ),
+        (
+            "taper",
+            json!({"tip_diameter":4.0,"taper_angle":12.0,"corner_radius":0.3}),
+        ),
+        (
+            "lens",
+            json!({"diameter":8.0,"tip_diameter":0.0,"corner_radius":0.1}),
+        ),
+    ] {
+        let mut geometry = dimensions;
+        let mut barrel = json!({"form":form,"profile_radius":40.0,"contact_zone_length":3.0});
+        if let Some(crown) = geometry
+            .as_object_mut()
+            .and_then(|fields| fields.remove("crown"))
+        {
+            barrel["crown_height"] = crown;
+        }
+        geometry["flute_length"] = json!(9.0);
+        geometry["barrel"] = barrel;
+        let mut document = json!({
+            "schema_version":1,"name":"Barrel test","units":"mm","holders":[],
+            "tools":[{"id":form,"name":form,"material":"carbide","units":"mm",
+                "source":{"format":"chipwise"},"kind":"barrel_endmill","geometry":geometry}]
+        });
+        let report = import_chipwise(&document.to_string()).unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.severity == Severity::Warning)
+        );
+        assert_eq!(export_chipwise(&report.library).unwrap(), document);
+        let tool = &report.library.tools[0];
+        let dimensions = tool.geometry.barrel_diameters().unwrap();
+        let mapped = Assembly::from_tool(tool, None).unwrap();
+        let cutter = mapped.assembly.cutter();
+        assert!(matches!(cutter.shape(), CutterShape::Barrel { .. }));
+        near(cutter.profile().max_radius() * 2.0, dimensions.maximum);
+        near(
+            cutter.profile().radius_at(0.0).unwrap() * 2.0,
+            dimensions.tip,
+        );
+        let (_, length) = cutter.barrel_contact_zone().unwrap();
+        near(length, 3.0);
+        let serialized = serde_json::to_value(cutter).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Cutter>(serialized).unwrap(),
+            *cutter
+        );
+
+        document["tools"][0]["geometry"]["barrel"]["contact_zone_length"] = json!(400.0);
+        let invalid = import_chipwise(&document.to_string()).unwrap();
+        let field = "geometry.barrel.contact_zone_length";
+        assert!(
+            invalid
+                .issues
+                .iter()
+                .any(|issue| issue.field == field && issue.severity == Severity::Error)
+        );
+        assert!(
+            matches!(Cutter::from_tool(&invalid.library.tools[0]), Err(CutterError::InvalidDimension { field: f, .. }) if f == field)
+        );
+    }
 }
 
 fn tool(kind: ToolKind) -> Tool {

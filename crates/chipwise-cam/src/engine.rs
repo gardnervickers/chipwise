@@ -168,6 +168,8 @@ pub struct PlannedOperation {
     pub(crate) allowance: f64,
     #[serde(skip)]
     pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fixture_leftovers: Vec<String>,
     #[serde(
         default,
         skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
@@ -472,7 +474,10 @@ pub(crate) fn run(
                 Ok(planned)
             } else {
                 let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
-                Ok(PlannedOperation::with_path(planned.path, op.allowance))
+                Ok(PlannedOperation {
+                    fixture_leftovers: planned.fixture_leftovers,
+                    ..PlannedOperation::with_path(planned.path, op.allowance)
+                })
             }
         })
     })

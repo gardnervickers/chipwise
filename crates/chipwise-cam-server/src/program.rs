@@ -70,7 +70,7 @@ impl LoweredSetup {
                 .or_insert_with(|| ToolAssignment {
                     number,
                     length_register: number,
-                    comment: Some(definition.name.clone()),
+                    comment: Some(definition.post_comment(&definition.name)),
                 });
             for span in &path.spans {
                 if let Span::Event(MachineEvent::ToolChange {

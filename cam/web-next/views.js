@@ -2,7 +2,7 @@ import { geometryPickMode } from './geometry-panels.js';
 import { isTargetPanel } from './target-panel.js';
 import { api } from './api.js';
 import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase, treeTime } from './ui.js';
-import { playbackRange } from './simulation.js';
+import { playbackRange, scrubberEnd } from './simulation.js';
 import { pathColor } from './viewport.js';
 
 // Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
@@ -351,8 +351,7 @@ function timeline(s) {
   const range = playbackRange(s);
   const count = range.playable ? s.timeline.count : 0;
   const total = range.t1-range.t0;
-  // Range inputs serialize user input to 15 significant digits.
-  const rangeEnd = Number(total.toPrecision(15));
+  const rangeEnd = scrubberEnd(total);
   const ratio = (t) => total ? Math.max(0,Math.min(100,100*(t-range.t0)/total)) : 0;
   const ops = count ? s.timeline.ops.filter(({id}) => !range.op || id === range.op) : [];
   const problems = count ? selectionProblems(s).filter((p) => Number.isFinite(p.t) && p.t >= range.t0 && p.t <= range.t1) : [];

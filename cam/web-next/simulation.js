@@ -10,6 +10,10 @@ const splineStride = 12;
 export const volumeBrickSize = 8;
 const littleEndianHost = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
+// Range inputs serialize user input to 15 significant digits.
+export const scrubberEnd = (duration) => Number(duration.toPrecision(15));
+export const scrubberTime = (value, max, start, end) => value >= max ? end : start + value;
+
 function segmentPoint(column, offset, { x, y, z }) {
   return new Vector3(column[offset+x], column[offset+y], column[offset+z]);
 }
@@ -245,6 +249,39 @@ export function cutterProfile(tool) {
   return { radius, corner };
 }
 
+// Sample the exact exported meridian for display. Stock removal uses the
+// analytic arcs on the server and is independent of this mesh resolution.
+export function revolvedSections({revolved}) {
+  const sections = [];
+  for (const [index, segment] of revolved.profile.segments.entries()) {
+    const {start,end} = segment;
+    const kind = revolved.components[index];
+    let section = sections.at(-1);
+    if (!section || section.kind !== kind) {
+      section = {kind, points:[[0,start.z]]};
+      if (start.r > 0) section.points.push([start.r,start.z]);
+      sections.push(section);
+    }
+    if (segment.kind === 'arc') {
+      const {center,ccw} = segment;
+      const angle = (p) => Math.atan2(p.z-center.z,p.r-center.r);
+      const begin = angle(start);
+      const tau = 2*Math.PI;
+      const sign = ccw ? 1 : -1;
+      const sweep = ((sign*(angle(end)-begin))%tau+tau)%tau;
+      const radius = Math.hypot(start.r-center.r,start.z-center.z);
+      const count = Math.ceil(sweep*64/Math.PI);
+      for (let i = 1; i < count; i++) {
+        const a = begin+sign*sweep*i/count;
+        section.points.push([Math.max(0,center.r+radius*Math.cos(a)),center.z+radius*Math.sin(a)]);
+      }
+    }
+    section.points.push([end.r,end.z]);
+  }
+  for (const {points} of sections) points.push([0,points.at(-1)[1]]);
+  return sections.filter(({points}) => points[0][1] < points.at(-1)[1]);
+}
+
 function volumeBricks(removal, classification, [nx,ny,nz]) {
   const side = volumeBrickSize;
   const brickDims = [nx,ny,nz].map((size) => Math.ceil(size/side));
@@ -353,10 +390,11 @@ export class SimulationStockCache {
 
   constructor(viewport, url, changed, {
     manifest = loadSimulationManifest, volume = loadSimulationVolume,
+    failure,
     idle = () => new Promise((resolve) => globalThis.requestIdleCallback ?
       requestIdleCallback(resolve) : setTimeout(resolve,50)),
   } = {}) {
-    Object.assign(this,{viewport,url,changed,manifest,volume,idle});
+    Object.assign(this,{viewport,url,changed,manifest,volume,idle,failure});
   }
 
   select(plan, rev, setup) {
@@ -409,6 +447,7 @@ export class SimulationStockCache {
   async load(entry, setup, resolution, controller) {
     const {signal} = controller;
     const rev = this.rev;
+    let stage = 'simulation_manifest';
     try {
       if (resolution === 384) await this.idle();
       signal.throwIfAborted();
@@ -427,12 +466,15 @@ export class SimulationStockCache {
         else entry.noVolume = true;
         return;
       }
+      stage = 'simulation_volume';
       const decoded = await this.volume(new URL(result.volume.url,url).href,result.volume,signal);
       signal.throwIfAborted();
+      stage = 'simulation_upload';
       const uploaded = await this.viewport.uploadVolume(setup,resolution,result.volume,decoded,signal,entry.timeline.ops);
       if (!uploaded && !signal.aborted) throw new Error('The GPU could not display the stock volume.');
     } catch (error) {
       if (!signal.aborted) {
+        this.failure?.(stage,error,rev);
         entry.errors.set(resolution,{resolution,message:error.status === 404 ?
           'Simulation is unavailable on this server.' : error.message});
         if (error.status === 409) this.changed(error);

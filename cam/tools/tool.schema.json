@@ -72,6 +72,7 @@
             "flat_endmill",
             "ball_endmill",
             "bullnose_endmill",
+            "barrel_endmill",
             "single_flute_endmill",
             "chamfer_mill",
             "face_mill",
@@ -289,9 +290,39 @@
             "string",
             "null"
           ]
+        },
+        "barrel": {
+          "oneOf": [
+            {"$ref": "#/$defs/barrel_geometry"},
+            {"type": "null"}
+          ]
         }
       },
       "description": "Lengths in millimeters and angles in degrees. Omitted and null values represent unknown dimensions."
+    },
+    "barrel_geometry": {
+      "type": "object",
+      "description": "Circle-segment parameters for a barrel_endmill.",
+      "properties": {
+        "form": {
+          "enum": ["tangent", "taper", "lens"]
+        },
+        "profile_radius": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "contact_zone_length": {
+          "description": "Usable meridian arc length centered on the main circle segment, in millimeters.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "crown_height": {
+          "description": "Tip-to-crown axial length for the tangent barrel.",
+          "type": ["number", "null"],
+          "minimum": 0
+        }
+      },
+      "required": ["form", "profile_radius", "contact_zone_length"]
     },
     "holder": {
       "type": "object",

@@ -158,7 +158,7 @@ impl PassResolver<'_, '_, '_> {
                     continue;
                 }
                 let candidate =
-                    self.try_relocate(sample, point.guide, candidate.axis, locator, projection)?;
+                    self.try_relocate(sample, &point, candidate.axis, locator, projection)?;
                 if let Some((candidate, normal)) = candidate
                     && (candidate.contact.is_some() || sample.contact.is_none())
                     && candidate
