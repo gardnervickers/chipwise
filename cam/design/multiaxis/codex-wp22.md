@@ -517,3 +517,144 @@ operation needs the roughed stock). Rebase onto `origin/main` first.
 6. Same timing gates. Same rules: focused tests and `check.sh --fast`,
    `robo-git commit`, do not push, append a "Round 3 status" with a
    round 1/2/3 table and the profile of whatever is still over budget.
+
+## Round 3 status
+
+WP-22 was rebased onto `origin/main` at `6cb0e96` before the changes below.
+Main advanced again during verification. The mold meets its cold
+planning gate. Bracket, manifold, the one-worker coupons, and the mold
+stock commit still exceed their timing limits. Reachable mold residue
+and coupon engagement quality still fail their gates.
+
+### Cold planning and motion
+
+Times are wall seconds in `ci`. The STEP samples ran with four Rayon
+workers. The coupon timings use the one-worker runs from the posted
+acceptance check. STEP import, posting, and independent replay are
+outside the timer.
+
+| Case | Round 1, s | Round 2, s | Round 3, s | Limit, s | Round 3 pipeline profile, s |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Pocket annulus | 4.240 | 2.188 | 1.920 | 1 | 1.891 pattern, 0.016 clearance, 0.010 linking |
+| Tilted adaptive annulus | 9.419 | 2.920 | 2.186 | 1 | 2.133 pattern, 0.028 clearance, 0.020 linking |
+| Bracket | 22.039 | 4.901 | 3.504 | 3 | 2.375 pattern, 0.796 clearance, 0.031 arc joining, 0.103 linking |
+| Manifold | 36.783 | 7.825 | 7.770 | 3 | 5.550 pattern, 1.730 clearance, 0.076 arc joining, 0.178 linking |
+| Mold | 55.717 | 13.697 | 3.789 | 5 | 2.550 pattern, 0.680 clearance, 0.031 arc joining, 0.081 linking |
+
+The pattern now skips square roots when the cached signed distance
+already wins and reuses steering candidate storage. It keeps the same
+lattice, engagement samples, and exact centre-domain certificate. The
+manifold spends 5.550 s in pattern generation alone. Coupon clearance is
+below 0.030 s and their remaining time is almost entirely pattern
+generation. The four-worker upright and tilted coupon pipeline stages
+totaled 0.552 s and 0.783 s respectively.
+
+| Sample | Round 1 NC blocks | Round 2 NC blocks | Round 3 NC blocks | Round 3 replay sweep moves |
+| --- | ---: | ---: | ---: | ---: |
+| Bracket | 112,144 | 95,085 | 83,365 | 89,967 |
+| Manifold | 159,594 | 126,120 | 92,394 | 125,668 |
+| Mold | 92,502 | 74,410 | 68,026 | 71,060 |
+
+The mold's 8.6% reduction from Round 2 comes from replacing pieces of
+long fed retraces with strokes certified against the exact centre domain
+and the preceding cutter footprints. The shared linker reconstructs
+the footprint in execution order and certifies those strokes again.
+Posted mold cycle time moved from 3,500 to 3,244 s.
+
+The mold fitting trial simplified curved cutting runs with Douglas–Peucker
+within the fitting share and certified the candidate chords against
+the exact level domains. The trial posted 60,273 blocks and peaked at
+50° against 50.130°. Full posted replay found 1,020 rapid-through-stock
+collisions and a cutting radius below R/2. The production path keeps the
+original cutting runs. The trial and its gate failures are saved under
+`target/wp22/mold-fit-trial/`.
+
+### Clearance and stock commit
+
+For a fixed axis in an immutable scene, each distinct depth range reuses
+projected obstacle triangles for the cutter, shank, holder, and other
+assembly bands. A band can discard an obstacle entirely outside its
+axial range. Otherwise it projects all facets above the lower bound,
+which can overestimate the obstruction from geometry above the band. A
+chord passes when its projected capsule is disjoint from every applicable
+shadow. Short coaxial arcs and helices enlarge the capsule by a bound on
+their chord deviation. The scene margin and a numerical guard are
+included. For open STEP tessellations, continuous exterior bounds for
+the 3D checker's burial probes cover the possible motion of those
+probes. Unknown sources and inconclusive geometry use the 3D checks.
+The certificate applies to the represented geometry. Stock and connector
+clearance are checked separately by the linker.
+
+The holder-height fixture mutation fails between clear stations. A second
+mutation leaves the top face off a fixture that surrounds the tool. The
+boundary projection alone separates the chord and the fixture walls.
+The burial-probe check sends it to the 3D fallback, which refuses it.
+Mold resolver work fell to 131 bounded 3D path queries and 70 reported
+sweeps, with 17,489 chords certified by the planar path.
+
+The dexel sweep bins motion by ray tile, shares transverse intersections
+for Cartesian planar cylinders, and remembers proven empty axial
+intervals within a tile. Duplicate cylindrical retraces retain the
+first sweep's source and time. The original solver supplies all ray
+intersections, including grazing cases. Motion and removal order are
+deterministic. This keeps the shared stock grid at the job's tolerance,
+since a later finishing operation can consume the same snapshot. The
+mold pitch is bounded by `√2 × 0.100 mm`. The farthest transverse
+projection onto a ray is 0.100 mm. General curved and tilted sweeps still use the
+original motion compiler and ray solver.
+
+On the mold, 71,934 lowered moves compile to 18,760 slabs. The
+lower-contention repeat spent 0.013 s lowering and 1.929 s sweeping,
+above the 1 s commit target. Ray grids X, Y, and Z took 0.608, 0.586,
+and 0.588 s. Compilation took 0.015 s. The original-solver control
+took 6.083 s sweeping the same 71,934 moves under the load of the
+fast source suite. The optimized sweep took 6.341 s under concurrent
+source testing and compilation. Both produced 48,262.103004 mm³ of
+removal with zero collisions. The timing logs retain these separate
+runs because host load differed.
+
+### Posted replay and reachability
+
+All three STEP jobs validated and lowered. Posted replay found zero
+gouge, collisions, and rapids through stock on the production paths.
+Peak / p95 engagement was 50° / 44° on bracket, 49° / 43° on manifold,
+and 50° / 44° on mold. The four mold levels retain the air approach and
+five enclosed entries. The closest air launch is 6.616 mm from stock
+with a 6 mm cutter radius. There are zero small outside orbits, the
+minimum cutting radius is 3.000017 mm, and all 516 outside-wall and 132
+step-wall probes pass. The upright and tilted coupon peaks are 73° and
+72° against 77°. Fractional-phase p95 remains 65° at both origins.
+Coupon engagement MAE is 41.37° upright and 41.08° tilted against 22°,
+with 28.53% and 28.51% air cutting against 20%.
+
+The mold's posted acceptance report partitions the two cavity masks at
+each 0.25 mm voxel using the union of legal cutter disks. The analytic
+openings widen monotonically toward the top, and reachability uses
+continuous tip depths and the authored radial allowance independently
+of the planner's scheduled levels. The drafted half-opening at 0.8 mm
+above the floor is 6.175 mm against the 6.3 mm fit requirement. The
+spherical floor has a 1.351 mm geometric flat-tool bound even before
+allowance. The replay reports 154.609 mm³ of unreachable rest-machining
+stock separately from 179.375 mm³ of reachable residue. Reachable
+leftover peaks at 3.631 mm in the spherical recess near
+`(29.875, 13.625, 32.625)` and fails the 0.800 mm gate. The
+volumetric report is specific to the two mold acceptance masks. Other
+parts still need a generic reachability oracle for their operation reports.
+
+The focused camcore checks and the dense tilted-stock clearance parity
+check passed. The mold's canonical and posted bytes matched at one and
+four Rayon workers. The production all-closed mutation still produced
+11 small outside orbits and a zero air gap in the reduced schedule.
+The coupon runs passed their fractional-phase, level-omission,
+closed-edge, and radial-allowance checks. The faced-mold warm-cache
+fixture now selects facing and finishing operations explicitly. Its
+cache reuse and byte equality checks passed with that workload.
+
+`scripts/check.sh --fast` passed in the requested Nix shell with 879
+Rust tests, six CAM acceptance cases, zero failing baseline changes,
+and 2,072 Python tests. The log is
+`target/wp22/round3-check-fast-final.log`.
+
+Sample jobs, plots, posted programs, reports, and logs are under
+`target/wp22/`. The recorded gates and measurements are in
+`cam/acceptance/metrics/{adaptive,pocket}/`.
