@@ -348,6 +348,7 @@ pub(super) fn build() -> Result<Case, Error> {
         cut_rotary_step_deg: 35.0,
         rewind_count: 0,
         cycle_time_s: 1800.0,
+        cycle_time_model: crate::benchmark::CycleTimeModel::Nominal,
     });
     case.cusp = [
         (AIRFOIL_FACES[0], Unit3::NEG_Y),

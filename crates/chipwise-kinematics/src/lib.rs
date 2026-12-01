@@ -6,6 +6,7 @@ use std::fmt;
 
 pub mod admissible;
 pub mod inverse;
+pub mod jerk_time;
 pub mod lower;
 pub mod profile;
 pub mod profiles;

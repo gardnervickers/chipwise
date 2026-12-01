@@ -88,6 +88,8 @@ pub struct Motion {
     pub origins: Vec<MoveOrigin>,
     /// Nominal cycle duration including event gaps, in seconds.
     pub cycle_time_s: f64,
+    /// Machine-profile jerk-limited estimate in seconds, available at L4.
+    pub cycle_time_jerk_s: Option<f64>,
     /// Maximum tool-axis (L3) or rotary joint (L4) rate, in degrees per second.
     pub rotary_rate_max: f64,
     /// Posted replay's minimum joint limit margin. L3 has no machine joints.

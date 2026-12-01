@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use chipwise_gcode::contract::Severity;
 use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
-use chipwise_kinematics::{IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, norm, sub};
+use chipwise_kinematics::{
+    IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, jerk_time, norm, sub,
+};
 use chipwise_sim::{
     lowered::joint_moves,
     motion::{JointMove, MoveKind as SimMove, OperationLines, decode_with_tools},
@@ -86,8 +88,22 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             post.decoded_moves.len()
         )));
     }
+    let native_splines: std::collections::BTreeSet<_> = post
+        .decoded_moves
+        .iter()
+        .filter(|entry| entry.spline)
+        .map(|entry| entry.move_index)
+        .collect();
+    // Built-in TCP posts initialize exact path (G61). An unavailable
+    // estimate leaves geometric replay and the nominal clock usable.
+    let cycle_time_jerk_s = jerk_time::estimate(&posted.lowered, &posted.machine, 0.0, |index| {
+        native_splines.contains(&index)
+    })
+    .ok()
+    .flatten();
     let mut motion = Motion {
         cycle_time_s: decoded.total,
+        cycle_time_jerk_s,
         ..Motion::default()
     };
     let mut physical_lines = Vec::new();

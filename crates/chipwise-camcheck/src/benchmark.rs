@@ -9,6 +9,16 @@ use crate::{
     metrics::Metrics,
 };
 
+/// Cycle-time observation selected by a finishing benchmark gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CycleTimeModel {
+    /// The existing nominal simulation clock.
+    #[default]
+    Nominal,
+    /// The L4 scalar path estimate, requiring a machine profile with jerk.
+    JerkLimited,
+}
+
 /// Additional acceptance limits for a finishing case.
 ///
 /// The standard camcheck gates still apply. Motion smoothness and rewinds
@@ -27,8 +37,10 @@ pub struct Limits {
     pub cut_rotary_step_deg: f64,
     /// Maximum number of rewind repositions in the lowered program.
     pub rewind_count: usize,
-    /// Maximum nominal program duration, including dwell and event gaps.
+    /// Maximum modeled program duration in seconds.
     pub cycle_time_s: f64,
+    /// Selects the measurement to which the cycle-time threshold applies.
+    pub cycle_time_model: CycleTimeModel,
 }
 
 impl Limits {
@@ -62,6 +74,18 @@ pub struct PostedMotion {
 }
 
 pub(crate) fn gates(case: &Case, metrics: &Metrics, limits: Limits) -> Vec<Gate> {
+    let (cycle_gate, cycle_metric, cycle_time) = match limits.cycle_time_model {
+        CycleTimeModel::Nominal => (
+            "cycle-time/nominal",
+            "cycle_time_s",
+            Some(metrics.cycle_time_s),
+        ),
+        CycleTimeModel::JerkLimited => (
+            "cycle-time/jerk-limited",
+            "cycle_time_jerk_s",
+            metrics.cycle_time_jerk_s,
+        ),
+    };
     let mut gates = vec![
         Gate::at_most(
             "gouge/tolerance",
@@ -71,9 +95,9 @@ pub(crate) fn gates(case: &Case, metrics: &Metrics, limits: Limits) -> Vec<Gate>
             metrics.gouge_location.clone(),
         ),
         Gate::at_most(
-            "cycle-time/nominal",
-            "cycle_time_s",
-            Some(metrics.cycle_time_s),
+            cycle_gate,
+            cycle_metric,
+            cycle_time,
             limits.cycle_time_s,
             None,
         ),

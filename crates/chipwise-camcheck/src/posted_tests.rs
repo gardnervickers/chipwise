@@ -232,6 +232,65 @@ fn run_options_remain_copy_and_l4_accepts_borrowed_cli_strings() {
 }
 
 #[test]
+fn cycle_time_gate_can_select_the_jerk_limited_metric() {
+    use crate::benchmark::{CycleTimeModel, Limits};
+    use crate::gate::Threshold;
+
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("stepped-block"))
+        .unwrap();
+    case.benchmark = Some(Limits {
+        leftover_mean: Threshold::with_spacing(1.0, 0.0),
+        cut_axis_step_deg: 180.0,
+        cut_rotary_acceleration_deg_s2: 1000.0,
+        cut_rotary_step_deg: 360.0,
+        rewind_count: 0,
+        cycle_time_s: 1000.0,
+        cycle_time_model: CycleTimeModel::JerkLimited,
+    });
+    let options = RunOptions {
+        run_mutations: false,
+        ..RunOptions::default()
+    };
+    let l4 = selected_machine("xyz", None);
+    let jerk = run_case_with_l4(&case, &options, l4).unwrap();
+    let estimate = jerk.metrics.as_ref().unwrap().cycle_time_jerk_s.unwrap();
+    let original_nominal = jerk.metrics.as_ref().unwrap().cycle_time_s;
+    let gate = jerk
+        .gates
+        .iter()
+        .find(|g| g.name == "cycle-time/jerk-limited")
+        .unwrap();
+    assert!(gate.pass && gate.value == Some(estimate) && estimate > 0.0);
+
+    let no_machine = crate::run_case(&case, &options).unwrap();
+    let gate = no_machine
+        .gates
+        .iter()
+        .find(|g| g.name == "cycle-time/jerk-limited")
+        .unwrap();
+    assert!(!gate.pass && gate.value.is_none());
+
+    case.benchmark.as_mut().unwrap().cycle_time_model = CycleTimeModel::Nominal;
+    let nominal = run_case_with_l4(&case, &options, l4).unwrap();
+    let gate = nominal
+        .gates
+        .iter()
+        .find(|g| g.name == "cycle-time/nominal")
+        .unwrap();
+    let metrics = nominal.metrics.unwrap();
+    assert!(gate.pass && gate.value == Some(metrics.cycle_time_s));
+    assert_eq!(metrics.cycle_time_s, original_nominal);
+    assert!(
+        serde_json::to_value(metrics)
+            .unwrap()
+            .get("cycle_time_jerk_s")
+            .is_none()
+    );
+}
+
+#[test]
 fn full_l4_reports_an_unreachable_mounting_and_keeps_following_mountings() {
     let mut case = cases()
         .into_iter()

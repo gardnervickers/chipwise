@@ -10,13 +10,13 @@ use chipwise_sim::{
     stock::{DeviationScope, RegionKind, Simulation},
     tool::Component,
 };
-use chipwise_toolpath::{ValidateOptions, ValidationError};
+use chipwise_toolpath::{Span, ValidateOptions, ValidationError};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Case, Error,
-    benchmark::PostedMotion,
+    benchmark::{CycleTimeModel, PostedMotion},
     case::{geom_error, stock_volume},
     cusp::{self, CuspMetrics},
     gate::{Location, Measurement, measure_expectations},
@@ -195,6 +195,10 @@ pub struct Metrics {
     pub removed_volume_mm3: f64,
     /// Nominal program duration including event gaps, in seconds.
     pub cycle_time_s: f64,
+    /// Modeled jerk-limited duration in seconds for L4 spline paths or when
+    /// selected by a benchmark. Absent when the estimate is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_time_jerk_s: Option<f64>,
     /// Maximum angular rate in deg/s, of the part-frame tool axis at L3 or a
     /// physical rotary joint at L4.
     pub rotary_rate_max: f64,
@@ -240,6 +244,16 @@ pub fn measure(
     let sim = &sweep.simulation;
     let probe_pitch = spacing_mm.max(0.35);
     let benchmark = case.benchmark.is_some();
+    let report_jerk = case
+        .benchmark
+        .is_some_and(|limits| limits.cycle_time_model == CycleTimeModel::JerkLimited)
+        || case.operations.iter().any(|operation| {
+            operation
+                .path
+                .spans
+                .iter()
+                .any(|span| matches!(span, Span::Spline { .. }))
+        });
     let whole_samples = samples(&case.part, probe_pitch)?;
     let whole = deviation(
         sweep,
@@ -394,6 +408,7 @@ pub fn measure(
         joint_limit_margin: sweep.motion.joint_limit_margin,
         removed_volume_mm3: stock_volume(case.stock) - sim.summary.remaining_mm3,
         cycle_time_s: sweep.motion.cycle_time_s,
+        cycle_time_jerk_s: sweep.motion.cycle_time_jerk_s.filter(|_| report_jerk),
         rotary_rate_max: sweep.motion.rotary_rate_max,
         posted_motion: if benchmark {
             sweep.motion.posted_motion.clone()
