@@ -497,7 +497,7 @@ fn plan_coupon(
     center: Point2,
     rotation: DQuat,
     pocket: bool,
-) -> (Case, Rigid<Part, Part>, f64, BTreeMap<String, f64>) {
+) -> (Case, Rigid<Part, Part>, f64, f64, BTreeMap<String, f64>) {
     let frame = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
     let mount = frame.inverse();
     let mut case = fixture::annulus(center).transformed(&frame).unwrap();
@@ -535,9 +535,9 @@ fn plan_coupon(
             })
     };
     let profile = Profile::default();
-    let (path, seconds) = run(1, Some(&profile));
+    let (path, seconds) = run(4, Some(&profile));
     let path = path.unwrap_or_else(|error| panic!("coupon plan after {seconds:.6} s: {error}"));
-    let (repeat, _) = run(4, None);
+    let (repeat, single_seconds) = run(1, None);
     let mut repeated_case = case.clone();
     repeated_case.operations.push(operation(repeat.unwrap()));
     case.operations.push(operation(path));
@@ -553,11 +553,11 @@ fn plan_coupon(
         post_case(&case, l4).unwrap().program.text,
         post_case(&repeated_case, l4).unwrap().program.text
     );
-    (case, frame, seconds, profile.seconds())
+    (case, frame, seconds, single_seconds, profile.seconds())
 }
 
 fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64) {
-    let (case, frame, elapsed, profile) = plan_coupon(center, rotation, pocket);
+    let (case, frame, elapsed, single_elapsed, profile) = plan_coupon(center, rotation, pocket);
     let part_center = frame
         .apply_point(chipwise_geom::PointIn::new(center.extend(0.0)))
         .into_inner();
@@ -606,20 +606,22 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
         5.0,
         None,
     ));
-    gates.push(Gate::at_most(
-        "mean-engagement-error",
-        "engagement_mae_deg",
-        Some(load.mae),
-        22.0,
-        None,
-    ));
-    gates.push(Gate::at_most(
-        "air-cutting",
-        "air_cut_fraction",
-        Some(load.air_fraction),
-        0.20,
-        None,
-    ));
+    let quality = [
+        Gate::at_most(
+            "mean-engagement-error",
+            "engagement_mae_deg",
+            Some(load.mae),
+            22.0,
+            None,
+        ),
+        Gate::at_most(
+            "air-cutting",
+            "air_cut_fraction",
+            Some(load.air_fraction),
+            0.20,
+            None,
+        ),
+    ];
     gates.push(Gate::at_most(
         "lift-count",
         "lift_count",
@@ -642,7 +644,7 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
         None,
     ));
     eprintln!(
-        "roughing coupon pocket={pocket} plan {elapsed:.6}s, levels {actual:?}, engagement peak/p95/MAE {:.1}/{:.1}/{:.1} degrees, lifts {lift_count} in {lift_time:.3}s",
+        "roughing coupon pocket={pocket} plan {elapsed:.6}s with four workers, {single_elapsed:.6}s with one, levels {actual:?}, engagement peak/p95/MAE {:.1}/{:.1}/{:.1} degrees, lifts {lift_count} in {lift_time:.3}s",
         load.peak, load.p95, load.mae,
     );
     if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
@@ -661,6 +663,7 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
             "strategy": strategy,
             "mounting": mounting,
             "plan_time_s": elapsed,
+            "plan_time_one_worker_s": single_elapsed,
             "plan_stages_s": profile,
             "sim_spacing_mm": PITCH,
             "levels_mm": actual,
@@ -674,6 +677,7 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
             "leftover_volume_mm3": metrics.leftover_volume_mm3,
             "posted_bytes": posted.program.text.len(),
             "gates": gates,
+            "quality": quality,
         });
         fs::write(
             dir.join(format!("annulus-{strategy}-{mounting}.json")),

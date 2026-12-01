@@ -434,6 +434,8 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     } else {
         None
     };
+    let coverage =
+        oracles::sample_coverage(&case, operation, &planned.job, &replay.sweep.simulation);
     let cavity = mold.then(|| {
         oracles::mold_cavity_coverage(
             &case,
@@ -539,6 +541,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "engagement_deg_limit":limit,
         "wall":wall,
         "cavity":cavity,
+        "coverage":coverage,
         "gates":gates,
         "failures":failures,
     });

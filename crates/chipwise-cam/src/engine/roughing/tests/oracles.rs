@@ -20,6 +20,9 @@ use crate::{Bounds, Job, Operation, Part};
 
 use super::parameter;
 
+mod coverage;
+pub(super) use coverage::sample_coverage;
+
 const LEVEL_EPSILON: f64 = 5e-5;
 const ORBIT_SWEEP_DEG: f64 = 300.0;
 const STOCK_EDGE_BAND_MM: f64 = 8.0;
@@ -232,17 +235,27 @@ pub(super) fn geometry(
 ) -> Geometry {
     let mut failures = Vec::new();
     let stepdown = parameter(operation, "stepdown_mm").unwrap();
-    let floor = parameter(operation, "floor_z_mm").unwrap()
-        + parameter(operation, "bottom_allowance_mm")
-            .unwrap_or(job.prefs.finish_allowance.values().1)
-        + stock.max[2];
-    check_schedule(stock.max[2], floor, stepdown, levels, mold, &mut failures);
+    let floor = rough_floor(operation, job, stock.max[2]);
+    let authored = authored_levels(stock.max[2], floor, stepdown);
+    check_schedule(
+        stock.max[2],
+        &authored,
+        stepdown,
+        levels,
+        mold,
+        &mut failures,
+    );
 
     let cut = |motion: &Move| motion.kind == MoveKind::Cut;
     let previous = std::iter::once(None).chain(moves(path).map(Some));
     let mut min_radius = f64::INFINITY;
     let mut last_level = f64::INFINITY;
     let mut min_first_air = f64::INFINITY;
+    let mut supplemental = false;
+    let mut supplemental_outside = 0;
+    let edge_margin = Point2::splat(radius - LEVEL_EPSILON);
+    let inside_lo = Point2::new(stock.min[0], stock.min[1]) + edge_margin;
+    let inside_hi = Point2::new(stock.max[0], stock.max[1]) - edge_margin;
 
     let mut prior_points: [Option<Point2>; 2] = [None, None];
     for (prior, motion) in previous.zip(moves(path)) {
@@ -254,7 +267,18 @@ pub(super) fn geometry(
         let from = motion.curve.start();
         if (from.z - last_level).abs() > LEVEL_EPSILON {
             last_level = from.z;
-            min_first_air = min_first_air.min(blank_gap(from.truncate(), stock));
+            supplemental = !includes_level(&authored, from.z);
+            // Supplemental cavity levels do not traverse the exterior band.
+            if !supplemental {
+                min_first_air = min_first_air.min(blank_gap(from.truncate(), stock));
+            }
+        }
+        if mold && supplemental {
+            let bounds = motion.curve.bounds();
+            supplemental_outside += usize::from(
+                !bounds.min.truncate().cmpge(inside_lo).all()
+                    || !bounds.max.truncate().cmple(inside_hi).all(),
+            );
         }
         let continuous = prior.is_some_and(|prior_move| {
             cut(prior_move) && prior_move.curve.end().distance(from) < LEVEL_EPSILON
@@ -281,6 +305,11 @@ pub(super) fn geometry(
     if mold && min_first_air < radius - LEVEL_EPSILON {
         failures.push(format!(
             "a mold level starts {min_first_air:.4} mm from the blank, within the {radius:.4} mm cutter footprint"
+        ));
+    }
+    if supplemental_outside > 0 {
+        failures.push(format!(
+            "{supplemental_outside} supplemental cavity cuts cross the blank boundary"
         ));
     }
     if mold && side_orbits > 0 {
@@ -351,14 +380,37 @@ fn count_side_orbits(path: &Toolpath, radius: f64, stock: Bounds) -> usize {
     orbits
 }
 
+fn rough_floor(operation: &Operation, job: &Job, stock_top: f64) -> f64 {
+    parameter(operation, "floor_z_mm").unwrap()
+        + parameter(operation, "bottom_allowance_mm")
+            .unwrap_or(job.prefs.finish_allowance.values().1)
+        + stock_top
+}
+
+fn authored_levels(top: f64, floor: f64, stepdown: f64) -> Vec<f64> {
+    let count = ((top - floor) / stepdown).ceil() as usize;
+    (1..count)
+        .map(|index| top - index as f64 * stepdown)
+        .take_while(|level| *level > floor + LEVEL_EPSILON)
+        .chain(std::iter::once(floor))
+        .collect()
+}
+
+fn includes_level(levels: &[f64], depth: f64) -> bool {
+    levels
+        .iter()
+        .any(|level| (*level - depth).abs() < LEVEL_EPSILON)
+}
+
 fn check_schedule(
     top: f64,
-    floor: f64,
+    authored: &[f64],
     stepdown: f64,
     levels: &[f64],
     all_have_material: bool,
     failures: &mut Vec<String>,
 ) {
+    let floor = *authored.last().unwrap();
     if levels
         .last()
         .is_none_or(|last| (*last - floor).abs() > LEVEL_EPSILON)
@@ -373,13 +425,17 @@ fn check_schedule(
     }
     let mut previous = top;
     for &level in levels {
-        let expected = (previous - stepdown).max(floor);
-        if (level - expected).abs() > LEVEL_EPSILON || previous <= level {
+        if previous <= level || previous - level > stepdown + LEVEL_EPSILON {
             failures.push(format!(
-                "level {level:.4} mm after {previous:.4} mm, expected {expected:.4} mm at {stepdown:.4} mm stepdown"
+                "level {level:.4} mm after {previous:.4} mm violates {stepdown:.4} mm stepdown"
             ));
         }
         previous = level;
+    }
+    for &expected in authored {
+        if !includes_level(levels, expected) {
+            failures.push(format!("missing authored depth, expected {expected:.4} mm"));
+        }
     }
 }
 
@@ -633,7 +689,15 @@ pub(super) fn mold_wall(
     let mid_y = part.bbox.min[1].midpoint(part.bbox.max[1]);
     let bottom_allowance = parameter(operation, "bottom_allowance_mm")
         .unwrap_or(job.prefs.finish_allowance.values().1);
-    for &level in levels {
+    let authored = authored_levels(
+        stock.max[2],
+        rough_floor(operation, job, stock.max[2]),
+        parameter(operation, "stepdown_mm").unwrap(),
+    );
+    for &level in levels
+        .iter()
+        .filter(|&&level| includes_level(&authored, level))
+    {
         let time = engagement
             .level_end_times
             .iter()
@@ -886,11 +950,25 @@ fn leading_arc_recognizes_a_straight_45_degree_side_cut_and_a_slot() {
 #[test]
 fn omitted_level_fails_the_stepdown_gate() {
     let mut failures = Vec::new();
-    check_schedule(9.0, 1.0, 2.0, &[7.0, 5.0, 3.0, 1.0], true, &mut failures);
+    let authored = authored_levels(9.0, 1.0, 2.0);
+    check_schedule(
+        9.0,
+        &authored,
+        2.0,
+        &[7.0, 6.0, 5.0, 3.0, 1.0],
+        true,
+        &mut failures,
+    );
     assert!(failures.is_empty());
-    check_schedule(9.0, 1.0, 2.0, &[7.0, 3.0, 1.0], true, &mut failures);
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("expected 5.0000 mm"));
+    check_schedule(
+        9.0,
+        &authored,
+        2.0,
+        &[7.0, 6.0, 4.0, 3.0, 1.0],
+        true,
+        &mut failures,
+    );
+    assert_eq!(failures, ["missing authored depth, expected 5.0000 mm"]);
 }
 
 #[test]
