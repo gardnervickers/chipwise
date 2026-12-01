@@ -60,7 +60,7 @@ fn recovery_without_load_steering_fails_the_independent_engagement_gate() {
         (raster, branch)
     };
     let (mut raster, mut branch) = initialize();
-    branch.steer(&ctx, &mut raster, true, 200).unwrap();
+    branch.steer(&ctx, &mut raster, &stock, true, 200).unwrap();
     assert_eq!(branch.cut_count, 0, "a fresh slot has no legal side cut");
 
     let (mut raster, mut branch) = initialize();

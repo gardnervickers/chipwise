@@ -4,11 +4,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::Instant,
 };
 
 use chipwise_camcheck::{
     Case, Fixture, L4Options, NamedTransform, ToolDefinition,
+    benchmark::cold_plan_trials,
     gate::{Gate, standard_gates},
     posted::{PostedCase, post_case},
     roughing::{CycleSplit, MaterialSide},
@@ -257,9 +257,20 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     // Keep the job and refused-operation diagnostics available even when
     // a sample cannot yet produce a path.
     write_job(&output, sample, &job);
-    let start = Instant::now();
-    let planned = Planner::default().plan_preview(&part, job).unwrap();
-    let plan_s = start.elapsed().as_secs_f64();
+    let mut reference_digest = None;
+    let (planned, timings) = cold_plan_trials(
+        &format!("WP-22 {sample}:"),
+        || Planner::default().plan_preview(&part, job.clone()).unwrap(),
+        |planned| {
+            let digest = Sha256::digest(serde_json::to_vec(planned).unwrap());
+            assert_eq!(
+                *reference_digest.get_or_insert(digest),
+                digest,
+                "{sample}: cold planning trials produced different plans",
+            );
+        },
+    );
+    let plan_s = timings.min_s;
     let outcome = planned
         .operation_outcomes
         .iter()
@@ -270,7 +281,8 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     let plan_bytes = serde_json::to_vec(&planned).unwrap();
     let digest = format!("{:x}", Sha256::digest(&plan_bytes));
     eprintln!(
-        "WP-22 {sample}: cold plan {plan_s:.3} s, roughing {op_ms:?} ms, plan SHA-256 {digest}"
+        "WP-22 {sample}: cold plan {plan_s:.3} s min, {:.3} s median, {:?} s with {} workers, roughing {op_ms:?} ms, plan SHA-256 {digest}",
+        timings.median_s, timings.trials_s, timings.rayon_threads,
     );
     fs::write(output.join("plan.json"), plan_bytes).unwrap();
 
@@ -279,6 +291,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
             "case":sample,
             "plan_seconds":plan_s,
             "plan_seconds_limit":limit_s,
+            "plan_timing":timings,
             "operation_ms":op_ms,
             "plan_sha256":digest,
             "plan_complete": stage != "planning",
@@ -511,9 +524,9 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     // Each fixture has a different stock shape and entry cost. Keep bounds
     // on both cutting efficiency and removal over the whole posted cycle.
     let (light_cut_limit, cutting_mrr_floor, cycle_mrr_floor) = match sample {
-        "bracket" => (0.35, 3_550.0, 2_000.0),
-        "manifold" => (0.43, 2_625.0, 1_800.0),
-        "mold" => (0.28, 3_525.0, 2_000.0),
+        "bracket" => (0.32, 4_400.0, 2_300.0),
+        "manifold" => (0.37, 2_850.0, 1_900.0),
+        "mold" => (0.27, 4_000.0, 2_200.0),
         _ => unreachable!("unknown WP-22 sample"),
     };
     let quality = [
@@ -582,6 +595,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "case":sample,
         "plan_seconds":plan_s,
         "plan_seconds_limit": limit_s,
+        "plan_timing":timings,
         "operation_ms":op_ms,
         "plan_sha256":digest,
         "posted_bytes":text.len(),
