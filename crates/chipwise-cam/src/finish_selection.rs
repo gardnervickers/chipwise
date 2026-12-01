@@ -23,10 +23,11 @@ const SETTINGS: &[&str] = &[
     "slope_to_deg",
 ];
 
-// Swarf and the rest patterns take centre rectangles and selection limits.
+// Swarf, floor and rest patterns take centre rectangles and selection limits.
 fn supports_setting(kind: &str, key: &str) -> bool {
     supports_kind(kind)
-        || (kind == "swarf_finish" || crate::operation_targets::rest_kind(kind))
+        || (matches!(kind, "swarf_finish" | "flat_finish")
+            || crate::operation_targets::rest_kind(kind))
             && key != "boundary"
 }
 
@@ -64,7 +65,7 @@ pub fn issues<'a>(
                 } else if reversed_slope && matches!(key, "slope_from_deg" | "slope_to_deg") {
                     "The minimum finishing slope exceeds the maximum.".into()
                 } else {
-                    validate_setting(key, value, part).err()?
+                    validate_setting(kind, key, value, part).err()?
                 };
             Some((key, message))
         })
@@ -98,10 +99,15 @@ pub fn slope_alias(key: &str) -> &str {
     }
 }
 
-fn validate_setting(key: &str, value: &Value, part: Option<&Part>) -> Result<(), String> {
+fn validate_setting(
+    kind: &str,
+    key: &str,
+    value: &Value,
+    part: Option<&Part>,
+) -> Result<(), String> {
     let invalid = |err| format!("Invalid {key}: {err}");
     match key {
-        "boundary" | "height" if !value.is_object() => Err(format!("Supply one {key} object.")),
+        "boundary" if !value.is_object() => Err(format!("Supply one {key} object.")),
         "boundary" => {
             let boundary = BoundarySpec::deserialize(value).map_err(invalid)?;
             boundary.validate()?;
@@ -110,10 +116,7 @@ fn validate_setting(key: &str, value: &Value, part: Option<&Part>) -> Result<(),
             }
             Ok(())
         }
-        "height" => HeightSpec::deserialize(value)
-            .map_err(invalid)?
-            .range()
-            .map(|_| ()),
+        "height" => height_range(kind, value).map(|_| ()),
         "avoid"
             if !value
                 .as_array()
@@ -223,6 +226,23 @@ impl HeightSpec {
     }
 }
 
+pub(crate) fn height_range(kind: &str, value: &Value) -> Result<(f64, f64), String> {
+    let invalid = |err| format!("Invalid height: {err}");
+    let height = if kind == "flat_finish" && value.is_array() {
+        // Native floor jobs stored height as [bottom, top].
+        let (bottom, top) = <(f64, f64)>::deserialize(value).map_err(invalid)?;
+        HeightSpec {
+            bottom: Some(bottom),
+            top: Some(top),
+        }
+    } else if value.is_object() {
+        HeightSpec::deserialize(value).map_err(invalid)?
+    } else {
+        return Err("Supply one height object.".into());
+    };
+    height.range()
+}
+
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum AvoidSpec {
@@ -302,5 +322,28 @@ impl AvoidSpec {
             _ => {}
         }
         Ok(zone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn floor_accepts_native_selection_limits() {
+        let selection = json!({
+            "containment": {"minX": 0, "maxX": 10, "minY": 0, "maxY": 10},
+            "height": [-5, 0],
+            "avoid": [{"name": "Island", "geometry": {"faces": [0]}}],
+            "slope_from_deg": 0,
+            "slope_to_deg": 5,
+        });
+        assert!(issues("flat_finish", None, |key| selection.get(key)).is_empty());
+        assert_eq!(
+            height_range("flat_finish", &selection["height"]),
+            Ok((-5., 0.))
+        );
+        assert!(height_range("parallel_finish", &selection["height"]).is_err());
     }
 }

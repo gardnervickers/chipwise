@@ -146,6 +146,13 @@ impl JobStock {
             .map(|stock| stock.dexels.fresh_query_view())
     }
 
+    #[cfg(test)]
+    pub(super) fn with_test_stock(bounds: Bounds, tolerance: f64, dexels: DexelStock) -> Self {
+        let mut stock = Self::new(bounds, tolerance);
+        stock.committed = Some(Committed { key: None, dexels });
+        stock
+    }
+
     pub(super) fn initial_query_view(
         &self,
         blank: StockBlank,

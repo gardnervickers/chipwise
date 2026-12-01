@@ -50,6 +50,10 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Preceding pass whose end can connect to this start within the pattern's
+    /// finishing region. The linker still checks the swept assembly and stock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_link_from: Option<u32>,
     /// Controller wear side for a cutting piece with checked linear lead-in and lead-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<CompensationSide>,
@@ -64,6 +68,7 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            finish_link_from: None,
             wear: None,
         }
     }
@@ -154,8 +159,9 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
-    /// Optionally generate exact, already located poses using the part and tool
-    /// assembly. These passes must supply surface witnesses for face filters.
+    /// Optionally generate passes using the part and tool assembly. The pattern
+    /// handles face selection itself for check-only guides. Explicit pose
+    /// passes can supply surface witnesses for the resolver's face filters.
     /// The resolver still applies containment, avoid, machine, and clearance
     /// checks. Ordinary patterns use the chart-based generation methods.
     fn generate_scene_poses(

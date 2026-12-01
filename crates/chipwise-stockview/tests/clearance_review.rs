@@ -6,8 +6,8 @@ use chipwise_contact::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
-    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockView,
-    swept_stock_clear,
+    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockAbove, StockBlank,
+    StockView, swept_stock_above, swept_stock_clear,
 };
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::f64::consts::TAU;
@@ -261,6 +261,17 @@ fn local_clearance_reuses_exact_boxes_only_for_its_snapshot_and_scope() {
             local.swept_clear(&motion, &tool, false, 0.1),
             swept_stock_clear(&successor, &motion, &tool, false, 0.1)
         );
+        let above = local.swept_above(&motion, 0.1, 0.4);
+        assert_eq!(above, swept_stock_above(&successor, &motion, 0.1, 0.4));
+        if expected {
+            assert_eq!(above, StockAbove::Clear { top_bound_mm: 3.0 });
+        } else {
+            let StockAbove::Occupied { tip, point } = above else {
+                panic!("expected an occupied witness, saw {above:?}");
+            };
+            assert!(point.z - tip.tip.z >= 0.1);
+            assert!(successor.occupied(point).unwrap().inside);
+        }
     }
 }
 

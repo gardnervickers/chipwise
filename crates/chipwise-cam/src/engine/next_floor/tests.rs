@@ -1,0 +1,180 @@
+use std::time::Instant;
+
+use chipwise_geom::{Aabb3, Point3, PointIn};
+use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
+use chipwise_toolpath::MoveKind;
+
+use super::*;
+use crate::{Bounds, Job, analyse_step, effective_tool_library, engine};
+
+const SAMPLES: [(&str, &[u8], usize); 3] = [
+    (
+        "bracket",
+        include_bytes!("../../../../../cam/samples/bracket.step"),
+        4,
+    ),
+    (
+        "manifold",
+        include_bytes!("../../../../../cam/samples/manifold.step"),
+        6,
+    ),
+    (
+        "mold",
+        include_bytes!("../../../../../cam/samples/mold.step"),
+        4,
+    ),
+];
+
+#[test]
+fn flat_finish_default_sample_operations_on_precleared_stock() {
+    const FLOOR_PLAN_BUDGET_MS: f64 = 5_000.0;
+    let enforce_budget =
+        std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1");
+    let registry = engine::NextRegistry::production();
+    let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
+    let mut checked_untouched_top = false;
+    for (sample, step, expected_floors) in SAMPLES {
+        let part = analyse_step(step).unwrap();
+        // Resolve the default job's exact operations and feeds without
+        // cutting its rectangular blank or changing its fixtures.
+        let default_job = crate::Planner::default()
+            .plan_preview_with_registry(&part, Job::default(), &engine::NextRegistry::default())
+            .unwrap();
+        let job = &default_job.job;
+        let stock_bounds = job.stock.bounds(part.bbox).unwrap();
+        let library = effective_tool_library(job).unwrap();
+        let machine = job.machine_overrides.resolve(&job.machine).unwrap();
+        let chain_geometry = engine::ChainGeometry::default();
+        let mut generated = 0;
+        for setup in default_job.plan["setups"].as_array().unwrap() {
+            for target in setup["operations"].as_array().unwrap() {
+                if target["kind"] != "flat_finish" || target["enabled"] != true {
+                    continue;
+                }
+                let operation = job
+                    .operations
+                    .iter()
+                    .find(|op| target["id"] == op.id)
+                    .unwrap();
+                let depth = target["flat_levels"][0]["z"].as_f64().unwrap();
+                let stock = precleared_stock(stock_bounds, setup, depth, job.finish_tolerance_mm);
+                let plan = |stock: &engine::stock::JobStock| {
+                    engine::run(
+                        registry.planner(&operation.kind).unwrap(),
+                        operation,
+                        target,
+                        engine::JobInputs {
+                            part: &part,
+                            job,
+                            stock_bounds,
+                            library: &library,
+                            machine: &machine,
+                            setup,
+                            operation_setup: None,
+                            index: None,
+                            chain_geometry: &chain_geometry,
+                            cache_scope: None,
+                            production: false,
+                            contact_backend: Default::default(),
+                            cancellation: &cancellation,
+                        },
+                        stock,
+                    )
+                };
+                if sample == "bracket" && operation.name == "Finish top face Z-1" {
+                    let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
+                    let Err(NextPlanError::Pipeline {
+                        source, message, ..
+                    }) = plan(&blank)
+                    else {
+                        panic!("The untouched 1 mm top skin should refuse floor finishing");
+                    };
+                    assert_eq!(source.kind, PlanErrorKind::ExcessFinishStock);
+                    assert!(
+                        message
+                            .starts_with("Incoming stock stands 1.00 mm above the floor at setup"),
+                        "{message}"
+                    );
+                    assert!(message.contains("Rough this area first"), "{message}");
+                    checked_untouched_top = true;
+                }
+                let start = Instant::now();
+                let result = plan(&stock);
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let report = match result {
+                    Ok(planned) => {
+                        let path = planned.path.unwrap();
+                        generated += 1;
+                        assert!(
+                            matches!(path.spans[0], Span::Event(MachineEvent::Spindle { rpm, .. }) if rpm > 0.0)
+                        );
+                        assert!(path.cutting_length() > 0.0);
+                        assert!(
+                            path.spans.iter().any(|span| match span {
+                                Span::ConstantAxis { moves, .. } =>
+                                    moves.iter().any(|m| m.kind == MoveKind::Plunge),
+                                _ => false,
+                            }),
+                            "{}",
+                            operation.id
+                        );
+                        json!({"status":"generated","cut_mm":path.cutting_length(),"tool":path.tool.0})
+                    }
+                    Err(error) => json!({"status":"refused","reason":error.to_string()}),
+                };
+                eprintln!(
+                    "{}",
+                    json!({"sample":sample,"setup":operation.setup,"floor":operation.name,"plan_ms":elapsed_ms,"result":report})
+                );
+                if enforce_budget {
+                    assert!(
+                        elapsed_ms < FLOOR_PLAN_BUDGET_MS,
+                        "{sample}: {} took {elapsed_ms:.1} ms",
+                        operation.name
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            generated, expected_floors,
+            "Default {sample} floors with cleared entries"
+        );
+    }
+    assert!(checked_untouched_top);
+}
+
+fn precleared_stock(
+    bounds: Bounds,
+    setup: &Value,
+    depth: f64,
+    tolerance: f64,
+) -> engine::stock::JobStock {
+    // Keep a slab below the target as an ideal cleared-stock fixture. The
+    // complete STEP model is still the protected part in the app's chain.
+    let (frame, axis) = environment::operation_frame(setup).unwrap();
+    let cap = frame
+        .apply_point(PointIn::new(Point3::new(0.0, 0.0, depth - 2.0 * tolerance)))
+        .into_inner();
+    let axis = axis.get().to_array();
+    let dimension = axis
+        .into_iter()
+        .position(|component| component.abs() > 0.99)
+        .unwrap();
+    let other_side = cap[dimension] - 1.0 * axis[dimension];
+    let mut min = bounds.min;
+    let mut max = bounds.max;
+    min[dimension] = cap[dimension].min(other_side);
+    max[dimension] = cap[dimension].max(other_side);
+    let dexels = DexelStock::new(
+        StockBlank::Box(Aabb3 {
+            min: Point3::from_array(min),
+            max: Point3::from_array(max),
+        }),
+        DexelSettings {
+            spacing: Some(0.5),
+            finish_tolerance: tolerance,
+        },
+    )
+    .unwrap();
+    engine::stock::JobStock::with_test_stock(bounds, tolerance, dexels)
+}

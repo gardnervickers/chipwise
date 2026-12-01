@@ -70,19 +70,22 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
         .map_err(|failure| plan_error(operation, failure))
 }
 
-/// Resolve and link once, preserving the selection report for the workbench.
+/// Resolve and link once, preserving selection and fixture reports for the workbench.
 pub(crate) fn plan_finishing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
-) -> Result<(Toolpath, SelectionTrim), NextPlanError> {
+) -> Result<(Toolpath, SelectionTrim, Vec<String>), NextPlanError> {
     let prefix = input.link_options.entry_probe.is_some()
         && operation
             .chart
             .lift(Point2::ZERO, 0.0)
             .is_ok_and(|point| point.normal == Unit3::Z)
         && input.stock.entry_probe_bounds().is_some();
-    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    let mut options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..chipwise_gate::chain::planning_options(&input.link_options)
+    };
     options.local_stock_bounds |= prefix;
     chipwise_gate::chain::with_planning_environment_with_backend(
         operation,
@@ -91,7 +94,7 @@ pub(crate) fn plan_finishing(
         |op, env, linker| {
             let resolved = pipeline::resolve_with_options(op, env, &options)?;
             let path = pipeline::link_resolved(op, env, linker, &resolved)?;
-            Ok((path, resolved.trimmed))
+            Ok((path, resolved.trimmed, resolved.fixture_leftovers))
         },
     )
     .map(|(planned, _)| planned)

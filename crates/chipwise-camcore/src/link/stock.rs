@@ -1,10 +1,26 @@
+use std::sync::{Arc, OnceLock};
+
 use chipwise_contact::{
     BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
     ObstacleKind,
 };
-use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, Unit3};
-use chipwise_stockview::{LocalStockClearance, StockDistance, StockView};
-use std::sync::{Arc, OnceLock};
+use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, Rigid, TriMesh, Unit3};
+use chipwise_stockview::{Grid2, LocalStockClearance, StockDistance, StockView};
+
+/// Measure the stock column through a reported location along the tool axis.
+pub(super) fn stock_height(stock: &dyn StockView, point: Point3, axis: Unit3) -> Option<f64> {
+    let (u, v) = axis.any_orthonormal_pair();
+    let frame = Rigid::from_axes(point, u, v, 1e-9).ok()?;
+    let cell = Grid2::new(
+        Aabb2 {
+            min: -Point2::ONE,
+            max: Point2::ONE,
+        },
+        [1, 1],
+    )
+    .ok()?;
+    stock.heightfield(&frame, cell).ok()?.heights_mm[0]
+}
 
 /// Stock at a fixed-axis operation boundary, with an optional lazy mesh
 /// fallback for hole making.

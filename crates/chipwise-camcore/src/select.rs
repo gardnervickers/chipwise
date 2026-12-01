@@ -1,6 +1,9 @@
 //! Geometry selection, chart containment and operation-local avoid zones.
 
-use chipwise_geom::{FaceId, Point2, Polyline3, TriMesh, plane2d::Contour2};
+use chipwise_geom::{
+    FaceId, Point2, Polyline3, TriMesh,
+    plane2d::{Contour2, Region2},
+};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod obstacles;
@@ -8,6 +11,26 @@ mod projection;
 mod region;
 
 pub(crate) use region::{SelectionRegion, derive_region};
+
+/// Apply shared containment and avoid geometry to a pattern's tool-centre
+/// region at the given level. The pattern has already resolved target faces.
+/// Returns the clipped region and any authored tool-centre trace loops.
+pub fn clip_pattern_region(
+    job: &crate::pipeline::OpInput<'_>,
+    env: &crate::pipeline::PlanEnv<'_>,
+    region: Region2,
+    depth: f64,
+) -> Result<(Region2, Vec<Contour2>), crate::pipeline::PlanError> {
+    if job.selection().containment.is_empty() && job.selection().avoid.is_empty() {
+        return Ok((region, Vec::new()));
+    }
+    let input = crate::pipeline::OpInput {
+        region: Some(&region),
+        ..job.clone()
+    };
+    let selected = derive_region(&input, env, depth, true)?;
+    Ok((selected.region.unwrap_or(region), selected.on))
+}
 
 /// Resolve planar hole mouths against an operation's selection. Each candidate
 /// supplies its chart point, finished radius and whether its wall is targeted.

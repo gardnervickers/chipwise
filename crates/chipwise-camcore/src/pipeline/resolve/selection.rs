@@ -335,7 +335,7 @@ impl PassResolver<'_, '_, '_> {
             }
             StandardChart::Plane(_) => None,
         };
-        for band in &self.cutter_bands {
+        for band in self.cutter_bands {
             let tangent = band.r_max + sine * band.z_low.abs().max(band.z_high.abs());
             let mut stretch = 1.0_f64;
             if let Some((tip_radius, level_radius)) = cylinder {

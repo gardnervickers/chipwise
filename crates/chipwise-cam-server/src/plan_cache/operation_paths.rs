@@ -116,10 +116,11 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The top setup has facing, stock roughing, two spot groups, two hole
-        // groups, one thread mill and the outside profile. The bottom setup
-        // has facing, pocket roughing, one spot group and one hole group.
-        const EXPECTED_PATHS: usize = 12;
+        // The top setup has facing, stock roughing, a floor finish, two spot
+        // groups, two hole groups, one thread mill and the outside profile.
+        // The bottom setup has facing, pocket roughing, a floor finish, one
+        // spot group and one hole group.
+        const EXPECTED_PATHS: usize = 14;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -140,9 +141,11 @@ mod tests {
             assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
             for (setup, kind) in [
                 ("top", "roughing"),
+                ("top", "flat_finish"),
                 ("top", "outside_profile"),
                 ("bottom", "facing"),
                 ("bottom", "roughing"),
+                ("bottom", "flat_finish"),
             ] {
                 assert!(plan.job.operations.iter().any(|operation| {
                     operation.setup == setup

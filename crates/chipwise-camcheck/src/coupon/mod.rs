@@ -3,6 +3,7 @@
 pub mod barrel;
 pub mod blade;
 mod cone;
+pub mod floor;
 mod groove;
 mod pocket;
 pub mod rest;
@@ -31,6 +32,9 @@ pub fn cases() -> Vec<Case> {
         rest::pencil().expect("built-in pencil channel is valid"),
         sphere::build().expect("built-in sphere cap geometry is valid"),
         stepped::build().expect("built-in stepped block geometry is valid"),
+        floor::coupon(floor::Coupon::FilletedIsland)
+            .expect("built-in filleted island floor is valid"),
+        floor::coupon(floor::Coupon::TwoLevels).expect("built-in two-level floor is valid"),
         blade::build().expect("built-in turbine blade geometry is valid"),
         barrel::build(barrel::Surface::Plane)
             .expect("built-in barrel plane is valid")

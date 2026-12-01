@@ -126,22 +126,16 @@ fn operations_without_a_strategy_block_export_until_disabled() {
     assert!(defaults.has_toolpaths());
     assert!(defaults.export.eligible);
     let mut job = defaults.job;
-    let skipped: Vec<_> = job
-        .operations
-        .iter_mut()
-        .filter(|op| {
-            !op.enabled
-                && op
-                    .reason
-                    .as_deref()
-                    .is_some_and(|reason| reason.starts_with("no strategy available yet for "))
-        })
-        .map(|op| {
-            op.enabled = true;
-            op.id.clone()
-        })
-        .collect();
-    assert!(!skipped.is_empty());
+    let setup = job.setups[0].id.clone();
+    let unsupported = job
+        .add_operation(
+            "wall_finish",
+            &setup,
+            Default::default(),
+            None,
+            Default::default(),
+        )
+        .unwrap();
     let planned = plan(&part, job).unwrap();
     assert!(!planned.export.eligible);
     assert_eq!(planned.readiness["state"], "blocked");
@@ -152,14 +146,14 @@ fn operations_without_a_strategy_block_export_until_disabled() {
         .filter(|blocker| blocker["kind"] == "unavailable")
         .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(blocked, skipped);
+    assert_eq!(blocked, [unsupported.as_str()]);
 
     let mut job = planned.job;
-    for op in &mut job.operations {
-        if skipped.contains(&op.id) {
-            op.enabled = false;
-        }
-    }
+    job.operations
+        .iter_mut()
+        .find(|op| op.id == unsupported)
+        .unwrap()
+        .enabled = false;
     let planned = plan(&part, job).unwrap();
     assert!(
         planned.export.eligible,

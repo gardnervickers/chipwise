@@ -1,5 +1,6 @@
 use chipwise_cam::{
-    Job, Part, Planned, Planner, Stock, Workholding, analyse_step, effective_tool_library,
+    Job, OperationTargets, Part, Planned, Planner, Stock, Workholding, analyse_step,
+    effective_tool_library,
     engine::{
         NextRegistry,
         environment::{fixture_meshes, import_library, part_mesh, tool_definition},
@@ -64,7 +65,7 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
     )
 }
 
-fn bracket_case(part: &Part, planned: &Planned, id: &str) -> Case {
+fn operation_case(part: &Part, planned: &Planned, id: &str) -> Case {
     let path = NextRegistry::production()
         .plan_operation(planned, id)
         .unwrap();
@@ -176,7 +177,7 @@ fn check_posted(case: &Case, spacing: f64, clearance: f64) {
     }
 }
 
-fn check_bracket_fixture(part: &Part, planned: &Planned, id: &str, fixture: &str) {
+fn check_fixture_leftover(part: &Part, planned: &Planned, id: &str, fixture: &str, spacing: f64) {
     let outcome = planned
         .operation_outcomes
         .iter()
@@ -194,9 +195,9 @@ fn check_bracket_fixture(part: &Part, planned: &Planned, id: &str, fixture: &str
         "{}",
         planned.readiness
     );
-    let case = bracket_case(part, planned, id);
+    let case = operation_case(part, planned, id);
     assert!(case.operations[0].path.cutting_length() > 0.0);
-    check_posted(&case, 0.5, 0.0);
+    check_posted(&case, spacing, 0.0);
 }
 
 #[test]
@@ -208,7 +209,7 @@ fn bracket_facing_and_outside_profile_trim_the_corner_keepout() {
         }]}))
         .unwrap();
         let planned = planner.plan_preview(&part, job).unwrap();
-        check_bracket_fixture(&part, &planned, &id, "K1");
+        check_fixture_leftover(&part, &planned, &id, "K1", 0.5);
     }
 }
 
@@ -229,7 +230,7 @@ fn facing_trims_a_clamp_touching_the_part() {
     }]}))
     .unwrap();
     let planned = planner.plan_preview(&part, job).unwrap();
-    check_bracket_fixture(&part, &planned, &id, "C1");
+    check_fixture_leftover(&part, &planned, &id, "C1", 0.5);
 }
 
 #[test]
@@ -352,4 +353,99 @@ fn planar_pocket_trims_an_edge_fixture_with_clearance() {
         target_faces: vec!["round-floor".into()],
     });
     check_posted(&case, 0.125, clearance);
+}
+
+#[test]
+fn parallel_finish_trims_a_clamp_and_reports_fixture_leftovers() {
+    check_finishing_fixture_trim("parallel_finish");
+}
+
+#[test]
+fn flat_finish_trims_a_clamp_and_reports_fixture_leftovers() {
+    check_finishing_fixture_trim("flat_finish");
+}
+
+fn check_finishing_fixture_trim(kind: &str) {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let top = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "plane" && face["direction"] == json!([0., 0., 1.]))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let registry = NextRegistry::production();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(
+            &part,
+            Job {
+                workholding: Some(Workholding::None),
+                stock: Stock::Offsets {
+                    min: [0.; 3],
+                    max: [0., 0., 0.15],
+                },
+                ..Job::default()
+            },
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
+        .unwrap()
+        .origin_model;
+    let x = part.bbox.min[0] - ox;
+    let y = part.bbox.min[1] - oy;
+    let z = part.bbox.max[2] - oz;
+    let with_clamp = |job: &Job, shift: f64| {
+        let mut job = job.clone();
+        job.fixtures = serde_json::from_value(json!({"items":[{
+            "kind":"clamp", "id":"C-finish",
+            "min":[x - 2. + shift, y + 8., z - 1.],
+            "max":[x + 7. + shift, y + 17., z + 2.]
+        }]}))
+        .unwrap();
+        job
+    };
+    let id = job
+        .add_operation(
+            kind,
+            "top",
+            OperationTargets {
+                faces: vec![top],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({
+                "tool":"em6", "stepover_mm":1.5
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let clear = planner.plan_preview(&part, job.clone()).unwrap();
+    let baseline = registry
+        .plan_operation(&clear, &id)
+        .unwrap_or_else(|error| panic!("{kind}: {error}"));
+    assert!(baseline.cutting_length() > 0.0, "{kind}");
+    assert!(clear.readiness.get("leftoverCount").is_none(), "{kind}");
+
+    let distant = planner.plan_preview(&part, with_clamp(&job, 75.)).unwrap();
+    assert_eq!(
+        registry.plan_operation(&distant, &id).unwrap(),
+        baseline,
+        "{kind}"
+    );
+    assert!(distant.readiness.get("leftoverCount").is_none(), "{kind}");
+
+    let trimmed = planner.plan_preview(&part, with_clamp(&job, 0.)).unwrap();
+    check_fixture_leftover(&part, &trimmed, &id, "C-finish", 0.2);
+    let path = registry.plan_operation(&trimmed, &id).unwrap();
+    assert!(path.cutting_length() < baseline.cutting_length(), "{kind}");
 }
