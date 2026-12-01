@@ -365,7 +365,12 @@ fn plan(
                     authorized_removal: Default::default(),
                 });
             }
-            Err(error) if error.kind == PlanErrorKind::NoAdmissibleEntry => {
+            Err(error)
+                if matches!(
+                    error.kind,
+                    PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
+                ) =>
+            {
                 let Some(at) = error.location else {
                     return Err(error);
                 };
@@ -382,7 +387,11 @@ fn plan(
                 notes.push(SkipNote {
                     edge: String::new(),
                     at,
-                    reason: SkipReason::NoAirEntry,
+                    reason: if error.kind == PlanErrorKind::NoAdmissibleEntry {
+                        SkipReason::NoAirEntry
+                    } else {
+                        SkipReason::Clearance
+                    },
                 });
             }
             Err(error) => return Err(error),
