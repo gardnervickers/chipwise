@@ -18,7 +18,7 @@ mod section;
 mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
-pub use clearance::StockDistance;
+pub use clearance::{StockDistance, swept_stock_clear};
 pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
@@ -158,6 +158,18 @@ pub trait StockView: Send + Sync {
         density: EngagementDensity,
     ) -> Result<Engagement>;
     fn distance_source(&self) -> Result<StockDistance<'_>>;
+
+    /// An enclosing box available without constructing the sampled boundary.
+    /// When unavailable, callers can use the bounds of the distance source.
+    fn local_clearance_bounds(&self) -> Option<Aabb3> {
+        None
+    }
+
+    /// Prove that the interior of a box contains no remaining stock.
+    /// False leaves the query inconclusive. Callers pad closed swept bounds.
+    fn excludes_clearance_box(&self, _bounds: Aabb3) -> bool {
+        false
+    }
 
     /// Replay canonical motion and return a successor without changing this snapshot.
     /// Report replay collisions on the successor through [Self::last_commit]
@@ -376,6 +388,22 @@ impl<M: Model + Send> StockView for M {
     fn distance_source(&self) -> Result<StockDistance<'_>> {
         let mesh = self.cache().mesh.get_or_init(|| self.mesh());
         clearance::source(self, mesh.as_ref().map_err(Clone::clone)?.as_ref())
+    }
+
+    fn local_clearance_bounds(&self) -> Option<Aabb3> {
+        Some(self.bounds())
+    }
+
+    fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {
+        if self.analytic().is_some() {
+            // The blank's signed distance is a lower bound throughout the box.
+            let center = bounds.center();
+            let reach = (bounds.max - center).length();
+            let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
+            self.exterior_radius(center, reach) > reach + pad
+        } else {
+            self.excludes_box(bounds)
+        }
     }
 
     fn commit(

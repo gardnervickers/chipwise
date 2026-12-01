@@ -325,6 +325,16 @@ impl Region2 {
         self.clearance_and_component(p).0
     }
 
+    /// Normalized intervals of a line or arc that lie in the filled region.
+    /// Boundary points are included, with analytic line and circle intersections.
+    pub fn segment_intervals(&self, segment: Seg2) -> Result<Vec<std::ops::Range<f64>>> {
+        Ok(super::edges::ClearancePartition::new(self)
+            .intervals(segment, -1e-9)?
+            .into_iter()
+            .filter_map(|(interval, outside)| (!outside).then_some(interval))
+            .collect())
+    }
+
     /// Returns the index of the filled component containing a point beyond
     /// the requested boundary band and the accumulated approximation.
     /// Component indices refer to [Self::components].
