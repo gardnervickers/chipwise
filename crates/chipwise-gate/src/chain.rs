@@ -87,8 +87,17 @@ pub fn with_planning_environment<'scene, T>(
     input: PlanInput<'_, 'scene>,
     plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
 ) -> Result<(T, ClearanceScene<'scene>), Failure> {
-    with_environment(operation, input, ContactBackend::default(), false, plan)
-        .map(|(value, scene, _)| (value, scene))
+    with_planning_environment_with_backend(operation, input, ContactBackend::default(), plan)
+}
+
+/// Use the standard planning environment with the selected contact backend.
+pub fn with_planning_environment_with_backend<'scene, T>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+    plan: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>, &StandardLinker<'_>) -> Result<T, PlanError>,
+) -> Result<(T, ClearanceScene<'scene>), Failure> {
+    with_environment(operation, input, backend, false, plan).map(|(value, scene, _)| (value, scene))
 }
 
 /// Supply the pattern's operation-local authorization to the standard scene.
