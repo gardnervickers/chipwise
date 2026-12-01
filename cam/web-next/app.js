@@ -483,7 +483,9 @@ function settings(path,value) {
     return patch;
   });
   const patch = objectPath(path,value);
+  let prior;
   model.enqueue(`Change ${label}`,(id,job) => {
+    prior = job;
     if (field === 'finishAllowance' && surface) {
       patch.prefs.finishAllowance = {...finishAllowances(job.settings.prefs?.finishAllowance),[surface]:value};
     }
@@ -492,7 +494,8 @@ function settings(path,value) {
     after:(result) => {
       if (path === 'material') {
         const entry = s.materials.find((material) => material.id === value);
-        s.materialChange = { ...result?.changed, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
+        // Without a plan in the response the change is counted when it arrives.
+        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
       }
       if (path === 'post') {
         s.postOptions.options = {};

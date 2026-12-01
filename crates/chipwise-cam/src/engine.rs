@@ -389,6 +389,7 @@ pub(crate) struct JobInputs<'a> {
     pub cache_scope: Option<operation_cache::Key>,
     pub persist_paths: bool,
     pub contact_backend: chipwise_contact::ContactBackend,
+    pub cancellation: &'a chipwise_camcore::pipeline::CancellationToken,
 }
 
 pub(crate) fn run(
@@ -565,6 +566,7 @@ impl OperationChain<'_> {
             tolerance: env.tolerance,
             stock,
             link_options,
+            cancellation: self.inputs.cancellation.clone(),
         })
     }
 }

@@ -320,6 +320,7 @@ fn timed_plan(case: &Case, op: &OpInput<'_>, ordering: OrderingMode, machine: &s
             tolerance: tol,
             stock: &stock,
             link_options: links(ordering),
+            cancellation: Default::default(),
         },
     )
     .unwrap();

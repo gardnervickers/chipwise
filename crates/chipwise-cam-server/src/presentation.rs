@@ -181,6 +181,8 @@ pub(crate) fn snapshot(
     draft: &Draft,
     part: Option<&Part>,
     planned: Option<&Planned>,
+    // The plan is of an earlier revision and its settings may differ.
+    stale: bool,
     reused_plan: bool,
     motion_summary: &MotionSummary,
     verification: Option<&Value>,
@@ -217,7 +219,7 @@ pub(crate) fn snapshot(
             let native = planned
                 .and_then(|plan| rows(&plan.plan["setups"]).find(|value| value["id"] == setup.id))
                 .unwrap_or(&empty);
-            let workholding_setting = native.get("workholding").cloned().unwrap_or_else(|| {
+            let workholding_setting = native.get("workholding").filter(|_| !stale).cloned().unwrap_or_else(|| {
                 let (value, source) = job.workholding_setting(Some(setup));
                 json!({"value":value,"source":source})
             });
@@ -263,7 +265,11 @@ pub(crate) fn snapshot(
                             outcome.planning
                         }
                     });
-                    view["planning"] = json!(planning);
+                    view["planning"] = json!(planning.filter(|_| !working));
+                    if stale {
+                        // The edit being planned may have picked other faces.
+                        view.as_object_mut().expect("operation view").remove("planFaces");
+                    }
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
@@ -555,7 +561,8 @@ pub(crate) fn snapshot(
         .zip(planned)
         .and_then(|(part, plan)| geometry::display_bounds(part, plan).ok());
     let mut settings = draft.settings.clone();
-    let workholding = planned
+    let current = planned.filter(|_| !stale);
+    let workholding = current
         .and_then(|plan| plan.plan["job_settings"].get("workholding"))
         .cloned()
         .unwrap_or_else(|| {
@@ -566,7 +573,7 @@ pub(crate) fn snapshot(
         settings["workholding"] = workholding["value"].clone();
     }
     settings["workholdingStatus"] = workholding;
-    let post_options = planned.map_or(&job.post_options, |plan| &plan.effective_post_options);
+    let post_options = current.map_or(&job.post_options, |plan| &plan.effective_post_options);
     settings["postPathOptions"] = json!({
         "pathMode":post_options.path_mode,
         "blendTolerance":post_options.blend_tolerance,

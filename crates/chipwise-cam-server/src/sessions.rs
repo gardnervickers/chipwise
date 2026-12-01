@@ -9,11 +9,13 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Instant, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use axum::http::StatusCode;
-use chipwise_cam::{Part, PlanProgress, Planned, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{
+    CancellationToken, Part, PlanProgress, Planned, Planner, analyse_step, engine::NextRegistry,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -35,6 +37,8 @@ use crate::{
 const RETAINED_PARTS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
+/// How long a plan that replaced a running one waits for another edit.
+const EDIT_SETTLE: Duration = Duration::from_millis(150);
 const RETAINED_POSTS: usize = 8;
 const RETAINED_SIMULATION_JOBS: usize = 2;
 
@@ -482,6 +486,13 @@ impl App {
                 })
                 .await;
             }
+            if job.lock().is_ok_and(|state| state.settling) {
+                tokio::time::sleep(EDIT_SETTLE).await;
+            }
+            if !job.lock().is_ok_and(|state| state.rev == rev) {
+                let _ = done.send(None);
+                return;
+            }
             let result = match result {
                 Ok(Ok(())) => {
                     let permit = app
@@ -566,6 +577,7 @@ impl App {
         let analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
         let prior = state.plan.clone();
         let prior_input = state.input.clone();
+        let cancellation = state.cancellation.clone();
         job.phase(&mut state, "planning", 0);
         drop(state);
         let part = &analyzed.part;
@@ -616,9 +628,14 @@ impl App {
                     job.plan_progress(rev, progress);
                 }
             })));
+            engine.set_cancellation(cancellation.clone());
             let plan = engine.plan_preview_with_registry(part, input, self.registry());
             engine.set_progress(None);
-            Arc::new(plan?)
+            engine.set_cancellation(CancellationToken::default());
+            match plan {
+                Err(_) if cancellation.is_cancelled() => return Ok(None),
+                plan => Arc::new(plan?),
+            }
         };
         log_timing(
             rev,
@@ -934,6 +951,10 @@ pub(crate) struct JobState {
     input: Option<Value>,
     plan_cache_keys: Option<PlanKeys>,
     pub working: bool,
+    /// This revision replaced one that was still planning.
+    settling: bool,
+    /// Stops this revision's plan.
+    cancellation: CancellationToken,
     pub error: Option<String>,
     pub verification: Option<Value>,
     pub verification_error: Option<String>,
@@ -955,13 +976,17 @@ impl JobState {
 
     pub fn snapshot(&self, id: &str) -> Value {
         let outline = self.outline.as_ref().filter(|_| self.working);
+        // Keep the last plan's times and geometry on screen while it is replaced.
+        let last = self.plan.as_deref().filter(|_| self.working);
         let mut snapshot = presentation::snapshot(
             id,
             self.rev,
             outline.map_or(&self.draft, |outline| &outline.draft),
             self.part.as_deref(),
             self.current_plan()
-                .or(outline.map(|outline| &*outline.planned)),
+                .or(outline.map(|outline| &*outline.planned))
+                .or(last),
+            outline.is_none() && last.is_some(),
             self.reused_plan,
             &self.motion_summary,
             self.verification.as_ref(),
@@ -981,6 +1006,14 @@ impl JobState {
             "redo":self.redo.back().map(|(label, _)| label),
         });
         snapshot
+    }
+
+    /// The draft an edit changes. Before the first plan its operations are in the outline.
+    pub fn editable_draft(&self) -> &Draft {
+        match &self.outline {
+            Some(outline) if self.working => &outline.draft,
+            _ => &self.draft,
+        }
     }
 
     pub fn current_plan(&self) -> Option<&Planned> {
@@ -1155,6 +1188,8 @@ impl Session {
                 events,
                 last_poll: None,
                 working: true,
+                settling: false,
+                cancellation: CancellationToken::default(),
                 verifying: false,
                 verification_run: VerificationRun::default(),
                 part: None,
@@ -1290,6 +1325,7 @@ impl Session {
         log.server_batch(Some(&self.id), Some(state.rev), events);
     }
 
+    /// Start a revision. A plan still running for the previous one stops.
     pub fn begin_revision(&self, state: &mut JobState, draft: Draft, rev: u64) {
         self.record(state.rev, "plan_superseded", || json!({"by_revision":rev}));
         if state.working {
@@ -1306,11 +1342,23 @@ impl Session {
                 || json!({"reason":"superseded", "by_revision":rev}),
             );
         }
+        state.cancellation.cancel();
+        state.cancellation = CancellationToken::default();
+        state.settling = state.working;
         state.verification_run.supersede();
         state.verification_run = VerificationRun::default();
         state.rev = rev;
+        // Until the first plan is published its outline stays on screen.
+        match &mut state.outline {
+            Some(outline) if state.working => {
+                outline.draft = draft.clone();
+                if draft.engine.setups.is_empty() {
+                    outline.draft.reconcile(&outline.planned);
+                }
+            }
+            outline => *outline = None,
+        }
         state.draft = draft;
-        state.outline = None;
         state.working = true;
         state.verifying = false;
         state.error = None;
@@ -1481,6 +1529,49 @@ mod tests {
                 <= 1,
             "progress must not push earlier events out of the replay buffer"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_stops_the_running_plan_and_only_the_latest_is_published() {
+        let app = App::open(None, None, None).unwrap();
+        let bytes = include_bytes!("../../../cam/samples/bracket.step");
+        let job = app.create("bracket.step", bytes.to_vec()).unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut events = Vec::from(past);
+        while !events.iter().any(|event| event["op"].is_string()) {
+            events.push(live.recv().await.unwrap());
+        }
+        let revise = |rev| {
+            let mut state = job.lock().unwrap();
+            assert!(state.working);
+            let running = state.cancellation.clone();
+            let draft = state.editable_draft().clone();
+            assert!(!draft.engine.operations.is_empty());
+            job.begin_revision(&mut state, draft, rev);
+            assert!(running.is_cancelled() && !state.cancellation.is_cancelled());
+            assert_eq!(state.snapshot(&job.id)["outline"], true);
+            drop(state);
+            app.start_plan(&job, rev, None, "edit")
+        };
+        let second = revise(2);
+        let third = revise(3);
+        assert!(second.await.unwrap().is_none());
+        let snapshot = third.await.unwrap().unwrap();
+        assert_eq!(snapshot["planRevision"], 3);
+        assert_eq!(snapshot["outline"], false);
+        while let Ok(event) = live.try_recv() {
+            events.push(event);
+        }
+        let ready: Vec<_> = events.iter().filter(|e| e["state"] == "ready").collect();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0]["rev"], 3);
+        // Nothing was planned for the revision that was replaced while it settled.
+        assert!(
+            !events
+                .iter()
+                .any(|e| e["rev"] == 2 && e["phase"] == "planning")
+        );
+        assert!(!events.iter().any(|e| e["state"] == "error"));
     }
 
     fn kinds(snapshot: &Value) -> Vec<String> {

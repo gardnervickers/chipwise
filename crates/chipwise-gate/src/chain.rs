@@ -6,7 +6,7 @@ use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
-    pipeline::{self, OpInput, PlanEnv, PlanError, Stage as PlanStage},
+    pipeline::{self, CancellationToken, OpInput, PlanEnv, PlanError, Stage as PlanStage},
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_cutter::Assembly;
@@ -48,6 +48,8 @@ pub struct PlanInput<'a, 'scene> {
     pub stock: &'a dyn StockView,
     /// Entry, traversal and retract options for the standard linker.
     pub link_options: LinkOptions,
+    /// Stops planning at the next check. The default never cancels.
+    pub cancellation: CancellationToken,
 }
 
 /// Validated planning result and the scene used for linking.
@@ -219,7 +221,7 @@ fn with_environment<'scene, T>(
                 admissible: &admissible,
                 tolerance: input.tolerance,
                 stock: Some(input.stock),
-                cancellation: Default::default(),
+                cancellation: input.cancellation.clone(),
                 progress: None,
             }
         };

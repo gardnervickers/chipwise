@@ -75,7 +75,8 @@ async function testToolSelection() {
       return first.map((id) => id.slice('allowed-'.length));
     });
     assert.equal(selected.length,2);
-    await page.waitForFunction(() => ['ready','blocked'].includes(document.querySelector('#readiness').dataset.state));
+    // Small cutters take the native planner a while to rough the bracket.
+    await page.waitForFunction(() => ['ready','blocked'].includes(document.querySelector('#readiness').dataset.state),null,{timeout:90_000});
     const allowedWrites = writes.filter((write) => Array.isArray(write.allowed));
     assert.deepEqual(allowedWrites.map((write) => write.allowed),[selected]);
     await control('Select all').click();

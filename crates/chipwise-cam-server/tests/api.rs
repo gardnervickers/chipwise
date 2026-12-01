@@ -187,6 +187,47 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
 }
 
 #[tokio::test]
+async fn edits_answered_before_their_plan_can_follow_each_other() {
+    let mut step = CUBE.to_vec();
+    step.extend_from_slice(b"\n\n\n");
+    let job = Job::cube_step(&step).await;
+    let initial = job.plan(1).await;
+    let op = facing(&initial);
+    let path = job.path(&format!("/ops/{}", op["id"].as_str().unwrap()));
+    let edit = |params: Value, rev: u64| {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(&path)
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, rev.to_string())
+            .header("Prefer", "respond-async")
+            .body(Body::from(json!({"params":params}).to_string()))
+            .unwrap();
+        async move {
+            let response = app().clone().oneshot(request).await.unwrap();
+            let bytes = response_bytes(response, StatusCode::OK).await;
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let feed = op["params"]["feed"]["value"].as_f64().unwrap() as u64 - 100;
+    let first = edit(json!({"feed":feed}), 1).await;
+    assert_eq!(first["job"]["planning"], true);
+    assert_eq!(first["job"]["planRevision"], Value::Null);
+    assert_eq!(first["changed"], Value::Null);
+    assert_eq!(first["op"]["params"]["feed"]["value"], feed);
+    // The replaced plan stays readable until the new one arrives.
+    assert_eq!(first["op"]["time"], op["time"]);
+    assert_eq!(first["op"]["planning"], Value::Null);
+    let second = edit(json!({"speed":4321}), 2).await;
+    assert_eq!(rev(&second), 3);
+    let planned = job.plan(3).await;
+    assert_eq!(planned["planRevision"], 3);
+    assert_eq!(facing(&planned)["params"]["feed"]["value"], feed);
+    assert_eq!(facing(&planned)["params"]["speed"]["value"], 4321);
+}
+
+#[tokio::test]
 async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;

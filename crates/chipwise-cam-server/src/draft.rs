@@ -1160,7 +1160,7 @@ pub(crate) fn has_targets(targets: &Value) -> bool {
         || has_explicit_targets(targets)
 }
 
-fn has_explicit_targets(targets: &Value) -> bool {
+pub(crate) fn has_explicit_targets(targets: &Value) -> bool {
     ["faces", "edges", "features"]
         .iter()
         .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))

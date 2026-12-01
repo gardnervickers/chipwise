@@ -34,6 +34,7 @@ pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
+pub use chipwise_camcore::pipeline::CancellationToken;
 use chipwise_post::PostOptions;
 use chipwise_toolpath::Toolpath;
 use serde::{Deserialize, Serialize};
@@ -207,6 +208,7 @@ pub struct Planned {
     committed_stock: Option<chipwise_stockview::DexelStock>,
 }
 
+pub const PLAN_CANCELED: &str = "Planning was canceled.";
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
 impl Planned {
@@ -599,6 +601,7 @@ enum PlanScope {
 pub struct Planner {
     contact_backend: chipwise_contact::ContactBackend,
     progress: Option<PlanProgressFn>,
+    cancellation: CancellationToken,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
 }
@@ -621,6 +624,12 @@ impl Planner {
     /// Reports each operation before it is planned. `None` stops the reports.
     pub fn set_progress(&mut self, progress: Option<PlanProgressFn>) {
         self.progress = progress;
+    }
+
+    /// Stops the plans that follow once the token is canceled. They return
+    /// [PLAN_CANCELED] and cache nothing from the operation they stopped in.
+    pub fn set_cancellation(&mut self, cancellation: CancellationToken) {
+        self.cancellation = cancellation;
     }
 
     /// Setups, operations and tools of the plan for this job, without its toolpaths.
@@ -665,6 +674,14 @@ impl Planner {
     /// reflected in the operation outcome and the returned last good stock.
     pub fn plan_with_final_stock(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
         plan_inner(part, job, self, engine::NextRegistry::production(), true)
+    }
+
+    fn check_canceled(&self) -> Result<(), String> {
+        if self.cancellation.is_cancelled() {
+            Err(PLAN_CANCELED.into())
+        } else {
+            Ok(())
+        }
     }
 
     fn geometry(&mut self, part: &Part, options: &plan::Options) -> Result<Arc<Value>, String> {
@@ -897,6 +914,7 @@ fn plan_with_assemblies(
         let wall_finish = last_finish("wall_finish");
         let outside_profile = last_finish("outside_profile");
         for (target_index, target) in targets.iter_mut().enumerate() {
+            cache.check_canceled()?;
             let id = target["id"]
                 .as_str()
                 .ok_or("missing operation ID")?
@@ -1059,10 +1077,12 @@ fn plan_with_assemblies(
                             cache_scope,
                             persist_paths: registry.revision == 0,
                             contact_backend: cache.contact_backend,
+                            cancellation: &cache.cancellation,
                         },
                         &mut job_stock,
                     );
                     planning = Some(activity);
+                    cache.check_canceled()?;
                     match result {
                         Ok(result) => {
                             if !result.hole_notes.is_empty() {

@@ -23,6 +23,15 @@ const initialLayers = () => ({
   setup:{ Part:true, Stock:true, Fixtures:true, Toolpaths:false, Rapids:false, Origin:true },
 });
 
+function planChange(before, after) {
+  const cycle = (job) => job.setups.reduce((sum,{time}) => sum + (time || 0),0);
+  const old = new Map(allOps(before).map((op) => [op.id,op]));
+  const fields = ['params','readouts','status','time','toolId','zMin'];
+  const recalculated = allOps(after).filter((op) => op.enabled !== false &&
+    fields.some((key) => JSON.stringify(old.get(op.id)?.[key]) !== JSON.stringify(op[key])));
+  return { opsRecalculated:recalculated.length, cycleTime:{before:cycle(before),after:cycle(after)} };
+}
+
 export class Workbench extends EventTarget {
   constructor() {
     super();
@@ -285,7 +294,7 @@ export class Workbench extends EventTarget {
       }
       if (event.type === 'phase' || progressEvent || simulationEvent) this.emit('phase');
       if (event.type === 'rev') {
-        if (event.state === 'error' && event.phase !== 'verifying' && (this.s.loading || this.s.job?.outline) && event.message) {
+        if (event.state === 'error' && event.phase !== 'verifying' && (this.s.loading || (this.s.job?.outline && !this.s.job.history?.undo)) && event.message) {
           this.loadError('job');
           return this.failImport(event.message);
         }
@@ -397,6 +406,8 @@ export class Workbench extends EventTarget {
     this.s.tools = job.toolLibrary ?? this.defaultTools;
     this.s.blocked = job.readiness?.state === 'blocked';
     this.s.planning = this.isPlanning();
+    const material = this.s.materialChange;
+    if (material?.prior && !this.s.planning) this.s.materialChange = {...material,...planChange(material.prior,job),prior:null};
     if (job.history) Object.assign(this.s,{undoLabel:job.history.undo,redoLabel:job.history.redo});
     if (this.s.op && !allOps(job).some((op) => op.id === this.s.op)) this.s.op = null;
     this.observePlan();
@@ -552,12 +563,11 @@ export class Workbench extends EventTarget {
       const entry = this.queue[0];
       let submitting = false;
       try {
-        // Edits refer to setups and operations the first plan has yet to settle.
-        if (entry.waitForPlan || this.s.job?.outline || this.s.job?.rev < this.revFloor) {
+        if (entry.waitForPlan || this.s.job?.rev < this.revFloor) {
           const latest = await api.job(this.jobId);
           if (epoch !== this.epoch) return;
           if (!this.apply(latest)) break;
-          if (latest.planning ?? allOps(latest).some((op) => op.status === 'planning')) break;
+          if (entry.waitForPlan && (latest.planning ?? allOps(latest).some((op) => op.status === 'planning'))) break;
           entry.waitForPlan = false;
         }
         if (entry.uncertainRev != null && entry.uncertainRev !== this.s.job?.rev) {
