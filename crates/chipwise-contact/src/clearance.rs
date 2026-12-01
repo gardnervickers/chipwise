@@ -117,6 +117,7 @@
 //! Source order and the reported face IDs are preserved for diagnostics.
 
 mod access;
+pub mod access_map;
 mod axial;
 mod candidates;
 mod checker;
@@ -146,6 +147,10 @@ fn without_motion_pruning<T>(run: impl FnOnce() -> T) -> T {
 }
 
 pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
+pub use access_map::{
+    AccessCell, AccessCellId, AccessMap, AccessPoint, AccessStatus, MapCounters, MapOptions,
+    accessibility_map,
+};
 pub use checker::ClearanceChecker;
 pub use pose_query::{
     ClearanceOptions, ClearanceReport, Contact, GougeReport, GougeTool, ObstacleClearance,

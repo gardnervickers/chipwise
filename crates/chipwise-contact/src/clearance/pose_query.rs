@@ -316,6 +316,23 @@ pub(super) fn query(
     evaluate(scene, tool, pose, tol, mode, None, threshold::enabled())
 }
 
+pub(super) fn intersects_removal(
+    scene: &ClearanceScene<'_>,
+    placed: &PlacedTool,
+    solid: &Solid,
+    tolerance: f64,
+) -> bool {
+    if scene.authorized_removal.is_empty() {
+        return false;
+    }
+    let bounds = placed.bounds(solid).expanded(tolerance);
+    scene
+        .authorized_removal
+        .cells()
+        .iter()
+        .any(|cell| cell.bounds().intersects(&bounds))
+}
+
 pub(super) fn evaluate(
     scene: &ClearanceScene<'_>,
     tool: &Prepared,
@@ -365,14 +382,7 @@ pub(super) fn evaluate(
                 cutoff: threshold + motion_margin.unwrap_or(0.0),
                 motion: motion_margin.is_some(),
             };
-            let distance = if is_gouge && !scene.authorized_removal.is_empty() && {
-                let bounds = placed.bounds(solid).expanded(tol);
-                scene
-                    .authorized_removal
-                    .cells()
-                    .iter()
-                    .any(|cell| cell.bounds().intersects(&bounds))
-            } {
+            let distance = if is_gouge && intersects_removal(scene, &placed, solid, tol) {
                 removal::distance(source, &scene.authorized_removal, &placed, solid, precision)
             } else {
                 narrow::query_distance(
@@ -468,7 +478,12 @@ pub(super) fn evaluate(
     })
 }
 
-fn contact(witness: Witness, feature: Feature, obstacle: &Obstacle<'_>, debit: f64) -> Contact {
+pub(super) fn contact(
+    witness: Witness,
+    feature: Feature,
+    obstacle: &Obstacle<'_>,
+    debit: f64,
+) -> Contact {
     Contact {
         obstacle_name: obstacle.name.clone(),
         obstacle_kind: obstacle.kind,
