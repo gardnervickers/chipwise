@@ -452,7 +452,7 @@ fn write_json(path: &Path, data: &impl Serialize) -> Result<(), Box<dyn std::err
 mod tests {
     use chipwise_toolpath::{Span, ToolpathDocument};
     use serde_json::Value;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -460,14 +460,19 @@ mod tests {
 
     impl Scratch {
         fn new() -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("chipwise-lab-{}-{unique}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            // The process id separates test runs. A counter separates parallel
+            // tests, and AlreadyExists skips folders left by an earlier run.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            loop {
+                let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir()
+                    .join(format!("chipwise-lab-{}-{sequence}", std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create {}: {error}", path.display()),
+                }
+            }
         }
     }
 
