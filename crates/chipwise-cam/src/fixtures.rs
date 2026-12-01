@@ -71,6 +71,12 @@ impl Fixtures {
         }
     }
 
+    pub(crate) fn vise_side_clearance(&self) -> f64 {
+        let (_, vise, _) = self.parts();
+        vise.map_or_else(vise_clearance, |vise| vise.clearance)
+            .max(0.03)
+    }
+
     pub fn push(&mut self, fixture: Fixture) {
         match self {
             Self::Legacy(boxes) => boxes.push(fixture),
@@ -501,7 +507,7 @@ pub(crate) fn resolve(
             boxes.push(jaw);
         }
         // Keep the closed jaw surface clear even if the job requests zero clearance.
-        let limit = grip + vise.clearance.max(0.03);
+        let limit = grip + fixtures.vise_side_clearance();
         if limit >= stock.max[2] {
             return Err(
                 "vise grip depth and side clearance must leave room below the stock top".into(),

@@ -474,8 +474,10 @@ pub(crate) fn snapshot(
             notes.extend(
                 rows(&plan.readiness["notes"])
                     .filter(|note| {
-                        note["kind"] == "coolant_fallback"
-                            || (verification.is_none() && note["target"]["fixture"].is_string())
+                        matches!(
+                            note["kind"].as_str(),
+                            Some("coolant_fallback" | "flip_needed")
+                        ) || (verification.is_none() && note["target"]["fixture"].is_string())
                     })
                     .cloned(),
             );

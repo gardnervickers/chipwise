@@ -28,12 +28,14 @@ When a viable holder or required cut cannot be resolved, return a typed reason w
 
 ## Availability, operations and safeguards
 
-- Availability: preserve the current single-setup workflow when automatic flips are disabled. Keep an unresolved proposal visible so the operator can set up a viable fixture manually.
-- Operations: reuse setup geometry caching, incremental stock commits, and server replay caching. These mechanisms reduce replanning time. The plan and replay must agree whether their caches hit or miss.
-- Safeguards: use revision-matched verification and an explicit setup-sheet handoff to reduce the risk of running the programs out of order or touching off on the wrong reference. The operator still controls the physical refixture.
+- For availability, preserve the current single-setup workflow when automatic flips are disabled. Keep an unresolved proposal visible so the operator can set up a viable fixture manually.
+- Reuse setup geometry caching, incremental stock commits, and server replay caching to reduce replanning time. The plan and replay must agree whether their caches hit or miss.
+- Use revision-matched verification and an explicit setup-sheet handoff to reduce the risk of running the programs out of order or touching off on the wrong reference. The operator still controls the physical refixture.
 
 ## Trial evidence and delivery
 
 Bracket's profile stopped at Z−20, 6 mm above the underside. Mold stopped at Z−30 with 7 mm remaining above stock bottom and roughly 1 mm of nominal jaw clearance. Challenge seed `20261201` stopped half a millimetre above the modeled bottom and retained its sacrificial base. In all three cases the operator had one program and needed a second setup. The manifold already had G54 and G55, but no lower outside contour. Its B5 failures were the 50 × 30 mm underside pocket and floor selection refusals and a bottom roughing refusal at Z−10.8 mm. Base `3900ff28` contains `2efae20e`, which fixes the floor selection and roughing depth and includes posted replay evidence for the bottom pocket.
 
 Land detection first as CAM plan and readiness evidence. Enable a generated setup once its workholding, datum and stock dependency can be checked end to end. Acceptance is two posted programs for the default Bracket, Mold and seeded Challenge, with separate setup simulations, no fixture collisions or gouges, and final leftover within tolerance apart from named allowances. Retain the manifold default-job and selected-pocket regression coverage.
+
+The detection slice reports opposite-only faces at face granularity. Partially visible faces can have different patches exposed in each direction and require a finer comparison. It estimates the bottom allowance and retained web from the default geometry and the resolved vise limit. The web measurement includes any allowance within that thickness. Existing opposite setups dedicated to holemaking still qualify for a cleanup note. Jobs with active secondary roughing geometry continue through the existing coverage path.

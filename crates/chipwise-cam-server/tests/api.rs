@@ -875,6 +875,25 @@ async fn manifold_verifies_with_top_roughing_enabled() {
 }
 
 #[tokio::test]
+async fn default_bracket_surfaces_flip_detection_in_readiness() {
+    let job = Job::sample("bracket").await;
+    let plan = job.plan(1).await;
+    let notes = plan["readiness"]["notes"].as_array().unwrap();
+    let note = notes
+        .iter()
+        .find(|note| note["kind"] == "flip_needed")
+        .expect("opposite-side work appears in readiness");
+    assert_eq!(note["target"]["setup"], plan["setups"][0]["id"]);
+    assert_eq!(note["target"]["oppositeSide"], "bottom");
+    assert!(
+        note["text"]
+            .as_str()
+            .unwrap()
+            .contains("lower outside profile")
+    );
+}
+
+#[tokio::test]
 async fn manifold_bottom_pocket_targets() {
     let job = Job::sample("manifold").await;
     let initial = job.plan(1).await;

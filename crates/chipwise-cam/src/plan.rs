@@ -6,7 +6,9 @@ use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+mod flip;
 mod operation_geometry;
+pub(crate) use flip::FlipCandidate;
 pub(crate) use operation_geometry::chamfer_edge_data;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
@@ -72,9 +74,20 @@ pub struct Options {
     pub finish_outer: bool,
     /// Depth of the primary gripping band, for an opposite-side profile.
     pub flip_grip: Option<f64>,
+    /// Include opposite-side work that the primary setup leaves in stock.
+    pub flip_detection: Option<FlipDetection>,
     pub setups: Vec<Setup>,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
+}
+
+/// Inputs for finding remaining work from the opposite approach.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct FlipDetection {
+    /// Effective vise side-cut limit measured up from the stock bottom.
+    pub vise_side_height_mm: Option<f64>,
+    /// Ignore stock thickness at or below the job's finish tolerance.
+    pub tolerance_mm: f64,
 }
 
 impl Default for Options {
@@ -90,6 +103,7 @@ impl Default for Options {
             origin: None,
             finish_outer: false,
             flip_grip: None,
+            flip_detection: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -2536,7 +2550,23 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         }
     }
 
-    Ok(json!({
+    let candidate = options.flip_detection.and_then(|options| {
+        // Existing secondary roughing follows its own coverage path. A setup
+        // added only for holes or slots can still need a flip cleanup plan.
+        if second_floor.is_some() && setups.iter().any(|setup| setup["side"] == opposite) {
+            return None;
+        }
+        flip::detect(
+            setups.first()?,
+            &frames[rough_from],
+            part,
+            mesh?,
+            triangles.as_deref()?,
+            all_features,
+            options,
+        )
+    });
+    let mut plan = json!({
         "format": PLAN_FORMAT,
         "version": 1,
         "units": "mm",
@@ -2546,7 +2576,11 @@ pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result
         "covered_by_roughing": covered,
         "skipped": skipped,
         "warnings": warnings,
-    }))
+    });
+    if let Some(candidate) = candidate {
+        plan["flip_candidate"] = json!(candidate);
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]

@@ -839,6 +839,10 @@ fn plan_with_assemblies(
         origin: job.origin,
         finish_outer,
         flip_grip,
+        flip_detection: Some(plan::FlipDetection {
+            vise_side_height_mm: flip_grip.map(|grip| grip + job.fixtures.vise_side_clearance()),
+            tolerance_mm: job.finish_tolerance_mm,
+        }),
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
         ..plan::Options::default()
     };
@@ -1545,6 +1549,11 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    if let Some(candidate) = geometry.get("flip_candidate")
+        && let Ok(candidate) = plan::FlipCandidate::deserialize(candidate)
+    {
+        notes.push(candidate.readiness_note());
+    }
     if coolant.value != coolant.recommended
         && let Some(reason) = &coolant.reason
     {

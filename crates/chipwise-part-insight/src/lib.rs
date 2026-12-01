@@ -17,6 +17,7 @@ use haecceity::geom::{add, norm, scale, sub};
 use specify_core::part::LoadedPart;
 
 pub use diff::{Change, Diff, diff};
+pub use geometry::sampled_face_access;
 pub use model::*;
 pub use text::{diff_text, report_text};
 pub use threads::{
