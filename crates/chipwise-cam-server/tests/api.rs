@@ -94,6 +94,42 @@ fn rev(job: &Value) -> u64 {
 }
 
 #[tokio::test]
+async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    let route = job.path("/setups/suggest-indexes");
+    let request = json!({"setup": setup, "tool": "bm3", "maxIndexes": 1});
+    let report = json_request("POST", &route, request.clone(), Some(1), StatusCode::OK).await;
+    assert_eq!(report["rev"], 1);
+    assert_eq!(report["setup"], setup);
+    assert_eq!(report["tool"], "bm3");
+    let indexes = report["suggestions"].as_array().unwrap();
+    assert_eq!(indexes.len(), 1);
+    assert_eq!(indexes[0]["index"]["axis"], json!([0.0, 0.0, 1.0]));
+    assert!(report["coveredAreaMm2"].as_f64().unwrap() > 0.0);
+    assert!(report["uncoveredAreaMm2"].as_f64().unwrap() > 0.0);
+    assert_eq!(job.plan(1).await["history"], initial["history"]);
+    json_request("POST", &route, request, Some(0), StatusCode::CONFLICT).await;
+    json_request(
+        "POST",
+        &route,
+        json!({"setup": setup, "tool": "outside-catalog"}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_request(
+        "POST",
+        &route,
+        json!({"setup": setup, "tool": "bm3", "faces": [u32::MAX]}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     // The shared router can reuse the usual cube's path across API tests.
     let mut step = CUBE.to_vec();
