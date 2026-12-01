@@ -368,9 +368,9 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
             })
             .unwrap()
     };
-    let simulate = |removal| {
+    let simulate = |moves: &[PoseMove], removal| {
         simulate_poses_with_transfer_and_removal(
-            &moves,
+            moves,
             SHAPE,
             &tools(),
             Some(&part),
@@ -383,7 +383,7 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         )
         .unwrap()
     };
-    let baseline = simulate(None);
+    let baseline = simulate(&moves, None);
     let cylinder =
         |x, depth| RemovalCylinder::new(Point3::new(x, 2., 4.), Unit3::Z, depth, 0.5).unwrap();
     let authorize = |cylinders| {
@@ -397,8 +397,8 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         }))
     };
     let short_authorization = authorize(vec![cylinder(1., 1.8)]);
-    let short = simulate(short_authorization.clone());
-    let full = simulate(authorize(vec![cylinder(1., 2.), cylinder(5., 2.)]));
+    let short = simulate(&moves, short_authorization.clone());
+    let full = simulate(&moves, authorize(vec![cylinder(1., 2.), cylinder(5., 2.)]));
     assert_eq!(full.summary.remaining_mm3, baseline.summary.remaining_mm3);
     assert_eq!(
         serde_json::to_value(&full.collisions).unwrap(),
@@ -411,7 +411,20 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         (short_metrics.gouge_max_mm - 0.15).abs() < 1e-9,
         "{short_metrics:?}"
     );
-    let mut encoded = simulate(short_authorization);
+    let one_cut = simulate(&moves[..1], short_authorization.clone());
+    let final_metrics = one_cut
+        .deviation_metrics(DeviationScope::default())
+        .unwrap();
+    assert_eq!(final_metrics, short_metrics);
+    let all_faces = (0..12).collect();
+    let final_scoped = one_cut
+        .deviation_metrics(DeviationScope {
+            operation: Some(0),
+            faces: Some(&all_faces),
+        })
+        .unwrap();
+    assert_eq!(final_scoped, short_metrics);
+    let mut encoded = simulate(&moves, short_authorization);
     let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
     encoded
         .classify_runs(&part, &crossings, encoded.finish_tolerance, &NEVER_CANCELED)
@@ -908,6 +921,25 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
                 serde_json::to_vec(&a.regions).unwrap(),
                 serde_json::to_vec(&b.regions).unwrap()
             );
+            let witness = a
+                .regions
+                .iter()
+                .max_by(|a, b| a.max_mm.total_cmp(&b.max_mm))
+                .map(|region| region.location);
+            assert!(witness.is_some());
+            let distance_at = |index| {
+                let point = dense.grid.point(dense.grid.xyz(index));
+                part.nearest_surface(point)
+                    .filter(|hit| hit.face >= 6 && !(point[0] > 2.7 && point[0] < 3.2))
+                    .map(|hit| hit.distance as f32)
+            };
+            for sim in [&dense, &encoded] {
+                assert_eq!(
+                    sim.scoped_leftover_witness(distance_at, &NEVER_CANCELED)
+                        .unwrap(),
+                    witness
+                );
+            }
         });
     }
 }
