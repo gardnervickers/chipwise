@@ -141,10 +141,8 @@ fn time_samples(registry: &NextRegistry) {
     }
 }
 
-// Known failing: 6.229 s against 3 s at load 57.76 / 65.97 / 76.96
-// (WP-28 pass 4). Roughing speed is a follow-up; keep the budget.
 #[test]
-#[ignore = "cold mold rest planning budget (known failing, see comment)"]
+#[ignore = "cold mold rest planning budget"]
 fn mold_rest_rough_plan_timings() {
     mold_shallow_rest_plan_timing("rest_rough", "em3", 3.0);
 }
@@ -208,11 +206,21 @@ fn mold_rest_plan_timing(
             rest_op.calculated.as_ref().map(|v| &v["notes"])
         );
     }
-    if std::env::var("CHIPWISE_ENFORCE_PLAN_BUDGET").as_deref() == Ok("1") {
+    let enforce = std::env::var("CHIPWISE_ENFORCE_PLAN_BUDGET").as_deref() == Ok("1");
+    let digest = std::env::var("CHIPWISE_CAM_TIMINGS").as_deref() == Ok("1");
+    if enforce || digest {
+        let path = registry.plan_operation(&plan, &id);
+        if digest && let Ok(path) = &path {
+            // The preview assigns a new operation ID on every run. Hash
+            // the motion spans so different worker counts can be compared.
+            let bytes = serde_json::to_vec(&path.spans).unwrap();
+            eprintln!("mold {kind} motion SHA-256 {:x}", Sha256::digest(bytes));
+        }
+        if !enforce {
+            return;
+        }
         let operation_s = timing.map_or(f64::INFINITY, |timing| timing.time_ms / 1000.0);
-        let length = registry
-            .plan_operation(&plan, &id)
-            .map(|path| path.cutting_length());
+        let length = path.map(|path| path.cutting_length());
         for (predecessor, status, reason) in prefix {
             assert_eq!(status, Some("planned"), "{kind}: {predecessor}: {reason:?}");
         }

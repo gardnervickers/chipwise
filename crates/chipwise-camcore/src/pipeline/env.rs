@@ -264,7 +264,9 @@ pub enum Projection {
     /// Use the supplied tool-tip geometry and run pose and swept checks.
     CheckOnly,
     /// Check exact planar curves without tessellating their fixed tool axis.
-    /// Other charts or axis policies use the normal check-only path.
+    /// With trimming, retain dense stations wherever a whole interval cannot
+    /// be certified for selection and clearance. Other charts or axis policies
+    /// use the normal check-only path.
     CheckOnlyAnalytic,
 }
 
