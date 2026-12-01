@@ -167,9 +167,9 @@ by the TCP and XYZ posts.
 | Isolated strategy and profile matrix | 2.18–214.74 ms | One operation per case |
 
 The coupon figures are single-run measurements. Several four-flat
-operations exceeded 250 ms in that run. The warm sample gate is asserted on
-the Workbench bracket with target recognition warm and operation generation
-forced.
+operations exceeded 250 ms in that run. The Workbench bracket checks the
+warm sample budget with target recognition warm, operation generation
+forced, and `CHIPWISE_ENFORCE_PLAN_BUDGET=1`.
 
 The reversed A sign left 0.30822 mm on a target against a 0.225 mm limit.
 The dropped reposition failed the posted continuity readback. Resetting the
@@ -181,12 +181,11 @@ default policy. With restricted lift, the sweep was blocked at
 The Workbench bracket restored, planned, simulated and posted A0 and A90
 in one setup. The 4,560-byte NC passed replay at 0.5 mm pitch with zero
 measured gouge, collisions, rapids through stock, and scoped leftover on
-the top and back faces. The setup sheet reported both indexes. Two runs
-measured warm operation medians of 6.78 and 144.73 ms, then 15.30 and
-232.68 ms on the final app code while the fast suite was running. The
-limit was 250 ms per operation in both runs. The final run had cold
-operation times of 9.74 and 142.71 ms and a median warm restore-to-plan
-wall time of 815 ms, including stock commit and app overhead. The
+the top and back faces. The setup sheet reported both indexes. The
+enforced run measured warm operation medians of 8.60 and 100.72 ms
+against 250 ms per operation. Cold operation times were 9.90 and
+149.95 ms. The median warm restore-to-plan wall time was 655 ms,
+including stock commit and app overhead. The
 [indexed metrics](../../acceptance/metrics/indexed/) record the sample
 and coupon results.
 
@@ -194,7 +193,8 @@ Generate the reviewer job and its NC, setup sheet, and metrics from the
 worktree.
 
 ```sh
-RAYON_NUM_THREADS=8 CHIPWISE_WP30_JOBS=/tmp/chipwise-wp30-jobs CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR="$PWD/target" \
+CHIPWISE_ENFORCE_PLAN_BUDGET=1 RAYON_NUM_THREADS=8 CHIPWISE_WP30_JOBS=/tmp/chipwise-wp30-jobs \
+  CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR="$PWD/target" \
   nix develop /home/gvickers/src/github.com/gardnervickers/chipwise -c \
   cargo test --profile ci -p chipwise-cam-server --lib indexed_bracket_workbench_job \
   -- --ignored --nocapture
@@ -216,3 +216,10 @@ RAYON_NUM_THREADS=8 CHIPWISE_WP30_JOBS=/tmp/chipwise-wp30-jobs CARGO_BUILD_JOBS=
   Other contours can use explicitly authored loops in the indexed chart.
   Shared selected-face support for the surface finish adapters remains
   a camcore follow-up.
+
+## Timing asserts (added by the reviewer)
+
+Wall-clock budgets flake in the parallel full suite. Always print measured
+plan times, but enforce budgets only when `CHIPWISE_ENFORCE_PLAN_BUDGET=1`
+is set, as `crates/chipwise-cam/src/engine/contour/tests.rs` on the
+`wp21-wear` branch does (`enforce_plan_budget()`).
