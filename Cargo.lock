@@ -384,11 +384,13 @@ dependencies = [
  "chipwise-cutter",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-ops-multiaxis",
  "chipwise-post",
  "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "serde_json",
 ]
 
 [[package]]

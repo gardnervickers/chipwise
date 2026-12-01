@@ -90,6 +90,21 @@ gate or mutation evidence if an outcome changed. Register each new case ID
 and its strategy key in [strategies.json](strategies.json). Track both tiers at
 `<strategy>/<case-id>.<tier>.json`.
 
+The [swarf strategy baseline](swarf/strategy.fast.baseline.json) records the
+generated passes alongside the authored coupon reports. The gate measures
+predicted deviation on the sampled flute envelope and simulates posted motion
+against the incoming blank at 0.10 mm pitch for the developable coupons and
+0.22 mm for the blade. S4 compares the initial and refined poses before
+linking. Both blade faces use the original 0.10 mm finishing tolerance. The
+pressure pass clears the root by 0.6 mm and the suction pass by 8 mm to
+certify cutting chords on the long flute. The replay starts from the full
+rectangular blank and includes excess material outside the cutter sweep.
+
+```sh
+nix develop -c cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture
+nix develop -c env CHIPWISE_ENFORCE_PLAN_BUDGET=1 cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture --test-threads=1
+```
+
 ## Try-out server
 
 ```sh
