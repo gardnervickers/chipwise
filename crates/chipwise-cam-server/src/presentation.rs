@@ -1334,6 +1334,9 @@ pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
     match kind {
         "facing" => "Face stock".into(),
         "rough3d" => "3D roughing".into(),
+        "rest" => "Rest finishing".into(),
+        "restRough" => "Rest roughing".into(),
+        "pencil" => "Pencil finishing".into(),
         "parallel" => "Parallel finish".into(),
         "waterline" => "Waterline finish".into(),
         "scallop" => "Scallop finish".into(),

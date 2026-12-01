@@ -26,6 +26,7 @@ pub mod environment;
 mod facing;
 mod next_surface;
 pub(crate) mod operation_cache;
+mod rest;
 pub(crate) mod stock;
 
 use environment::{
@@ -70,6 +71,10 @@ pub enum NextPlanError {
         operation: String,
         message: String,
     },
+    NoRest {
+        operation: String,
+        readouts: Value,
+    },
     Strategy {
         operation: String,
         stage: String,
@@ -86,6 +91,9 @@ impl fmt::Display for NextPlanError {
                 write!(f, "no strategy available yet for {kind}")
             }
             Self::Input { operation, message } => write!(f, "{operation}: {message}"),
+            Self::NoRest { operation, .. } => {
+                write!(f, "{operation}: No rest cuts in the selected region.")
+            }
             Self::Strategy {
                 operation,
                 stage,
@@ -156,6 +164,9 @@ impl NextRegistry {
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
+            registry.register("rest_rough", rest::RestPlanner);
+            registry.register("rest", rest::RestPlanner);
+            registry.register("pencil", rest::RestPlanner);
             // The production registry is versioned by the server build.
             registry.revision = 0;
             registry

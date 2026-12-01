@@ -192,6 +192,8 @@ fn unit(key: &str) -> Option<&'static str> {
         Some("mm/min")
     } else if key.ends_with("_mm") {
         Some("mm")
+    } else if key.ends_with("_mm3") {
+        Some("mm³")
     } else if key.ends_with("_deg") {
         Some("°")
     } else if key.ends_with("_pct") {
@@ -202,6 +204,41 @@ fn unit(key: &str) -> Option<&'static str> {
             "surface_finish_ra" => Some("µm"),
             _ => None,
         }
+    }
+}
+
+pub(crate) const REST_FIELDS: &[&str] = &[
+    "rest_source",
+    "reference_diameter_mm",
+    "reference_corner_radius_mm",
+    "reference_allowance_mm",
+    "rest_tolerance_mm",
+    "minimum_rest_volume_mm3",
+    "rest_overlap_mm",
+    "stock_to_leave_mm",
+    "containment",
+    "avoid",
+];
+
+pub(crate) fn resolve_rest(settings: &mut Settings, wanted: &Value, kind: &str) {
+    for (key, default) in [
+        ("rest_source", json!("in_process")),
+        ("reference_diameter_mm", Value::Null),
+        ("reference_corner_radius_mm", json!(0.0)),
+        ("reference_allowance_mm", json!(0.0)),
+        ("rest_tolerance_mm", Value::Null),
+        ("minimum_rest_volume_mm3", json!(0.0)),
+        ("rest_overlap_mm", json!(0.0)),
+        ("stock_to_leave_mm", json!(0.0)),
+    ] {
+        settings.resolve(key, wanted, &Value::Null, default);
+    }
+    if kind == "rest" {
+        settings.resolve("finish_strategy", wanted, &Value::Null, json!("automatic"));
+        settings.resolve("rest_slope_deg", wanted, &Value::Null, json!(45.0));
+    }
+    if kind == "pencil" {
+        settings.resolve("offset_passes", wanted, &Value::Null, json!(0));
     }
 }
 

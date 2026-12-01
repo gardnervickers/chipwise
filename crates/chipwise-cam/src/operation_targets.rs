@@ -32,6 +32,9 @@ pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
         "waterline_finish" | "waterline" => "waterline_finish",
         "scallop_finish" | "scallop" => "scallop_finish",
         "wall_finish" => "wall_finish",
+        "rest" | "rest_pocket" => "rest",
+        "restRough" | "rest_rough" | "rest-rough" => "rest_rough",
+        "pencil" => "pencil",
         "outside_profile" | "contour" | "profile" => "outside_profile",
         "chamfer" | "deburr" | "edge_chamfer" => "edge_chamfer",
         "spot" | "spot_drill" => "spot",
@@ -213,6 +216,15 @@ pub(crate) fn geometry(
         .targets
         .as_ref()
         .ok_or("missing operation targets")?;
+    if rest_kind(kind) {
+        let faces = surface.faces(targets)?;
+        let mut geometry = json!({});
+        if !faces.is_empty() {
+            geometry["target_faces"] = json!(faces);
+            geometry["faces"] = json!(faces);
+        }
+        return Ok(geometry);
+    }
     let source_kind = match kind {
         "scallop_finish" | "waterline_finish" => "parallel_finish",
         _ => kind,
@@ -345,6 +357,10 @@ pub(crate) fn geometry(
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),
     }
+}
+
+pub(crate) fn rest_kind(kind: &str) -> bool {
+    matches!(kind, "rest" | "rest_rough" | "pencil")
 }
 
 pub(crate) fn surface_kind(kind: &str) -> bool {
