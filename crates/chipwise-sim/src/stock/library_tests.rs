@@ -259,6 +259,18 @@ fn plane_cylinder_and_arbitrary_axis_queries_follow_side_cut() {
     let oblique = sim.ray_intervals([0.0, 2.0, 2.0], [1.0, 0.1, 0.0]).unwrap();
     assert_eq!(oblique.len(), 2);
     assert!(oblique[0][1] > 2.0 && oblique[1][0] > 4.0);
+    for (origin, direction) in [
+        ([0.0, 2.0, 2.0], [1.0, 0.1, 0.0]),
+        ([0.0, 2.0, 2.0], [-1.0, -0.1, 0.0]),
+        ([0.0, 2.0, 2.0], [1.0, 1e-16, 0.0]),
+        ([0.0, -1.0, 2.0], [1.0, -0.1, 0.0]),
+    ] {
+        let intervals = sim.ray_intervals(origin, direction).unwrap();
+        assert_eq!(
+            sim.ray_top(origin, direction).unwrap(),
+            intervals.last().map(|range| range[1]),
+        );
+    }
 
     let plane = PlaneGrid {
         origin: [0.0, 1.9, 1.9],

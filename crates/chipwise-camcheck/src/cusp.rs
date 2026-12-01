@@ -330,6 +330,26 @@ fn cuts(case: &Case, spec: &CuspSpec, faces: &BTreeSet<FaceId>) -> Result<Vec<Cu
                     });
                 }
             }
+            Span::Spline {
+                axis,
+                curve,
+                kind: MoveKind::Cut,
+                tag,
+                ..
+            } if on_face(&tag.source) => {
+                let polyline = curve
+                    .linearize(case.tolerance_mm * crate::sweep::CHORD_FRACTION)
+                    .map_err(|error| {
+                        Error::Invalid(format!("Cusp spline at span {span}: {error}"))
+                    })?;
+                cuts.extend(polyline.points.windows(2).map(|pair| Cut {
+                    points: [pair[0], pair[1]],
+                    axes: [*axis; 2],
+                    on_surface: [false; 2],
+                    span,
+                    item: 0,
+                }));
+            }
             _ => {}
         }
     }

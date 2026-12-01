@@ -205,8 +205,13 @@ fn sah_split(primitives: &[Primitive], centers: &Aabb3, scale: f64) -> Option<(u
         }
         let mut prefix = Bin::EMPTY;
         for i in 0..BINS - 1 {
+            // An empty bin leaves both partitions unchanged from the
+            // preceding boundary. The earlier boundary already won the tie.
+            if bins[i].count == 0 {
+                continue;
+            }
             prefix = prefix.merge(bins[i]);
-            if prefix.count == 0 || suffix[i].count == 0 {
+            if suffix[i].count == 0 {
                 continue;
             }
             let cost = prefix.cost(scale) + suffix[i].cost(scale);

@@ -468,6 +468,7 @@ impl Pair<'_> {
             (PlannedKind::Rapid, PlannedKind::Rapid) => self.rapid(tol),
             (PlannedKind::Feed, PlannedKind::Feed) => self.lines(tol.position_mm),
             (PlannedKind::Arc, PlannedKind::Arc) => self.arcs(tol.position_mm),
+            (PlannedKind::Spline, PlannedKind::Spline) => self.splines(tol.position_mm),
             (PlannedKind::Feed, PlannedKind::Arc) => {
                 let (arc, plane) = self.planned_arc()?;
                 let (advance, deviation) = match_chord(
@@ -835,6 +836,28 @@ impl Pair<'_> {
         .ok_or_else(invalid_posted_arc)
     }
 
+    fn splines(&self, tolerance: f64) -> Result<Step, Mismatch> {
+        let actual = self.actual.spline.as_ref().expect("spline motion kind");
+        let expected = self.expected.spline.as_ref().filter(|curve| {
+            let points = curve.controls_work;
+            points.into_iter().all(finite_point)
+                && points[0] == self.planned_start
+                && points[3] == self.expected.end
+        }).ok_or_else(|| Mismatch::new(
+            "invalid_planned_spline",
+            "Planned spline controls must be finite and start and end at the planned endpoints.",
+        ))?;
+        let deviation = actual.deviation_bound(expected);
+        if deviation > tolerance {
+            return Err(Mismatch::position(
+                "spline_mismatch",
+                "Posted cubic spline controls differ from the plan.",
+                deviation,
+            ));
+        }
+        Ok(Step::finish(deviation))
+    }
+
     fn planned_arc(&self) -> Result<(ArcPath, Plane), Mismatch> {
         let arc = self.expected;
         let (Some(center), Some(plane), Some(direction)) = (arc.center, arc.plane, arc.direction)
@@ -858,6 +881,9 @@ impl Pair<'_> {
 }
 
 fn posted_kind(segment: &Segment) -> Result<PlannedKind, Mismatch> {
+    if segment.spline.is_some() {
+        return Ok(PlannedKind::Spline);
+    }
     match (segment.kind, segment.cycle_motion) {
         (SegmentKind::Rapid, _) | (SegmentKind::CycleDerived, Some(CycleMotion::Rapid)) => {
             Ok(PlannedKind::Rapid)
@@ -1120,6 +1146,7 @@ mod tests {
             semantic: None,
             compensation: None,
             arc: None,
+            spline: None,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,
             inverse_time: None,
@@ -1148,6 +1175,7 @@ mod tests {
             center: None,
             plane: None,
             direction: None,
+            spline: None,
             turns: 1,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,
@@ -1158,6 +1186,35 @@ mod tests {
             op_id: None,
             work_offset: None,
         }
+    }
+
+    #[test]
+    fn g5_comparison_detects_changed_interior_controls() {
+        let at = [8.0, 0.0, 0.0];
+        let curve = crate::contract::Cubic {
+            controls_work: [[0.0; 3], [1.0, 4.0, 0.0], [7.0, 4.0, 0.0], at],
+        };
+        let plan = PlannedProgram {
+            start_work: Some([0.0; 3]),
+            motions: vec![PlannedMotion {
+                spline: Some(curve),
+                rpm: None,
+                tool: None,
+                ..motion(PlannedKind::Spline, at)
+            }],
+            ..PlannedProgram::default()
+        };
+        let source = "G17 G90 G94\nG5 X8 Y0 I1 J4 P-1 Q4 F100\nM2";
+        let verify = |text| {
+            let parsed =
+                crate::linuxcnc::interpret(text, &crate::contract::MachineConfig::default());
+            compare(&parsed, &plan, &Tolerances::default())
+        };
+        assert!(verify(source).matches);
+        let mismatch = verify(&source.replace("Q4", "Q5"))
+            .first_divergence
+            .unwrap();
+        assert_eq!(mismatch.code, "spline_mismatch");
     }
 
     fn lines(x: impl IntoIterator<Item = f64>) -> InterpretedProgram {

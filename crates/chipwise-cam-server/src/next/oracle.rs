@@ -25,7 +25,7 @@ fn point_count(path: &Toolpath) -> usize {
             Span::ConstantAxis { moves, .. } => moves.len(),
             Span::Simultaneous { samples, .. } => samples.len().saturating_sub(1),
             Span::Cycle { holes, .. } => holes.len(),
-            Span::Reposition { .. } => 1,
+            Span::Spline { .. } | Span::Reposition { .. } => 1,
             Span::Event(_) => 0,
         })
         .sum();
