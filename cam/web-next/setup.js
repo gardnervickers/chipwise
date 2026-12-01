@@ -222,6 +222,8 @@ export function setupPanel(s, stockPreview = s.job) {
     field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
     field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
     field('vise-thickness','Jaw thickness',vise.jawThickness ?? 15,{type:'number',unit:'mm',bind:'vise:jawThickness'}) +
+    field('vise-under-stock','Clearance under stock',vise.underStockClearance ?? 0,{type:'number',unit:'mm',bind:'vise:underStockClearance'}) +
+    hint('Enter the measured clearance at the hole exits. Add parallels as fixture boxes to check their positions.') +
     (viseLimit != null ? note(`Lowest allowed cut on sides: Z ${fmt(mm(viseLimit), ' mm')}.`)
       : vise.gripDepth == null ? '' : note(`Lowest allowed cut on sides: Z ${fmt(mm(vise.gripDepth-size[2]), ' mm')} relative to stock top.`)) : '') +
     (items.length ? `<div class="table-scroll"><table class="t"><thead><tr>${['Name','Ctr X','Ctr Y','Size X','Size Y','Height','Delete'].map((cell) => `<th scope="col">${cell}</th>`).join('')}</tr></thead>

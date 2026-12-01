@@ -395,7 +395,22 @@ impl NextPlanner for Planner {
             })
             .collect();
         let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
+        let support = if matches!(kind, HoleKind::Drilling | HoleKind::Tapping) {
+            environment::vise_support(input.resolved_setup).map_err(invalid)?
+        } else {
+            None
+        };
         let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+            let fixtures;
+            let env_input = if let Some(support) = &support {
+                fixtures = [env_input.fixtures, &[support.as_mesh()]].concat();
+                crate::chain::PlanInput {
+                    fixtures: &fixtures,
+                    ..env_input
+                }
+            } else {
+                env_input
+            };
             chipwise_gate::chain::with_permitted_removal_with_backend(
                 &op,
                 env_input,

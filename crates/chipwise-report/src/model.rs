@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
 use crate::format::{
-    compact, dimensions, integer, length, opt, sentence, shown, signed, time, MISSING,
+    compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed, time,
+    MISSING,
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
@@ -741,7 +742,7 @@ fn op_row(
     op: &Op,
     j: usize,
     lines: Option<(u64, u64)>,
-    z_fallback: Option<f64>,
+    z: Cell,
 ) -> OpRow {
     let p = &op.params;
     let mut notes = Vec::new();
@@ -913,7 +914,7 @@ fn op_row(
         feed: cell(p.get(P::Feed), None, integer),
         ap: cell(p.get(P::Ap), None, length),
         ae: cell(p.get(P::Ae), None, length),
-        z: cell(op.z_bottom_param(), z_fallback, length),
+        z,
         lines: opt(lines, |(start, end)| format!("{start}–{end}")),
         time: opt(op_time(op), time),
         rotary_index: rotary_index.clone(),
@@ -1615,15 +1616,19 @@ fn setup_page(
         index > 0,
         native_frame,
     );
-    // The bottom of the current stock plus the grip depth is the jaw-top plane.
-    let grip_limit = piece
+    let stock_bottom = piece
         .stock
-        .zip(grip)
         .zip(origin.zero[2])
-        .filter(|((stock, grip), _)| *grip > 0.0 && *grip <= size(*stock)[2])
-        .map(|((stock, grip), z0)| stock.min[2] + grip - z0);
+        .map(|(stock, z0)| stock.min[2] - z0);
+    // Grip depth measures up from the stock underside to the jaw top.
+    let grip_limit = stock_bottom
+        .zip(grip)
+        .zip(piece.stock.map(size))
+        .filter(|((_, grip), size)| *grip > 0.0 && *grip <= size[2])
+        .map(|((bottom, grip), _)| bottom + grip);
     let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
-    let mut cut = None::<(f64, u32, &Op)>;
+    let mut cut = None::<(f64, u32, &Op, String)>;
+    let mut posted_cut = None;
     let mut changes = 0;
     let mut last = None;
     let mut tools = BTreeSet::new();
@@ -1657,8 +1662,20 @@ fn setup_page(
                 Some(program.section(start, end))
             })
             .unwrap_or_default();
-        let z_fallback = op.snapshot_z_bottom().or(posted_z.bottom);
-        let mut row = op_row(input, setup, index, op, j, lines, z_fallback);
+        let z_param = op.z_bottom_param().filter(|_| posted_z.bottom.is_none());
+        let z = posted_z
+            .bottom
+            .or_else(|| z_param.and_then(|p| input::number(p.value())))
+            .or_else(|| op.snapshot_z_bottom());
+        let z_cell = posted_z.bottom.map_or_else(
+            || cell(z_param, z, length),
+            |bottom| Cell {
+                text: posted_length(bottom, posted_z.bottom_decimals),
+                overridden: false,
+                invalid: false,
+            },
+        );
+        let mut row = op_row(input, setup, index, op, j, lines, z_cell);
         if let Some(numbers) = section.and_then(|section| section.tool_numbers.as_ref()) {
             row.tool = numbers
                 .iter()
@@ -1666,13 +1683,17 @@ fn setup_page(
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        let z = op
-            .z_bottom_param()
-            .and_then(|p| input::number(p.value()))
-            .or(z_fallback);
         if let Some(z) = z.filter(|_| !row.z.invalid) {
-            if cut.is_none_or(|(lowest, _, _)| lowest > z) {
-                cut = Some((z, op_number(op, j), op));
+            let lowest_cut = if posted_z.bottom.is_some() {
+                &mut posted_cut
+            } else {
+                &mut cut
+            };
+            if lowest_cut
+                .as_ref()
+                .is_none_or(|(lowest, _, _, _)| *lowest > z)
+            {
+                *lowest_cut = Some((z, op_number(op, j), op, row.z.text.clone()));
             }
             if let Some(limit) = grip_limit.filter(|limit| {
                 z < *limit && (op.kind == "contour" || op.params.flag(P::GripLimit))
@@ -1682,6 +1703,28 @@ fn setup_page(
                     format!("cuts below the grip limit by {} mm", length(limit - z)),
                 ));
             }
+        }
+        let breakthrough = stock_bottom
+            .filter(|_| {
+                matches!(
+                    op.kind.as_str(),
+                    "drill" | "drilling" | "peck" | "holes" | "tap" | "tapping"
+                )
+            })
+            .zip(posted_z.bottom.or_else(|| op.snapshot_z_bottom()))
+            .map(|(bottom, tip)| bottom - tip)
+            .filter(|depth| *depth > 1e-6);
+        if let Some(breakthrough) = breakthrough {
+            // Round the required gap up so the displayed clearance never
+            // puts the support on the tip's programmed deepest point.
+            let gap = ((breakthrough * 10.0).floor() + 1.0) / 10.0;
+            row.notes.push(Tagged::new(
+                "Note",
+                format!(
+                    "Breakthrough {breakthrough:.3} mm below stock. Keep at least {} mm of clearance beneath the stock at the hole exits.",
+                    length(gap)
+                ),
+            ));
         }
         max(
             &mut clearance,
@@ -1773,13 +1816,11 @@ fn setup_page(
     if let Some(proud) = proud {
         vise_detail.push_str(&format!(" Stock stands {} mm proud.", length(proud)));
     }
-    let mut deepest = cut.map_or_else(String::new, |(z, n, op)| {
-        format!(
-            "Z {} mm (op {n}, {})",
-            length(z),
-            shown(first(&op.kind, op_name(op)))
-        )
-    });
+    let mut deepest = posted_cut
+        .or(cut)
+        .map_or_else(String::new, |(_, n, op, z)| {
+            format!("Z {z} mm (op {n}, {})", shown(first(&op.kind, op_name(op))))
+        });
     for (j, op) in setup
         .ops
         .iter()
