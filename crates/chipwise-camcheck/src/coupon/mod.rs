@@ -2,6 +2,7 @@
 
 pub mod blade;
 mod cone;
+pub mod floor;
 mod groove;
 mod pocket;
 pub mod scallop;
@@ -26,6 +27,9 @@ pub fn cases() -> Vec<Case> {
         pocket::build().expect("built-in pocket geometry is valid"),
         sphere::build().expect("built-in sphere cap geometry is valid"),
         stepped::build().expect("built-in stepped block geometry is valid"),
+        floor::coupon(floor::Coupon::FilletedIsland)
+            .expect("built-in filleted island floor is valid"),
+        floor::coupon(floor::Coupon::TwoLevels).expect("built-in two-level floor is valid"),
         blade::build().expect("built-in turbine blade geometry is valid"),
         scallop::acceptance_case(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
         scallop::acceptance_case(scallop::Surface::Sphere)

@@ -1,0 +1,309 @@
+//! Acceptance for generated floor finish paths on reproducible rough stock.
+
+use std::time::Instant;
+
+use chipwise_camcore::{
+    axis::{Fixed, MachineAdmissible},
+    chart::PlaneChart,
+    link::StandardLinker,
+    pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, Projection},
+    select::{Selection, Target},
+};
+use chipwise_contact::ClearanceScene;
+use chipwise_geom::{Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+use chipwise_kinematics::{Setup, profiles};
+use chipwise_ops_prismatic::floor::{
+    FloorDirection, FloorFinish, FloorOptions, FloorPattern, link_options,
+};
+use chipwise_sim::stock::{Settings, StockShape};
+use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
+use chipwise_toolpath::{MoveKind, Span};
+
+use chipwise_camcheck::{
+    Case, CaseReport, Error, L4Options, Operation, RunOptions, Tier,
+    coupon::floor::{Coupon, coupon},
+    run_case, run_case_with_l4,
+};
+
+#[test]
+fn floor_fixtures_plan_deterministically_with_budget() {
+    let pool = |num_threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .build()
+            .unwrap()
+    };
+    let single = pool(1);
+    let parallel = pool(4);
+    for kind in Coupon::ALL {
+        let case = coupon(kind).unwrap();
+        let (finish, seconds) = single.install(|| replan(&case, kind)).unwrap();
+        let (again, parallel_seconds) = parallel.install(|| replan(&case, kind)).unwrap();
+        eprintln!(
+            "{} finish plan {seconds:.6} s (1 thread), {parallel_seconds:.6} s (4 threads)",
+            case.id
+        );
+        assert_eq!(finish, again, "{} planning changed", case.id);
+        let mut depths = Vec::new();
+        let mut ramps = 0;
+        for span in &finish.path.spans {
+            if let Span::ConstantAxis { moves, .. } = span {
+                for motion in moves {
+                    match motion.kind {
+                        MoveKind::Cut => depths.push(motion.curve.end().z),
+                        MoveKind::Ramp => ramps += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(ramps > 0, "{} has 0.4 mm of axial stock to cut", case.id);
+        depths.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        let expected = match kind {
+            Coupon::FilletedIsland => &[-1.5][..],
+            Coupon::TwoLevels => &[-0.85, -1.9][..],
+        };
+        assert_eq!(depths.len(), expected.len(), "{}: {depths:?}", case.id);
+        assert!(
+            depths
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-9)
+        );
+        if std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1") {
+            assert!(
+                seconds.max(parallel_seconds) <= 5.0,
+                "{}: finish plan exceeds 5 s",
+                case.id
+            );
+        }
+    }
+}
+
+#[test]
+fn floor_fixtures_replay_canonical_and_linuxcnc() {
+    for kind in Coupon::ALL {
+        let mut case = coupon(kind).unwrap();
+        case.operations[1] = replan(&case, kind).unwrap().0;
+        let report = run_case(&case, &RunOptions::default()).unwrap();
+        assert_eq!(report.mutations.len(), 2);
+        accepted(&report);
+        let options = RunOptions {
+            run_mutations: false,
+            ..RunOptions::default()
+        };
+        let l4 = L4Options {
+            machine: "xyz",
+            dialect: "linuxcnc-tcp",
+            setup: None,
+        };
+        accepted(&run_case_with_l4(&case, &options, l4).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "Full tier fine-grid replay"]
+fn floor_fixtures_replay_full() {
+    for kind in Coupon::ALL {
+        let mut case = coupon(kind).unwrap();
+        case.operations[1] = replan(&case, kind).unwrap().0;
+        let report = run_case(
+            &case,
+            &RunOptions {
+                tier: Tier::Full,
+                ..RunOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.mutations.len(), 2);
+        accepted(&report);
+    }
+}
+
+fn accepted(report: &CaseReport) {
+    let failed = report
+        .gates
+        .iter()
+        .filter(|gate| !gate.pass)
+        .collect::<Vec<_>>();
+    let mutations = report
+        .mutations
+        .iter()
+        .filter(|mutation| !mutation.passed)
+        .collect::<Vec<_>>();
+    if let Some(metrics) = &report.metrics {
+        let floor = &metrics.per_operation["finish-floor"].faces;
+        let leftover = floor
+            .iter()
+            .map(|(name, metric)| (name, metric.leftover_max_mm))
+            .collect::<Vec<_>>();
+        eprintln!(
+            "{} {:?}/{:?} at {:.3} mm: gouge {:.5} mm, floor leftover {leftover:?}, {} collisions",
+            report.case_id,
+            report.tier,
+            report.level,
+            report.spacing_mm,
+            metrics.gouge_max_mm,
+            metrics.collisions.len(),
+        );
+    }
+    assert!(
+        report.passed,
+        "{} {:?}: {failed:?}, {mutations:?}",
+        report.case_id, report.level
+    );
+}
+
+fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
+    let error = |err: &dyn std::fmt::Display| Error::Invalid(format!("{}: {err}", case.id));
+    let finish = &case.operations[1];
+    let tool = &finish.path.tool;
+    let assembly = case.tool(&tool.0).expect("coupon finish tool").assembly()?;
+    let preparation = &case.operations[0].path;
+    let mut tools = ToolTable::new();
+    tools.insert(
+        preparation.tool.clone(),
+        case.tool(&preparation.tool.0)
+            .expect("coupon roughing tool")
+            .assembly()?,
+    );
+    let budget = ToleranceBudget::finishing()
+        .scaled_to(case.tolerance_mm)
+        .unwrap();
+    let StockShape::Cylinder { start, end, radius } = case.stock else {
+        unreachable!("floor coupon uses a cylindrical blank")
+    };
+    let stock = DexelStock::new(
+        StockBlank::Cylinder {
+            start: start.into(),
+            end: end.into(),
+            radius,
+        },
+        Settings {
+            spacing: Some(0.10),
+            finish_tolerance: case.tolerance_mm,
+        },
+    )
+    .map_err(|err| error(&err))?;
+    let stock = stock
+        .commit(
+            preparation,
+            &tools,
+            CommitOptions {
+                budget,
+                ..CommitOptions::default()
+            },
+        )
+        .map_err(|err| error(&err))?;
+    if let Some(collision) = stock
+        .last_commit()
+        .and_then(|record| record.collisions.first())
+    {
+        return Err(Error::Invalid(format!(
+            "{}: reference roughing collision {collision:?}",
+            case.id
+        )));
+    }
+    let machine = profiles::named("xyz").map_err(|err| error(&err))?;
+    let setup = Setup::default();
+    let chart = PlaneChart::new(
+        Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).map_err(|err| error(&err))?,
+    );
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_part("coupon", &case.part, 0.0, 0.0)
+        .map_err(|err| error(&err))?;
+    for fixture in &case.fixtures {
+        scene
+            .add_mesh(
+                &fixture.name,
+                chipwise_contact::ObstacleKind::Fixture,
+                &fixture.mesh,
+                0.0,
+            )
+            .map_err(|err| error(&err))?;
+    }
+    let mut env = PlanEnv {
+        part: &case.part,
+        part_bvh: scene.part_bvh(&case.part).expect("registered part"),
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: &assembly,
+        admissible: &MachineAdmissible {
+            model: &machine,
+            setup: &setup,
+        },
+        tolerance: budget,
+        stock: Some(&stock),
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let pattern = FloorFinish::new(FloorOptions {
+        stepover_mm: 0.9,
+        floor_allowance_mm: 0.0,
+        wall_allowance_mm: 0.0,
+        direction: FloorDirection::Climb,
+        detect_z: None,
+        pattern: match kind {
+            Coupon::FilletedIsland => FloorPattern::Parallel {
+                angle_rad: 0.0,
+                zigzag: true,
+            },
+            Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
+        },
+    });
+    let job = OpInput {
+        op: finish.path.op.clone(),
+        tool: tool.clone(),
+        chart: &chart,
+        region: None,
+        pattern: &pattern,
+        policy: &Fixed(Unit3::Z),
+        projection: Projection::CheckOnlyAnalytic,
+        fit_located_arcs: false,
+        collision_response: CollisionResponse::Fail,
+        allowance: 0.0,
+        depth: 0.0,
+        feeds: MoveFeeds {
+            cut: 450.0,
+            lead: 180.0,
+            plunge: 120.0,
+            ramp: 180.0,
+            link: 180.0,
+            retract: 300.0,
+            rapid: None,
+        },
+        clearance_margin: 1.0,
+        parameters: Default::default(),
+    };
+    let selection = Selection {
+        target: Target::Faces(
+            finish
+                .target_faces
+                .iter()
+                .flat_map(|name| case.face_sets[name].iter().copied())
+                .collect(),
+        ),
+        ..Selection::default()
+    };
+    let selected = job.with_selection(&selection);
+    let linker = StandardLinker::new(link_options(), Some(&stock));
+    let plan_options = PlanOptions {
+        local_stock_bounds: true,
+        ..PlanOptions::default()
+    };
+    let start = Instant::now();
+    let mut path =
+        pipeline::plan_with_options(&selected.as_input(), &mut env, &linker, &plan_options)
+            .map_err(|err| error(&err))?;
+    let elapsed = start.elapsed().as_secs_f64();
+    path.spans.insert(0, finish.path.spans[0].clone());
+    Ok((
+        Operation {
+            path,
+            allowance_mm: finish.allowance_mm,
+            target_faces: finish.target_faces.clone(),
+        },
+        elapsed,
+    ))
+}
