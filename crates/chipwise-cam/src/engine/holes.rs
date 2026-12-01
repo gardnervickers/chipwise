@@ -26,7 +26,7 @@ use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection,
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
-use crate::Operation;
+use crate::{Operation, timing};
 
 pub(super) struct Planner;
 
@@ -37,6 +37,7 @@ impl NextPlanner for Planner {
         _: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
+        let prepare = timing::stage("hole target preparation");
         let invalid = |message| super::input_error(operation, message);
         let geometry = input.geometry;
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
@@ -257,19 +258,25 @@ impl NextPlanner for Planner {
             allow_rapids_inside_stock_bound: true,
             ..Default::default()
         };
+        drop(prepare);
         let mut planned = input.chain.with_input(&op, link_options, |env_input| {
             let mut error = None;
             let result = chipwise_gate::chain::with_planning_environment(
                 &op,
                 env_input,
                 |op, env, linker| {
-                    select_hole_mouths(op, env, &mouth_coordinates)
+                    let selected = {
+                        let _timer = timing::stage("hole mouth selection");
+                        select_hole_mouths(op, env, &mouth_coordinates)
+                    };
+                    selected
                         .and_then(|selected| {
                             strategy.holes = candidates
                                 .into_iter()
                                 .zip(selected)
                                 .filter_map(|((hole, _), selected)| selected.then_some(hole))
                                 .collect();
+                            let _timer = timing::stage("hole strategy");
                             strategy.plan(op, env, linker)
                         })
                         .inspect_err(|err| error = Some(err.clone()))

@@ -137,6 +137,8 @@ impl JobStock {
     }
 
     fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
+        let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
+        let _timing = label.as_deref().map(crate::timing::stage);
         let incoming = match &self.committed {
             Some(stock) => &stock.dexels,
             None => self

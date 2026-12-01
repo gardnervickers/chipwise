@@ -1013,6 +1013,10 @@ fn sweep_grid(
     }
     tiles.par_iter_mut().try_for_each(|tile| {
         check_canceled(canceled)?;
+        if matches!(initial, InitialStock::Continued(_)) && tile.sweeps.is_empty() {
+            // Copy untouched rays directly into the output grid.
+            return Ok(());
+        }
         let [a0, b0] = tile.begin;
         let [a1, b1] = tile.end;
         let width = a1 - a0;
@@ -1087,15 +1091,23 @@ fn sweep_grid(
         tile.rays = rays;
         Ok::<(), String>(())
     })?;
-    let mut rays = vec![Ray::default(); grid.dims[u] * grid.dims[v]];
-    for tile in tiles {
-        let width = tile.end[0] - tile.begin[0];
-        let mut tile_rays = tile.rays.into_iter();
-        for b in tile.begin[1]..tile.end[1] {
-            let offset = b * grid.dims[u] + tile.begin[0];
-            for (destination, source) in rays[offset..offset + width].iter_mut().zip(&mut tile_rays)
-            {
-                *destination = source;
+    let mut tiles: Vec<_> = tiles
+        .into_iter()
+        .map(|tile| (tile.begin[0]..tile.end[0], tile.rays.into_iter()))
+        .collect();
+    let mut rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
+    for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
+        let first = band * TILE;
+        for row in first..(first + TILE).min(grid.dims[v]) {
+            let offset = row * grid.dims[u];
+            for (columns, tile_rays) in tile_row.iter_mut() {
+                if let InitialStock::Continued(previous) = initial
+                    && tile_rays.len() == 0
+                {
+                    rays.extend_from_slice(&previous[offset + columns.start..offset + columns.end]);
+                } else {
+                    rays.extend(tile_rays.by_ref().take(columns.len()));
+                }
             }
         }
     }

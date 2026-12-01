@@ -195,8 +195,12 @@ impl OperationCache {
             (Ok(cached), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
-            let result = run(planner, operation, target, inputs, stock)
-                .and_then(|planned| CachedOperation::new(planned, &inputs, operation));
+            let result = {
+                let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
+                let _timing = label.as_deref().map(crate::timing::stage);
+                run(planner, operation, target, inputs, stock)
+                    .and_then(|planned| CachedOperation::new(planned, &inputs, operation))
+            };
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result)
                 && cached.sweep.is_some()

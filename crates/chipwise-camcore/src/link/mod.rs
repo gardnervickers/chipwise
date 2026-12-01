@@ -502,7 +502,7 @@ impl<'a> StandardLinker<'a> {
 
 impl Linker for StandardLinker<'_> {
     fn uses_local_stock(&self) -> bool {
-        self.local_stock
+        self.local_stock || self.options.local_stock_clearance
     }
 
     fn fingerprint(

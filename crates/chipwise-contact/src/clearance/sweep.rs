@@ -407,7 +407,13 @@ pub fn swept_gouge(
     if let Some(report) = authorized_sweep(scene, &solids, curve, options) {
         return Ok(report);
     }
-    sweep(curve, options, radius(profile), |pose, cartesian| {
+    let radius = radius(profile);
+    if let Some(report) =
+        super::axial_gouge::certify(scene, profile, &solids, curve, options, radius)
+    {
+        return Ok(report);
+    }
+    sweep(curve, options, radius, |pose, cartesian| {
         let evaluated = evaluate(
             scene,
             &solids,

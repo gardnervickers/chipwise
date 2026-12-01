@@ -118,6 +118,7 @@
 
 mod access;
 mod axial;
+mod axial_gouge;
 mod candidates;
 mod checker;
 mod extended;

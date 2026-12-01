@@ -140,26 +140,25 @@ pub(super) fn translation_clear(
         lower > 0.0
             && lower - debit + penetration > options.required_margin
             && (obstacle.source.signed_distance_is_lipschitz()
-                || open_probe_translation_clear(
-                    obstacle.source.as_ref(),
+                || probe_translation_clear(
                     from.part(solid.probe),
                     to.part(solid.probe),
-                    lower,
                     roundoff,
+                    |point| {
+                        let (inside, radius) = obstacle.source.open_probe(point, lower);
+                        (!inside).then_some(radius)
+                    },
                 ))
     })
 }
 
-fn open_probe_translation_clear(
-    source: &dyn DistanceSource,
+/// Cover the probe's chord with certified exterior balls.
+pub(super) fn probe_translation_clear(
     from: Point3,
     to: Point3,
-    boundary_distance: f64,
     roundoff: f64,
+    exterior_radius: impl Fn(Point3) -> Option<f64>,
 ) -> bool {
-    // For an open boundary, box separation alone cannot certify occupancy.
-    // Cover the probe's chord with exterior balls from the source, using the
-    // box separation as a lower bound on distance to the boundary.
     let travel = from.distance(to);
     let scale = from.abs().max(to.abs()).max_element();
     let pad = roundoff + 64.0 * f64::EPSILON * (1.0 + scale + travel);
@@ -169,8 +168,10 @@ fn open_probe_translation_clear(
             return true;
         };
         let mid = a.midpoint(b);
-        let (inside, radius) = source.open_probe(from.lerp(to, mid), boundary_distance);
-        if inside || !radius.is_finite() || radius <= 0.0 {
+        let Some(radius) = exterior_radius(from.lerp(to, mid)) else {
+            return false;
+        };
+        if !radius.is_finite() || radius <= 0.0 {
             return false;
         }
         let reach = (mid - a).max(b - mid) * travel;

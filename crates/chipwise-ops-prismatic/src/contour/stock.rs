@@ -191,10 +191,10 @@ impl Contour {
         // edge and approximate offsets, especially where an offset rounds a corner.
         let spacing = cutting.rough_stepover.min(radius) * 0.9;
         let air_margin = ctx.tolerance.total().max(0.1);
-        let convex_stock = convex(&incoming.region);
-        // For convex stock, a half-plane through the nearest stock point
-        // contains all the material. Its cap of the cutter disk can put at
-        // most twice the tangential contact angle on the leading edge.
+        let convex_enclosure = convex_enclosure(&incoming.region, tol);
+        // A separating half-plane of a convex enclosure also bounds the
+        // material inside it. Use the enclosure for the cutter cap proof,
+        // and the actual stock section for roughing width and access.
         let cap = radius
             * (1.0 - (0.5 * (1.0 - cutting.rough_stepover.min(radius) / radius).acos()).cos());
         let mut layouts = Vec::with_capacity(self.boundaries.len());
@@ -238,7 +238,7 @@ impl Contour {
                 // Reserve stock for the finish passes. If the authored reserve
                 // exceeds the incoming band, the original finishing paths suffice.
                 let excess = (width - finishing_allowance).max(0.0);
-                let outer_span = if convex_stock {
+                let outer_span = if convex_enclosure.is_some() {
                     (excess - cap * 0.75).max(0.0)
                 } else {
                     (excess - spacing).max(0.0)
@@ -316,14 +316,15 @@ impl Contour {
                     .transpose()
                     .map_err(geometry_error)?
             };
-            let has_slot = if let Some(ring) = rings.first() {
-                !convex_stock
-                    || classify_open_contour(&ring.path, &incoming.region, cap - radius)
+            let has_slot = match (rings.first(), &convex_enclosure) {
+                (Some(ring), Some(enclosure)) => {
+                    classify_open_contour(&ring.path, enclosure, cap - radius)
                         .map_err(geometry_error)?
                         .iter()
                         .any(|edge| edge.kind == EdgeKind::Closed)
-            } else {
-                false
+                }
+                (Some(_), None) => true,
+                (None, _) => false,
             };
             let slot_count = (rough_step / cutting.slot_stepdown).ceil() as usize;
             if has_slot && slot_count.saturating_mul(depth_count) > MAX_PASSES {
@@ -589,21 +590,35 @@ fn stock_width(
 }
 
 fn convex(stock: &Region2) -> bool {
+    matches!(stock.components(), [component] if component.holes.is_empty()
+        && convex_outer(&component.outer))
+}
+
+fn convex_enclosure(stock: &Region2, tol: f64) -> Option<Region2> {
     let [component] = stock.components() else {
-        return false;
+        return None;
     };
-    let edges = component.outer.segments();
-    component.holes.is_empty()
-        && edges
-            .iter()
-            .zip(edges.iter().cycle().skip(1))
-            .all(|(a, b)| {
-                !matches!(a, Seg2::Arc { ccw: false, .. })
-                    && a.tangent_at(1.0)
-                        .ok()
-                        .zip(b.tangent_at(0.0).ok())
-                        .is_some_and(|(a, b)| a.get().perp_dot(b.get()) >= -64.0 * f64::EPSILON)
-            })
+    if !convex_outer(&component.outer) {
+        return None;
+    }
+    if component.holes.is_empty() {
+        return Some(stock.clone());
+    }
+    Region2::from_contours(vec![component.outer.clone()], tol).ok()
+}
+
+fn convex_outer(outer: &Contour2) -> bool {
+    let edges = outer.segments();
+    edges
+        .iter()
+        .zip(edges.iter().cycle().skip(1))
+        .all(|(a, b)| {
+            !matches!(a, Seg2::Arc { ccw: false, .. })
+                && a.tangent_at(1.0)
+                    .ok()
+                    .zip(b.tangent_at(0.0).ok())
+                    .is_some_and(|(a, b)| a.get().perp_dot(b.get()) >= -64.0 * f64::EPSILON)
+        })
 }
 
 /// Open the ring in an air span. Keep a short stretch of air at both endpoints
