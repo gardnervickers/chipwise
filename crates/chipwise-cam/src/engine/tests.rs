@@ -225,7 +225,7 @@ impl NextPlanner for MoldDomeReplay {
                 metrics.gouge_max_mm,
                 metrics.collisions.len()
             );
-            Ok(PlannedOperation::new(
+            Ok(PlannedOperation::with_path(
                 report.canonical.unwrap(),
                 op.allowance,
             ))

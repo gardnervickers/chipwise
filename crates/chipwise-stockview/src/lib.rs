@@ -18,7 +18,7 @@ mod section;
 mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
-pub use clearance::StockDistance;
+pub use clearance::{StockDistance, swept_stock_clear};
 pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
@@ -175,6 +175,18 @@ pub trait StockView: Send + Sync {
     /// True when the closed cylinder between two distinct Cartesian-aligned
     /// endpoints is certified free of stock. False leaves clearance unresolved.
     fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
+        false
+    }
+
+    /// An enclosing box available without constructing the sampled boundary.
+    /// When unavailable, callers can use the bounds of the distance source.
+    fn local_clearance_bounds(&self) -> Option<Aabb3> {
+        None
+    }
+
+    /// Prove that the interior of a box contains no remaining stock.
+    /// False leaves the query inconclusive. Callers pad closed swept bounds.
+    fn excludes_clearance_box(&self, _bounds: Aabb3) -> bool {
         false
     }
 
@@ -409,9 +421,6 @@ impl<M: Model + Send> StockView for M {
         if bounds.is_empty() {
             return false;
         }
-        if self.is_empty() {
-            return true;
-        }
         // The native ray predicate certifies open intervals. Expand the
         // query so faces and degenerate boxes are covered too.
         let pad = bounds
@@ -421,12 +430,33 @@ impl<M: Model + Send> StockView for M {
             .max_element()
             .max(1.0)
             * (16.0 * f64::EPSILON);
-        let padded = bounds.expanded(pad);
-        !self.bounds().intersects(&padded) || Model::excludes_box(self, padded)
+        self.excludes_clearance_box(bounds.expanded(pad))
     }
 
     fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
         Model::excludes_axial_cylinder(self, start, end, radius)
+    }
+
+    fn local_clearance_bounds(&self) -> Option<Aabb3> {
+        Some(self.bounds())
+    }
+
+    fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {
+        if bounds.is_empty() {
+            return false;
+        }
+        if self.is_empty() || !self.bounds().intersects(&bounds) {
+            return true;
+        }
+        if self.analytic().is_some() {
+            // The blank's signed distance is a lower bound throughout the box.
+            let center = bounds.center();
+            let reach = (bounds.max - center).length();
+            let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
+            self.exterior_radius(center, reach) > reach + pad
+        } else {
+            Model::excludes_box(self, bounds)
+        }
     }
 
     fn commit(

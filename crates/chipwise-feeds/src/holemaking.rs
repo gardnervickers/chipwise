@@ -482,8 +482,12 @@ pub struct ReamingOptions {
     #[serde(default = "half")]
     pub feed_fraction: f64,
 }
-fn one() -> f64 { 1.0 }
-fn half() -> f64 { 0.5 }
+fn one() -> f64 {
+    1.0
+}
+fn half() -> f64 {
+    0.5
+}
 fn hss() -> String {
     "hss".into()
 }
@@ -510,10 +514,14 @@ pub fn calculate_reaming(
     material: &MaterialProfile,
     options: &ReamingOptions,
 ) -> Result<ReamingResult, FeedsError> {
-    for (name, fraction) in [("speed_fraction", options.speed_fraction),
-                             ("feed_fraction", options.feed_fraction)] {
+    for (name, fraction) in [
+        ("speed_fraction", options.speed_fraction),
+        ("feed_fraction", options.feed_fraction),
+    ] {
         if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
-            return Err(FeedsError::new(format!("{name} must be between zero and one")));
+            return Err(FeedsError::new(format!(
+                "{name} must be between zero and one"
+            )));
         }
     }
     let diameter = options.reamer_diameter_mm;
@@ -569,7 +577,9 @@ pub fn calculate_reaming(
         speed = speed.scaled(deep_hole_derating(depth, diameter)?.surface_speed_scale);
     }
     let factor = PI * diameter / 1000.0;
-    let selected_speed = if options.speed_fraction == 1.0 { speed.maximum } else {
+    let selected_speed = if options.speed_fraction == 1.0 {
+        speed.maximum
+    } else {
         speed.minimum + (speed.maximum - speed.minimum) * options.speed_fraction
     };
     let mut rpm = (selected_speed / factor).min(machine.max_rpm);
@@ -583,7 +593,9 @@ pub fn calculate_reaming(
             "Spindle maximum is below the reaming speed range; reaming slower is safe.".into(),
         );
     }
-    let feed_per_rev = if options.feed_fraction == 0.5 { feed_range.midpoint() } else {
+    let feed_per_rev = if options.feed_fraction == 0.5 {
+        feed_range.midpoint()
+    } else {
         feed_range.minimum + (feed_range.maximum - feed_range.minimum) * options.feed_fraction
     };
     let feed = feed_per_rev * rpm;
@@ -735,8 +747,13 @@ pub fn calculate_thread_milling(
     profiles: &ProfileSnapshot,
     options: &ThreadMillOptions,
 ) -> Result<ThreadMillResult, FeedsError> {
-    if options.max_cutting_force_n.is_some_and(|force| !force.is_finite() || force <= 0.0) {
-        return Err(FeedsError::new("max_cutting_force_n must be finite and positive"));
+    if options
+        .max_cutting_force_n
+        .is_some_and(|force| !force.is_finite() || force <= 0.0)
+    {
+        return Err(FeedsError::new(
+            "max_cutting_force_n must be finite and positive",
+        ));
     }
     if [options.major_diameter_mm, options.pitch_mm]
         .iter()

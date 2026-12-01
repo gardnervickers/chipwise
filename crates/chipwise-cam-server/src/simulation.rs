@@ -21,7 +21,8 @@ use chipwise_sim::{
     motion::{MotionProgram, MoveKind, Timing},
     playback,
     stock::{
-        RegionKind, Settings, Simulation, StockShape, StockTransfer, simulate_with_transfer_until,
+        RegionKind, RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
+        simulate_with_transfer_and_removal_until,
     },
     tool::{Component, Tool},
 };
@@ -222,8 +223,25 @@ impl SetupSimulation {
         let ops = operations(program, &motion, draft, planned);
         let mut issues = Vec::new();
         let transferred = transfer.is_some();
+        let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
+            None
+        } else {
+            let volumes: Vec<_> = lowered
+                .lowering
+                .lowered
+                .ops
+                .iter()
+                .map(|op| program.authorized_removal.get(&op.0).cloned())
+                .collect();
+            Some(Arc::new(move |op, point| {
+                volumes
+                    .get(op)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|volumes| volumes.contains(frame.model(point).into()))
+            }))
+        };
         let started = Instant::now();
-        let stock = simulate_with_transfer_until(
+        let stock = simulate_with_transfer_and_removal_until(
             machine.as_ref(),
             &motion.moves,
             StockShape::Box { min, max },
@@ -234,6 +252,7 @@ impl SetupSimulation {
                 ..Settings::default()
             },
             transfer,
+            removal,
             canceled,
         )?;
         log_timing(rev, "simulation stock replay", started);

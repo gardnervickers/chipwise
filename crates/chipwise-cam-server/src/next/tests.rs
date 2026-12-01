@@ -114,6 +114,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "bore",
             "counterbore",
             "drilling",
+            "edge_chamfer",
             "facing",
             "holes",
             "outside_profile",

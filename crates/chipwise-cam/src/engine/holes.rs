@@ -22,9 +22,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Point2, Point3, Unit3, Vec3};
 use chipwise_ops_prismatic::holes::{Hole, HoleKind, HoleNote, Holes};
-use chipwise_toolpath::{
-    CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId, Toolpath,
-};
+use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
@@ -42,7 +40,7 @@ impl NextPlanner for Planner {
         let invalid = |message| super::input_error(operation, message);
         let geometry = input.geometry;
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
-            return Ok(PlannedOperation::new(empty_path(operation, ""), 0.0));
+            return Ok(PlannedOperation::default());
         }
         let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
         let chart = PlaneChart::new(frame);
@@ -259,29 +257,37 @@ impl NextPlanner for Planner {
             allow_rapids_inside_stock_bound: true,
             ..Default::default()
         };
-        let planned = input.chain.with_input(&op, link_options, |env_input| {
-            let (result, _) =
-                chipwise_gate::chain::with_plan_env(op.allowance, env_input, |env, linker| {
-                    let selected = select_hole_mouths(&op, env, &mouth_coordinates)?;
-                    strategy.holes = candidates
-                        .into_iter()
-                        .zip(selected)
-                        .filter_map(|((hole, _), selected)| selected.then_some(hole))
-                        .collect();
-                    strategy.plan(&op, env, linker)
-                })
-                .map_err(|failure| NextPlanError::Strategy {
-                    operation: operation.id.clone(),
-                    stage: format!("{:?}", failure.stage),
-                    location: None,
-                    message: failure.detail,
-                })?;
-            result.map_err(to_next_error)
+        let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+            let mut error = None;
+            let result = chipwise_gate::chain::with_planning_environment(
+                &op,
+                env_input,
+                |op, env, linker| {
+                    select_hole_mouths(op, env, &mouth_coordinates)
+                        .and_then(|selected| {
+                            strategy.holes = candidates
+                                .into_iter()
+                                .zip(selected)
+                                .filter_map(|((hole, _), selected)| selected.then_some(hole))
+                                .collect();
+                            strategy.plan(op, env, linker)
+                        })
+                        .inspect_err(|err| error = Some(err.clone()))
+                },
+            );
+            result.map(|(planned, _)| planned).map_err(|failure| {
+                error.map_or_else(
+                    || NextPlanError::Strategy {
+                        operation: operation.id.clone(),
+                        stage: format!("{:?}", failure.stage),
+                        location: None,
+                        message: failure.detail,
+                    },
+                    to_next_error,
+                )
+            })
         })?;
-        let mut path = planned
-            .path
-            .unwrap_or_else(|| empty_path(operation, tool_id));
-        if !path.spans.is_empty() {
+        if let Some(path) = &mut planned.path {
             let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {
                 Some("flood") => CoolantMode::Flood,
                 Some("mist") => CoolantMode::Mist,
@@ -299,18 +305,11 @@ impl NextPlanner for Planner {
                 ],
             );
         }
-        let mut operation = PlannedOperation::new(path, 0.0);
-        operation.hole_notes = planned.notes;
-        Ok(operation)
-    }
-}
-
-fn empty_path(operation: &Operation, tool: &str) -> Toolpath {
-    Toolpath {
-        op: OpId(operation.id.clone()),
-        tool: ToolId(tool.into()),
-        spans: Vec::new(),
-        tolerance: Default::default(),
+        Ok(PlannedOperation {
+            path: planned.path,
+            hole_notes: planned.notes,
+            ..Default::default()
+        })
     }
 }
 

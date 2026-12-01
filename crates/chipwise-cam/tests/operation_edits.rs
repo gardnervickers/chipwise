@@ -1,4 +1,4 @@
-use chipwise_cam::{Job, OperationTargets, Planner, analyse_step};
+use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 use serde_json::json;
 
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
@@ -11,7 +11,9 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         "prefs":{"autoChamfer":true},
     }))
     .unwrap();
-    let baseline = planner.plan_preview(&part, job).unwrap();
+    let baseline = planner
+        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .unwrap();
     let geometries = baseline.plan["setups"][0]["operations"].as_array().unwrap();
     let deburr = geometries
         .iter()
@@ -37,14 +39,22 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         ..Default::default()
     });
     let selected = planner.plan_preview(&part, job).unwrap();
-    assert_eq!(
-        selected
-            .operation_outcomes
-            .iter()
-            .find(|op| op["id"] == id)
-            .unwrap()["status"],
-        "unavailable"
-    );
+    let outcome = selected
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert!(matches!(
+        outcome["status"].as_str(),
+        Some("skipped" | "planned")
+    ));
+    let geometry = selected.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(geometry["edge_ids"], json!([edges[0]]));
     let mut job = selected.job;
     job.operations
         .iter_mut()
@@ -66,7 +76,7 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             .unwrap();
         assert_eq!(op.overrides["width_mm"], 0.35);
         assert_eq!(op.overrides["tool"], "cm6");
-        assert_eq!(op.status.as_deref(), Some("unavailable"));
+        assert!(matches!(op.status.as_deref(), Some("skipped" | "planned")));
         assert_eq!(op.params["width_mm"]["value"], 0.35);
         let geometry = planned.plan["setups"][0]["operations"]
             .as_array()
@@ -75,5 +85,18 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             .find(|op| op["id"] == id)
             .unwrap();
         assert_eq!(geometry["edge_ids"], json!(edges));
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        assert!(
+            outcome["chamfer_notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|note| note["edge"].as_str())
+                .all(|edge| edge.is_empty() || edges.iter().any(|selected| selected == edge))
+        );
     }
 }

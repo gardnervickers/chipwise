@@ -1,9 +1,11 @@
 mod support;
 
-use chipwise_contact::{ClearanceScene, DistanceSource, ObstacleKind, ToolPose, clearance_batch};
+use chipwise_contact::{
+    ClearanceScene, DistanceSource, LinearMove, ObstacleKind, ToolPose, clearance_batch,
+};
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point3, Unit3};
-use chipwise_stockview::{DexelStock, StockBlank, StockView};
+use chipwise_stockview::{DexelStock, StockBlank, StockView, swept_stock_clear};
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::f64::consts::TAU;
 use support::*;
@@ -139,6 +141,53 @@ impl Draw {
             self.between(a.z, b.z),
         )
     }
+}
+
+#[test]
+fn local_sweeps_use_the_committed_opening_and_distinguish_tool_roles() {
+    let stock = prism(0.1);
+    let tool = flat(0.4, 0.5);
+    let pose = |tip, axis| ToolPose { tip, axis };
+    let clear = |from, to, axis, cutting, margin| {
+        let motion = LinearMove::new(pose(from, axis), pose(to, axis), &tool).unwrap();
+        swept_stock_clear(&stock, &motion, &tool, cutting, margin)
+    };
+    assert!(clear(
+        p(4.0, 5.0, 5.0),
+        p(10.0, 8.0, 5.0),
+        Unit3::Z,
+        false,
+        0.1
+    ));
+    assert!(!clear(
+        p(2.0, 5.0, 5.0),
+        p(2.0, 8.0, 5.0),
+        Unit3::Z,
+        false,
+        0.0
+    ));
+    assert!(!clear(
+        p(4.0, 5.0, 3.8),
+        p(10.0, 8.0, 3.8),
+        Unit3::Z,
+        false,
+        0.0
+    ));
+    assert!(clear(
+        p(4.0, 5.0, 3.8),
+        p(10.0, 8.0, 3.8),
+        Unit3::Z,
+        true,
+        0.0
+    ));
+    let (normal, _) = tilted();
+    assert!(clear(
+        p(5.0, 5.0, 5.0),
+        p(8.0, 6.0, 5.0),
+        normal,
+        false,
+        0.1
+    ));
 }
 
 #[test]

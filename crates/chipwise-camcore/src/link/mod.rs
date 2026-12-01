@@ -244,16 +244,25 @@ impl<'a> StandardLinker<'a> {
                 ),
             )
         };
-        let mesh_stock = self.stock.filter(|_| !self.local_stock);
-        let local_stock = self.stock.filter(|_| self.local_stock);
-        let initial = mesh_stock
+        let local_stock = self.stock.filter(|stock| {
+            self.local_stock
+                || self.options.local_stock_clearance && stock.local_clearance_bounds().is_some()
+        });
+        let initial = self
+            .stock
+            .filter(|_| local_stock.is_none())
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
         let stock_support: Vec<_> = match (local_stock, &initial) {
-            (Some(stock), _) => stock
+            (Some(stock), _) if self.local_stock => stock
                 .clearance_bounds()
                 .map_err(error)?
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
+            (Some(stock), _) => stock
+                .local_clearance_bounds()
                 .into_iter()
                 .flat_map(corners)
                 .collect(),
@@ -348,7 +357,7 @@ impl<'a> StandardLinker<'a> {
                     .as_deref()
                     .filter(|_| self.local_stock)
                     .or(local_stock)
-                    .map(LocalStock::new);
+                    .map(|stock| LocalStock::new(stock, self.local_stock));
                 let checks = Checks {
                     job,
                     env,

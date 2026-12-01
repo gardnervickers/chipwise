@@ -117,6 +117,23 @@ pub(crate) fn drill_tip_length(tool: &Value) -> Result<f64, String> {
     Ok(radius / half_angle.tan())
 }
 
+pub(crate) fn chamfer_slope(tool: &Value) -> Result<f64, String> {
+    let field = match tool["type"].as_str() {
+        Some("chamfer_mill") => "angle",
+        Some("spot_drill" | "drill") => "point_angle",
+        _ => return Err("Chamfering needs a cutter with a conical cutting segment.".into()),
+    };
+    let angle = required_number(tool, field)?;
+    let diameter = required_number(tool, "diameter")?;
+    let tip = tool["tip_diameter"].as_f64().unwrap_or(0.);
+    if !(0.0 < angle && angle < 180.0 && 0.0 <= tip && tip < diameter) {
+        return Err(
+            "Chamfering needs a positive cone angle and a tip narrower than the cutter.".into(),
+        );
+    }
+    Ok((0.5 * angle.to_radians()).tan())
+}
+
 fn tool_profile(tool: &Value, family: &ToolFamilyProfile) -> Result<ToolProfile, String> {
     let tool_id = tool["id"].as_str().ok_or("tool id must be a string")?;
     let flutes = if family.geometry == "drill" { 2 } else { 3 };
@@ -540,7 +557,21 @@ fn calculate_cut(
     if kind == "tapping" {
         return tapping(&machine, &material, tool, operation, coolant);
     }
-    let (family_name, family, tool_profile) = resolve_tool(tool)?;
+    // A spot or twist drill used laterally engages its conical point. The
+    // chamfer feed model sizes this engagement using the effective diameter.
+    // Keep the original catalog row for physical assembly and tool reporting.
+    let (family_name, family, tool_profile) =
+        if kind == "chamfer" && matches!(tool["type"].as_str(), Some("spot_drill" | "drill")) {
+            let family = &profiles().tool_families["chamfer_mill"];
+            let mut cone = tool_profile(tool, family)?;
+            cone.tip_diameter_mm.get_or_insert(0.0);
+            if tool["flutes"].is_null() {
+                cone.flutes = 2;
+            }
+            ("chamfer_mill", family, cone)
+        } else {
+            resolve_tool(tool)?
+        };
     let adaptive = matches!(kind, "adaptive" | "adaptive_pocket")
         || operation["clearing"]["kind"] == "adaptive";
     let floor_finish = kind == "flat"
@@ -699,8 +730,7 @@ fn calculate_cut(
         }
         "chamfer" => {
             let width = required_number(operation, "width_mm")?;
-            let angle = required_number(tool, "angle")?.to_radians() / 2.0;
-            let depth = width / angle.tan();
+            let depth = width / chamfer_slope(tool)?;
             (depth, Some(depth), Some(width), Some(width))
         }
         _ => unreachable!("operation kind checked above"),
@@ -1098,4 +1128,34 @@ fn thread_milling(
         model: None,
         tap: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chamfer_feeds_use_the_spot_drill_cone() {
+        let job = crate::Job::default();
+        let library = crate::catalogs::default_library();
+        let tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "spot1")
+            .unwrap();
+        let values = calculate(
+            &job.material,
+            &job.machine,
+            tool,
+            &json!({"kind": "chamfer", "width_mm": 0.25}),
+        )
+        .unwrap();
+        assert!(values["spindle_rpm"].as_f64().is_some_and(|rpm| rpm > 0.0));
+        assert!(
+            values["feed_mm_min"]
+                .as_f64()
+                .is_some_and(|feed| feed > 0.0)
+        );
+    }
 }

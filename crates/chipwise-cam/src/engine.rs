@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
@@ -114,25 +115,21 @@ impl fmt::Display for NextPlanError {
 impl std::error::Error for NextPlanError {}
 
 /// A validated operation produced by the app chain.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PlannedOperation {
-    pub(crate) path: Toolpath,
+    pub(crate) path: Option<Toolpath>,
     pub(crate) allowance: f64,
+    #[serde(skip)]
+    pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
+    #[serde(
+        default,
+        skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
+    )]
+    pub(crate) authorized_removal: chipwise_geom::removal::RemovalVolumes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<OperationExecution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
-}
-
-impl PlannedOperation {
-    fn new(path: Toolpath, allowance: f64) -> Self {
-        Self {
-            path,
-            allowance,
-            execution: None,
-            hole_notes: Vec::new(),
-        }
-    }
 }
 
 /// Readouts and notes that depend on the generated path and incoming stock.
@@ -140,6 +137,16 @@ impl PlannedOperation {
 pub(crate) struct OperationExecution {
     pub(crate) readouts: Value,
     pub(crate) notes: Vec<String>,
+}
+
+impl PlannedOperation {
+    pub(crate) fn with_path(path: Toolpath, allowance: f64) -> Self {
+        Self {
+            path: Some(path),
+            allowance,
+            ..Self::default()
+        }
+    }
 }
 
 pub type PlanChain<'a> =
@@ -174,6 +181,7 @@ impl NextRegistry {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
             let mut registry = Self::default();
+            registry.register("edge_chamfer", chamfer::Planner);
             registry.register("facing", facing::Planner);
             registry.register("outside_profile", contour::Planner);
             registry.register("parallel_finish", next_surface::FinishingPlanner);
@@ -354,8 +362,12 @@ pub(crate) fn run(
     };
     planner.plan(input, &|op, link_options| {
         operation_chain.with_input(op, link_options, |input| {
-            let planned = chain::plan_and_link(op, input)?;
-            Ok(PlannedOperation::new(planned.path, op.allowance))
+            if operation.kind == "edge_chamfer" {
+                chamfer::checked_path(op, input)
+            } else {
+                let planned = chain::plan_and_link(op, input)?;
+                Ok(PlannedOperation::with_path(planned.path, op.allowance))
+            }
         })
     })
 }
