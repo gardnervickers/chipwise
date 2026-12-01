@@ -11,14 +11,25 @@ use chipwise_camcore::{
 use chipwise_geom::{Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid, plane2d::Region2};
 use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
+    scallop::{Scallop, Source},
     waterline::Waterline,
 };
 use chipwise_toolpath::{OpId, ToolId};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, input_error};
+use super::{
+    NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
+    input_error,
+};
 
 pub(super) struct FinishingPlanner;
+
+#[derive(Clone, Copy, PartialEq)]
+enum FinishKind {
+    Parallel,
+    Scallop,
+    Waterline,
+}
 
 const RASTER_ENTRY_PROBE_ROWS: usize = 32;
 const WATERLINE_ENTRY_PROBE_PASSES: usize = 128;
@@ -41,10 +52,15 @@ impl NextPlanner for FinishingPlanner {
                 error("Select a finishing cutter that fits this machine and can reach the requested floor.".into())
             })?;
 
-        let waterline = match cut["operation_kind"].as_str() {
-            Some("parallel") => false,
-            Some("waterline") => true,
-            _ => return Err(error("Select parallel or waterline finishing".into())),
+        let kind = match cut["operation_kind"].as_str() {
+            Some("parallel") => FinishKind::Parallel,
+            Some("scallop") => FinishKind::Scallop,
+            Some("waterline") => FinishKind::Waterline,
+            _ => {
+                return Err(error(
+                    "Select parallel, scallop or waterline finishing".into(),
+                ));
+            }
         };
         let wanted = |key: &str| {
             operation
@@ -68,7 +84,7 @@ impl NextPlanner for FinishingPlanner {
         let allowance = wanted("stock_to_leave_mm")?
             .or_else(|| geometry["stock_to_leave_mm"].as_f64())
             .unwrap_or(0.0);
-        let selection = selection(&input)?;
+        let mut selection = selection(&input)?;
 
         let (frame, axis) =
             super::environment::operation_frame(input.operation_setup).map_err(error)?;
@@ -86,6 +102,14 @@ impl NextPlanner for FinishingPlanner {
             .or_else(|| geometry["floor_z"].as_f64())
             .or_else(|| geometry["bottom_z"].as_f64())
             .unwrap_or(bounds.min.z);
+        if kind == FinishKind::Scallop {
+            selection.slope.get_or_insert((0.0, 90.0_f64.to_radians()));
+            selection.height = Some(
+                selection
+                    .height
+                    .map_or((depth, f64::MAX), |(min, max)| (min.max(depth), max)),
+            );
+        }
         let feeds = MoveFeeds {
             cut: feed,
             lead: feed,
@@ -140,10 +164,86 @@ impl NextPlanner for FinishingPlanner {
             } else {
                 run(pattern, options)
             };
-            result.map_err(|error| finishing_error(error, input.stock_bounds, waterline, frame))
+            result.map_err(|error| finishing_error(error, input.stock_bounds, kind, frame))
         };
 
-        if !waterline {
+        if kind == FinishKind::Scallop {
+            let mesh = input.part_mesh().map_err(error)?;
+            let cusp = match wanted("max_cusp_height_mm")? {
+                Some(cusp) if cusp.is_finite() && cusp > 0.0 => cusp,
+                Some(_) => {
+                    return Err(error(
+                        "Enter a positive scallop cusp height in millimetres.".into(),
+                    ));
+                }
+                None => {
+                    // Existing finishing jobs author stepover. Interpret it
+                    // as the equivalent cusp on a plane with this cutter.
+                    let tool = input.tool.expect("the finishing tool was resolved above");
+                    let radius = if tool["type"] == "bull_mill" {
+                        tool["corner_radius"].as_f64()
+                    } else {
+                        tool["diameter"].as_f64().map(|diameter| diameter / 2.0)
+                    };
+                    let radius = radius
+                        .filter(|&radius| radius.is_finite() && radius > 0.0)
+                        .ok_or_else(|| {
+                            error(
+                                "Select a ball or bull-nose cutter with a known corner radius."
+                                    .into(),
+                            )
+                        })?;
+                    positive("stepover_mm")?.powi(2) / (8.0 * radius)
+                }
+            };
+            let mut pattern = Scallop::new(mesh, cusp).with_cusp_metric(&axis, None);
+            if let Some(value) = operation.overrides.get("scallop_seeds") {
+                let seeds: Vec<[f64; 3]> =
+                    serde_json::from_value(value.clone()).map_err(|err| {
+                        error(format!("Scallop needs setup-local XYZ seed points. {err}"))
+                    })?;
+                pattern.source = Source::InsideOut(
+                    seeds
+                        .into_iter()
+                        .map(|point| {
+                            frame
+                                .apply_point(PointIn::new(Point3::from_array(point)))
+                                .into_inner()
+                        })
+                        .collect(),
+                );
+            }
+            if let Some(value) = operation.overrides.get("scallop_spiral") {
+                pattern = pattern.with_spiral(
+                    value
+                        .as_bool()
+                        .ok_or_else(|| error("Scallop spiral must be true or false.".into()))?,
+                );
+            }
+            let result = run(
+                &pattern,
+                LinkOptions {
+                    ordering: OrderingMode::AsGiven,
+                    stock_linking: StockLinking::Incoming,
+                    ..LinkOptions::default()
+                },
+            );
+            let mut planned =
+                result.map_err(|err| finishing_error(err, input.stock_bounds, kind, frame))?;
+            if let Some(diagnostics) = pattern.diagnostics() {
+                planned.execution = Some(OperationExecution {
+                    readouts: json!({
+                        "scallop": {
+                            "requestedCuspMm": cusp,
+                            "guideCoverage": diagnostics.coverage,
+                            "workingTriangles": diagnostics.triangles,
+                        }
+                    }),
+                    notes: diagnostics.notes(),
+                });
+            }
+            Ok(planned)
+        } else if kind == FinishKind::Parallel {
             let direction = if matches!(
                 operation.overrides.get("linking").and_then(Value::as_str),
                 Some("zigzag")
@@ -249,7 +349,7 @@ impl EntryPrefix<'_> {
 fn finishing_error(
     mut error: NextPlanError,
     stock: crate::Bounds,
-    waterline: bool,
+    kind: FinishKind,
     frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
 ) -> NextPlanError {
     let NextPlanError::Strategy { message, .. } = &mut error else {
@@ -275,10 +375,12 @@ fn finishing_error(
             .map_or(String::new(), |(_, height)| {
                 format!(" Incoming stock stands {height}")
             });
-        let alternative = if waterline {
-            "Raise Floor Z to finish a shallower band."
-        } else {
-            "Change the pass angle to approach from an open edge, or raise Floor Z."
+        let alternative = match kind {
+            FinishKind::Parallel => {
+                "Change the pass angle to approach from an open edge, or raise Floor Z."
+            }
+            FinishKind::Scallop => "Raise Floor Z or select a region with a clear approach.",
+            FinishKind::Waterline => "Raise Floor Z to finish a shallower band.",
         };
         format!(
             "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
