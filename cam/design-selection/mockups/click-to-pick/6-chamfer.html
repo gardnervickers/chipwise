@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hover over the outer top edge chain · Chipwise</title>
+  <link rel="stylesheet" href="../../../web-next/chipwise.css">
+  <link rel="stylesheet" href="../../../web-next/workbench.css">
+  <link rel="stylesheet" href="../../../web-next/inspector.css">
+  <link rel="stylesheet" href="../../../web-next/simulate.css">
+  <link rel="stylesheet" href="selection.css">
+</head>
+<body data-frame="6-chamfer">
+  <div class="app" data-step="paths">
+    <header class="topbar">
+      <div class="identity"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong class="brand">Chipwise</strong>
+        <span class="file-name">bracket.step</span><span class="btn small link">Lab</span></div>
+      <nav class="stepper" aria-label="Workflow steps"><button>Job setup</button><button aria-current="step">Toolpaths</button><button>Post</button></nav>
+      <div class="job-tools"><div role="group" aria-label="Edit history"><button class="btn small" disabled>Undo</button><button class="btn small" disabled>Redo</button></div>
+        <details class="popover job-menu"><summary>Job menu</summary></details></div>
+    </header>
+    <div class="ready" data-state="ready" role="status"><span class="readiness-mark"></span><span>Ready to post · 4 notes to review</span><button class="btn text-action">Readiness details</button></div>
+    <aside class="panel tree" aria-label="Job tree">
+      <header class="list-head"><h1>Toolpaths</h1><p>21 operations · <span class="tree-duration">74:21 + 1:20 tool changes</span></p></header>
+      <div class="pbody op-list"><ul class="ops">
+        <li><button class="op setup-row"><span class="name">Setup 1 <span>· Top (vise)</span></span><span class="time">74:21</span></button></li>
+        <li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Face stock</span><span class="time">1:02</span>
+        <span class="meta">T31 · 25 mm aluminum face mill</span></button></li><li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Rough stock</span><span class="time">69:05 <span class="time-share">91%</span></span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li id="draft-row"><button class="op sel"><span class="row-status">+</span>
+        <span class="name" id="draft-name"></span><span class="time">Draft</span>
+        <span class="meta" id="draft-summary"></span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish top face Z-1</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish floor Z-11</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish open pocket floor Z-11</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish floor Z-18</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish stepped shoulder Z-11</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Finish stepped shoulder Z-18</span><span class="time">—</span>
+        <span class="meta">T7 · 12 mm 3-flute flat end mill</span></button></li><li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Spot drill 3 holes</span><span class="time">0:02</span>
+        <span class="meta">T35 · 6 mm long-reach 90° spot drill</span></button></li><li><button class="op "><span class="row-status">✓</span>
+        <span class="name">Spot drill 2 holes</span><span class="time">0:02</span>
+        <span class="meta">T35 · 6 mm long-reach 90° spot drill</span></button></li><li><button class="op disabled"><span class="row-status">−</span>
+        <span class="name">Spot drill 2 holes</span><span class="time">—</span>
+        <span class="meta">T13 · 6 mm 90° spot drill</span></button></li>
+      </ul></div>
+      <div class="tree-foot"><button class="btn small">+ Add operation…</button><button class="btn text-action">Operation actions</button></div>
+    </aside>
+    <main class="view" aria-label="Orthographic view of the Bracket">
+      <div id="scene"></div>
+      <div id="cursor-tag" hidden></div>
+      <div class="scene-caption"><span>Part · Top (vise)</span><span>Orthographic · mm</span></div>
+    </main>
+    <aside class="panel insp op-inspector" id="inspector"></aside>
+    <section class="dock" aria-label="View footer">
+      <div id="suggestions" hidden></div>
+      <div class="transport"><button class="btn small" id="play" disabled aria-label="Play">▶</button>
+        <div class="step-moves"><button disabled aria-label="Previous move">‹</button><button disabled aria-label="Next move">›</button></div>
+        <div class="sim-scrubber"><div class="sim-track"><div class="op-bands"></div></div><span class="transport-status">No toolpath yet</span></div>
+        <select disabled id="speed" aria-label="Playback speed"><option>1×</option></select>
+      </div>
+    </section>
+  </div>
+  <svg id="preview-pointer" width="20" height="25" viewBox="-2 -2 20 25" aria-hidden="true" hidden>
+    <path d="M0 0 1.3 19 6 14 10 21 13.6 19 9.8 12.2 16 11.8Z" fill="#182024" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+  </svg>
+  <script src="bracket.js"></script>
+  <script src="selection.js"></script>
+</body>
+</html>

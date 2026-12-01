@@ -1,0 +1,45 @@
+#scene > svg { width:100%; height:100%; display:block; }
+.scene-caption, #cursor-tag, #preview-pointer { pointer-events:none; }
+#cursor-tag {
+  position:fixed; z-index:3; padding:6px 10px; border:1px solid #42504d;
+  border-radius:5px; background:#222a29; color:#f4f7f5; font-size:12px;
+  box-shadow:0 2px 6px #15272426; white-space:nowrap;
+}
+#preview-pointer { position:fixed; z-index:4; filter:drop-shadow(0 1px 1px #11231f80); }
+.geometry { margin:0 22px; padding:21px 0; border-block:1px solid var(--line); }
+.geometry h3 { font-size:14px; margin:0 0 12px; }
+.selection-field {
+  border:1px solid var(--line-strong); border-radius:6px; padding:11px 12px 13px;
+  background:var(--sunk);
+}
+.selection-field.active { border-color:#658e82; background:#202a28; }
+.field-head, .chip-list, .selection-chip, .commit-row, #suggestions {
+  display:flex; align-items:center;
+}
+.field-head { min-height:22px; margin-bottom:8px; gap:6px; }
+.field-head strong { font-size:13px; font-weight:600; }
+.field-count { color:var(--muted); font-variant-numeric:tabular-nums; }
+.field-head button,.selection-chip button,#suggestions button {
+  background:none; border:none; cursor:pointer; padding:0; font:inherit;
+}
+.field-head .clear { color:var(--muted); font-size:12px; margin-left:auto; }
+.empty-value { color:var(--muted); font-size:12.5px; }
+.chip-list { flex-wrap:wrap; gap:6px; }
+.selection-chip {
+  min-width:0; max-width:100%; gap:6px; padding:4px 5px 4px 8px;
+  border-radius:5px; border:1px solid #4e6f65; background:#30443e; color:#d4eee5;
+  font-size:12px; line-height:18px; white-space:nowrap;
+}
+.selection-chip.located { border-color:#c5a26c; background:#453e32; color:#f7dfb6; }
+.selection-chip .remove { width:19px; font-size:15px; color:inherit; }
+.selection-chip .same-size { margin-left:2px; border-left:1px solid #547366; padding-left:8px; color:#ade5d4; }
+.feature-icon { flex:none; width:15px; height:15px; }
+.field-help { margin:10px 0 0; font-size:12px; line-height:1.45; color:var(--muted); }
+.commit-row { gap:16px; margin-top:22px; }
+.commit-row .text-action { color:var(--muted); }
+.commit-row .primary:disabled { background:var(--raised); border-color:var(--line); color:var(--muted); opacity:.8; }
+.setup-inspector { padding-top:17px; border-top:1px solid var(--line); }
+#suggestions { min-height:43px; padding:4px 16px; gap:15px; font-size:12px; }
+#suggestions .picked-name { display:inline-flex; align-items:center; gap:7px; border-right:1px solid var(--line-strong); padding-right:15px; }
+#suggestions button { color:var(--accent-ink); font-weight:550; }
+.field-help + .selection-field { margin-top:12px; }

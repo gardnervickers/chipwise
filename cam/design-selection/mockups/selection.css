@@ -1,0 +1,36 @@
+/* The shell, type, panels, toolbar and transport use the workbench styles. */
+#scene > svg { display:block; width:100%; height:100%; }
+.geometry { margin:0 22px; padding:22px 0; border-block:1px solid var(--line); }
+.geometry h3 { margin:0 0 14px; display:flex; justify-content:space-between; align-items:baseline; font-size:14px; }
+.quantity { color:var(--accent-ink); font-size:12px; font-weight:500; }
+.pick-help { margin:-6px 0 18px; font-size:12.5px; color:var(--muted); }
+.feature-symbol { width:40px; height:36px; flex:none; color:var(--muted); }
+.feature-symbol .cut { fill:currentColor; fill-opacity:.13; }
+.pick-field,.feature-row { display:flex; align-items:center; gap:12px; text-align:left; }
+.pick-field { padding:15px 12px; border:1px dashed #6a938b; border-radius:6px; background:#212d2c; }
+.pick-field strong,.feature-row strong { display:block; font-size:13px; font-weight:600; }
+.pick-field small,.feature-row small { display:block; margin-top:3px; font-size:12px; color:var(--muted); }
+.pick-field .feature-symbol,.chosen .feature-symbol,.preview .feature-symbol { color:var(--accent); }
+.pick-field.filled,.feature-row.chosen { background:var(--accent-bg); border:1px solid #587e74; }
+.remove { margin-left:auto; border:0; background:none; color:var(--muted); font-size:18px; padding:4px; }
+.same-size,.list-fallback { margin:12px 0 0; font-size:12px; }
+.list-fallback summary { color:var(--muted); }
+.feature-list { display:grid; gap:3px; }
+.feature-row { width:100%; padding:11px 10px; border:1px solid transparent; border-bottom-color:var(--line); background:transparent; font:inherit; }
+.feature-row.preview { background:var(--raised); border-color:#526a64; border-radius:5px; }
+.feature-row.chosen { border-radius:5px; }
+.tick { margin-left:auto; width:15px; height:15px; border:1px solid var(--line-strong); border-radius:3px; display:grid; place-items:center; }
+.chosen .tick { background:var(--accent); color:#162923; border-color:transparent; font-size:11px; font-weight:bold; }
+.commit-row { display:flex; gap:16px; align-items:center; margin-top:24px; }
+.commit-row .text-action { color:var(--muted); }
+.commit-row .primary:disabled { background:var(--raised); border-color:var(--line); color:var(--muted); }
+
+.is-hover .open-pocket,.is-selected .open-pocket,.open-pocket.is-highlighted {
+  --pocket-wall:#409c8b; --pocket-floor:#8bdcca; --pocket-edge:#1c756b; --pocket-rim:#287f70;
+}
+.is-secondary .diameter-6,.small-hole.is-highlighted,.round-pocket.is-highlighted {
+  --hole-wall:#409c8b; --hole-floor:#8bdcca; --hole-edge:#176b61;
+}
+.slot.is-highlighted { --slot-wall:#409c8b; --slot-floor:#8bdcca; --slot-edge:#176b61; }
+.shelf.is-highlighted { --shelf-wall:#409c8b; --shelf-floor:#8bdcca; }
+.outer-top-edges.is-highlighted { --outer-top-edges:#176b61; }
