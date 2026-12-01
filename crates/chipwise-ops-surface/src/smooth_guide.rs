@@ -2,9 +2,28 @@
 
 use chipwise_geom::{Point3, Unit3, Vec3};
 
-type Vertex = (Point3, Unit3);
+type Vertex<T> = (Point3, T);
 
-pub(super) fn smooth(vertices: Vec<Vertex>, tolerance: f64) -> Vec<Vertex> {
+pub(super) fn points(points: Vec<Point3>, tolerance: f64) -> Vec<Point3> {
+    smooth(
+        points.into_iter().map(|point| (point, ())).collect(),
+        tolerance,
+        |(), (), _| Some(()),
+    )
+    .into_iter()
+    .map(|(point, ())| point)
+    .collect()
+}
+
+pub(super) fn with_directions(vertices: Vec<Vertex<Unit3>>, tolerance: f64) -> Vec<Vertex<Unit3>> {
+    smooth(vertices, tolerance, interpolate_direction)
+}
+
+fn smooth<T: Copy + PartialEq>(
+    vertices: Vec<Vertex<T>>,
+    tolerance: f64,
+    interpolate: impl Fn(T, T, f64) -> Option<T>,
+) -> Vec<Vertex<T>> {
     if vertices.len() < 3 {
         return vertices;
     }
@@ -17,7 +36,7 @@ pub(super) fn smooth(vertices: Vec<Vertex>, tolerance: f64) -> Vec<Vertex> {
     // smooth curve, then certify the actual deviation on this guide.
     let mut radius = (length * tolerance).sqrt().min(length / 2.0);
     while radius > 64.0 * f64::EPSILON * length {
-        if let Some(smoothed) = source.smooth(radius, tolerance) {
+        if let Some(smoothed) = source.smooth(radius, tolerance, &interpolate) {
             return smoothed;
         }
         radius *= 0.5;
@@ -25,8 +44,8 @@ pub(super) fn smooth(vertices: Vec<Vertex>, tolerance: f64) -> Vec<Vertex> {
     vertices
 }
 
-struct Source<'a> {
-    vertices: &'a [Vertex],
+struct Source<'a, T> {
+    vertices: &'a [Vertex<T>],
     distances: Vec<f64>,
     integrals: Vec<Vec3>,
     origin: Point3,
@@ -34,8 +53,8 @@ struct Source<'a> {
     closed: bool,
 }
 
-impl<'a> Source<'a> {
-    fn new(vertices: &'a [Vertex]) -> Self {
+impl<'a, T: Copy + PartialEq> Source<'a, T> {
+    fn new(vertices: &'a [Vertex<T>]) -> Self {
         let origin = vertices[0].0;
         let mut distances = vec![0.0];
         let mut integrals = vec![Vec3::ZERO];
@@ -92,8 +111,13 @@ impl<'a> Source<'a> {
         self.integrals[i] + width * a.midpoint(a.lerp(b, fraction))
     }
 
-    fn smooth(&self, radius: f64, tolerance: f64) -> Option<Vec<Vertex>> {
-        let mut smoothed = Vec::<Vertex>::with_capacity(self.vertices.len());
+    fn smooth(
+        &self,
+        radius: f64,
+        tolerance: f64,
+        interpolate: &impl Fn(T, T, f64) -> Option<T>,
+    ) -> Option<Vec<Vertex<T>>> {
+        let mut smoothed = Vec::<Vertex<T>>::with_capacity(self.vertices.len());
         for (i, pair) in self.vertices.windows(2).enumerate() {
             let [a, b] = [pair[0], pair[1]];
             let start = self.distances[i];
@@ -134,10 +158,7 @@ impl<'a> Source<'a> {
                 {
                     return None;
                 }
-                // Keep each ray parallel to the original ray at the paired
-                // location, even between sample points.
-                let direction = interpolate(a.1, b.1, t)?;
-                smoothed.push((point, direction));
+                smoothed.push((point, interpolate(a.1, b.1, t)?));
             }
         }
         let last = if self.closed {
@@ -153,7 +174,8 @@ impl<'a> Source<'a> {
     }
 }
 
-fn interpolate(a: Unit3, b: Unit3, fraction: f64) -> Option<Unit3> {
+// Keep the projection ray parallel to the original ray at the paired location.
+fn interpolate_direction(a: Unit3, b: Unit3, fraction: f64) -> Option<Unit3> {
     let angle = a.angle_to(&b);
     if angle <= 16.0 * f64::EPSILON || fraction == 0.0 {
         return Some(a);

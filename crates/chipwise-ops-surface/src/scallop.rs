@@ -20,6 +20,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
     select::Selection,
 };
+use chipwise_cutter::CutterShape;
 use chipwise_geom::{
     Bvh, FaceId, Point3, Polyline3, TriMesh, Unit3, mesh::subdivide::subdivide, plane2d::Region2,
     tolerance::ToleranceStage,
@@ -101,6 +102,7 @@ pub struct Scallop<'a> {
     axis: MetricAxis<'a>,
     uniform_spacing_mm: Option<f64>,
     spiral: bool,
+    smoothed_contact_guides: bool,
     /// Boundary or point sources for the geodesic field.
     pub source: Source,
     diagnostics: Mutex<Option<Diagnostics>>,
@@ -118,6 +120,7 @@ impl<'a> Scallop<'a> {
             axis: MetricAxis::default(),
             uniform_spacing_mm: None,
             spiral: false,
+            smoothed_contact_guides: false,
             source: Source::OutsideIn,
             diagnostics: Mutex::new(None),
         }
@@ -147,6 +150,15 @@ impl<'a> Scallop<'a> {
     /// transitions. A split front, open level or long transition is refused.
     pub fn with_spiral(mut self, spiral: bool) -> Self {
         self.spiral = spiral;
+        self
+    }
+
+    /// Smooth ball-nose contact contours within the fitting tolerance.
+    /// Use this when the chart's nominal axis describes the surface normal.
+    /// Tip seeds use that normal and the cusp policy's axis, if supplied.
+    /// The pipeline locates contact using the operation's projection and tool axis.
+    pub fn with_smoothed_contact_guides(mut self) -> Self {
+        self.smoothed_contact_guides = true;
         self
     }
 
@@ -278,9 +290,13 @@ impl<'a> Scallop<'a> {
         nose: Option<Nose>,
         info: PassInfo,
     ) -> Result<Polyline3, String> {
+        let contact_share = ctx.tolerance.share(ToleranceStage::Contact);
+        let fitting_share = ctx.tolerance.share(ToleranceStage::Fitting);
+        if self.smoothed_contact_guides {
+            return self.prepare_smoothed_guide(ctx, points, nose, info);
+        }
         let mut parameter = 0.0;
         let mut result = Vec::with_capacity(points.len());
-        let contact_share = ctx.tolerance.share(ToleranceStage::Contact);
         let count = points.len();
         let queries: Vec<_> = points.iter().map(|&point| (point, contact_share)).collect();
         let hits = bvh.closest_point_batch(&queries);
@@ -294,26 +310,73 @@ impl<'a> Scallop<'a> {
                 .unwrap_or_else(|| Unit3::new(n.get().any_orthonormal_vector()).unwrap());
             parameter += point.distance(before);
             let axis = self.axis.at(ctx, point, n, feed, info, parameter)?;
-            let q = ctx
-                .chart
-                .to_chart(point)
-                .map_err(|error| error.to_string())?;
-            let lift = ctx
-                .chart
-                .nominal_axis(q, ctx.depth)
-                .map_err(|error| error.to_string())?;
             // Seed the locate with the support tip, slightly below the
             // working surface along the nominal projection direction. The
             // framework locates against the complete part and allowance.
             let tip = nose.map_or(point, |nose| nose.tip(point, n, axis));
-            let tip = tip - lift.get() * (2.0 * contact_share);
+            let tip = tip - guide_axis(ctx, point)?.get() * (2.0 * contact_share);
             if result.last() != Some(&tip) {
                 result.push(tip);
             }
         }
-        let simplified = simplify(result, ctx.tolerance.share(ToleranceStage::Fitting) * 0.25);
-        Polyline3::new(simplified).map_err(|error| format!("Invalid scallop guide. {error}"))
+        finish_guide(result, 0.25 * fitting_share)
     }
+
+    fn prepare_smoothed_guide(
+        &self,
+        ctx: &PatternCtx<'_>,
+        points: Vec<Point3>,
+        nose: Option<Nose>,
+        info: PassInfo,
+    ) -> Result<Polyline3, String> {
+        let contact = ctx.tolerance.share(ToleranceStage::Contact);
+        let fitting = ctx.tolerance.share(ToleranceStage::Fitting);
+        let points = crate::smooth_guide::points(points, 0.75 * fitting);
+        let count = points.len();
+        let closed = count > 2 && points.first() == points.last();
+        let mut parameter = 0.0;
+        let mut result = Vec::with_capacity(count);
+        for (i, &point) in points.iter().enumerate() {
+            let previous = if closed && i == 0 {
+                count - 2
+            } else {
+                i.saturating_sub(1)
+            };
+            let next = if closed && i == count - 1 {
+                1
+            } else {
+                (i + 1).min(count - 1)
+            };
+            let normal = guide_axis(ctx, point)?;
+            let feed = Unit3::new(points[next] - points[previous])
+                .or_else(|| Unit3::new(point - points[previous]))
+                .unwrap_or_else(|| normal.any_orthonormal_pair().0);
+            if i > 0 {
+                parameter += point.distance(points[previous]);
+            }
+            // A continuous normal and the smoothed surface tangent seed the
+            // compensated tip before the contact solver checks the full part.
+            let axis = self.axis.at(ctx, point, normal, feed, info, parameter)?;
+            let tip = nose.map_or(point, |nose| nose.tip(point, normal, axis));
+            result.push(tip - normal.get() * (2.0 * contact));
+        }
+        finish_guide(result, 0.25 * fitting)
+    }
+}
+
+fn guide_axis(ctx: &PatternCtx<'_>, point: Point3) -> Result<Unit3, String> {
+    let q = ctx
+        .chart
+        .to_chart(point)
+        .map_err(|error| error.to_string())?;
+    ctx.chart
+        .nominal_axis(q, ctx.depth)
+        .map_err(|error| error.to_string())
+}
+
+fn finish_guide(points: Vec<Point3>, tolerance: f64) -> Result<Polyline3, String> {
+    Polyline3::new(simplify(points, tolerance))
+        .map_err(|error| format!("Invalid scallop guide. {error}"))
 }
 
 impl Pattern for Scallop<'_> {
@@ -328,6 +391,15 @@ impl Pattern for Scallop<'_> {
         explicit: Option<&Region2>,
     ) -> Result<Vec<Pass>, PlanError> {
         *self.diagnostics.lock().unwrap() = None;
+        if self.smoothed_contact_guides && !matches!(ctx.cutter.shape(), CutterShape::Ball { .. }) {
+            return Err(PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                "Smoothed scallop contact guides require a ball-nose cutter.",
+            ));
+        }
         let spatial = !selection.containment.is_empty()
             || selection.avoid.iter().any(|zone| {
                 matches!(

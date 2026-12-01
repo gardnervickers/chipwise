@@ -32,6 +32,7 @@ use super::{
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
 pub(super) const CURVE_EPS: f64 = 1.0e-8;
 const MAX_AXIAL_BAND_SPLITS: u8 = 4;
+const AXIAL_CLEARANCE_RESOLUTION_MM: f64 = 0.05;
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -1230,11 +1231,29 @@ impl<'a> Checks<'a, '_, '_> {
         let Some(motion) = Motion::line(from.tip, to.tip, from.axis, kind) else {
             return Ok(Some(Vec::new()));
         };
+        let withdrawal = |near_kind| {
+            if kind == MoveKind::Retract && self.options.allow_rapids_inside_stock_bound {
+                let clear = self.rapid_axial_breakpoint(from, to)?;
+                Ok([
+                    Motion::line(from.tip, clear.tip, from.axis, near_kind),
+                    Motion::line(clear.tip, to.tip, from.axis, MoveKind::Rapid),
+                ]
+                .into_iter()
+                .flatten()
+                .collect())
+            } else {
+                Ok(vec![Motion {
+                    kind: near_kind,
+                    ..motion
+                }])
+            }
+        };
         let margin = self.options.stock_margin;
-        if self.above_stock(motion, margin, false)
-            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, false)
-        {
-            return Ok(self.line_clear(motion)?.then(|| vec![motion]));
+        if self.stock_enclosure_clear(motion, false, margin) {
+            return self
+                .line_clear(motion)?
+                .then(|| withdrawal(kind))
+                .transpose();
         }
 
         // Below the flute end, withdrawing a monotonically widening cutter
@@ -1271,17 +1290,15 @@ impl<'a> Checks<'a, '_, '_> {
             if self.entry_screen.is_some() {
                 return Ok(Some(vec![motion]));
             }
+            if kind == MoveKind::Retract && self.options.allow_rapids_inside_stock_bound {
+                return Ok(Some(withdrawal(MoveKind::Lead)?));
+            }
             // The terminal pose can clear the actual stock even when its
             // enclosure overlaps the cutter. Reserve the downstream motion
             // error before treating this near-stock withdrawal as non-cutting.
             // Lowering measures orientation at the tool reach. Expand both
             // budgets to cover the furthest point of the assembly.
-            let lever = self.env.assembly.reach();
-            let scale = (self.radius / if lever > 0.0 { lever } else { 1.0 }).max(1.0);
-            let tolerance = self.env.tolerance;
-            let execution_margin = scale
-                * (tolerance.share(ToleranceStage::Orientation)
-                    + tolerance.share(ToleranceStage::Post));
+            let execution_margin = self.motion_execution_margin();
             let clear_rapid = if self
                 .local_stock
                 .as_ref()
@@ -1324,10 +1341,84 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(Some(lead.into_iter().chain(traverse).collect()));
         }
 
-        Ok(
-            (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
-                .then(|| vec![motion]),
-        )
+        (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
+            .then(|| withdrawal(kind))
+            .transpose()
+    }
+
+    fn motion_execution_margin(&self) -> f64 {
+        let reach = self.env.assembly.reach();
+        let scale = (self.radius / if reach > 0.0 { reach } else { 1.0 }).max(1.0);
+        let tolerance = self.env.tolerance;
+        scale
+            * (tolerance.share(ToleranceStage::Orientation) + tolerance.share(ToleranceStage::Post))
+    }
+
+    /// Find a stock-clear axial suffix for rapid travel. The caller checks the scene.
+    pub(super) fn rapid_axial_breakpoint(
+        &self,
+        near: ToolPose,
+        far: ToolPose,
+    ) -> Result<ToolPose, PlanError> {
+        let length = near.tip.distance(far.tip);
+        let margin = self
+            .options
+            .stock_margin
+            .max(self.motion_execution_margin());
+        let pose = |distance| ToolPose {
+            tip: near.tip.lerp(far.tip, distance / length),
+            ..near
+        };
+        // The breakpoint only shortens a fed move that is already certified.
+        // A suffix the stock model cannot certify, for example over the
+        // incoming-stock boundary budget, stays fed.
+        let suffix_clear =
+            |pose: ToolPose| match Motion::line(pose.tip, far.tip, near.axis, MoveKind::Rapid) {
+                Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
+                    match self.stock_clear(motion, false, margin) {
+                        Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(false),
+                        result => result,
+                    }
+                }
+                _ => Ok(false),
+            };
+        if !length.is_finite() || length <= CURVE_EPS {
+            return Ok(far);
+        }
+        if suffix_clear(near)? {
+            return Ok(near);
+        }
+
+        // Search near the cut first. A prepared surface can be close to the
+        // tip even when the stock's global support is far along the tool axis.
+        let mut blocked = 0.0;
+        let mut clear = length;
+        let mut breakpoint = far;
+        let mut distance = margin.max(AXIAL_CLEARANCE_RESOLUTION_MM);
+        while distance < length {
+            let trial = pose(distance);
+            if suffix_clear(trial)? {
+                clear = distance;
+                breakpoint = trial;
+                break;
+            }
+            blocked = distance;
+            distance *= 2.0;
+        }
+        while clear - blocked > AXIAL_CLEARANCE_RESOLUTION_MM {
+            let distance = blocked.midpoint(clear);
+            if distance == blocked || distance == clear {
+                break;
+            }
+            let trial = pose(distance);
+            if suffix_clear(trial)? {
+                clear = distance;
+                breakpoint = trial;
+            } else {
+                blocked = distance;
+            }
+        }
+        Ok(breakpoint)
     }
 
     fn withdrawal_above_flutes_is_clear(
