@@ -1266,6 +1266,8 @@ fn sweep_grid(
             }
         }
     }
+    let u_coordinates: Vec<_> = (0..grid.dims[u]).map(|i| grid.coordinate(u, i)).collect();
+    let v_coordinates: Vec<_> = (0..grid.dims[v]).map(|i| grid.coordinate(v, i)).collect();
     let empty = Ray::default();
     let track_intervals = interval_budget.is_some();
     let compact = track_intervals && grid.count() > DENSE_CLASS_LIMIT;
@@ -1343,7 +1345,13 @@ fn sweep_grid(
                 None
             };
             let transverse = &transverse_rows[source as usize];
+            let mut p = [0.0; 3];
             for b in rows {
+                // Rays outside the sweep's transverse bounds keep their row bits.
+                p[v] = v_coordinates[b];
+                if p[v] < swept.min[v] || p[v] > swept.max[v] {
+                    continue;
+                }
                 let mut completed = axial.as_ref().map_or(0, |rows| rows[b - b0]);
                 let low_bit = columns.start - a0;
                 let high_bit = columns.end - a0;
@@ -1360,12 +1368,8 @@ fn sweep_grid(
                         completed |= 1 << bit;
                         continue;
                     };
-                    let p = ray_point(grid, axis, a, b);
-                    if p[u] < swept.min[u]
-                        || p[u] > swept.max[u]
-                        || p[v] < swept.min[v]
-                        || p[v] > swept.max[v]
-                    {
+                    p[u] = u_coordinates[a];
+                    if p[u] < swept.min[u] || p[u] > swept.max[u] {
                         continue;
                     }
                     let removed = match transverse {
