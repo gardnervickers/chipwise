@@ -1039,7 +1039,7 @@ async fn bulk_cutting_edits_commit_once_for_tool_selection_and_material() {
 }
 
 #[tokio::test]
-async fn rest_kinds_are_editable_and_invalid_target_adds_leave_the_revision_intact() {
+async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
     let kinds = get("/api/operation-kinds").await;
     for id in ["rest", "restRough", "pencil"] {
         let entry = kinds
@@ -1077,20 +1077,32 @@ async fn rest_kinds_are_editable_and_invalid_target_adds_leave_the_revision_inta
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let setup = &initial["setups"][0]["id"];
-    for body in [
-        json!({"kind":"pencil","setup":setup,"targets":{"faces":["face-9999"]}}),
+    json_request(
+        "POST",
+        &job.path("/ops"),
         json!({"kind":"flatFinish","setup":setup,"targets":{"faces":["face-9999"]}}),
-    ] {
-        json_request(
-            "POST",
-            &job.path("/ops"),
-            body,
-            Some(1),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        )
-        .await;
-    }
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     assert_eq!(rev(&get(&job.route).await), 1);
+
+    let committed = json_request(
+        "POST",
+        &job.path("/ops"),
+        json!({"kind":"pencil","setup":setup,"targets":{"faces":["face-9999"]}}),
+        Some(1),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rev(&committed), 2);
+    assert_eq!(committed["op"]["status"], "refused");
+    assert!(
+        committed["op"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Face 9999")
+    );
 }
 
 #[tokio::test]
