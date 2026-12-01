@@ -670,12 +670,20 @@ normal clearance pass.
 | Mold, slower repeat | 4 | 0.825 | 0.089 | 0.324 | 0.428 | 0.307 | 1.033 | 0.008 | 3.030 | 0.623 | 8.658 | 40.58 / 35.72 / 50.93 |
 | In-process pocket | 4 | 0.134 | 0.004 | <0.001 | 0.070 | 0.002 | 0.250 | <0.001 | 0.461 | 0.221 | 0.970 | 29.37 / 40.71 / 60.03 |
 | Reference pocket | 4 | 0.130 | 0.004 | <0.001 | 0.051 | 0.001 | 0.274 | <0.001 | 0.461 | 0.234 | 0.971 | 29.37 / 40.71 / 60.03 |
+| Mold, merged main | 8 | 0.738 | 0.053 | 0.165 | 0.276 | 0.185 | 1.362 | 0.007 | 2.831 | 0.858 | 9.899 | 40.94 / 35.35 / 39.05 |
+| In-process pocket, merged main | 4 | 0.169 | 0.005 | <0.001 | 0.166 | 0.015 | 0.582 | 0.001 | 0.938 | 0.315 | 1.275 | 40.94 / 35.35 / 39.05 |
+| Reference pocket, merged main | 4 | 0.434 | 0.004 | <0.001 | 0.075 | 0.002 | 0.415 | 0.001 | 0.931 | 0.306 | 1.245 | 39.35 / 35.11 / 38.95 |
 
 The passing four-thread mold plan used 41% less process CPU than the
 paired baseline. It retained 246 short stay-down transfers and 111
 minimum-lift transfers. Its six rolling stock commits took 0.627 s.
 The 3 s mold and 1 s coupon budgets are unchanged. Some repeats under
-shared-host contention exceeded them.
+shared-host contention exceeded them. After merging main at
+`51161cbe`, the four-thread mold run took 6.748 s with 11.046 s of
+process CPU at load 38.07 / 34.60 / 38.85. A lighter four-thread repeat
+took 3.363 s and 8.600 s of process CPU at load 25.48 / 35.30 / 39.40.
+The eight-thread mold and both four-thread coupon gates passed on the
+merged tree.
 
 The mold path has fewer subdivisions along certified edges. Its motion
 SHA-256 matched at one, four and eight Rayon threads. Both roughing
@@ -686,6 +694,11 @@ and the 9.814 mm³ unreachable residue measurement reproduced.
 The extra shallow posted check stopped at the spindle readback gate.
 The baseline shallow finishing replay reproduced the mismatch at the
 same operation transition.
+
+`scripts/check.sh --fast` passed on the merged tree with 1,141 Rust
+tests, 19 CAM cases and zero failing baseline comparisons. The check
+took 2,637.04 s at start load 58.04 / 44.53 / 41.95 and exit load
+34.58 / 30.38 / 31.14. The CAM acceptance baselines needed no updates.
 
 ## Upstream gaps
 
