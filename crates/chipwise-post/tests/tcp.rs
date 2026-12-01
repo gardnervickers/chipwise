@@ -26,6 +26,8 @@ mod cycles;
 mod events;
 #[path = "tcp/simultaneous.rs"]
 mod simultaneous;
+#[path = "tcp/timing.rs"]
+mod timing;
 #[path = "tcp/wear.rs"]
 mod wear;
 
@@ -122,6 +124,7 @@ fn movement(motion: TcpMotion, from: Joints, to: Joints) -> TcpMove {
         spindle_rpm: None,
         start_s: 0.0,
         duration_s: 2.0,
+        achievable_duration_s: None,
         tool: 0,
         op: 0,
         source: Source { span: 2, index: 4 },

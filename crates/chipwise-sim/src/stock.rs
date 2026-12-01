@@ -1210,12 +1210,12 @@ fn sweep_grid(
                 rays.push(ray);
             }
         }
-        let seeded_bytes = match interval_budget {
-            None => 0,
-            Some(_) if matches!(initial, InitialStock::Box) => {
-                blank_ray.as_ref().map_or(0, |ray| ray.intervals.bytes())
-            }
-            Some(_) => rays.iter().map(|ray| ray.intervals.bytes()).sum(),
+        let seeded_bytes = if interval_budget.is_none() {
+            0
+        } else if matches!(initial, InitialStock::Box) {
+            blank_ray.as_ref().map_or(0, |ray| ray.intervals.bytes())
+        } else {
+            rays.iter().map(|ray| ray.intervals.bytes()).sum()
         };
         if sources.is_empty() {
             charge_archive(interval_budget, seeded_bytes)?;
@@ -1291,13 +1291,15 @@ fn sweep_grid(
         Ok::<_, String>(Some(rays))
     };
     tiles.par_iter_mut().try_for_each(|tile| {
-        let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
         if interval_budget.is_none()
             && matches!(initial, InitialStock::Continued(_))
             && tile.sweeps.is_empty()
         {
-            return check_canceled(canceled);
+            check_canceled(canceled)?;
+            // Copy untouched planning rays directly into the output grid.
+            return Ok(());
         }
+        let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
         if let Some(rays) = sweep_tile(tile.begin, tile.end, &tile.sweeps)? {
             tile.rays = rays;
             return Ok(());
@@ -1328,25 +1330,22 @@ fn sweep_grid(
         }
         Ok::<(), String>(())
     })?;
+    let mut tiles: Vec<_> = tiles
+        .into_iter()
+        .map(|tile| (tile.begin[0]..tile.end[0], tile.rays.into_iter()))
+        .collect();
     let mut rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
-    let mut tiles = tiles.into_iter();
-    for _ in 0..ntv {
-        let mut row: Vec<_> = tiles
-            .by_ref()
-            .take(ntu)
-            .map(|tile| (tile.begin, tile.end, tile.rays.into_iter()))
-            .collect();
-        for b in row[0].0[1]..row[0].1[1] {
-            for ([a0, _], [a1, _], tile_rays) in &mut row {
-                let width = *a1 - *a0;
-                if tile_rays.len() == 0 {
-                    let InitialStock::Continued(previous) = initial else {
-                        unreachable!("Only unchanged continued tiles skip the sweep")
-                    };
-                    let start = b * grid.dims[u] + *a0;
-                    rays.extend_from_slice(&previous[start..start + width]);
+    for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
+        let first = band * TILE;
+        for row in first..(first + TILE).min(grid.dims[v]) {
+            let offset = row * grid.dims[u];
+            for (columns, tile_rays) in tile_row.iter_mut() {
+                if let InitialStock::Continued(previous) = initial
+                    && tile_rays.len() == 0
+                {
+                    rays.extend_from_slice(&previous[offset + columns.start..offset + columns.end]);
                 } else {
-                    rays.extend(tile_rays.by_ref().take(width));
+                    rays.extend(tile_rays.by_ref().take(columns.len()));
                 }
             }
         }

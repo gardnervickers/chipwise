@@ -3,11 +3,13 @@ mod support;
 use chipwise_contact::{
     ClearanceScene, DistanceSource, LinearMove, ObstacleKind, ToolPose, clearance_batch,
 };
+use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
     AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockView,
     swept_stock_clear,
 };
+use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::f64::consts::TAU;
 use support::*;
 
@@ -29,6 +31,113 @@ fn tilted_cylinder_entry_height_uses_the_shape_and_native_grid_allowance() {
     let sampled = stock.entry_support_height(axis).unwrap();
     let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
     assert!((sampled - mesh_free - pitch / 2.0_f64.sqrt()).abs() <= 1e-12);
+}
+
+#[test]
+fn local_stock_clearance_remains_available_above_the_boundary_budget() {
+    let stock = DexelStock::new(
+        StockBlank::Cylinder {
+            start: Point3::ZERO,
+            end: p(401.0, 0.0, 0.0),
+            radius: 200.5,
+        },
+        settings(1.0),
+    )
+    .unwrap();
+    let enclosure = bounds(p(0.0, -200.5, -200.5), p(401.0, 200.5, 200.5));
+    let empty_corner = bounds(p(10.0, 180.0, 180.0), p(11.0, 181.0, 181.0));
+    assert!(enclosure.contains_point(empty_corner.center()));
+    assert_eq!(stock.clearance_bounds().unwrap(), Some(enclosure));
+    assert!(stock.excludes_box(empty_corner));
+    assert!(!stock.excludes_box(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
+    assert!(!stock.excludes_box(bounds(Point3::ZERO, Point3::ZERO)));
+    let coarse = stock.distance_source().unwrap();
+    assert!(coarse.contains(p(10.0, 0.0, 0.0)));
+    assert!(!coarse.contains(empty_corner.center()));
+}
+
+#[test]
+fn axial_cylinder_certificate_uses_the_round_shape_of_a_prior_cut() {
+    let original = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(20.0, 20.0, 8.0))),
+        settings(0.125),
+    )
+    .unwrap();
+    let tools = table(&[("endmill", flat(3.0, 5.0))]);
+    let bore = lines(Unit3::Z, &[p(10.0, 10.0, 8.5), p(10.0, 10.0, 4.0)]);
+    let stock = commit(&original, &path("bore", "endmill", vec![bore]), &tools);
+    let high = p(10.0, 10.0, 8.5);
+    let low = p(10.0, 10.0, 4.25);
+    let radius = 2.5;
+    assert!(!original.excludes_axial_cylinder(high, low, radius));
+    assert!(stock.excludes_axial_cylinder(high, low, radius));
+    assert!(stock.excludes_axial_cylinder(low, high, radius));
+    assert!(!stock.excludes_box(bounds(p(7.5, 7.5, 4.25), p(12.5, 12.5, 8.5))));
+    assert!(!stock.excludes_axial_cylinder(high, p(10.0, 10.0, 3.99), radius));
+    assert!(!stock.excludes_axial_cylinder(high, low, 3.01));
+    assert!(!stock.excludes_axial_cylinder(high, p(10.01, 10.0, 4.25), radius));
+}
+
+#[test]
+fn axial_cycle_retraction_does_not_cut_again_on_a_tangent_ray() {
+    let original = DexelStock::new(
+        StockBlank::Box(bounds(p(-50.0, -35.0, 0.0), p(50.0, 35.0, 40.0))),
+        settings(0.1 * 2.0_f64.sqrt()),
+    )
+    .unwrap();
+    let tool = assembly(
+        CutterShape::Drill {
+            diameter: 5.0,
+            point_angle: 118.0_f64.to_radians(),
+        },
+        32.0,
+        2.5,
+    );
+    let tools = table(&[("drill", tool)]);
+    let cycle = HoleCycle {
+        kind: CycleKind::ChipBreak,
+        feed: Feed::PerMinute(500.0),
+        dwell_s: None,
+        peck: Some(2.0),
+        reentry: None,
+        lift: Some(0.254),
+        shift: None,
+        shift_angle: None,
+        pitch: None,
+    };
+    let replay = |r_plane| Span::Cycle {
+        axis: Unit3::Z,
+        cycle,
+        holes: vec![HoleTarget {
+            top: p(-10.0, 0.0, r_plane),
+            depth: r_plane - 18.0,
+            retract: 42.0 - r_plane,
+        }],
+    };
+    let stock = commit(
+        &original,
+        &path("pilot", "drill", vec![replay(40.5)]),
+        &tools,
+    );
+    let record = stock.last_commit().unwrap();
+    assert!(record.collisions.is_empty(), "{:?}", record.collisions);
+    assert_eq!(record.move_count, 3);
+    check(record.time_s[1], 3.21, 1e-10);
+    assert!(!stock.occupied(p(-10.0, 0.0, 20.0)).unwrap().inside);
+
+    let unsafe_r_plane = commit(
+        &original,
+        &path("pilot", "drill", vec![replay(39.5)]),
+        &tools,
+    );
+    assert!(
+        unsafe_r_plane
+            .last_commit()
+            .unwrap()
+            .collisions
+            .iter()
+            .any(|hit| hit.line == 1)
+    );
 }
 
 impl Draw {

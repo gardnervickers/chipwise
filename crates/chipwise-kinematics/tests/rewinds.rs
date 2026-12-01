@@ -1,10 +1,11 @@
 use chipwise_geom::{Point3, Unit3, Vec3};
 use chipwise_kinematics::{
-    JointName, Joints, Kinematics, LowerOptions, LoweredItem, LoweredReposition, RotaryTravel,
-    Setup, TcpMotion, TcpMove, lower, profiles,
+    JointName, Joints, Kinematics, LowerOptions, LoweredItem, LoweredReposition, LoweringError,
+    MachineModel, ProfileError, RotaryTravel, Setup, TcpMotion, TcpMove, lower, profiles,
 };
 use chipwise_toolpath::{
-    Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, ToolId, Toolpath,
+    Clearance, Feed, InterpRule, MoveKind, OpId, Pose, PoseSample, RepositionReason, Span, ToolId,
+    Toolpath,
 };
 
 const A: usize = JointName::A.index();
@@ -61,31 +62,24 @@ fn path(samples: Vec<PoseSample>) -> Toolpath {
     }
 }
 
-fn check_approach(approach: &TcpMove, interrupted: &PoseSample, rapid_rate: f64) {
+fn check_approach(approach: &TcpMove, interrupted: &PoseSample) {
     assert_eq!(approach.feed, interrupted.feed);
-    let speed = match interrupted.feed {
+    match interrupted.feed {
         Feed::Rapid => {
             assert_eq!(approach.motion, TcpMotion::Rapid);
             assert_eq!(approach.semantic, MoveKind::Rapid);
-            rapid_rate
         }
         Feed::PerMinute(speed) => {
             assert_eq!(approach.motion, TcpMotion::Linear);
             assert_eq!(approach.semantic, MoveKind::Lead);
-            speed
+            let nominal = tip(approach.from).distance(tip(approach.to)) * 60. / speed;
+            assert!(approach.duration_s >= nominal - EPS);
         }
         Feed::PerRevolution(_) => unreachable!("fixture uses feed per minute"),
-    };
-    let nominal = tip(approach.from).distance(tip(approach.to)) * 60. / speed;
-    assert!((approach.duration_s - nominal).abs() < EPS);
+    }
 }
 
-fn check_rewind(
-    kin: &dyn Kinematics,
-    rewind: &LoweredReposition,
-    samples: &[PoseSample],
-    rapid_rate: f64,
-) {
+fn check_rewind(kin: &dyn Kinematics, rewind: &LoweredReposition, samples: &[PoseSample]) {
     assert_eq!(rewind.reason, RepositionReason::Rewind);
     let [retract, unwind, transfers @ .., approach] = &rewind.expanded[..] else {
         panic!("rewind must retract, unwind and approach")
@@ -132,7 +126,7 @@ fn check_rewind(
             .distance(tool_axis(kin, approach.to).get())
             < EPS
     );
-    check_approach(approach, &samples[sample_index], rapid_rate);
+    check_approach(approach, &samples[sample_index]);
 }
 
 #[test]
@@ -158,12 +152,7 @@ fn rewind_for_a_rapid_sample_keeps_the_approach_rapid() {
         })
         .collect();
     assert_eq!(rewinds.len(), 1);
-    check_rewind(
-        kin.as_ref(),
-        rewinds[0],
-        &samples,
-        machine.machine().max_rapid_mm_min.unwrap(),
-    );
+    check_rewind(kin.as_ref(), rewinds[0], &samples);
 }
 
 #[test]
@@ -224,12 +213,7 @@ fn multi_turn_cut_uses_the_minimum_rewinds_and_keeps_each_cut_chord() {
                 }
                 LoweredItem::Reposition(rewind) => {
                     rewind_count += 1;
-                    check_rewind(
-                        kin.as_ref(),
-                        rewind,
-                        &samples,
-                        machine.machine().max_rapid_mm_min.unwrap(),
-                    );
+                    check_rewind(kin.as_ref(), rewind, &samples);
                     assert!((tip(rewind.expanded[0].from) - progress).length() < EPS);
                 }
                 other => panic!("unexpected item in pure precession: {other:?}"),
@@ -266,5 +250,171 @@ fn multi_turn_cut_uses_the_minimum_rewinds_and_keeps_each_cut_chord() {
         if spin.travel == RotaryTravel::Continuous {
             assert!((previous[C] - f64::from(TOTAL)).abs() < EPS);
         }
+    }
+}
+
+#[test]
+fn twenty_turns_obey_a_two_turn_winding_limit_and_rewind_at_pass_boundaries() {
+    const DEGREES: u32 = 20 * 360;
+    const SAMPLES_PER_TURN: usize = 360 / 5;
+    let legacy = profiles::named("xyzac-table-table").unwrap();
+    let setup = setup();
+    let kin = legacy.kinematics(&setup).unwrap();
+    let mut samples = precession(kin.as_ref(), DEGREES, false);
+    for (i, sample) in samples.iter_mut().enumerate() {
+        sample.tag.pass = Some((i.saturating_sub(1) / SAMPLES_PER_TURN) as u32);
+    }
+    let job = path(samples.clone());
+    let options = LowerOptions::default();
+    let run = |machine: &MachineModel, options: &LowerOptions| {
+        lower(std::slice::from_ref(&job), machine, &setup, options, None)
+    };
+
+    let mut record = legacy.machine().clone();
+    record.additional_fields.remove("continuous_rotaries");
+    let c = record
+        .rotaries
+        .iter_mut()
+        .find(|axis| axis.name == "C")
+        .unwrap();
+    c.continuous = true;
+    let typed_unlimited = MachineModel::from_machine(&record).unwrap();
+    let unlimited = run(&legacy, &options).unwrap();
+    assert_eq!(run(&typed_unlimited, &options).unwrap(), unlimited);
+    assert!((unlimited.max_winding_deg["C"] - f64::from(DEGREES)).abs() < EPS);
+
+    let c = record
+        .rotaries
+        .iter_mut()
+        .find(|axis| axis.name == "C")
+        .unwrap();
+    c.winding_limit_deg = Some(720.0);
+    let bounded = MachineModel::from_machine(&record).unwrap();
+    assert_eq!(bounded.rotaries()[0].winding_limit_deg, Some(720.0));
+    let lowered = run(&bounded, &options).unwrap();
+    assert!(lowered.max_winding_deg["C"] <= 720.0);
+    let mut rewind_count = 0;
+    for item in &lowered.items {
+        if let LoweredItem::Reposition(rewind) = item {
+            rewind_count += 1;
+            check_rewind(kin.as_ref(), rewind, &samples);
+            let source = rewind.expanded[0].source.index as usize;
+            assert_ne!(samples[source - 1].tag.pass, samples[source].tag.pass);
+        }
+    }
+    assert_eq!(rewind_count, 5);
+    assert!(
+        lowered
+            .moves()
+            .all(|movement| { movement.from[C].abs() <= 720.0 && movement.to[C].abs() <= 720.0 })
+    );
+
+    let disabled = LowerOptions {
+        allow_rewind: false,
+        ..options
+    };
+    assert!(
+        matches!(run(&bounded, &disabled), Err(LoweringError::WindingExhausted { at }) if at.span == 0 && at.index > 100)
+    );
+}
+
+#[test]
+fn winding_preference_uses_existing_repositions_without_adding_retracts() {
+    const TURNS: usize = 10;
+    const SAMPLES_PER_TURN: usize = 360 / 5;
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = setup();
+    let kin = machine.kinematics(&setup).unwrap();
+    let samples = precession(kin.as_ref(), TURNS as u32 * 360, false);
+    let mut job = path(Vec::new());
+    job.spans = Vec::new();
+    for turn in 0..TURNS {
+        let start = turn * SAMPLES_PER_TURN;
+        if start > 0 {
+            let at = Pose {
+                tip: samples[start].tip,
+                axis: samples[start].axis,
+            };
+            job.spans.push(Span::Reposition {
+                from: at,
+                to: at,
+                via: Clearance::Plane {
+                    point: at.tip + at.axis.get() * 15.,
+                    normal: at.axis,
+                },
+                reason: RepositionReason::BetweenPasses,
+            });
+        }
+        job.spans.push(Span::Simultaneous {
+            samples: samples[start..=start + SAMPLES_PER_TURN].to_vec(),
+            rule: InterpRule::TipLinearAxisSlerp,
+        });
+    }
+    let options = LowerOptions {
+        allow_rewind: false,
+        ..LowerOptions::default()
+    };
+    let run = |machine| lower(std::slice::from_ref(&job), machine, &setup, &options, None).unwrap();
+    let unlimited = run(&machine);
+    assert!((unlimited.max_winding_deg["C"] - 3600.0).abs() < EPS);
+    let mut record = machine.machine().clone();
+    record
+        .rotaries
+        .iter_mut()
+        .find(|axis| axis.name == "C")
+        .unwrap()
+        .prefer_unwound = true;
+    let preferred = run(&MachineModel::from_machine(&record).unwrap());
+    assert!(
+        preferred.max_winding_deg["C"] <= 2160.0 + EPS,
+        "{:?}",
+        preferred.max_winding_deg
+    );
+    let repositions: Vec<_> = preferred
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LoweredItem::Reposition(reposition) => Some(reposition),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(repositions.len(), TURNS - 1);
+    assert!(
+        repositions
+            .iter()
+            .any(|reposition| reposition.reason == RepositionReason::Rewind)
+    );
+}
+
+#[test]
+fn winding_limits_are_validated_with_the_rotary_address() {
+    let limit = |fields: &str| {
+        MachineModel::from_json(&format!(
+            r#"{{
+            "name": "winding-validation", "min_rpm": 100, "max_rpm": 3000,
+            "peak_torque_rpm": 1000, "max_feed_mm_min": 800, "spindle_power_kw": 0.5,
+            "tcp": {{"on": ["G43.4"], "off": ["G49"]}},
+            "rotaries": [{{"name": "A", "min": -180, "max": 180, {fields}}}]
+        }}"#
+        ))
+    };
+    let valid =
+        limit(r#""continuous": true, "winding_limit_deg": 720, "prefer_unwound": true"#).unwrap();
+    let axis = valid.rotaries()[0];
+    assert!(axis.continuous && axis.prefer_unwound);
+    assert_eq!(
+        axis.travel,
+        RotaryTravel::Limited {
+            min: -720.0,
+            max: 720.0
+        }
+    );
+    for fields in [
+        r#""winding_limit_deg": 720"#,
+        r#""continuous": true, "winding_limit_deg": -1"#,
+    ] {
+        assert!(
+            matches!(limit(fields), Err(ProfileError::InvalidWindingLimit(axis)) if axis == "A")
+        );
     }
 }

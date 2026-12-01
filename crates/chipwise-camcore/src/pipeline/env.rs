@@ -104,10 +104,24 @@ impl PlanEnv<'_> {
     // A support plane needs only the material enclosure. Defer contouring
     // until the linker needs detailed swept clearance.
     pub(crate) fn stock_bounds(&self, op: &OpId, stage: Stage) -> Result<Option<Aabb3>, PlanError> {
+        self.stock_bounds_with(op, stage, false)
+    }
+
+    pub(super) fn stock_bounds_with(
+        &self,
+        op: &OpId,
+        stage: Stage,
+        local: bool,
+    ) -> Result<Option<Aabb3>, PlanError> {
         let Some(stock) = self.stock else {
             return Ok(None);
         };
-        stock.conservative_bounds().map_err(|error| {
+        let bounds = if local {
+            stock.clearance_bounds()
+        } else {
+            stock.conservative_bounds()
+        };
+        bounds.map_err(|error| {
             PlanError::new(
                 op,
                 stage,

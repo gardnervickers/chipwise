@@ -7,14 +7,14 @@ use std::{
 };
 
 use chipwise_contact::{
-    ClearanceChecker, LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, ToolPose,
-    swept_clearance, swept_gouge,
+    ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
+    SweepStatus, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{
     Aabb2, Aabb3, Curve3, Point2, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceStage,
 };
-use chipwise_stockview::{Grid2, LocalStockClearance, StockView};
+use chipwise_stockview::{Grid2, LocalStockClearance, StockView, swept_stock_clear};
 use chipwise_toolpath::{MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -26,11 +26,12 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     LinkOptions,
-    stock::{StockScenes, corners},
+    stock::{LocalStock, StockScenes, corners},
 };
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
 pub(super) const CURVE_EPS: f64 = 1.0e-8;
+const MAX_AXIAL_BAND_SPLITS: u8 = 4;
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -175,7 +176,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) avoid: Option<LinkAvoids<'a>>,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
-    pub(super) local_stock: Option<&'a LocalStockClearance<'a>>,
+    pub(super) local_stock: Option<LocalStock<'a>>,
     pub(super) incoming_stock: Option<&'a dyn StockView>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
@@ -321,7 +322,14 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(true);
         }
         let path = motion.path();
-        let clear = if exterior && self.exterior_scene(motion) {
+        let clear = if exterior
+            && (self
+                .local_stock
+                .as_ref()
+                .is_some_and(LocalStock::allows_boundary_fallback)
+                && self.fixed_bands_disjoint(motion)
+                || self.exterior_scene(motion))
+        {
             match &self.avoid {
                 Some(avoid) => self.avoid_blocked_at(avoid, &path)?.is_none(),
                 None => true,
@@ -371,13 +379,24 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
+    pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
+        for &motion in motions {
+            if !self.stock_enclosure_clear(motion, false, self.options.stock_margin)
+                || !self.line_clear(motion)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn stock_top(&self, pose: ToolPose) -> f64 {
         self.support_cache.height(self.stock_support, pose)
     }
 
     pub(super) fn entry_stock_top(&self, pose: ToolPose) -> f64 {
         let box_height = self.stock_top(pose);
-        self.local_stock
+        self.scoped_stock()
             .and_then(|stock| stock.entry_support_height(pose.axis))
             .or_else(|| {
                 self.incoming_stock
@@ -402,7 +421,18 @@ impl<'a> Checks<'a, '_, '_> {
             return true;
         };
         let a = axis.get();
-        let cross = (Vec3::ONE - a * a).max(Vec3::ZERO).sqrt();
+        let local = self
+            .local_stock
+            .as_ref()
+            .filter(|stock| stock.allows_boundary_fallback());
+        let axial = local.is_some()
+            && [Vec3::X, Vec3::Y, Vec3::Z].contains(&a.abs())
+            && tip_bounds.extent() * (Vec3::ONE - a.abs()) == Vec3::ZERO;
+        let cross = if local.is_some() {
+            Vec3::new(a.y.hypot(a.z), a.x.hypot(a.z), a.x.hypot(a.y))
+        } else {
+            (Vec3::ONE - a * a).max(Vec3::ZERO).sqrt()
+        };
         self.bands
             .iter()
             .filter(|band| !only_noncutting || band.role == SegmentRole::NonCutting)
@@ -427,21 +457,96 @@ impl<'a> Checks<'a, '_, '_> {
                 let gap = (stock.min - centers.max).max(Vec3::ZERO)
                     - (centers.min - stock.max).max(Vec3::ZERO);
                 let distance = gap.length();
-                if distance == 0.0 || !distance.is_finite() {
-                    return false;
+                if distance > 0.0 && distance.is_finite() {
+                    let support = band.r_max * (gap / distance).cross(a).length();
+                    let scale = centers
+                        .min
+                        .abs()
+                        .max(centers.max.abs())
+                        .max(stock.min.abs())
+                        .max(stock.max.abs())
+                        .max_element()
+                        .max(band.r_max)
+                        .max(margin);
+                    if distance > support + margin + 64.0 * f64::EPSILON * scale {
+                        return true;
+                    }
                 }
-                let support = band.r_max * (gap / distance).cross(a).length();
-                let scale = centers
-                    .min
-                    .abs()
-                    .max(centers.max.abs())
-                    .max(stock.min.abs())
-                    .max(stock.max.abs())
-                    .max_element()
-                    .max(band.r_max)
-                    .max(margin);
-                distance > support + margin + 64.0 * f64::EPSILON * scale
+                local.is_some_and(|local| {
+                    local.excludes(solid)
+                        || axial
+                            && self.axial_band_clear(
+                                local,
+                                tip_bounds,
+                                a,
+                                *band,
+                                margin,
+                                MAX_AXIAL_BAND_SPLITS,
+                            )
+                })
             })
+    }
+
+    fn axial_band_clear(
+        &self,
+        stock: &LocalStock<'_>,
+        tip: Aabb3,
+        axis: Vec3,
+        band: BoundingCylinder,
+        margin: f64,
+        splits: u8,
+    ) -> bool {
+        let lo = axis * band.z_low;
+        let hi = axis * band.z_high;
+        let extension = axis.abs() * margin;
+        if stock.excludes_axial_cylinder(
+            tip.min + lo.min(hi) - extension,
+            tip.max + lo.max(hi) + extension,
+            band.r_max + margin,
+        ) {
+            return true;
+        }
+        // A bounding cylinder for the entire drill point includes air on
+        // either side of its taper. Clip the profile to smaller axial bands
+        // to certify the approach into a narrow, previously cut spot.
+        let mid = band.z_low.midpoint(band.z_high);
+        splits > 0
+            && band.z_low < mid
+            && mid < band.z_high
+            && [(band.z_low, mid), (mid, band.z_high)]
+                .into_iter()
+                .all(|(low, high)| {
+                    self.env
+                        .assembly
+                        .profile()
+                        .bounding_cylinder(low, high)
+                        .is_some_and(|piece| {
+                            self.axial_band_clear(stock, tip, axis, piece, margin, splits - 1)
+                        })
+                })
+    }
+
+    fn fixed_bands_disjoint(&self, motion: Motion) -> bool {
+        let tip = motion.curve.bounds();
+        let a = motion.axis.get();
+        let cross = Vec3::new(a.y.hypot(a.z), a.x.hypot(a.z), a.x.hypot(a.y));
+        self.env.scene.obstacles().all(|obstacle| {
+            obstacle.source.bounds().is_none_or(|bounds| {
+                let bounds =
+                    bounds.expanded(obstacle.required_clearance + obstacle.allowance.max(0.0));
+                !bounds.is_empty()
+                    && self.bands.iter().all(|band| {
+                        let lo = a * band.z_low;
+                        let hi = a * band.z_high;
+                        let radial = cross * band.r_max;
+                        let swept = Aabb3 {
+                            min: tip.min + lo.min(hi) - radial,
+                            max: tip.max + lo.max(hi) + radial,
+                        };
+                        !swept.is_empty() && !swept.expanded(CURVE_EPS).intersects(&bounds)
+                    })
+            })
+        })
     }
 
     fn above_stock(&self, motion: Motion, margin: f64, only_noncutting: bool) -> bool {
@@ -472,9 +577,7 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        if self.above_stock(motion, margin, cutting)
-            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
-        {
+        if self.stock_enclosure_clear(motion, cutting, margin) {
             return Ok(true);
         }
         if !cutting
@@ -490,6 +593,11 @@ impl<'a> Checks<'a, '_, '_> {
         self.stock_sweep(&motion.path(), cutting, margin)
     }
 
+    fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
+        self.above_stock(motion, margin, cutting)
+            || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
+    }
+
     fn stock_sweep(
         &self,
         path: &dyn PoseCurve,
@@ -503,11 +611,22 @@ impl<'a> Checks<'a, '_, '_> {
             super::TestFault::IgnoreStockMargin => 0.0,
             _ => margin,
         };
-        if let Some(stock) = self.local_stock {
+        if let Some(stock) = self.scoped_stock() {
             self.count.fetch_add(1, Ordering::Relaxed);
             return Ok(stock.swept_clear(path, self.env.assembly, cutting, margin));
         }
-        let Some(stock) = self.stock else {
+        if let Some(stock) = self.local_sweep_stock() {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            return Ok(swept_stock_clear(
+                stock,
+                path,
+                self.env.assembly,
+                cutting,
+                margin,
+            ));
+        }
+        let fallback = self.fallback_stock(path.pose(0.0).tip)?;
+        let Some(stock) = self.stock.or(fallback) else {
             return Ok(false);
         };
         let scene = if cutting {
@@ -529,6 +648,33 @@ impl<'a> Checks<'a, '_, '_> {
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
         stats::sweep_evaluations(result.evaluations);
         Ok(matches!(result.status, SweepStatus::Clear))
+    }
+
+    fn scoped_stock(&self) -> Option<&LocalStockClearance<'_>> {
+        self.local_stock.as_ref().and_then(|stock| stock.scoped)
+    }
+
+    fn local_sweep_stock(&self) -> Option<&dyn StockView> {
+        self.local_stock
+            .as_ref()
+            .filter(|stock| !stock.allows_boundary_fallback())
+            .map(|stock| stock.view)
+    }
+
+    fn fallback_stock(&self, at: Point3) -> Result<Option<&StockScenes<'_>>, PlanError> {
+        self.local_stock
+            .as_ref()
+            .map(|local| {
+                local.fallback().map_err(|error| {
+                    self.error(
+                        at,
+                        PlanErrorKind::CollisionUnresolved,
+                        &format!("Could not certify incoming stock clearance. {error}"),
+                    )
+                })
+            })
+            .transpose()
+            .map(Option::flatten)
     }
 
     pub(super) fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
@@ -579,7 +725,7 @@ impl<'a> Checks<'a, '_, '_> {
         margin: f64,
     ) -> Result<bool, PlanError> {
         let stock_clear = motions.len() >= 4
-            && self.local_stock.is_some()
+            && self.scoped_stock().is_some()
             && motions.iter().all(|motion| motion.axis == motions[0].axis)
             && self.swept_box_clear(
                 motions
@@ -738,7 +884,7 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> bool {
-        let (Some(tips), Some(stock)) = (tips, self.local_stock) else {
+        let (Some(tips), Some(stock)) = (tips, self.scoped_stock()) else {
             return false;
         };
         if !tips.min.is_finite() || !tips.max.is_finite() {
@@ -828,13 +974,27 @@ impl<'a> Checks<'a, '_, '_> {
             let execution_margin = scale
                 * (tolerance.share(ToleranceStage::Orientation)
                     + tolerance.share(ToleranceStage::Post));
-            let tip_in_air = self
-                .stock
-                .is_some_and(|stock| !stock.source.contains(from.tip))
-                || self
-                    .local_stock
-                    .is_some_and(|stock| stock.point_is_air(from.tip));
-            if tip_in_air && self.stock_clear(motion, false, execution_margin)? {
+            let clear_rapid = if self
+                .local_stock
+                .as_ref()
+                .is_some_and(LocalStock::allows_boundary_fallback)
+            {
+                self.stock_enclosure_clear(motion, false, execution_margin)
+            } else {
+                let tip_in_air = self
+                    .stock
+                    .is_some_and(|stock| !stock.source.contains(from.tip))
+                    || self.scoped_stock().map_or_else(
+                        || {
+                            self.local_sweep_stock().is_some_and(|stock| {
+                                stock.occupied(from.tip).is_ok_and(|point| !point.inside)
+                            })
+                        },
+                        |stock| stock.point_is_air(from.tip),
+                    );
+                tip_in_air && self.stock_clear(motion, false, execution_margin)?
+            };
+            if clear_rapid {
                 return Ok(Some(vec![motion]));
             }
             let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
@@ -981,7 +1141,8 @@ impl<'a> Checks<'a, '_, '_> {
         let Some(bounds) = self.stock_bounds else {
             return Ok(true);
         };
-        if self.local_stock.is_some() && !pass.curves.is_empty()
+        if (self.scoped_stock().is_some() || self.local_sweep_stock().is_some())
+            && !pass.curves.is_empty()
             || pass
                 .curves
                 .iter()
@@ -1103,13 +1264,16 @@ impl<'a> Checks<'a, '_, '_> {
         }) {
             return Ok(true);
         }
-        if let Some(stock) = self.local_stock {
-            return Ok(stock.excludes_box(
-                Aabb3::from_points([pose.tip])
-                    .expanded(self.radius + self.options.stock_margin + CURVE_EPS),
-            ));
+        let parked = Aabb3::from_points([pose.tip])
+            .expanded(self.radius + self.options.stock_margin + CURVE_EPS);
+        if let Some(stock) = self.scoped_stock() {
+            return Ok(stock.excludes_box(parked));
         }
-        let Some(stock) = self.stock else {
+        if let Some(stock) = self.local_sweep_stock() {
+            return Ok(stock.excludes_clearance_box(parked));
+        }
+        let fallback = self.fallback_stock(pose.tip)?;
+        let Some(stock) = self.stock.or(fallback) else {
             return Ok(false);
         };
         self.count.fetch_add(1, Ordering::Relaxed);

@@ -190,14 +190,32 @@ pub(crate) fn post_with_setup(
     options: L4Options<'_>,
     rigid: Rigid<Part, Part>,
 ) -> Result<PostedCase, Error> {
-    let dialect = tcp::lookup(options.dialect)
-        .ok_or_else(|| Error::Invalid(format!("Unknown TCP dialect {}", options.dialect)))?;
+    let profile = options.machine;
+    let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
+    post_with_machine(
+        case,
+        machine,
+        options.dialect,
+        &tcp::Options::default(),
+        rigid,
+    )
+}
+
+pub(crate) fn post_with_machine(
+    case: &Case,
+    machine: MachineModel,
+    dialect: &str,
+    options: &tcp::Options,
+    rigid: Rigid<Part, Part>,
+) -> Result<PostedCase, Error> {
+    let dialect = tcp::lookup(dialect)
+        .ok_or_else(|| Error::Invalid(format!("Unknown TCP dialect {dialect}")))?;
     let CaseLowering {
         machine,
         setup,
         lowered,
         options: lower_options,
-    } = lower_case(case, options.machine, rigid)?;
+    } = lower_case_with_machine(case, machine, rigid)?;
     let assignments = case
         .tools
         .iter()
@@ -223,8 +241,8 @@ pub(crate) fn post_with_setup(
         header_comments: std::slice::from_ref(&case.title),
         lowering_options: Some(&lower_options),
     };
-    let program = tcp::post(&request, dialect.as_ref(), &tcp::Options::default())
-        .map_err(|e| Error::Oracle(e.to_string()))?;
+    let program =
+        tcp::post(&request, dialect.as_ref(), options).map_err(|e| Error::Oracle(e.to_string()))?;
     Ok(PostedCase {
         machine,
         setup,
@@ -247,8 +265,16 @@ pub(crate) fn lower_case(
     profile: &str,
     rigid: Rigid<Part, Part>,
 ) -> Result<CaseLowering, Error> {
-    case.check_inputs()?;
     let machine = profiles::named(profile).map_err(|e| Error::Invalid(e.to_string()))?;
+    lower_case_with_machine(case, machine, rigid)
+}
+
+fn lower_case_with_machine(
+    case: &Case,
+    machine: MachineModel,
+    rigid: Rigid<Part, Part>,
+) -> Result<CaseLowering, Error> {
+    case.check_inputs()?;
     let mut setup = Setup {
         work_from_part: transpose_array(rigid),
         work_offset: Some([0.0; 3]),

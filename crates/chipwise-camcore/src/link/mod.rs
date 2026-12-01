@@ -2,6 +2,7 @@
 
 mod check;
 mod clearance;
+mod cycles;
 mod entry;
 mod links;
 mod options;
@@ -11,7 +12,7 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use options::{
     ClearanceChoice, EntryProbe, EntryStyle, LeadSide, LeadStyle, LiftProfile, LinkOptions,
-    OrderingMode, StockLinking,
+    OrderingMode, StockLinking, WindingBalance,
 };
 
 use std::{
@@ -43,7 +44,7 @@ use self::{
     check::{Checks, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
-    stock::{StockScenes, corners},
+    stock::{LocalStock, StockScenes, corners},
 };
 
 const BATCH_PIECES: usize = 16;
@@ -175,6 +176,7 @@ pub struct LinkReport {
 pub struct StandardLinker<'a> {
     options: LinkOptions,
     stock: Option<&'a dyn StockView>,
+    local_stock: bool,
     #[cfg(test)]
     test_fault: TestFault,
 }
@@ -185,8 +187,22 @@ impl<'a> StandardLinker<'a> {
         Self {
             options,
             stock,
+            local_stock: false,
             #[cfg(test)]
             test_fault: TestFault::None,
+        }
+    }
+
+    /// Use local stock certificates before materializing a boundary mesh.
+    /// Intended for fixed-axis operations with short clearance queries.
+    /// Replay batches only when a subsequent batch needs their stock.
+    pub fn with_local_stock(&self) -> Self {
+        Self {
+            options: self.options.clone(),
+            stock: self.stock,
+            local_stock: true,
+            #[cfg(test)]
+            test_fault: self.test_fault,
         }
     }
 
@@ -227,6 +243,7 @@ impl<'a> StandardLinker<'a> {
             // snapshot. The speculative rolling commits were private.
             let mut fallback = Self::new(self.options.clone(), self.stock);
             fallback.options.prefer_local_link = false;
+            fallback.local_stock = self.local_stock;
             #[cfg(test)]
             {
                 fallback.test_fault = self.test_fault;
@@ -308,13 +325,19 @@ impl<'a> StandardLinker<'a> {
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
         let initial = self
             .stock
-            .filter(|_| local_incoming.is_none())
+            .filter(|_| local_incoming.is_none() && !self.local_stock)
             .map(StockView::distance_source)
             .transpose()
             .map_err(error)?;
         let stock_support: Vec<_> = match (&local_incoming, &initial) {
             (Some(stock), _) => corners(stock.bounds()).into_iter().collect(),
-            (_, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
+            (None, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
+            (None, None) if let Some(stock) = self.stock.filter(|_| self.local_stock) => stock
+                .clearance_bounds()
+                .map_err(error)?
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
             (None, None) => env
                 .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
                 .collect(),
@@ -407,17 +430,20 @@ impl<'a> StandardLinker<'a> {
                 let local_successor = successor
                     .zip(local_scope)
                     .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
-                let local_stock = if successor.is_some() {
+                let scoped = if successor.is_some() {
                     local_successor.as_ref()
                 } else {
                     local_incoming.as_ref()
                 };
+                let local_view = successor
+                    .or(self.stock)
+                    .filter(|_| self.local_stock || scoped.is_some());
                 let updated = successor
-                    .filter(|_| local_stock.is_none())
+                    .filter(|_| local_view.is_none())
                     .map(StockView::distance_source)
                     .transpose()
                     .map_err(error)?;
-                let source = if local_stock.is_none() {
+                let source = if local_view.is_none() {
                     updated
                         .as_ref()
                         .or(initial.as_ref())
@@ -429,6 +455,9 @@ impl<'a> StandardLinker<'a> {
                     .map(|source| StockScenes::new(source, env.scene.backend()))
                     .transpose()
                     .map_err(|err| contact_error(job, witness, err))?;
+                let local = local_view.map(|stock| {
+                    LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
+                });
                 let checks = Checks {
                     job,
                     env,
@@ -444,7 +473,7 @@ impl<'a> StandardLinker<'a> {
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
                     stock: stock.as_ref(),
-                    local_stock,
+                    local_stock: local,
                     incoming_stock: self.stock.filter(|_| !rolling),
                     count: &count,
                     radius,
@@ -500,7 +529,7 @@ impl<'a> StandardLinker<'a> {
                         // An accepted prefix may already have opened this entry.
                         // Commit just that prefix and retry the unchanged piece.
                         Err(error)
-                            if local_stock.is_some()
+                            if scoped.is_some()
                                 && simulate
                                 && linked > 0
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry =>
@@ -531,7 +560,9 @@ impl<'a> StandardLinker<'a> {
                     add_local_stats(total, stock);
                 }
             }
-            if simulate {
+            // Main's native hole path can omit the final private snapshot.
+            // Scoped rolling paths still replay every accepted batch.
+            if simulate && (local_scope.is_some() || !self.local_stock || cursor < schedule.len()) {
                 env.cancellation.check(&job.op, Stage::Linking)?;
                 let source = snapshot.as_deref().or(self.stock);
                 if let Some(source) = source {
@@ -618,12 +649,19 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
+    fn uses_local_stock(&self) -> bool {
+        self.local_stock || self.options.local_stock_clearance
+    }
+
     fn fingerprint(
         &self,
         h: &mut crate::pipeline::FingerprintHasher,
         stock: Option<crate::pipeline::StockFingerprint>,
     ) {
         h.write_str("chipwise/standard-linker");
+        if self.local_stock {
+            h.write_str("local-stock");
+        }
         if self.stock.is_some() != stock.is_some() {
             h.mark_uncacheable();
         }

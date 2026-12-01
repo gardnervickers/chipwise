@@ -1,6 +1,6 @@
 //! Geometry selection, chart containment and operation-local avoid zones.
 
-use chipwise_geom::{FaceId, Polyline3, TriMesh, plane2d::Contour2};
+use chipwise_geom::{FaceId, Point2, Polyline3, TriMesh, plane2d::Contour2};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod obstacles;
@@ -8,6 +8,56 @@ mod projection;
 mod region;
 
 pub(crate) use region::{SelectionRegion, derive_region};
+
+/// Resolve planar hole mouths against an operation's selection. Each candidate
+/// supplies its chart point, finished radius and whether its wall is targeted.
+/// Volume and face avoid zones still require the linker's swept checks.
+pub fn select_hole_mouths(
+    job: &crate::pipeline::OpInput<'_>,
+    env: &crate::pipeline::PlanEnv<'_>,
+    mouths: &[(Point2, f64, bool)],
+) -> Result<Vec<bool>, crate::pipeline::PlanError> {
+    use crate::pipeline::PlanErrorKind;
+
+    let select = job.selection();
+    let boundaries = if select.containment.is_empty() {
+        None
+    } else {
+        let boundary_selection = Selection {
+            target: select.target.clone(),
+            containment: select.containment.clone(),
+            ..Selection::default()
+        };
+        let selected = job.with_selection(&boundary_selection);
+        match derive_region(&selected.as_input(), env, job.depth, false) {
+            Ok(region) => Some(region),
+            Err(error) if error.kind == PlanErrorKind::RegionEmpty => None,
+            Err(error) => return Err(error),
+        }
+    };
+    let avoid_selection = Selection {
+        avoid: select
+            .avoid
+            .iter()
+            .filter(|zone| matches!(zone.geometry, AvoidGeometry::Boundary { .. }))
+            .cloned()
+            .collect(),
+        ..Selection::default()
+    };
+    let avoid = job.with_selection(&avoid_selection);
+    let avoid = derive_region(&avoid.as_input(), env, job.depth, false)?;
+    let whole = matches!(select.target, Target::WholePart) && select.containment.is_empty();
+    Ok(mouths
+        .iter()
+        .map(|&(point, radius, face_match)| {
+            let inside = boundaries.as_ref().is_some_and(|region| {
+                region.contains(job.chart, point, env.tolerance.total(), false)
+            });
+            (whole || face_match || inside)
+                && avoid.signed_clearance(job.chart, point, false) > radius
+        })
+        .collect())
+}
 
 /// Geometry to machine and limits for a single operation.
 ///
