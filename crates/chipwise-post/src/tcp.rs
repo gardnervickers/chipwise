@@ -196,6 +196,8 @@ pub enum ErrorKind {
     Input,
     /// Machine profile exceeds dialect capabilities.
     UnsupportedMachine,
+    /// The selected dialect has no output for a coolant event.
+    UnsupportedCoolant,
     /// Profile uses wrapped rotary addressing.
     WrappedRotary,
     /// Contour wear cannot be represented on this motion or controller.

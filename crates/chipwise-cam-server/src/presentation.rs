@@ -444,13 +444,14 @@ pub(crate) fn snapshot(
                     notes.push(issue("plan", &labels.text(warning), json!({})));
                 }
             }
-            if verification.is_none() {
-                notes.extend(
-                    rows(&plan.readiness["notes"])
-                        .filter(|note| note["target"]["fixture"].is_string())
-                        .cloned(),
-                );
-            }
+            notes.extend(
+                rows(&plan.readiness["notes"])
+                    .filter(|note| {
+                        note["kind"] == "coolant_fallback"
+                            || (verification.is_none() && note["target"]["fixture"].is_string())
+                    })
+                    .cloned(),
+            );
         }
         if let Some(verification) = verification {
             for problem in

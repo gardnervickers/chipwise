@@ -1,7 +1,8 @@
 //! Job-wide CAM settings and their effective values.
 use crate::{Bounds, Coolant, GeometryFrame, Job, Operation, Setup, cutting};
 use chipwise_feeds::{CoolantMode, MachineProfile, coolant_effect};
-use chipwise_post::{PostCoolant, PostOptions};
+use chipwise_post::{PostCoolant, PostOptions, tcp};
+use chipwise_toolpath::CoolantMode as ToolpathCoolant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -76,14 +77,17 @@ pub type JobPreferences = crate::operation_settings::OperationPreferences;
 pub(crate) struct CoolantSetting {
     pub value: PostCoolant,
     source: &'static str,
-    recommended: PostCoolant,
+    pub recommended: PostCoolant,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+    pub reason: Option<String>,
 }
 
-pub(crate) fn coolant_setting(job: &Job, machine: &chipwise_tools::Machine) -> CoolantSetting {
-    use chipwise_tools::Coolant as Capability;
-
+pub(crate) fn coolant_setting(
+    job: &Job,
+    machine: &chipwise_tools::Machine,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
+) -> CoolantSetting {
     let recommended = match coolant_effect(&job.material, "carbide", CoolantMode::Flood).recommended
     {
         CoolantMode::Flood => PostCoolant::Flood,
@@ -112,44 +116,29 @@ pub(crate) fn coolant_setting(job: &Job, machine: &chipwise_tools::Machine) -> C
         };
     }
 
-    let available = |mode| {
-        let capability = match mode {
-            PostCoolant::Flood => Capability::Flood,
-            PostCoolant::Mist => Capability::Mist,
-            PostCoolant::Air => Capability::Air,
-            PostCoolant::Off => return true,
-        };
-        machine.coolant.is_empty() || machine.coolant.contains(&capability)
-    };
-    let value = if available(recommended) {
-        recommended
-    } else {
-        [PostCoolant::Mist, PostCoolant::Air, PostCoolant::Flood]
+    let unavailable = coolant_unavailable(toolpath_coolant(recommended), machine, dialect, options);
+    let value = match (unavailable.is_some(), recommended) {
+        (false, _) => recommended,
+        // For an air recommendation, keep the cut dry when air is unavailable.
+        (true, PostCoolant::Air) => PostCoolant::Off,
+        (true, _) => [PostCoolant::Mist, PostCoolant::Air, PostCoolant::Flood]
             .into_iter()
-            .find(|&mode| available(mode))
-            .unwrap_or(PostCoolant::Off)
+            .find(|&mode| {
+                coolant_unavailable(toolpath_coolant(mode), machine, dialect, options).is_none()
+            })
+            .unwrap_or(PostCoolant::Off),
     };
-    let label = |mode| match mode {
-        PostCoolant::Flood => "flood",
-        PostCoolant::Mist => "mist",
-        PostCoolant::Air => "air blast",
-        PostCoolant::Off => "cutting with coolant off",
-    };
-    let reason = if value == recommended {
-        format!(
-            "The {} material profile recommends {}.",
-            job.material,
-            label(recommended)
-        )
-    } else {
-        format!(
-            "The {} material profile recommends {}. The {} machine profile does not list that mode, so the job uses {}.",
-            job.material,
-            label(recommended),
-            machine.name,
-            label(value)
-        )
-    };
+    let mut reason = format!(
+        "The {} material profile recommends {}.",
+        job.material,
+        coolant_name(toolpath_coolant(recommended))
+    );
+    if let Some(reason_unavailable) = unavailable {
+        reason.push_str(&format!(
+            " {reason_unavailable}. Automatic coolant uses {}.",
+            coolant_name(toolpath_coolant(value))
+        ));
+    }
     CoolantSetting {
         value,
         source: "auto",
@@ -158,12 +147,65 @@ pub(crate) fn coolant_setting(job: &Job, machine: &chipwise_tools::Machine) -> C
     }
 }
 
+pub(crate) fn toolpath_coolant(mode: PostCoolant) -> ToolpathCoolant {
+    match mode {
+        PostCoolant::Flood => ToolpathCoolant::Flood,
+        PostCoolant::Mist => ToolpathCoolant::Mist,
+        PostCoolant::Air => ToolpathCoolant::Air,
+        PostCoolant::Off => ToolpathCoolant::Off,
+    }
+}
+
+fn coolant_name(mode: ToolpathCoolant) -> &'static str {
+    match mode {
+        ToolpathCoolant::Flood => "flood",
+        ToolpathCoolant::Mist => "mist",
+        ToolpathCoolant::Air => "air blast",
+        ToolpathCoolant::Off => "off",
+        ToolpathCoolant::ThroughTool => "through-tool coolant",
+    }
+}
+
+pub(crate) fn coolant_unavailable(
+    mode: ToolpathCoolant,
+    machine: &chipwise_tools::Machine,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
+) -> Option<String> {
+    use chipwise_tools::Coolant as Capability;
+
+    let capability = match mode {
+        ToolpathCoolant::Flood => Some(Capability::Flood),
+        ToolpathCoolant::Mist => Some(Capability::Mist),
+        ToolpathCoolant::Air => Some(Capability::Air),
+        ToolpathCoolant::Off => None,
+        ToolpathCoolant::ThroughTool => Some(Capability::ThroughSpindle),
+    };
+    let name = coolant_name(mode);
+    let machine_missing =
+        capability.is_some_and(|capability| !machine.coolant.contains(&capability));
+    let post_missing = dialect.coolant_code(mode, options).is_none();
+    match (machine_missing, post_missing) {
+        (true, true) => Some(format!(
+            "Neither the {} machine profile nor the {} post declares {name}",
+            machine.name,
+            dialect.display_name()
+        )),
+        (true, false) => Some(format!(
+            "The {} machine profile does not declare {name}",
+            machine.name
+        )),
+        (false, true) => Some(format!(
+            "The {} post does not declare {name}",
+            dialect.display_name()
+        )),
+        (false, false) => None,
+    }
+}
+
 pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOptions, String> {
     let mut options = job.post_options.clone();
     options.coolant = Some(coolant);
-    if coolant == PostCoolant::Air && options.air_output.is_none() {
-        options.air_via_m7 = true;
-    }
     options.validate()?;
     Ok(options)
 }
@@ -409,7 +451,13 @@ mod tests {
             .unwrap()
             .clone();
         machine.coolant = vec![chipwise_tools::Coolant::Air, chipwise_tools::Coolant::Mist];
-        let setting = coolant_setting(&Job::default(), &machine);
+        let dialect = tcp::lookup("linuxcnc").unwrap();
+        let setting = coolant_setting(
+            &Job::default(),
+            &machine,
+            dialect.as_ref(),
+            &tcp::Options::default(),
+        );
         assert_eq!(setting.value, PostCoolant::Mist);
         assert_eq!(setting.recommended, PostCoolant::Flood);
         assert_eq!(setting.source, "auto");
