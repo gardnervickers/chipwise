@@ -63,6 +63,9 @@ export function segmented(label, items, value, action) {
 }
 
 export const allOps = (job) => (job?.setups || []).flatMap((setup) => setup.ops);
+export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
+export const isSimulationView = (s) => s.step === 'sim';
+export const displaySetup = (s) => s.step === 'setup' ? s.job?.setups[0]?.id : s.simSetup;
 export const activeOp = (s) => allOps(s.job).find(({id}) => id === s.op);
 export function toolName(tool) {
   if (!tool) return 'No tool';
@@ -125,6 +128,7 @@ export function featureLabel(feature) {
 
 export function hasProblemMove(s, problem) {
   if (!s.verified || !Number.isInteger(problem.moveIndex)) return false;
+  if (s.job?.setups && displaySetup(s) !== simulationProblemSetup(s,problem)) return false;
   const move = s.moves?.[problem.moveIndex];
   return Boolean(move && (!problem.op || move.op === problem.op));
 }
@@ -148,7 +152,7 @@ export function problemLocations(verification) {
 }
 
 export function simulationProblems(s) {
-  const manifest = s.timeline?.problems || [];
+  const manifest = displaySetup(s) === s.simSetup ? s.timeline?.problems || [] : [];
   const verified = problemLocations(s.verification);
   const reserved = new Set([...manifest,...verified].filter(({id}) => id != null).map(({id}) => String(id)));
   const anonymous = (source,index,setup) => {
@@ -164,7 +168,7 @@ export function simulationProblems(s) {
     findings.set(String(item.id),item);
   }
   for (const [index,raw] of verified.entries()) {
-    const problem = s.step === 'sim' ? reframeVerificationProblem(s,raw) : raw;
+    const problem = reframeVerificationProblem(s,raw);
     if (problem.id == null) {
       const item = {...problem,...anonymous('verification',index,problem.setup),simOnly:true};
       findings.set(item.id,item);
@@ -188,26 +192,17 @@ export function simulationProblemSetup(s, problem) {
 
 function reframeVerificationProblem(s, problem) {
   const [first] = s.job?.setups || [];
-  const setup = simulationProblemSetup(s,problem);
-  if (setup === first?.id) return problem;
+  const setup = displaySetup(s);
+  if (!setup || setup === first?.id) return problem;
   const from = first?.frame;
   const to = s.job?.setups.find(({id}) => id === setup)?.frame;
-  if (!from || !to) return problem;
+  if (!from || !to) return {...problem,xyz:undefined,bounds:undefined,regionSize:undefined};
   return reframeLocation(problem,from,to);
 }
 
 export function refusalSetupPoint(op) {
   const at = op?.refusal?.at;
   if (at?.frame === 'setup' && Array.isArray(at.xyz) && at.xyz.length === 3 && at.xyz.every(Number.isFinite)) return at.xyz;
-}
-
-export function refusalDisplayPoint(job, op) {
-  const xyz = refusalSetupPoint(op);
-  if (!xyz) return;
-  const setup = job.setups.find(({ops}) => ops.some(({id}) => id === op.id));
-  const first = job.setups[0];
-  if (setup === first) return xyz;
-  if (setup?.frame && first?.frame) return reframeLocation({xyz},setup.frame,first.frame).xyz;
 }
 
 function reframeLocation(problem, from, to) {
@@ -219,8 +214,11 @@ function reframeLocation(problem, from, to) {
   const result = {...problem};
   if (problem.xyz) result.xyz = point(problem.xyz);
   if (problem.bounds?.min && problem.bounds?.max) {
-    const a = point(problem.bounds.min), b = point(problem.bounds.max);
-    result.bounds = {min:axes.map((i) => Math.min(a[i],b[i])),max:axes.map((i) => Math.max(a[i],b[i]))};
+    const {min,max} = problem.bounds;
+    const center = point(axes.map((i) => (min[i]+max[i])/2));
+    const halfSize = axes.map((i) => (max[i]-min[i])/2);
+    const extent = rotation.map((row) => dot(row.map(Math.abs),halfSize));
+    result.bounds = {min:axes.map((i) => center[i]-extent[i]),max:axes.map((i) => center[i]+extent[i])};
   }
   if (problem.regionSize) result.regionSize = rotation.map((row) => dot(row.map(Math.abs),problem.regionSize));
   return result;
@@ -309,7 +307,7 @@ export function problemList(s, scope = 'inspector', problems = problemLocations(
       <p class="finding-status">${status(p)}</p>${p.stockReviewChanged ? '<p class="d">Previous acceptance covers different checked stock. Review this result before accepting.</p>' : ''}${detail ? `<p class="d">${h(detail)}</p>` : ''}
       ${text ? `<p class="d">${h(text)}</p>` : ''}
       <div class="acts">${button(jump(p),'problem',{value:p.id,disabled:stale && !Number.isFinite(p.t)})}
-        ${p.line > 0 && s.step === 'sim' ? button('Open in G-code','problem-code',{value:p.id}) : ''}
+        ${p.line > 0 && isSimulationView(s) ? button('Open in G-code','problem-code',{value:p.id}) : ''}
         ${op ? button(`Open op ${op.n}`,'op',{value:op.id}) : ''}
         ${p.fix && !p.simOnly ? button(`Fix: ${p.fix.label}`,'fix',{value:p.id,disabled:stale}) : ''}
         ${!p.simOnly && !p.accepted && (p.severity === 'note' || review) ?

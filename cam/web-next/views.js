@@ -1,12 +1,10 @@
 import { api } from './api.js';
-import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, stockGroupSummary, time, titleCase } from './ui.js';
+import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, h, hint, isSimulationView, link, note, opState, operationTool, problemList, section, segmented, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase } from './ui.js';
 import { pathColor } from './viewport.js';
 
 // Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
 const defaultTolerance = .1;
 
-export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
-export const activeProblems = (s) => (s.verification?.problems || []).filter((p) => !p.accepted);
 export const canDownload = (s) => Boolean(s.job && !emptyProgramMessage(s.job) && s.verified && !s.pending && !s.offline && !s.postBusy &&
   s.postResult?.rev === s.job.rev && s.postResult?.export?.eligible === true && s.postFiles.length && !s.postError);
 const basename = (filename = '') => filename.replace(/\.(stp|step)$/i,'');
@@ -100,34 +98,84 @@ export function tree(s) {
   if (!s.job || s.step !== 'paths') return '';
   const total = s.job.setups.reduce((sum,setup) => sum+(Number(setup.time) || 0),0);
   const unavailable = emptyProgramMessage(s.job);
-  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable ? '' : ` · ${time(total)} total`}</p>
+  const selectedSetup = !s.op && s.job.setups.find(({id}) => id === s.simSetup);
+  const updating = s.planning || s.pending;
+  const findings = !updating && s.verified && s.verification?.rev === s.job.rev ? (s.verification?.problems || []) : [];
+  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || updating ? '' : ` · ${time(total)} total`}</p>
     ${unavailable ? `<p role="status">${h(unavailable)}</p>` : ''}</header>
-    <div class="pbody op-list">${s.job.setups.map((setup,i) => `<section aria-label="${h(setup.name)}">
-    <div class="setup-label"><h3>Setup ${i+1} <span>· ${h(setup.name)}</span></h3>${button('Actions','setup-actions',{value:setup.id,name:`Setup ${i+1} actions`,style:'overflow'})}</div>
-    <ul class="ops" role="listbox" aria-label="Setup ${i+1} operations">${setup.ops.map((op,index) => {
+    <div class="pbody op-list" role="listbox" aria-label="Setups and operations">${s.job.setups.map((setup,i) => `<section role="group" aria-label="${h(setup.name)}">
+    <ul class="ops" role="presentation"><li role="presentation"><button type="button" role="option" id="tree-setup-${h(setup.id)}" data-action="select-setup" data-value="${h(setup.id)}"
+      class="op setup-row" aria-selected="${selectedSetup === setup}" tabindex="${selectedSetup === setup ? 0 : -1}">
+      <span class="name">Setup ${i+1} <span>· ${h(setup.name)}</span></span><span class="time">${updating ? '—' : time(setup.time)}</span></button></li>${setup.ops.map((op) => {
       const selected = s.op === op.id;
-      const [status, tone, reason] = opState(op,s.planning);
-      const problems = activeProblems(s).filter((p) => p.op === op.id);
+      const [status, tone, reason] = opState(op,updating);
+      const problems = findings.filter((p) => !p.accepted && p.op === op.id);
       const problem = problems.some(blocksPosting) ? 'Blocked' : problems.length ? 'Review' : '';
       const planning = op.planning;
-      const replanned = !s.planning && planning?.source === 'planned' && Number.isFinite(planning.timeMs)
+      const replanned = !updating && planning?.source === 'planned' && Number.isFinite(planning.timeMs)
         ? `Replanned in ${planning.timeMs.toFixed(1)} ms` : '';
       const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : tone === 'off' ? '–' : '✓';
-      const cause = !s.planning && op.enabled !== false && op.refusal?.title;
+      const cause = !updating && op.enabled !== false && op.refusal?.title;
       const meta = cause || operationTool(s,op);
       const rowStatus = [problem,status,cause ? '' : reason].filter(Boolean).join(' · ');
       return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
         ${replanned ? `aria-description="${h(replanned)}"` : ''}
-        class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected || (!setup.ops.some((item) => item.id === s.op) && index === 0) ? 0 : -1}">
+        class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}">
         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h(rowStatus)}">
           <span aria-hidden="true">${glyph}</span><span class="sr-only">${h(rowStatus)}</span></span>
-        <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${time(op.time)}${op.dominatesTime ?
+        <span class="name">${replanned ? `<span class="op-replanned" title="${h(replanned)}" aria-hidden="true"></span>` : ''}${h(op.name)}</span><span class="time">${updating ? '—' : time(op.time)}${!updating && op.dominatesTime ?
           ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
         <span class="meta${cause && glyph === '!' ? ' attention' : ''}" title="${h(meta)}">${h(meta)}</span></button></li>`;
     }).join('')}</ul>
     </section>`).join('')}</div>
-    <div class="tree-foot">${button('+ Add operation…','add-op')} ${button('Operation actions','op-actions',{style:'text-action',disabled:!activeOp(s)})}
+    <div class="tree-foot">${button('+ Add operation…','add-op',{value:s.simSetup})} ${selectedSetup
+      ? button('Setup actions','setup-actions',{value:s.simSetup,style:'text-action'})
+      : button('Operation actions','op-actions',{style:'text-action',disabled:!s.op})}
       ${s.job.setups.length ? '' : button('+ Add setup','add-setup')}</div>`;
+}
+
+function setupStart(setup, index, checked, problems, generated) {
+  const size = setup.stockSize?.map((mm) => displayNumber(mm,2)).join(' × ');
+  const box = size ? `Stock box ${size} mm` : 'Stock box';
+  if (index === 0) return box;
+  if (!generated) return 'No toolpaths';
+  if (!checked) return 'Awaiting verification';
+  // Verification emits this note whenever replay could not transfer the preceding stock.
+  if (problems.some(({text}) => text?.startsWith('This setup starts from its stock box'))) return box;
+  if (problems.some(({text}) => text?.startsWith('Simulation unavailable:'))) return 'Simulation unavailable';
+  return `Result of Setup ${index}`;
+}
+
+export function setupInspector(s) {
+  const index = s.job.setups.findIndex(({id}) => id === s.simSetup);
+  const setup = s.job.setups[index];
+  if (!setup) return '';
+  const generated = setup.ops.filter((op) => op.enabled !== false && op.status === 'generated').length;
+  const planning = s.planning || s.pending;
+  const checked = !planning && s.verified && s.verification?.rev === s.job.rev;
+  const problems = checked ? s.verification.problems.filter((p) => simulationProblemSetup(s,p) === setup.id) : [];
+  const holding = setup.workholding?.value ?? setup.fixture;
+  const grip = setup.fixtures?.vise?.gripDepth;
+  const rows = [
+    ['Starts from',planning ? 'Planning…' : setupStart(setup,index,checked,problems,generated)],
+    ['Work offset',[setup.wcs,setup.touchOff].filter(Boolean).join(', ')],
+    ['Workholding',[holding && titleCase(holding),holding === 'vise' && grip != null && `${displayNumber(grip,2)} mm grip`].filter(Boolean).join(', ')],
+    ['Cycle time',planning ? '—' : [time(setup.time),setup.toolChangeTime > 0 && `${displayNumber(setup.toolChangeTime,1)} s tool changes`].filter(Boolean).join(', ')],
+  ];
+  const issue = (action,id,op,reason) => `<li><button type="button" data-action="${action}" data-value="${h(id)}">
+    ${op ? `<span>${h(op.n)}</span><strong>${h(op.name)}</strong>` : ''}<small>${h(reason)}</small></button></li>`;
+  const refused = planning ? [] : setup.ops.filter((op) => op.enabled !== false && op.status !== 'generated');
+  const issues = [
+    ...refused.map((op) => issue('op',op.id,op,op.refusal?.title || op.reason || opState(op,false)[0])),
+    ...problems.filter((p) => !p.accepted && !(p.source === 'operationOutcome' && refused.some(({id}) => id === p.op)))
+      .map((p) => issue('problem',p.id,setup.ops.find(({id}) => id === (p.op || p.nearestOp?.id)),p.title || p.text || titleCase(p.kind))),
+  ];
+  return `<header class="op-heading"><div class="op-caption"><span>Setup ${index+1}</span>
+    <span class="op-status">${planning ? 'Planning…' : `${generated} of ${setup.ops.length} generated`}</span></div>
+    <h2>${h(setup.name)}</h2></header><div class="pbody setup-inspector">
+    <dl>${rows.map(([name,value]) => `<div><dt>${h(name)}</dt><dd>${h(value || '—')}</dd></div>`).join('')}</dl>
+    <h3>Problems</h3>${issues.length ? `<ul>${issues.join('')}</ul>` : hint(checked || emptyProgramMessage(s.job) ? 'None' : 'Awaiting verification')}
+    ${button('Edit in Job setup','step',{value:'setup'})}</div>`;
 }
 
 const selectionCount = (s) => Object.values(s.selected).flat().length;
@@ -141,7 +189,7 @@ export function viewportControls(s) {
     return `<section class="welcome" aria-label="Open a job">${welcome}</section>`;
   }
   if (s.step === 'post') return '';
-  const sim = s.step === 'sim';
+  const sim = isSimulationView(s);
   const unavailable = emptyProgramMessage(s.job);
   const selectedType = ['faces','edges','features'].find((type) => s.selected[type]?.length);
   const layers = Object.keys(s.layers);
@@ -159,12 +207,13 @@ export function viewportControls(s) {
       ['Select similar (all hole edges)','similar','allHoleEdges'],['Select similar (all top outer edges)','similar','allOuterTopEdges']],
     features:[['+ Operation for feature…','add-op'],['Show ops using this','show-feature-ops'],['Exclude feature','exclude-features']],
   };
-  const layerNames = unavailable ? layers.filter((name) => !['Toolpaths','Rapids'].includes(name)) : [...layers,'Selected op only'];
+  const layerNames = unavailable ? layers.filter((name) => !['Toolpaths','Rapids'].includes(name)) : s.step === 'paths' ? layers : [...layers,'Selected op only'];
   const layerItems = layerNames.map((name) => {
     const pressed = name === 'Selected op only' ? s.selectedOnly : s.layers[name];
     return button(sim && name === 'Stock' ? 'Stock box' : name,'layer',{value:name,pressed,style:'menu-toggle'});
   }).join('');
-  const visiblePaths = s.layers.Toolpaths ? s.paths.filter(({id}) => !s.selectedOnly || id === s.op) : [];
+  const onlyOp = s.step === 'paths' || s.selectedOnly ? s.op : null;
+  const visiblePaths = s.layers.Toolpaths ? s.paths.filter(({id}) => !onlyOp || id === onlyOp) : [];
   const legend = visiblePaths.map((path) => {
     const op = allOps(s.job).find(({id}) => id === path.id);
     return op ? `<li><i class="sw" style="background:${pathColor(s.paths.indexOf(path))}"></i>${h(op.name)}</li>` : '';
@@ -178,6 +227,7 @@ export function viewportControls(s) {
     `<div class="sim-reference" role="group" aria-label="Simulation reference frame">${[['machine','Machine view'],['part','Part view']].map(([value,label]) =>
       button(label,'sim-view',{value,pressed:s.simulation.view === value})).join('')}</div>` : '';
   const cameras = ['Iso','Top','Front','Right'].map((name) => button(name,'camera',{pressed:s.camera === name,value:name})).join('') + button('Fit (F)','fit');
+  const setup = s.step === 'paths' || sim ? s.job.setups.find(({id}) => id === s.simSetup) : s.job.setups[0];
   const dimensions = (s.job.file.size || []).map((mm) => displayNumber(mm,2)).join(' × ');
   return `<div class="scene-toolbar"><div class="scene-tools">
     ${sim ? display && popover('display','Display',display) : popover('geometry',picking ? `Geometry · ${s.selectionMode}` : 'Geometry',geometry)}
@@ -194,7 +244,7 @@ export function viewportControls(s) {
           .map(([text,action,value]) => button(text,action,{value})).join('')}</div>` : ''}</div>` : ''}
     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
     ${sim ? deviationLegend(s) : ''}
-    <div class="scene-caption"><span>${h(dimensions)} mm</span><span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
+    <div class="scene-caption"><span>${h(dimensions)} mm</span><span>${h(setup?.wcs ?? (setup === s.job.setups[0] ? s.job.settings.wcs || 'G54' : ''))}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
 }
 
 const collisionKinds = new Set(['collision','rapid_into_stock']);
@@ -202,7 +252,7 @@ const collisionKinds = new Set(['collision','rapid_into_stock']);
 function deviationLegend(s) {
   if (s.colour !== 'Deviation' || !s.simulation.stock || (!s.simResolution && !s.simFallbackReady)) return '';
   // Collision cuts are only coloured when the simulation found one.
-  const collided = s.timeline?.problems?.some(({kind}) => collisionKinds.has(kind));
+  const collided = simulationProblems(s).some((problem) => simulationProblemSetup(s,problem) === s.simSetup && collisionKinds.has(problem.kind));
   return `<div id="deviation-legend" class="deviation-legend"><ul aria-label="Verified stock colours">${[
     ['#8995a5','Stock'], ['#4be37d','Model'], ['#ff6565','Gouge'],
     ...(collided ? [['#ebac51','Collision']] : []),
@@ -315,7 +365,7 @@ function fieldlessSpeed(s) {
 }
 
 export function dock(s) {
-  return s.job && s.step === 'sim' && !emptyProgramMessage(s.job) ? timeline(s) : '';
+  return s.job && isSimulationView(s) && !emptyProgramMessage(s.job) ? timeline(s) : '';
 }
 
 const optionLabels = { g28:'Tool change safe retract (G28 Z)' };

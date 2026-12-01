@@ -76,16 +76,25 @@ p { margin:6px 0; }
 .list-head p,.phead .sub { margin-top:5px; color:var(--muted); font-size:12px; }
 .phead { border-bottom:0; }
 .list-head { padding-bottom:17px; }
-.setup-label { display:flex; align-items:center; justify-content:space-between; margin:0 13px; padding:8px 6px; border-top:1px solid var(--line); }
-.setup-label h3 { font-size:12px; font-weight:600; }
-.setup-label h3 span { color:var(--muted); font-weight:450; }
-.btn.overflow { border:0; background:transparent; color:var(--muted); min-height:24px; padding:0 7px; }
 .ops { padding:0 9px 8px; }
 .op { width:100%; text-align:left; color:inherit; background:transparent; cursor:pointer;
   grid-template-columns:13px minmax(0,1fr) auto; gap:2px 8px; padding:9px 9px; align-items:baseline; border:none; }
-.op.sel { background:var(--accent-bg); }
+.op.sel,.setup-row[aria-selected=true] { background:var(--accent-bg); }
 .op .name,.op .meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .op .name { font-size:13px; font-weight:550; }
+.op.setup-row { grid-template-columns:minmax(0,1fr) auto; padding:10px 9px; }
+.setup-row .name span { color:var(--muted); font-weight:450; }
+.setup-inspector { padding:0 22px 24px; }
+.setup-inspector dl { margin:0 0 28px; }
+.setup-inspector dl div { display:flex; justify-content:space-between; align-items:baseline; gap:10px; padding:6px 0; }
+.setup-inspector dt,.setup-inspector li span,.setup-inspector li small { color:var(--muted); }
+.setup-inspector dt { flex-shrink:0; }
+.setup-inspector dd { margin:0; font-weight:550; text-align:right; }
+.setup-inspector h3 { font-size:13px; }
+.setup-inspector ul { list-style:none; padding:0; }
+.setup-inspector li button { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; text-align:left; color:inherit; border:0; background:none; cursor:pointer; padding:6px 0; }
+.setup-inspector li small { grid-column:2; }
+.setup-inspector > .btn { margin-top:20px; }
 .op-replanned { display:inline-block; width:6px; height:6px; margin-right:5px; border-radius:50%;
   background:var(--accent-ink); vertical-align:2px; }
 .op .time { font:11px var(--mono); }
@@ -177,6 +186,5 @@ dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-he
 .path-key li { display:flex; align-items:center; padding:3px 0; }
 .path-key .sw { flex-shrink:0; }
 .rapid-key { width:12px; margin-right:6px; border-top:2px dashed #ff6b6b; }
-.btn.overflow { font-size:11px; }
 a.btn { color:var(--text); text-decoration:none; }
 .insp > #workbench-message { position:fixed; top:auto; bottom:16px; left:auto; right:18px; }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, decodeVolume, jointsAt, poseAt, sweepAt } from '../simulation.js';
+import { atTime, buildTimeline, decodeVolume, jointsAt, poseAt, SimulationStockCache, sweepAt } from '../simulation.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1, moves) =>
@@ -311,4 +311,87 @@ test('decodes the three wire planes and preserves partial-brick occupancy and di
   assert.deepEqual(decoded.brickDims,[2,1,1]);
   assert.deepEqual([...decoded.bricks],[65535,0,258,1]);
   assert.throws(() => decodeVolume(metadata,new ArrayBuffer(2)),/Incomplete simulation volume/);
+});
+
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+function stockFixture({canRenderVolume = true, download, idle} = {}) {
+  const calls = [], volumes = new Set();
+  const viewport = {
+    canRenderVolume, supportsVolume:() => true,
+    disposeVolumeCache:() => volumes.clear(), discardFineVolume:(setup) => volumes.delete(setup+'/384'),
+    hasVolume:(setup,resolution) => volumes.has(setup+'/'+resolution),
+    uploadVolume:async (setup,resolution) => { volumes.add(setup+'/'+resolution); return true; },
+  };
+  const setups = [{id:'top'},{id:'bottom'}];
+  const cache = new SimulationStockCache(viewport,
+    (rev,setup,resolution) => `http://localhost/${rev}/${setup}/${resolution}`,
+    () => cache.warm(setups,false),{
+      manifest:async (url,{setup,timeline}) => {
+        calls.push('manifest '+new URL(url).pathname);
+        return {timeline:timeline && {ops:[{id:setup}]},volume:{url,dims:[32,32,32]}};
+      },
+      volume:async (url,metadata,signal) => {
+        calls.push('stock '+new URL(url).pathname);
+        return download?.(url,signal);
+      },
+      idle:idle || (() => Promise.resolve()),
+    });
+  const select = (plan,rev,setup) => {
+    cache.select(plan,rev,setup);
+    cache.warm(setups,false);
+  };
+  return {cache,calls,select,volumes};
+}
+
+test('checked stock warms selected coarse first, upgrades only the selection when idle and survives note acceptance', async () => {
+  const idle = Promise.withResolvers();
+  const {calls,select,volumes} = stockFixture({idle:() => idle.promise});
+  select('plan1',undefined,'top');
+  assert.deepEqual(calls,[]);
+  select('plan1',1,'top');
+  await nextTurn();
+  assert.deepEqual(calls,['manifest /1/top/192','stock /1/top/192','manifest /1/bottom/192','stock /1/bottom/192']);
+  idle.resolve();
+  await nextTurn();
+  assert.deepEqual([...volumes].sort(),['bottom/192','top/192','top/384']);
+  const completed = [...calls];
+  select(undefined,undefined,'top');
+  select('plan1',2,'top');
+  await nextTurn();
+  assert.deepEqual(calls,completed);
+  select('plan1',2,'bottom');
+  await nextTurn();
+  assert.deepEqual(calls.slice(completed.length),['manifest /2/bottom/384','stock /2/bottom/384']);
+  assert.deepEqual([...volumes].sort(),['bottom/192','bottom/384','top/192']);
+});
+
+test('changing setup or revision cancels in-flight work and late bytes cannot populate the new cache', async () => {
+  const stalled = Promise.withResolvers(), signals = [];
+  const {cache,select,volumes} = stockFixture({download:(url,signal) => {
+    if (url.includes('/1/')) { signals.push(signal); return stalled.promise; }
+  }});
+  select('plan1',1,'top');
+  await nextTurn();
+  select('plan1',1,'bottom');
+  await nextTurn();
+  assert.equal(signals.length,2);
+  assert.ok(signals[0].aborted);
+  select(undefined,undefined,'bottom');
+  assert.ok(signals[1].aborted);
+  stalled.resolve();
+  await nextTurn();
+  assert.equal(volumes.size,0);
+  select('plan2',2,'bottom');
+  await nextTurn();
+  assert.equal(cache.entry('top').timelineRev,2);
+  assert.deepEqual([...volumes].sort(),['bottom/192','bottom/384','top/192']);
+});
+
+test('a viewport without 3D textures loads the selected playback timeline without requesting a volume', async () => {
+  const {cache,calls,select} = stockFixture({canRenderVolume:false});
+  select('plan1',1,'bottom');
+  await nextTurn();
+  assert.deepEqual(cache.entry('bottom').timeline.ops,[{id:'bottom'}]);
+  assert.deepEqual(calls,['manifest /1/bottom/192']);
 });

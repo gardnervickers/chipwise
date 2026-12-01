@@ -92,13 +92,6 @@ impl Draft {
         self.deleted.contains(id)
     }
 
-    pub fn validate_contour_boundaries(&self) -> Result<(), String> {
-        self.engine
-            .operations
-            .iter()
-            .try_for_each(|op| self.validate_contour_boundary(op))
-    }
-
     fn validate_contour_boundary(&self, op: &Operation) -> Result<(), String> {
         let authored = self
             .ops

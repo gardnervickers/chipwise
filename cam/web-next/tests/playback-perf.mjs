@@ -138,7 +138,7 @@ function maxTipSpeed({segments,joints,kinematics,tools}) {
   return maximum;
 }
 
-async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
+async function checkPlayback(page,manifest,name,rate,driver) {
   const start = tcpFixtureNames.includes(name) ? 5 : name === 'pocket' ? 16 : name === 'rotary' ? 36 : 20;
   await seek(page,start);
   await page.locator('#speed').selectOption(String(rate));
@@ -204,8 +204,7 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
     await click('first-play');
     await waitForDraw('first-play',192);
     firstRequests = requests.length;
-    assert.equal(requests.filter(({pathname,searchParams}) => pathname.endsWith('/volume') &&
-      searchParams.get('resolution') === '192').length,cold ? 1 : 0,'Playback should only fetch coarse stock when cold');
+    assert.equal(firstRequests,0,'Coarse stock should already be uploaded when playback starts');
 
     await click('pause');
     await waitForDraw('pause',384);
@@ -245,10 +244,7 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
     assert.equal(draws.find((entry) => entry.phase === phase)?.resolution,resolution,`Cached ${resolution} stock should appear on the first draw after ${phase}`);
   }
   const beforeCoarse = draws.slice(0,draws.indexOf(firstDraw('first-play',192)));
-  if (cold) {
-    assert.ok(beforeCoarse.length > 0 && beforeCoarse.every(({resolution}) => resolution === 384),
-      'Fine stock should stay displayed until the first coarse upload finishes');
-  } else assert.equal(beforeCoarse.length,0,'Cached coarse stock should appear on the first playback frame');
+  assert.equal(beforeCoarse.length,0,'Cached coarse stock should appear on the first playback frame');
 
   const firstResume = draws.findIndex(({phase,playing}) => phase === 'resume' && playing);
   const resumed = draws.slice(firstResume);
@@ -272,7 +268,7 @@ async function checkPlayback(page,manifest,name,rate,driver,cold = true) {
     if (budget > 0) maxMotionRatio = Math.max(maxMotionRatio,jump/budget);
     assert.ok(jump <= budget*1.5+1e-7,`Tool jump ${jump} mm exceeds ${budget*1.5} mm over ${gap} ms`);
   }
-  const stats = {fixture:name,rate,driver,rendererClass:software ? 'software' : 'hardware',gapLimitMs,cold,
+  const stats = {fixture:name,rate,driver,rendererClass:software ? 'software' : 'hardware',gapLimitMs,
     frames:steady.length,durationMs:last.stamp-first.stamp,
     p50Ms:percentile(intervals,.5),p95Ms:percentile(intervals,.95),maxMs:Math.max(...intervals,...drawIntervals),
     firstCoarseMs:phaseLatency('first-play',192),cachedFineMs:phaseLatency('pause',384),
@@ -459,7 +455,7 @@ export async function checkSimulationFixtures(browser,url,names = ['pocket','rot
       if (name === 'rotary') await checkRotary(page,manifest);
       timing.push(await checkPlayback(page,manifest,name,rate,driver));
       if (name === 'stress' && rate === 25) {
-        if (softwareRenderer(driver)) timing.push(await checkPlayback(page,manifest,name,500,driver,false));
+        if (softwareRenderer(driver)) timing.push(await checkPlayback(page,manifest,name,500,driver));
         else runs.push({name,rate:500});
       } else if (name !== 'stress') {
         if (tcpFixtureNames.includes(name)) await checkTcpPlayback(page,manifest,name);

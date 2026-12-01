@@ -434,7 +434,6 @@ fn legacy_contour_containment_reaches_the_planner_until_cleared() {
     draft
         .edit_op("profile", &json!({"reset":["containment"]}))
         .unwrap();
-    draft.validate_contour_boundaries().unwrap();
     assert!(draft.prepare(&part).unwrap().operations.is_empty());
 }
 

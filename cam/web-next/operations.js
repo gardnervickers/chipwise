@@ -1,4 +1,4 @@
-import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, refusalDisplayPoint, refusalSetupPoint, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, refusalSetupPoint, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
 export const operationGroups = {
   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
@@ -186,7 +186,7 @@ function refusalPanel(s, op, color) {
   const {title,detail,code,actions = []} = op.refusal;
   const buttons = [];
   const xyz = refusalSetupPoint(op);
-  if (refusalDisplayPoint(s.job,op)) buttons.push(button(code === 'entry_blocked' ? 'Show entry' : 'Show location','refusal-location'));
+  if (xyz) buttons.push(button(code === 'entry_blocked' ? 'Show entry' : 'Show location','refusal-location'));
   for (const [i,action] of actions.entries()) {
     if (action.patch) buttons.push(button(action.label,'refusal-patch',{value:i,style:i === 0 ? 'primary' : 'small',disabled:s.pending}));
     else if (action.field) buttons.push(button(action.label,'refusal-field',{value:action.field}));
@@ -310,6 +310,7 @@ export function opPanel(s) {
       ${regionalReasons.length ? `<div class="sect">${regionalReasons.map(({name,reason}) => note(`${name} · ${reason}`,'warn')).join('')}</div>` : ''}
       ${s.opMessage?.id === op.id ? `<div class="sect"><div class="note">${h(s.opMessage.text)} ${link('Move up','move-op',{value:'-1'})} ${link('Move down','move-op',{value:'1'})}</div></div>` : ''}
       <section class="sect op-geometry"><div><h3>Geometry</h3><p>${h(geometry || 'No geometry specified')}</p></div>
+        ${kind === 'contour' && limit ? button('Clear region','clear-containment') : ''}
         ${button('Edit geometry…','edit-targets',{name:'Edit geometry…'})}
         ${!hasTargets(op.targets) ? button('Pick in view','pick-in-view') : ''}</section>
       ${rotaryIndexControls(op,kind,machine?.rotaryAxes)}

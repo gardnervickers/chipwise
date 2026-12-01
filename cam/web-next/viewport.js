@@ -402,13 +402,13 @@ export class Viewport {
     this.render();
   }
 
-  clearDisplayGeometry() {
+  clearDisplayGeometry(frameChanged = true) {
     for (const name of ['Part','Stock','Fixtures','Origin','Selection','Hover']) clear(this.layers[name]);
     this.bounds = undefined;
     this.partOutline = undefined;
     this.hoverKey = undefined;
     this.mappedFinding = undefined;
-    this.fitted = false;
+    if (frameChanged) this.fitted = false;
     this.showFinding();
     this.toolpaths([]);
   }
@@ -581,6 +581,19 @@ export class Viewport {
 
   supportsVolume(dims) {
     return supportsVolume(this.renderer,dims);
+  }
+
+  hasVolume(setup, resolution) {
+    return this.volumeCache.get(setup)?.has(resolution);
+  }
+
+  discardFineVolume(setup) {
+    const volumes = this.volumeCache.get(setup);
+    const mesh = volumes?.get(384);
+    if (!mesh) return;
+    if (mesh === this.volumeMesh) this.detachVolume();
+    volumes.delete(384);
+    disposeVolumeMesh(mesh);
   }
 
   useVolume(resolution) {

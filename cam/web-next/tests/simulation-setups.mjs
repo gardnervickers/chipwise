@@ -8,7 +8,7 @@ const bottomOps = ['op-3','op-4'];
 
 async function checkFrame(page, {bottom = false, sim = true} = {}) {
   const offset = bottom ? 120 : 0;
-  const ops = sim ? (bottom ? bottomOps : topOps) : [...topOps,...bottomOps];
+  const ops = bottom ? bottomOps : topOps;
   await page.waitForFunction(({offset,ops,sim}) => {
     const {s,viewport} = window.setupWorkbench;
     if ((s.step === 'sim') !== sim) return false;
@@ -51,15 +51,17 @@ function checkWitness(page, x) {
 function rememberScene(page,key) {
   return page.evaluate((key) => {
     const {s,viewport} = window.setupWorkbench;
-    (window.setupWorkbench.scenes ||= {})[key] = {timeline:s.timeline, volume:viewport.volumeMesh};
+    (window.setupWorkbench.scenes ||= {})[key] = {timeline:s.timeline, coarse:viewport.volumeCache.get(viewport.simulationKey).get(192)};
   },key);
 }
 
 async function checkSceneReuse(page,key) {
   assert.ok(await page.evaluate((key) => {
     const {s,viewport,scenes} = window.setupWorkbench;
-    return s.timeline === scenes[key].timeline && viewport.volumeMesh === scenes[key].volume;
-  },key),`The ${key} setup reuses its timeline and uploaded volume.`);
+    return s.timeline === scenes[key].timeline && scenes[key].coarse &&
+      viewport.volumeCache.get(viewport.simulationKey).get(192) === scenes[key].coarse &&
+      [...viewport.volumeCache].every(([id,volumes]) => id === viewport.simulationKey || !volumes.has(384));
+  },key),`The ${key} setup reuses its timeline and coarse volume. Only the selected setup keeps fine stock.`);
 }
 
 export async function checkSimulationSetups(browser,url) {
@@ -73,7 +75,7 @@ export async function checkSimulationSetups(browser,url) {
     const {jobId} = await created.json();
     await page.route('**/app.js',async (route) => {
       const response = await route.fetch();
-      await route.fulfill({response,body:(await response.text())+'\nwindow.setupWorkbench = {s,viewport};\n'});
+      await route.fulfill({response,body:(await response.text())+'\nwindow.setupWorkbench = {s,viewport,model};\n'});
     });
     await page.addInitScript((id) => {
       sessionStorage.setItem('chipwise.cam.open-job.v1',JSON.stringify({jobId:id,step:'sim'}));
@@ -83,7 +85,17 @@ export async function checkSimulationSetups(browser,url) {
       const uri = new URL(request.url());
       if (uri.pathname.startsWith(`/api/jobs/${jobId}/`)) requests.push(uri);
     });
+    let boxFallback = false;
+    await page.route(`**/api/jobs/${jobId}/verify`,async (route) => {
+      if (!boxFallback || route.request().method() !== 'GET') return route.continue();
+      const response = await route.fetch();
+      const report = await response.json();
+      report.problems.push({id:14,kind:'limit',severity:'note',setup:'setup-2',
+        text:'This setup starts from its stock box because previous setup stock transfer is unavailable.'});
+      await route.fulfill({response,json:report});
+    });
     await page.goto(url);
+    await page.locator('#step-sim').click();
     const selector = page.locator('#simulation-setup');
     await selector.waitFor();
     assert.deepEqual((await selector.locator('option').allTextContents()).map((label) => label.trim()),['Top (vise)','Bottom (vise)']);
@@ -128,15 +140,68 @@ export async function checkSimulationSetups(browser,url) {
     await checkFrame(page,{bottom:true});
     await checkWitness(page,123);
 
-    for (const step of ['setup','paths']) {
-      await page.locator(`#step-${step}`).click();
-      await selector.waitFor({state:'hidden'});
-      await checkFrame(page,{sim:false});
-      if (step === 'paths') break;
-      await page.locator('#step-sim').click();
-      await selector.selectOption('setup-2');
-      await checkFrame(page,{bottom:true});
-    }
+    await page.locator('#step-setup').click();
+    await checkFrame(page,{sim:false});
+    await page.locator('#step-paths').click();
+    const top = page.locator('#tree-setup-setup-1');
+    const bottom = page.locator('#tree-setup-setup-2');
+    const panel = page.locator('#inspector');
+    await top.click();
+    await checkFrame(page,{sim:false});
+    await panel.getByText('Stock box',{exact:true}).waitFor();
+    await bottom.click();
+    await checkFrame(page,{bottom:true,sim:false});
+    await panel.getByText('Result of Setup 1',{exact:true}).waitFor();
+    await panel.getByText('Bottom clamp note',{exact:true}).waitFor();
+    assert.equal(await panel.getByText('Top pocket gouge',{exact:true}).count(),0);
+    await page.getByRole('button',{name:'Setup actions',exact:true}).waitFor();
+    const visible = () => page.evaluate(() => [...new Set(window.setupWorkbench.viewport.pathMaterials
+      .filter((line) => line.visible).map((line) => line.userData.op))]);
+    assert.deepEqual(await visible(),bottomOps);
+    await bottom.press('ArrowDown');
+    assert.equal(await page.locator('#tree-op-3').getAttribute('aria-selected'),'true');
+    assert.deepEqual(await visible(),['op-3']);
+    await page.locator('#tree-op-3').press('ArrowUp');
+    assert.equal(await bottom.getAttribute('aria-selected'),'true');
+    assert.deepEqual(await visible(),bottomOps);
+
+    // The selected setup already has a timeline before opening Simulate from a finding.
+    await panel.locator('button[data-action="problem"][data-value="12"]').click();
+    await page.waitForFunction((t) => window.setupWorkbench.s.playhead.time === t,pocket.problems[1].t);
+    await checkWitness(page,pocket.problems[1].xyz[0]+120);
+    await page.locator('#step-paths').click();
+
+    // Hold a setup load across a fast second switch and check its cancellation.
+    let hold;
+    const requested = new Promise((resolve) => { hold = resolve; });
+    await page.route(/\/features\?.*setup=setup-1(?:&|$)/,hold,{times:1});
+    await top.click();
+    const pendingFeature = await requested;
+    await page.evaluate(() => { window.oldDisplay = window.setupWorkbench.model.displayController.signal; });
+    boxFallback = true;
+    await bottom.click();
+    assert.ok(await page.evaluate(() => window.oldDisplay.aborted));
+    await pendingFeature.continue();
+    await checkFrame(page,{bottom:true,sim:false});
+    await panel.getByText('Stock box',{exact:true}).waitFor();
+    await panel.getByRole('button',{name:'Edit in Job setup'}).click();
+    await checkFrame(page,{sim:false});
+    await page.locator('#step-sim').click();
+    await selector.selectOption('setup-2');
+    await revealProblem(page,'Bottom clamp note');
+    await page.waitForFunction(() => window.setupWorkbench.viewport.volumeResolution === 384);
+    const stockRequests = [];
+    context.on('request',(request) => {
+      if (/\/sim(?:\/volume)?$/.test(new URL(request.url()).pathname)) stockRequests.push(request.url());
+    });
+    await page.locator('.finding-location.sel [data-action="accept"]').click();
+    await page.getByRole('button',{name:'Accept note #13',exact:true}).click();
+    await page.waitForFunction(() => {
+      const {s,viewport} = window.setupWorkbench;
+      return s.job.rev === 2 && s.job.planRevision === 1 && s.verified &&
+        s.verification.problems.some((p) => p.id === 13 && p.accepted) && viewport.volumeResolution === 384;
+    });
+    assert.deepEqual(stockRequests,[],'Accepting a note should reuse both stock resolutions and the motion');
     console.log('Chipwise CAM two-setup simulation passed');
   } finally {
     await context.close();

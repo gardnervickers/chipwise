@@ -75,6 +75,10 @@ then follows live changes. Events include `{type:"phase",rev,phase,pct}`,
 action labels. Re-read the snapshot after reconnecting and ignore events
 older than the last applied revision.
 
+Mesh, feature and toolpath requests accept an optional `rev` to read geometry
+for the displayed job revision. A mismatch returns **409** with the current
+job revision in `details.rev`.
+
 The default meshes and display toolpaths use the first setup. Supply
 `?setup=<id>` on mesh, features and toolpath routes to request another
 setup in its work coordinates. Operation display numbers remain job-wide.
@@ -120,8 +124,11 @@ Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
 
 Parallel and waterline finishes accept a setup-XY `containment` rectangle
-with `minX`, `maxX`, `minY`, and `maxY`. A containment boundary on a contour
-returns **422**. Contours follow the selected walls.
+with `minX`, `maxX`, `minY`, and `maxY`. Creating or setting a contour
+boundary, or duplicating a contour with a boundary, returns **422**. Contours
+follow the selected walls. A saved job with a contour boundary can be reopened
+or restored. The planner refuses that contour until its boundary is cleared
+with `{"reset":["containment"]}`.
 
 Set `orientation` on a fixed-axis operation in a rotary setup with
 `{"kind":"rotary","a":90}`, `{"kind":"rotary","a":35,"c":25}`, or

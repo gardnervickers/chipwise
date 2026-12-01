@@ -14,7 +14,7 @@ const hooks = registerHooks({
 });
 globalThis.document = {querySelector:() => null};
 globalThis.location = new URL('http://127.0.0.1/');
-const { canDownload, dock, postPanel, readiness, simPanel, tree } = await import('../views.js').finally(() => {
+const { canDownload, dock, postPanel, readiness, setupInspector, simPanel, tree } = await import('../views.js').finally(() => {
   hooks.deregister();
   delete globalThis.document;
   delete globalThis.location;
@@ -93,4 +93,32 @@ test('a refused tree row shows the short cause in place of the cutter', () => {
   assert.doesNotMatch(tree(state),/Detailed planner message/);
   op.enabled = false;
   assert.doesNotMatch(tree(state),/Stock in the way at entry/);
+});
+
+test('setup inspector uses its own setup, stock transfer evidence and unresolved problems', () => {
+  const refused = {...makeOp(2),status:'refused',refusal:{title:'Entry blocked'}};
+  const setup = {id:'bottom',name:'Bottom (vise)',wcs:'G55',touchOff:'Z0 = stock top',
+    workholding:{value:'vise'},fixtures:{vise:{gripDepth:6}},stockSize:[114,84,37],
+    time:1154,toolChangeTime:24,ops:[{...makeOp(1),status:'generated'},refused]};
+  const state = {simSetup:setup.id,job:{rev:2,setups:[{id:'top',ops:[]},setup]},verified:true,
+    verification:{rev:2,problems:[
+      {id:1,setup:'top',text:'Other setup problem'},
+      {id:2,setup:'bottom',op:refused.id,text:'Same refusal',source:'operationOutcome'},
+    ]}};
+  let panel = setupInspector(state);
+  for (const value of ['1 of 2 generated','Result of Setup 1','G55, Z0 = stock top','Vise, 6 mm grip',
+    '19:14, 24 s tool changes','Entry blocked','Edit in Job setup']) assert.ok(panel.includes(value),value);
+  assert.doesNotMatch(panel,/Other setup problem|Same refusal/);
+
+  const note = {setup:'bottom',text:'This setup starts from its stock box because previous setup stock transfer is unavailable.',accepted:true};
+  state.verification.problems = [note];
+  panel = setupInspector(state);
+  assert.match(panel,/Stock box 114 × 84 × 37 mm/);
+  assert.doesNotMatch(panel,/Result of Setup|transfer is unavailable/);
+  state.verification.problems = [{setup:'bottom',text:'Simulation unavailable: invalid frame'}];
+  assert.match(setupInspector(state),/<dt>Starts from<\/dt><dd>Simulation unavailable<\/dd>/);
+  state.verification.rev = 1;
+  panel = setupInspector(state);
+  assert.match(panel,/Awaiting verification/);
+  assert.doesNotMatch(panel,/invalid frame|Result of Setup/);
 });

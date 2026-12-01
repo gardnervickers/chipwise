@@ -322,6 +322,7 @@ struct MeshQuery {
     #[serde(default = "part_mesh")]
     what: String,
     setup: Option<String>,
+    rev: Option<u64>,
 }
 
 fn part_mesh() -> String {
@@ -336,6 +337,7 @@ async fn mesh(
     let job = app.find(&id)?;
     let (part, planned) = {
         let state = job.lock()?;
+        check_rev(&state, query.rev)?;
         let planned = state.require_plan()?;
         (state.part.clone().expect("planned part"), planned)
     };
@@ -355,6 +357,7 @@ fn glb(bytes: Vec<u8>) -> Response {
 #[derive(Deserialize)]
 struct FeaturesQuery {
     setup: Option<String>,
+    rev: Option<u64>,
 }
 
 async fn features(
@@ -365,6 +368,7 @@ async fn features(
     let job = app.find(&id)?;
     let (part, planned) = {
         let state = job.lock()?;
+        check_rev(&state, query.rev)?;
         (state.part.clone(), state.require_plan()?)
     };
     let result = tokio::task::spawn_blocking(move || {
@@ -384,6 +388,7 @@ async fn features(
 struct PathsQuery {
     ops: Option<String>,
     setup: Option<String>,
+    rev: Option<u64>,
 }
 
 async fn toolpaths(
@@ -394,6 +399,7 @@ async fn toolpaths(
     let job = app.find(&id)?;
     let (planned, setups, display) = {
         let state = job.lock()?;
+        check_rev(&state, query.rev)?;
         let planned = state.require_plan()?;
         let display =
             geometry::display_frame(&planned, query.setup.as_deref()).map_err(ApiError::invalid)?;
@@ -568,9 +574,6 @@ async fn mutate(
             "restore" => {
                 draft =
                     serde_json::from_value::<Draft>(edit.body).map_err(ApiError::internal_json)?;
-                draft
-                    .validate_contour_boundaries()
-                    .map_err(ApiError::invalid)?;
                 if draft.engine.step.sha256 != part.sha256 {
                     return Err(ApiError::invalid(
                         "Job file SHA-256 does not match the uploaded STEP",

@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { acceptanceScope, blocksPosting, hasProblemMove, problemList, refusalDisplayPoint, simulationProblems } from '../ui.js';
+import { acceptanceScope, blocksPosting, hasProblemMove, problemList, refusalSetupPoint, simulationProblems } from '../ui.js';
 
-test('a refusal jump uses its own setup touch-off in the Toolpaths display frame', () => {
-  const first = {id:'face',refusal:{at:{frame:'setup',xyz:[3,4,-5]}}};
-  const other = {id:'finish',refusal:{at:{frame:'setup',xyz:[1,2,-3]}}};
-  const job = {setups:[
-    {id:'top',ops:[first],frame:{originModel:[2,0,5],rotation:[[1,0,0],[0,1,0],[0,0,1]]}},
-    {id:'bottom',ops:[other],frame:{originModel:[10,0,-4],rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}},
-  ]};
-  assert.deepEqual(refusalDisplayPoint(job,first),[3,4,-5]);
-  assert.deepEqual(refusalDisplayPoint(job,other),[9,-2,-6]);
-  delete job.setups[1].frame;
-  assert.equal(refusalDisplayPoint(job,other),undefined);
+test('a refusal jump uses the coordinates of the operation’s displayed setup', () => {
+  const op = {id:'finish',refusal:{at:{frame:'setup',xyz:[1,2,-3]}}};
+  assert.deepEqual(refusalSetupPoint(op),[1,2,-3]);
+  op.refusal.at.frame = 'model';
+  assert.equal(refusalSetupPoint(op),undefined);
 });
 
 test('simulation findings keep anonymous and untimed locations and preserve acceptance', () => {
@@ -64,6 +58,8 @@ test('simulation findings use posted setup coordinates and transform verificatio
   assert.deepEqual(verification.xyz,[14,-5,-6]);
   assert.deepEqual(verification.bounds,{min:[12,-5,-8],max:[14,-4,-6]});
   assert.deepEqual(verification.regionSize,[2,1,2]);
+  assert.deepEqual(simulationProblems({...state,step:'paths'})[1].xyz,[14,-5,-6]);
+  assert.deepEqual(simulationProblems({...state,step:'setup'})[1].xyz,[4,5,6]);
 });
 
 test('matching findings share one summary and keep individually actionable locations', () => {

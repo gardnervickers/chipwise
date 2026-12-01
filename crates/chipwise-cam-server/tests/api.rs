@@ -117,6 +117,27 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(renamed["op"]["name"], "Face the bracket");
     assert_eq!(renamed["job"]["verification"]["current"], false);
     assert_eq!(job.verify(2).await["rev"], 2);
+    // A late display request must still match the job snapshot, even on a reused plan.
+    for resource in ["mesh", "features", "toolpaths"] {
+        let stale = json_request(
+            "GET",
+            &job.path(&format!("/{resource}?rev=1")),
+            Value::Null,
+            None,
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert_eq!(stale["details"]["rev"], 2);
+        let current = request(
+            "GET",
+            &job.path(&format!("/{resource}?rev=2")),
+            "",
+            "",
+            None,
+        )
+        .await;
+        assert_eq!(current.status(), StatusCode::OK);
+    }
 
     let feed = op["params"]["feed"]["value"].as_f64().unwrap() * 0.9;
     let changed = job
@@ -310,8 +331,6 @@ async fn contour_containment_is_rejected_before_changing_the_job() {
     let contour = ops(&initial).find(|op| op["kind"] == "contour").unwrap();
     let id = contour["id"].as_str().unwrap();
     let bounds = json!({"minX":0, "maxX":10, "minY":0, "maxY":10});
-    let mut file = get(&job.path("/file")).await;
-    file["ops"][id]["params"]["containment"] = bounds.clone();
     for (method, path, body) in [
         (
             "POST",
@@ -323,7 +342,6 @@ async fn contour_containment_is_rejected_before_changing_the_job() {
             format!("/ops/{id}"),
             json!({"params":{"containment":{"value":bounds,"source":"override"}}}),
         ),
-        ("PUT", "/file".into(), file),
     ] {
         let error = json_request(
             method,

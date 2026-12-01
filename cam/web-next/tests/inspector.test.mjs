@@ -63,11 +63,13 @@ test('a refusal offers a location or one-click edit only when supplied', () => {
   assert.doesNotMatch(opPanel(jobState(op)),/data-action="refusal-location"/);
 });
 
-test('contours omit containment controls even with a saved rectangle', () => {
+test('a contour with a saved region offers to clear it', () => {
   for (const kind of ['contour','outside_profile','profile','parallel']) {
     const op = makeOp(1,kind,{}, {containment:{minX:0,maxX:10,minY:0,maxY:10}});
     assert.equal(opPanel(jobState(op)).includes('data-action="containment"'),kind === 'parallel');
-    assert.equal(opPanel(jobState(op)).includes('data-action="clear-containment"'),kind === 'parallel');
+    assert.match(opPanel(jobState(op)),/data-action="clear-containment"[^>]*>Clear region/);
+    delete op.params.containment;
+    assert.doesNotMatch(opPanel(jobState(op)),/data-action="clear-containment"/);
   }
 });
 

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { withWorkbench } from './browser.mjs';
 
 const key = 'chipwise.cam.open-job.v1';
 
@@ -28,6 +30,25 @@ export async function checkReload(page) {
     assert.equal(created.length,0,'reload should reopen the same server job');
   } finally {
     page.off('request',recordCreate);
+  }
+
+  // Exercise the migration with the same available steps used to render the workflow.
+  const migrated = await page.context().newPage();
+  try {
+    await migrated.addInitScript(({key,jobId}) => {
+      sessionStorage.setItem(key,JSON.stringify({jobId,step:'sim'}));
+    },{key,jobId});
+    await migrated.route('**/ui.js',async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({response,body:await response.text() +
+        "\nconst oldTab = steps.findIndex(([id]) => id === 'sim'); if (oldTab >= 0) steps.splice(oldTab,1);"});
+    });
+    await migrated.goto(page.url());
+    await migrated.locator('#step-paths[aria-current="step"]').waitFor();
+    assert.equal(await migrated.locator('#step-sim').count(),0);
+    assert.equal(await migrated.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).jobId,key),jobId);
+  } finally {
+    await migrated.close();
   }
 
   // A second tab can carry a reference into a different or cleaned workspace.
@@ -71,4 +92,17 @@ export async function checkRestoredFindingJump(page) {
     release();
     await page.unroute(manifest,hold);
   }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await withWorkbench(async ({browser,url}) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.getByRole('button',{name:'Try a sample: Bracket'}).click();
+    await page.locator('#readiness[data-state=ready]').waitFor();
+    await checkReload(page);
+    await checkRestoredFindingJump(page);
+    console.log('Workbench session restore and finding jump passed');
+  });
 }
