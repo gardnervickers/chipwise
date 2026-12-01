@@ -10,7 +10,7 @@
     "gouge_location": null,
     "leftover_max_mm": 6.030624,
     "leftover_p95_mm": 6.780624,
-    "leftover_volume_mm3": 38265.375,
+    "leftover_volume_mm3": 38254.84375,
     "faces": {},
     "per_operation": {
       "top-roughing-94b94e787248beee": {
@@ -20,7 +20,7 @@
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 6.030624,
           "leftover_p95_mm": 6.780624,
-          "leftover_volume_mm3": 38265.375,
+          "leftover_volume_mm3": 38254.84375,
           "leftover_location": {
             "op_id": "top-roughing-94b94e787248beee",
             "span": null,
@@ -34,7 +34,7 @@
         },
         "faces": {},
         "collision_count": 0,
-        "motion_window_s": 3962.886379
+        "motion_window_s": 1253.607738
       }
     },
     "cusp_height_mm": {},
@@ -42,9 +42,9 @@
     "engagement_max_deg": 50.0,
     "engagement_p95_deg": 44.0,
     "axial_engagement_max_mm": null,
-    "air_cut_fraction": 0.279218,
-    "removed_volume_mm3": 45783.973527,
-    "cycle_time_s": 3962.886379,
+    "air_cut_fraction": 0.290951,
+    "removed_volume_mm3": 45786.066345,
+    "cycle_time_s": 1253.607738,
     "rotary_rate_max": 0.0,
     "joint_limit_margin": 371.0061,
     "tolerance_used": {
@@ -58,8 +58,8 @@
         }
       }
     },
-    "point_count": 83366,
-    "sweep_move_count": 89967,
+    "point_count": 27428,
+    "sweep_move_count": 34029,
     "sim_spacing_mm": 0.25,
     "validation": [],
     "expectations": {},
@@ -68,8 +68,11 @@
       "count": 1,
       "gouge_count": 0,
       "max_mm": 6.030624,
-      "volume_mm3": 38265.375
-    }
+      "volume_mm3": 38254.84375
+    },
+    "nominal_cycle_time_s": 381.222352,
+    "cycle_time_ratio": 3.28839,
+    "joint_velocity_warnings": 0
   },
   "validation": [],
   "gates": [
@@ -132,7 +135,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 2.260272,
+      "value": 2.718079,
       "limit": 3.0,
       "pass": true,
       "location": null
@@ -164,7 +167,7 @@
     {
       "name": "cutting-air-fraction",
       "metric": "air_cut_fraction",
-      "value": 0.279218,
+      "value": 0.290951,
       "limit": 0.4,
       "pass": true,
       "location": null
@@ -180,7 +183,7 @@
     {
       "name": "engagement-mean-error",
       "metric": "engagement_mean_absolute_error_deg",
-      "value": 18.947189,
+      "value": 20.190734,
       "limit": 25.0,
       "pass": true,
       "location": null
@@ -192,63 +195,28 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 2.260272,
-    "operation_ms": 2106.042903,
+    "elapsed_s": 2.718079,
+    "operation_ms": 2589.007985,
     "limit_s": 3.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "df15b53c0de4111ec4d232f6dd0cbd19110cfc35ed60c5c80f2ea0d6646e00ce",
+    "plan_sha256": "6bfe8b4fd99a5e93759c1cab241fbfa3f5f15662e72a2f2c151a907b7d2cfb70",
     "sections_per_level_ms": [
-      92.437,
-      47.44,
-      285.858,
-      224.894,
-      357.76
+      73.408,
+      145.232,
+      239.287,
+      315.533,
+      402.736
     ],
     "kernel_per_level_ms": [
-      909.797,
-      796.997,
-      236.394,
-      487.816,
-      566.303
+      236.886,
+      288.403,
+      634.125,
+      1055.206,
+      953.745
     ],
-    "pipeline_wall_ms": {
-      "pattern_ms": 1447.679599,
-      "axis_ms": 7.088897,
-      "contact_ms": 0.058451,
-      "clearance_ms": 439.964868,
-      "selection_ms": 0.0,
-      "smoothing_ms": 74.716416,
-      "linking_ms": 63.687883,
-      "validation_ms": 7.261053
-    },
-    "pipeline_work": {
-      "passes": 15,
-      "guide_samples": 84487,
-      "axis_policy_queries": 6630,
-      "contact_policy_iterations": 0,
-      "max_contact_policy_iterations": 0,
-      "contact_policy_damping_steps": 0,
-      "policy_splits": 0,
-      "locate_calls": 0,
-      "pose_gouge_checks": 0,
-      "pose_clearance_checks": 0,
-      "swept_checks": 379,
-      "sweep_evaluations": 1319,
-      "bounded_path_checks": 233,
-      "planar_path_chords": 21538,
-      "smoothing_iterations": 0,
-      "smoothing_rate_passes": 0,
-      "link_candidates_tried": 56,
-      "selection_derivations": 0,
-      "selection_pose_checks": 0,
-      "selection_chord_checks": 0,
-      "avoid_pose_checks": 0,
-      "avoid_swept_checks": 0,
-      "avoid_scenes": 0
-    },
-    "posted_bytes": 3705532,
-    "posted_motion_blocks": 83365,
+    "posted_bytes": 1212790,
+    "posted_motion_blocks": 27427,
     "posted_arc_blocks": 182
   },
   "failures": [],
@@ -263,24 +231,24 @@
     "limit_deg": 50.130296,
     "max_deg": 50.0,
     "p95_deg": 44.0,
-    "mean_abs_error_deg": 18.947189,
-    "samples": 67628,
-    "worst_line": 55770,
+    "mean_abs_error_deg": 20.190734,
+    "samples": 69056,
+    "worst_line": 17882,
     "lifts": 6,
     "lift_time_s": 0.578699,
-    "air_cut_fraction": 0.279218,
+    "air_cut_fraction": 0.290951,
     "enclosed_ramps": 5,
     "entry_violations": 0
   },
   "coverage": {
-    "reachable_volume_mm3": 12848.390625,
+    "reachable_volume_mm3": 12834.21875,
     "reachable_max_mm": 5.939802,
     "reachable_location_mm": [
       -57.375,
       -0.125,
       25.875
     ],
-    "rest_machining_volume_mm3": 8275.375,
+    "rest_machining_volume_mm3": 8279.015625,
     "rest_machining_max_mm": 5.875,
     "pitch_mm": [
       0.25,

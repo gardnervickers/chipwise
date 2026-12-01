@@ -2,9 +2,9 @@
   "profile": "ci",
   "verification": "posted",
   "passed": true,
-  "air_cut_fraction": 0.285279,
+  "air_cut_fraction": 0.388716,
   "case": "coupon/roughing-annulus/flat3",
-  "engagement_mae_deg": 41.367436,
+  "engagement_mae_deg": 45.583997,
   "engagement_max_deg": 73.0,
   "engagement_p95_deg": 65.0,
   "gates": [
@@ -158,7 +158,7 @@
       "metric": "plan_time_s",
       "name": "plan-time",
       "pass": true,
-      "value": 0.566478
+      "value": 0.363281
     }
   ],
   "leftover_volume_mm3": 58.951,
@@ -172,18 +172,18 @@
   "mounting": "upright",
   "plan_stages_s": {
     "Admissibility": 0.0,
-    "AxisPolicy": 2.5e-05,
-    "Chart": 0.00023,
-    "Clearance": 0.011368,
-    "Contact": 1.8e-05,
-    "Linking": 0.018498,
-    "Pattern": 0.530641,
-    "Smoothing": 2.5e-05,
-    "Validation": 0.001701
+    "AxisPolicy": 5.9e-05,
+    "Chart": 0.000207,
+    "Clearance": 0.007005,
+    "Contact": 1.9e-05,
+    "Linking": 0.019616,
+    "Pattern": 0.333655,
+    "Smoothing": 3.3e-05,
+    "Validation": 0.000925
   },
-  "plan_time_one_worker_s": 1.474298,
-  "plan_time_s": 0.566478,
-  "posted_bytes": 743595,
+  "plan_time_one_worker_s": 0.843269,
+  "plan_time_s": 0.363281,
+  "posted_bytes": 389472,
   "quality": [
     {
       "limit": 22.0,
@@ -191,7 +191,7 @@
       "metric": "engagement_mae_deg",
       "name": "mean-engagement-error",
       "pass": false,
-      "value": 41.367436
+      "value": 45.583997
     },
     {
       "limit": 0.2,
@@ -199,7 +199,7 @@
       "metric": "air_cut_fraction",
       "name": "air-cutting",
       "pass": false,
-      "value": 0.285279
+      "value": 0.388716
     }
   ],
   "removed_volume_mm3": 271.561421,

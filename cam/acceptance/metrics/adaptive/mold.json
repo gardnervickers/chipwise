@@ -8,9 +8,9 @@
     "gouge_max_mm": 0.0,
     "gouge_volume_mm3": 0.0,
     "gouge_location": null,
-    "leftover_max_mm": 7.555024,
+    "leftover_max_mm": 7.625,
     "leftover_p95_mm": 3.5,
-    "leftover_volume_mm3": 43098.84375,
+    "leftover_volume_mm3": 43222.6875,
     "faces": {},
     "per_operation": {
       "top-roughing-94b94e787248beee": {
@@ -18,23 +18,23 @@
         "deviation": {
           "gouge_max_mm": 0.0,
           "gouge_volume_mm3": 0.0,
-          "leftover_max_mm": 7.555024,
+          "leftover_max_mm": 7.625,
           "leftover_p95_mm": 3.5,
-          "leftover_volume_mm3": 43098.84375,
+          "leftover_volume_mm3": 43222.6875,
           "leftover_location": {
             "op_id": "top-roughing-94b94e787248beee",
             "span": null,
             "item": null,
             "point_mm": [
               -7.625,
-              6.625,
+              7.125,
               32.625
             ]
           }
         },
         "faces": {},
         "collision_count": 0,
-        "motion_window_s": 3572.253064
+        "motion_window_s": 1371.559693
       }
     },
     "cusp_height_mm": {},
@@ -42,9 +42,9 @@
     "engagement_max_deg": 50.0,
     "engagement_p95_deg": 44.0,
     "axial_engagement_max_mm": null,
-    "air_cut_fraction": 0.191036,
-    "removed_volume_mm3": 49662.144634,
-    "cycle_time_s": 3572.253064,
+    "air_cut_fraction": 0.208293,
+    "removed_volume_mm3": 49537.499924,
+    "cycle_time_s": 1371.559693,
     "rotary_rate_max": 0.0,
     "joint_limit_margin": 380.9914,
     "tolerance_used": {
@@ -58,8 +58,8 @@
         }
       }
     },
-    "point_count": 74113,
-    "sweep_move_count": 89656,
+    "point_count": 27697,
+    "sweep_move_count": 43240,
     "sim_spacing_mm": 0.25,
     "validation": [],
     "expectations": {},
@@ -67,9 +67,12 @@
     "region_summary": {
       "count": 2,
       "gouge_count": 0,
-      "max_mm": 7.555024,
-      "volume_mm3": 43098.84375
-    }
+      "max_mm": 7.625,
+      "volume_mm3": 43222.6875
+    },
+    "nominal_cycle_time_s": 484.554101,
+    "cycle_time_ratio": 2.83056,
+    "joint_velocity_warnings": 0
   },
   "validation": [],
   "gates": [
@@ -132,7 +135,7 @@
     {
       "name": "planning-time",
       "metric": "plan_seconds",
-      "value": 3.030328,
+      "value": 3.543842,
       "limit": 5.0,
       "pass": true,
       "location": null
@@ -172,7 +175,7 @@
     {
       "name": "cutting-air-fraction",
       "metric": "air_cut_fraction",
-      "value": 0.191036,
+      "value": 0.208293,
       "limit": 0.4,
       "pass": true,
       "location": null
@@ -188,7 +191,7 @@
     {
       "name": "engagement-mean-error",
       "metric": "engagement_mean_absolute_error_deg",
-      "value": 15.081495,
+      "value": 15.869736,
       "limit": 25.0,
       "pass": true,
       "location": null
@@ -200,90 +203,55 @@
   "planning": {
     "profile": "ci",
     "rayon_threads": 4,
-    "elapsed_s": 3.030328,
-    "operation_ms": 2543.170632,
+    "elapsed_s": 3.543842,
+    "operation_ms": 3120.313382,
     "limit_s": 5.0,
     "complete": true,
     "posted_replay_complete": true,
-    "plan_sha256": "11b3a7430a2e5fbd7e4db8c21bb4cabced71ee54da3bf3255fc3bcf05bb82cb7",
+    "plan_sha256": "76b80130b66e53fbf63921b0446857c1bc8d4b9bea68987d0e9931a2c233e8b4",
     "sections_per_level_ms": [
-      0.252,
-      0.265,
-      0.251,
-      4.622,
-      6.724,
-      34.653,
-      11.215,
-      5.943,
-      31.536,
-      32.281,
-      62.142,
-      58.741,
-      61.193,
-      54.66,
-      106.088,
-      34.877,
-      85.717,
-      61.24,
-      198.786,
-      89.704,
-      86.52,
-      106.421
+      11.053,
+      94.408,
+      123.495,
+      220.557,
+      76.766,
+      70.43,
+      0.341,
+      0.322,
+      0.322,
+      6.572,
+      8.654,
+      43.542,
+      6.526,
+      43.575,
+      70.969,
+      70.998,
+      42.52,
+      74.297,
+      69.371,
+      109.391,
+      104.686,
+      115.419
     ],
     "kernel_per_level_ms": [
-      28.771,
-      28.711,
-      32.687,
-      351.064,
-      18.666,
-      25.113,
-      12.919,
-      37.157,
-      48.73,
-      31.011,
-      1149.277,
-      209.98,
-      13.208,
-      1.293,
-      24.626
+      378.476,
+      36.61,
+      542.609,
+      20.273,
+      35.093,
+      49.813,
+      35.905,
+      54.064,
+      31.588,
+      24.005,
+      23.063,
+      2.083,
+      32.851,
+      77.238,
+      1640.81
     ],
-    "pipeline_wall_ms": {
-      "pattern_ms": 1349.797782,
-      "axis_ms": 9.954629,
-      "contact_ms": 0.067758,
-      "clearance_ms": 884.273462,
-      "selection_ms": 0.0,
-      "smoothing_ms": 135.948376,
-      "linking_ms": 91.70222,
-      "validation_ms": 6.920891
-    },
-    "pipeline_work": {
-      "passes": 31,
-      "guide_samples": 76150,
-      "axis_policy_queries": 14232,
-      "contact_policy_iterations": 0,
-      "max_contact_policy_iterations": 0,
-      "contact_policy_damping_steps": 0,
-      "policy_splits": 0,
-      "locate_calls": 0,
-      "pose_gouge_checks": 0,
-      "pose_clearance_checks": 0,
-      "swept_checks": 391,
-      "sweep_evaluations": 1022,
-      "bounded_path_checks": 221,
-      "planar_path_chords": 22742,
-      "smoothing_iterations": 0,
-      "smoothing_rate_passes": 0,
-      "link_candidates_tried": 123,
-      "selection_derivations": 0,
-      "selection_pose_checks": 0,
-      "selection_chord_checks": 0,
-      "avoid_pose_checks": 0,
-      "avoid_swept_checks": 0,
-      "avoid_scenes": 0
-    },
-    "posted_bytes": 3243144,
-    "posted_motion_blocks": 74112,
+    "posted_bytes": 1221682,
+    "posted_motion_blocks": 27696,
     "posted_arc_blocks": 760
   },
   "failures": [],
@@ -298,12 +266,12 @@
     "limit_deg": 50.130296,
     "max_deg": 50.0,
     "p95_deg": 44.0,
-    "mean_abs_error_deg": 15.081495,
-    "samples": 65426,
-    "worst_line": 2289,
+    "mean_abs_error_deg": 15.869736,
+    "samples": 66467,
+    "worst_line": 2155,
     "lifts": 16,
     "lift_time_s": 1.327031,
-    "air_cut_fraction": 0.191036,
+    "air_cut_fraction": 0.208293,
     "enclosed_ramps": 16,
     "entry_violations": 0
   },
@@ -330,14 +298,14 @@
     "rest_machining_max_mm": 1.367908
   },
   "coverage": {
-    "reachable_volume_mm3": 22783.796875,
-    "reachable_max_mm": 7.555024,
+    "reachable_volume_mm3": 22907.625,
+    "reachable_max_mm": 7.625,
     "reachable_location_mm": [
       -7.625,
-      6.625,
+      7.125,
       32.625
     ],
-    "rest_machining_volume_mm3": 2209.046875,
+    "rest_machining_volume_mm3": 2209.0625,
     "rest_machining_max_mm": 2.125,
     "pitch_mm": [
       0.25,
