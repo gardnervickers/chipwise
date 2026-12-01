@@ -182,6 +182,17 @@ impl ResolvedFixture {
 /// those boxes in the part frame. Setups with no applicable geometry supply
 /// no fixture obstacles.
 pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<ResolvedFixture>, String> {
+    collect_fixture_meshes(setup, |item| {
+        operations
+            .iter()
+            .any(|op| crate::fixtures::applies_to(item, op))
+    })
+}
+
+pub(crate) fn collect_fixture_meshes(
+    setup: &Value,
+    include: impl Fn(&Value) -> bool,
+) -> Result<Vec<ResolvedFixture>, String> {
     let mount = setup_mount(setup)?;
     let origin: [f64; 3] = read(&setup["origin_model"], "setup origin")?;
     let rotation = mount.work_from_part;
@@ -194,11 +205,7 @@ pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<Resolved
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| {
-            operations
-                .iter()
-                .any(|op| crate::fixtures::applies_to(item, op))
-        })
+        .filter(|item| include(item))
         .map(|item| {
             let name = read(&item["id"], "fixture ID")?;
             let Bounds { min, max } =

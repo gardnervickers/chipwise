@@ -8,6 +8,7 @@ mod wear;
 
 pub use crate::geometry::MIN_ARC_RADIUS_MM;
 pub use cycle::PECK_BACKOFF_MM;
+pub use wear::wear_guard_blocks;
 
 use crate::contract::*;
 use crate::geometry::{ArcPath, plane_axes};
@@ -146,6 +147,7 @@ struct Interpreter<'a> {
     modal_angular_feed: f64,
     retract_to_initial: bool,
     wear: Option<wear::Active>,
+    wear_guard: wear::GuardState,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,6 +197,7 @@ impl<'a> Interpreter<'a> {
             modal_angular_feed: 0.0,
             retract_to_initial: false,
             wear: None,
+            wear_guard: wear::GuardState::Unloaded,
         }
     }
 
@@ -216,7 +219,17 @@ impl<'a> Interpreter<'a> {
         let mut return_to = None;
         let mut sub_blocks = 0;
         while let Some(&raw) = lines.get(i) {
+            let guarded = raw.starts_with(wear::GUARD_PREFIX);
+            if guarded {
+                if subroutine.is_some() || return_to.is_some() {
+                    return Err((i + 1, wear::invalid("Wear guard inside a subroutine")));
+                }
+                i += self.check_wear_guard(&lines[i..], i + 1)?;
+            }
             let line = i + 1;
+            let raw = lines
+                .get(i)
+                .ok_or_else(|| (line, wear::invalid("Missing wear entry")))?;
             if return_to.is_some() {
                 sub_blocks += 1;
                 if sub_blocks > MAX_EXPANDED_SUB_BLOCKS {
@@ -234,6 +247,14 @@ impl<'a> Interpreter<'a> {
                 self.machine.tcp_m,
             )
             .map_err(|err| (line, err))?;
+            if guarded
+                && !matches!(&parsed, Line::Block(b) if matches!(b.g(CUTTER_COMPENSATION), Some(410 | 420)))
+            {
+                return Err((
+                    line,
+                    wear::invalid("Wear guard must immediately precede G41/G42"),
+                ));
+            }
             i += 1;
             match parsed {
                 Line::Skip => {}
@@ -437,9 +458,9 @@ impl<'a> Interpreter<'a> {
                     required(block.word(b'D'), "G41/G42 requires a D tool number")?,
                     "Wear register D",
                 )?;
-                if register == 0 {
+                if self.wear_guard != wear::GuardState::Checked || self.tool != Some(register) {
                     return Err(wear::invalid(
-                        "Use an explicit positive D tool number for wear",
+                        "G41/G42 requires a checked wear register D matching the loaded tool",
                     ));
                 }
                 self.tool_record(register)?;
@@ -798,6 +819,7 @@ impl<'a> Interpreter<'a> {
                 self.spindle_event(line, "M6");
             }
             self.tool = (tool != 0).then_some(tool);
+            self.wear_guard = wear::GuardState::NeedsCheck;
             if let Some(&position) = self.machine.tool_change_xyz_by_line.get(&line) {
                 self.xyz = position;
             }

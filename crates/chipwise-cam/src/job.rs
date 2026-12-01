@@ -465,7 +465,23 @@ impl CutContext<'_> {
                 return Value::Null;
             }
             match self.calculate(operation, target, &wanted) {
-                Ok(values) => values,
+                Ok(mut values) => {
+                    // Authored DOC/WOC constrain the cutting calculation itself. Reset one
+                    // dimension at a time so its placeholder retains all other settings.
+                    for key in ["stepdown_mm", "stepover_mm"] {
+                        if wanted[key].is_number() && values["params"][key].is_object() {
+                            let mut reset = operation.overrides.clone();
+                            reset.remove(key);
+                            let automatic = self
+                                .calculate(operation, target, &Value::Object(reset))
+                                .ok();
+                            values["params"][key]["calc"] = automatic
+                                .and_then(|cut| cut["params"][key]["value"].as_f64())
+                                .into();
+                        }
+                    }
+                    values
+                }
                 Err(message) => {
                     notes.push(message.clone());
                     json!({"notes":[message]})
@@ -578,7 +594,6 @@ impl CutContext<'_> {
             .or_else(|| target["floor_z"].as_f64())
             .or_else(|| target["bottom_z"].as_f64())
             .or_else(|| target["flat_levels"][0]["z"].as_f64());
-        let floor = wanted["floor_z_mm"].as_f64().or(floor);
         let width = if kind == "chamfer" {
             chamfer_width(target, wanted)
         } else {
@@ -625,20 +640,27 @@ impl CutContext<'_> {
             "authored_stepover_mm":wanted["stepover_mm"],
             "full_depth_finish":self.preferences.plastic_finish.unwrap_or(self.job_material == "acetal"),
         });
-        let vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
+        let floor_key = if kind == "waterline" {
+            "bottom_z_mm"
+        } else {
+            "floor_z_mm"
+        };
+        let mut vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
+        let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
-        let floor = (kind == "waterline")
-            .then(|| cut["bottom_z_mm"].clone())
-            .unwrap_or_else(|| cut["floor_z_mm"].clone());
-        if floor.is_number() {
-            let source = if vise_limited {
-                "auto"
-            } else if wanted.get("floor_z_mm").is_some() {
-                "override"
+        if let Some(requested) = wanted["floor_z_mm"].as_f64() {
+            cut["floor_z_mm"] = json!(requested);
+            cut["bottom_z_mm"] = json!(requested);
+            vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
+        }
+        if cut[floor_key].is_number() {
+            if vise_limited {
+                settings.set("floor_z_mm", cut[floor_key].clone(), "auto");
+            } else if wanted["floor_z_mm"].is_number() {
+                settings.resolve("floor_z_mm", wanted, &Value::Null, default_floor);
             } else {
-                "calc"
-            };
-            settings.set("floor_z_mm", floor, source);
+                settings.set("floor_z_mm", default_floor, "calc");
+            }
         }
         if matches!(kind, "facing" | "flat") {
             let pattern = if kind == "facing" {
@@ -685,16 +707,26 @@ impl CutContext<'_> {
             cut["engagement_cap_mm"] = json!(diameter(tool) * pct / 100.);
         }
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
-        let mut selection = job_policy::ReachSelection::default();
-        selection.record(
-            tool,
-            job_policy::required_reach(&cut, tool, stock_top),
-            requested,
-        );
-        let selected = selection.resolve(self.shortest_stickout, self.stickout_cap)?;
+        let reach = job_policy::required_reach(&cut, tool, stock_top);
+        let resolve_stickout = |requested| {
+            let mut selection = job_policy::ReachSelection::default();
+            selection.record(tool, reach, requested);
+            selection.resolve(self.shortest_stickout, self.stickout_cap)
+        };
+        let selected = resolve_stickout(requested)?;
         let choice = selected
             .get(id(tool))
             .ok_or("no tool assembly for cutting calculation")?;
+        if requested.is_some() {
+            let automatic = resolve_stickout(None).ok();
+            let default = automatic.as_ref().and_then(|choices| choices.get(id(tool)));
+            settings.resolve(
+                "stickout_mm",
+                wanted,
+                &Value::Null,
+                json!(default.map(|c| &c.tool["stickout"])),
+            );
+        }
         let tool = &choice.tool;
         let data = cutting::calculate_for_job(
             self.job_material,

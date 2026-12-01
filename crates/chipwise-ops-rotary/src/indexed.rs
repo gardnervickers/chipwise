@@ -58,6 +58,8 @@ pub enum IndexError {
     Unreachable {
         /// Requested direction in the part frame.
         axis: Unit3,
+        /// Closest admissible direction in the part frame.
+        nearest: Unit3,
         /// Angular distance to the closest admissible axis, in radians.
         error_rad: f64,
     },
@@ -74,7 +76,9 @@ impl fmt::Display for IndexError {
                 "The index requires a finite, nonzero tool direction and finite rotary angles"
             ),
             Self::InvalidMount => write!(f, "The setup cannot define an indexed operation frame"),
-            Self::Unreachable { axis, error_rad } => write!(
+            Self::Unreachable {
+                axis, error_rad, ..
+            } => write!(
                 f,
                 "Tool axis {:?} is outside rotary travel. Nearest admissible direction is {:.6}° away",
                 axis.get().to_array(),
@@ -129,6 +133,7 @@ pub fn resolve(
     let projection = Admissible::project_for_machine(machine, setup, desired);
     let unreachable = || IndexError::Unreachable {
         axis: desired,
+        nearest: projection.axis,
         error_rad: projection.error_rad,
     };
     if projection.error_rad > ANGULAR_EPS {

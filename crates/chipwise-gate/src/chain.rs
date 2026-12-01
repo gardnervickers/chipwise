@@ -90,7 +90,7 @@ pub fn with_planning_environment<'scene, T>(
     with_planning_environment_with_backend(operation, input, ContactBackend::default(), plan)
 }
 
-/// Use the standard planning environment with the selected contact backend.
+/// Use an operation-specific entry point with the selected contact backend.
 pub fn with_planning_environment_with_backend<'scene, T>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
