@@ -1956,9 +1956,7 @@ fn setup_page(
     } else {
         if let Some((_, toward, turn)) = &change {
             steps_title = format!("Flip from setup {index}");
-            if let Some(previous) = previous
-                && !generated_vise
-            {
+            if let Some(previous) = previous.filter(|_| !generated_vise) {
                 steps.push(format!(
                     "Remove the part and deburr. The finished {} face goes {toward}.",
                     previous.name()
@@ -1975,9 +1973,7 @@ fn setup_page(
                 "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()
             });
         }
-        if let Some(grip) = grip
-            && !generated_vise
-        {
+        if let Some(grip) = grip.filter(|_| !generated_vise) {
             steps.push(format!(
                 "Use {}{parallels_words}. Grip the bottom {} mm{}.",
                 if soft_jaws { "soft jaws" } else { "the vise" },
