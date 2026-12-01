@@ -653,9 +653,18 @@ pub struct PostResult {
     pub sections: Vec<Section>,
     #[serde(rename = "setupTools")]
     pub setup_tools: Option<Vec<SetupTools>>,
+    #[serde(rename = "cutterWear")]
+    pub cutter_wear: Option<CutterWear>,
     pub checks: Vec<Check>,
     pub export: Export,
     pub summary: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutterWear {
+    pub registers: Vec<u32>,
+    pub max_diameter_mm: f64,
 }
 
 #[derive(Debug, Deserialize)]

@@ -35,6 +35,7 @@ pub struct Run {
     pub spacing: f64,
     pub entry: Vec<EntryStyle>,
     pub lead_in: Lead,
+    pub lead_out: Lead,
     pub protect_part: bool,
 }
 
@@ -58,6 +59,7 @@ impl Run {
                 },
             ],
             lead_in: Lead::None,
+            lead_out: Lead::None,
             protect_part: true,
         }
     }
@@ -223,7 +225,7 @@ fn plan_pattern(
         clearance_margin: 1.0,
         parameters: Default::default(),
     };
-    let mut links = profile.link_options(run.lead_in, Lead::None);
+    let mut links = profile.link_options(run.lead_in, run.lead_out);
     links.entry.clone_from(&run.entry);
     links.stock_margin = 0.02;
     let result = pipeline::plan(
@@ -353,7 +355,7 @@ pub fn fails(case: &Case, path: Toolpath, run: &Run, gate_name: &str) {
     eprintln!("{} rejected by {failed:?}", case.id);
 }
 
-fn program(case: &Case, run: &Run) -> PostedCase {
+pub fn program(case: &Case, run: &Run) -> PostedCase {
     post_case(&run.mounted_case(case), run.l4()).unwrap()
 }
 

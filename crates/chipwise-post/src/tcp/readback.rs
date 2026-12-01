@@ -3,10 +3,13 @@
 #![warn(missing_docs)]
 
 use chipwise_gcode::{
-    contract::{Arc, EventKind, Interpolation, Segment, Severity, SpindleDirection},
+    contract::{
+        Arc, CutterCompensation, EventKind, Interpolation, Segment, Severity, SpindleDirection,
+    },
     linuxcnc::{interpret_with_tcp_kinematics, source_lines},
 };
 use chipwise_kinematics::{Pose, add, cross, dot, norm, rotate, scale, sub};
+use chipwise_toolpath::CompensationChange;
 
 use super::{
     Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
@@ -299,6 +302,19 @@ fn check_piece(
         )
     };
     let tool = plan.tool_table[motion.tool];
+    let wear = motion.tag.as_ref().and_then(|tag| tag.wear).map(|wear| {
+        let register = tool.number;
+        match wear {
+            CompensationChange::Left => CutterCompensation::Left { register },
+            CompensationChange::Right => CutterCompensation::Right { register },
+            CompensationChange::Off => CutterCompensation::Off,
+        }
+    });
+    if segment.compensation != wear {
+        return Err(fail(
+            "Controller wear compensation differs from the lowered intent".into(),
+        ));
+    }
     if (segment.interpolation == Interpolation::Tcp) != plan.multi {
         return Err(fail("Unexpected TCP mode for lowered motion".into()));
     }

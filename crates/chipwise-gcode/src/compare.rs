@@ -1118,6 +1118,7 @@ mod tests {
             interpolation: Default::default(),
             tool_axis: None,
             semantic: None,
+            compensation: None,
             arc: None,
             feed_mm_min: Some(100.0),
             feed_deg_min: None,

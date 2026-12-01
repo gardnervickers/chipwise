@@ -708,6 +708,7 @@ impl Locator<'_> {
             feature: event.feature,
             cc_point,
             cc_normal: super::contact_normal(mesh, event.triangle, event.feature),
+            tool_normal: self.tool_normal(band.index, event.point - d * event.t, to_part),
             band_index: band.index,
             role: band.role,
         })

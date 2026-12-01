@@ -115,6 +115,7 @@ impl PassResolver<'_, '_, '_> {
                     {
                         return Ok(Some(Recovered {
                             sample,
+                            policy_normal: None,
                             decision: decision.map(|mut decision| {
                                 decision.collision_obstacle = obstacle;
                                 decision
@@ -213,7 +214,7 @@ impl PassResolver<'_, '_, '_> {
             if tested.iter().any(|prior| prior.angle_to(&axis) <= 1e-12) {
                 continue;
             }
-            let Some(updated) =
+            let Some((updated, policy_normal)) =
                 self.try_relocate(sample, point.guide, axis, locator, projection)?
             else {
                 tested.push(axis);
@@ -227,7 +228,7 @@ impl PassResolver<'_, '_, '_> {
                 continue;
             }
             if decision.after_collision.angle_to(&axis) > 1e-12 {
-                let Some(raw) = self.try_relocate(
+                let Some((raw, _)) = self.try_relocate(
                     sample,
                     point.guide,
                     decision.after_collision,
@@ -268,6 +269,7 @@ impl PassResolver<'_, '_, '_> {
             };
             let recovered = Recovered {
                 sample: updated,
+                policy_normal,
                 decision: Some(decision),
                 lift: None,
                 machine_error_rad: candidate.machine_error_rad,
@@ -382,6 +384,7 @@ pub(super) struct Previous<'a> {
 
 pub(super) struct Recovered {
     pub sample: PoseSample,
+    pub policy_normal: Option<Unit3>,
     pub decision: Option<AxisDecision>,
     pub lift: Option<f64>,
     pub machine_error_rad: f64,

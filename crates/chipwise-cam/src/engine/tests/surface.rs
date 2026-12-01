@@ -12,7 +12,10 @@ use chipwise_camcore::{
     chart::{Chart, PlaneChart},
     link::{EntryStyle, LinkOptions, OrderingMode},
     pattern::{Pass, PassInfo, Pattern, PatternCtx, TraceCurve},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, Projection, resolve},
+    pipeline::{
+        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, PlanStats, Projection,
+        ResolvedOperation, resolve_with_stats,
+    },
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
 use chipwise_contact::ClearanceScene;
@@ -22,8 +25,10 @@ use chipwise_gate::{
 };
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
-    Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat, plane2d::Region2,
-    tolerance::ToleranceBudget,
+    Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,
+    glam::DQuat,
+    plane2d::Region2,
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_surface::{
@@ -32,7 +37,7 @@ use chipwise_ops_surface::{
 };
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
-use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
 mod scallop;
@@ -44,8 +49,19 @@ const SPHERE_RADIUS: f64 = 3.0;
 const SPHERE_CENTER: Point3 = Point3::new(0.0, 0.0, -2.0);
 const DOME_FACE: &str = "near-apex";
 const STEPOVER: f64 = 0.42;
+const DOME_ANALYTIC_ANGLE_TOLERANCE: f64 = 0.045;
 
 fn dome(kind: ToolKind) -> Case {
+    dome_with_cap_hint(
+        kind,
+        SurfaceHint::Sphere {
+            center: SPHERE_CENTER,
+            radius_mm: SPHERE_RADIUS,
+        },
+    )
+}
+
+fn dome_with_cap_hint(kind: ToolKind, cap_hint: SurfaceHint) -> Case {
     // A compact sphere cap with a closed cylindrical skirt. Scope the
     // leftover gate to the center so that steeper fringe cuts can be tested
     // independently from coverage at the chart boundary.
@@ -93,22 +109,23 @@ fn dome(kind: ToolKind) -> Case {
         triangle([a, index(RINGS, i + 1), index(RINGS, i)], 3);
         triangle([bottom_center, b, a], 4);
     }
-    let sphere = SurfaceHint::Sphere {
-        center: SPHERE_CENTER,
-        radius_mm: SPHERE_RADIUS,
-    };
     let mesh = TriMesh::new(
         vertices,
         triangles,
         face_of,
-        [sphere, sphere, SurfaceHint::Freeform, SurfaceHint::Freeform]
-            .into_iter()
-            .enumerate()
-            .map(|(index, hint)| FaceInfo {
-                id: FaceId(index as u32 + 1),
-                hint,
-            })
-            .collect(),
+        [
+            cap_hint,
+            cap_hint,
+            SurfaceHint::Freeform,
+            SurfaceHint::Freeform,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, hint)| FaceInfo {
+            id: FaceId(index as u32 + 1),
+            hint,
+        })
+        .collect(),
         MeshBuildOptions::default(),
     )
     .unwrap();
@@ -512,7 +529,7 @@ fn parallel_lead_lean_relocates_contact_on_five_axes() {
 }
 
 #[test]
-#[ignore = "camcore cannot interpolate LeadLean across a faceted sphere contact-normal transition"]
+#[ignore = "Posted-stock replay reports retract collisions from post-rounding lateral drift and omitted terminal cutting endpoints. Owners are lowering, post, and linker."]
 fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
     let chart = chart(DQuat::IDENTITY, 1.16);
@@ -542,7 +559,122 @@ fn parallel_lead_lean_finishes_the_dome_on_five_axes() {
 }
 
 #[test]
-#[ignore = "camcore cannot interpolate LeadLean across a faceted sphere contact-normal transition"]
+fn parallel_dome_lead_lean_keeps_continuous_sparse_guides() {
+    let case = dome(ToolKind::BallEndmill);
+    assert_parallel_dome_lead_lean(&case, true);
+}
+
+#[test]
+fn parallel_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
+    let case = dome_with_cap_hint(ToolKind::BallEndmill, SurfaceHint::Freeform);
+    assert_parallel_dome_lead_lean(&case, false);
+}
+
+fn assert_parallel_dome_lead_lean(case: &Case, use_sphere_normal: bool) {
+    let chart = chart(DQuat::IDENTITY, 1.16);
+    let pattern = parallel();
+    let (fixed, lead_lean, policy) = compare_dome_lead_lean(case, &chart, &pattern, 0.45);
+    assert!(lead_lean.passes.len() <= fixed.passes.len() + 1);
+    let reach = case.tools[0].assembly().unwrap().reach();
+    let allowed_mm = if use_sphere_normal {
+        ToleranceBudget::finishing()
+            .scaled_to(case.tolerance_mm)
+            .unwrap()
+            .share(ToleranceStage::Orientation)
+    } else {
+        // The analytic angle at the witness includes reconstruction error.
+        // The pipeline separately certifies interpolation of the policy field
+        // within its smaller orientation allocation.
+        2.0 * reach * (DOME_ANALYTIC_ANGLE_TOLERANCE / 2.0).sin()
+    };
+    let (sin_lead, cos_lead) = policy.lead.sin_cos();
+    let (sin_lean, cos_lean) = policy.lean.sin_cos();
+    for row in &fixed.passes {
+        let guide_tangent =
+            Vec3::X * (row.samples.last().unwrap().tip.x - row.samples[0].tip.x).signum();
+        let pieces = lead_lean
+            .passes
+            .iter()
+            .filter(|pass| pass.info.id == row.info.id);
+        for sample in pieces
+            .flat_map(|pass| &pass.samples)
+            .filter(|sample| sample.kind == MoveKind::Cut)
+        {
+            let axis = sample.axis.get();
+            let center = sample.tip + BALL_RADIUS * axis;
+            let witness = sample
+                .contact
+                .expect("located dome cut has a contact witness");
+            assert!((center.distance(witness.point) - BALL_RADIUS).abs() <= case.tolerance_mm);
+
+            // The hinted field uses the radial through the ball center.
+            // The mesh field uses the normal at the surface witness.
+            let reference = if use_sphere_normal {
+                center
+            } else {
+                witness.point
+            };
+            let normal = (reference - SPHERE_CENTER).normalize();
+            let feed = (guide_tangent - normal * guide_tangent.dot(normal)).normalize();
+            let expected =
+                cos_lead * (normal * cos_lean + feed.cross(normal) * sin_lean) + sin_lead * feed;
+            let error_mm = reach * axis.distance(expected);
+            assert!(
+                error_mm <= allowed_mm,
+                "row {} at {:?} has {error_mm} mm signed orientation error at reach (allowed {allowed_mm} mm)",
+                row.info.id,
+                sample.tip
+            );
+        }
+    }
+    assert_dome_lead_lean_samples(
+        lead_lean.passes.iter().flat_map(|pass| &pass.samples),
+        policy,
+    );
+}
+
+fn compare_dome_lead_lean(
+    case: &Case,
+    chart: &dyn Chart,
+    pattern: &dyn Pattern,
+    depth: f64,
+) -> (ResolvedOperation, ResolvedOperation, LeadLean) {
+    let policy = LeadLean {
+        lead: 12.0_f64.to_radians(),
+        lean: 9.0_f64.to_radians(),
+    };
+    let fixed_op = operation(case, "dome-fixed", chart, pattern, &Fixed(Unit3::Z), depth);
+    let lead_lean_op = operation(case, "dome-lead-lean", chart, pattern, &policy, depth);
+    let (fixed, fixed_stats) = resolve_dome_guide(case, &fixed_op);
+    let (lead_lean, lead_lean_stats) = resolve_dome_guide(case, &lead_lean_op);
+    let fixed_samples = fixed_stats.work.guide_samples;
+    let lead_lean_samples = lead_lean_stats.work.guide_samples;
+    let splits = lead_lean_stats.work.policy_splits;
+    assert!(
+        splits <= 1 && lead_lean_samples <= 4 * fixed_samples,
+        "LeadLean produced {splits} policy splits and {lead_lean_samples} samples versus {fixed_samples} Fixed samples"
+    );
+    let guide_lengths = |resolved: &ResolvedOperation| {
+        let mut lengths = BTreeMap::<u32, f64>::new();
+        for piece in &resolved.passes {
+            let parameters = piece.guide_parameters.as_ref().unwrap();
+            let length = parameters.last().unwrap() - parameters[0];
+            *lengths.entry(piece.info.id).or_default() += length;
+        }
+        lengths
+    };
+    let lead_lean_lengths = guide_lengths(&lead_lean);
+    for (id, fixed_length) in guide_lengths(&fixed) {
+        let lead_lean_length = lead_lean_lengths.get(&id).copied().unwrap_or(0.0);
+        assert!(
+            fixed_length - lead_lean_length <= case.tolerance_mm,
+            "guide {id} kept {lead_lean_length} mm of {fixed_length} mm",
+        );
+    }
+    (fixed, lead_lean, policy)
+}
+
+#[test]
 fn dome_lead_lean_interpolates_across_a_contact_feature() {
     let case = dome(ToolKind::BallEndmill);
     let chart = chart(DQuat::IDENTITY, 1.16);
@@ -566,7 +698,6 @@ fn dome_lead_lean_interpolates_across_a_contact_feature() {
 }
 
 #[test]
-#[ignore = "camcore's four-iteration LeadLean contact solve fails at an apex guide vertex"]
 fn dome_lead_lean_converges_on_a_projected_apex_guide() {
     struct ApexGuide;
 
@@ -623,7 +754,7 @@ fn dome_lead_lean_converges_on_a_projected_apex_guide() {
     resolve_dome_guide(&case, &op);
 }
 
-fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) {
+fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) -> (ResolvedOperation, PlanStats) {
     let mut scene = ClearanceScene::new();
     scene.add_part("dome", &case.part, 0.0, 0.0).unwrap();
     let env = PlanEnv {
@@ -643,25 +774,37 @@ fn resolve_dome_guide(case: &Case, op: &OpInput<'_>) {
         cancellation: Default::default(),
         progress: None,
     };
-    let resolved = resolve(op, &env).unwrap();
+    let (resolved, stats) = resolve_with_stats(op, &env, &PlanOptions::default()).unwrap();
     assert!(!resolved.passes.is_empty());
+    (resolved, stats)
 }
 
 fn assert_dome_lead_lean(path: &Toolpath, policy: LeadLean) {
+    assert_dome_lead_lean_samples(
+        path.spans.iter().flat_map(|span| match span {
+            Span::Simultaneous { samples, .. } => samples.as_slice(),
+            _ => &[],
+        }),
+        policy,
+    );
+}
+
+fn assert_dome_lead_lean_samples<'a>(
+    samples: impl Iterator<Item = &'a PoseSample>,
+    policy: LeadLean,
+) {
     let expected = (policy.lead.cos() * policy.lean.cos()).acos();
     let mut checked = 0;
     let mut min_axis_z = 1.0_f64;
     let mut max_axis_z = -1.0_f64;
-    let samples = path.spans.iter().flat_map(|span| match span {
-        Span::Simultaneous { samples, .. } => samples.as_slice(),
-        _ => &[],
-    });
     for sample in samples.filter(|s| s.kind == MoveKind::Cut) {
         let ball_center = sample.tip + BALL_RADIUS * sample.axis.get();
         let radial = ball_center - SPHERE_CENTER;
         let sphere_normal = Unit3::new(radial).unwrap();
         assert!((radial.length() - SPHERE_RADIUS - BALL_RADIUS).abs() < 0.015);
-        assert!((sample.axis.angle_to(&sphere_normal) - expected).abs() < 0.045);
+        assert!(
+            (sample.axis.angle_to(&sphere_normal) - expected).abs() < DOME_ANALYTIC_ANGLE_TOLERANCE
+        );
         min_axis_z = min_axis_z.min(sample.axis.get().z);
         max_axis_z = max_axis_z.max(sample.axis.get().z);
         checked += 1;
@@ -1276,7 +1419,42 @@ fn waterline_lead_lean_resolves_guides_on_five_axes() {
 }
 
 #[test]
-#[ignore = "camcore's four-iteration LeadLean contact solve fails on a dome waterline"]
+fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
+    let case = dome_with_cap_hint(ToolKind::BallEndmill, SurfaceHint::Freeform);
+    let bvh = Bvh::new(&case.part);
+    let chart = chart(DQuat::IDENTITY, 2.0);
+    let mut pattern = waterline(&bvh, 0.25);
+    pattern.max_scallop = Some(0.041);
+    let (_, lead_lean, policy) = compare_dome_lead_lean(&case, &chart, &pattern, 0.68);
+    let cuts = || {
+        lead_lean
+            .passes
+            .iter()
+            .flat_map(|pass| &pass.samples)
+            .filter(|sample| sample.kind == MoveKind::Cut)
+    };
+    // Waterline generates inset polylines with one-sided tangents at sharp
+    // corners. The combined tilt is independent of that tangent and can be
+    // checked against the analytic normal without substituting a circle's
+    // tangent for the emitted guide's tangent.
+    let expected = (policy.lead.cos() * policy.lean.cos()).acos();
+    for sample in cuts() {
+        let contact = sample
+            .contact
+            .expect("located dome cut has a contact witness");
+        let normal = Unit3::new(contact.point - SPHERE_CENTER).unwrap();
+        let tilt_error = (sample.axis.angle_to(&normal) - expected).abs();
+        assert!(
+            tilt_error <= DOME_ANALYTIC_ANGLE_TOLERANCE,
+            "waterline cut at {:?} has {tilt_error} rad tilt error",
+            sample.tip,
+        );
+    }
+    assert_dome_lead_lean_samples(cuts(), policy);
+}
+
+#[test]
+#[ignore = "Posted-stock replay reports retract collisions from post-rounding lateral drift and omitted terminal cutting endpoints. Owners are lowering, post, and linker."]
 fn waterline_lead_lean_finishes_the_dome_on_five_axes() {
     let case = dome(ToolKind::BallEndmill);
     let bvh = Bvh::new(&case.part);

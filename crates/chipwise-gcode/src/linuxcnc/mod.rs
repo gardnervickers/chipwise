@@ -4,6 +4,7 @@ mod cycle;
 mod lex;
 #[cfg(test)]
 mod tests;
+mod wear;
 
 pub use crate::geometry::MIN_ARC_RADIUS_MM;
 pub use cycle::PECK_BACKOFF_MM;
@@ -41,7 +42,9 @@ pub fn source_lines(source: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Expand a LinuxCNC program into commanded motions, preserving physical source
-/// line numbers. An invalid or unsupported block ends the usable prefix.
+/// line numbers. For posted XY wear profiles, use `MachineConfig::wear_diameters_mm`
+/// to model signed tool-table diameter corrections. An invalid or unsupported
+/// block ends the usable prefix.
 pub fn interpret(source: &str, machine: &MachineConfig) -> InterpretedProgram {
     interpret_impl(source, machine, None, None)
 }
@@ -100,7 +103,11 @@ fn interpret_impl(
         return interpreter.report;
     }
     if let Err((line, problem)) = interpreter.run(source) {
-        let mut diagnostic = finding(line, interpreter.xyz, problem);
+        if let Some(wear) = interpreter.wear {
+            interpreter.report.segments.truncate(wear.first);
+        }
+        let (line, xyz) = problem.location.unwrap_or((line, interpreter.xyz));
+        let mut diagnostic = finding(line, xyz, problem);
         if interpreter.interpolation == Interpolation::Tcp {
             diagnostic.xyz = None;
         }
@@ -138,6 +145,7 @@ struct Interpreter<'a> {
     modal_linear_feed: f64,
     modal_angular_feed: f64,
     retract_to_initial: bool,
+    wear: Option<wear::Active>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,6 +194,7 @@ impl<'a> Interpreter<'a> {
             modal_linear_feed: 0.0,
             modal_angular_feed: 0.0,
             retract_to_initial: false,
+            wear: None,
         }
     }
 
@@ -229,7 +238,7 @@ impl<'a> Interpreter<'a> {
             match parsed {
                 Line::Skip => {}
                 Line::Percent if subroutine.is_none() && return_to.is_none() && wrapped => {
-                    return Ok(());
+                    return self.check_wear_end(line);
                 }
                 Line::Percent => {
                     return Err((line, Problem::invalid("Unexpected percent delimiter")));
@@ -310,7 +319,17 @@ impl<'a> Interpreter<'a> {
                 Problem::invalid("Missing closing percent delimiter"),
             ));
         }
-        Ok(())
+        self.check_wear_end(lines.len())
+    }
+
+    fn check_wear_end(&self, line: usize) -> Result<(), (usize, Problem)> {
+        match self.wear {
+            Some(_) => Err((
+                line,
+                wear::invalid("Cancel cutter compensation with G40 before program end"),
+            )),
+            None => Ok(()),
+        }
     }
 
     fn execute(&mut self, block: &Block, line: usize) -> Result<(), Problem> {
@@ -340,24 +359,31 @@ impl<'a> Interpreter<'a> {
         } else {
             block.semantic.or(self.pending_semantic.take())
         };
-        if let Err(error) = self.execute_ordered(block, motion, line) {
-            self.xyz = start;
-            self.rotary = start_rotary;
-            self.interpolation = start_interpolation;
-            self.vector_tcp = start_vector_tcp;
-            self.report.segments.truncate(before_segment);
-            self.report.events.truncate(before_event);
-            return Err(error);
-        }
-        let segments = &mut self.report.segments[before_segment..];
-        if let Some(semantic) = semantic {
-            for segment in segments
-                .iter_mut()
-                .filter(|segment| segment.cycle.is_none() && !segment.is_dwell())
-            {
-                segment.semantic = Some(semantic);
+        let change = self.wear_change(block, motion, semantic, before_segment)?;
+        let result = self.execute_ordered(block, motion, line).and_then(|()| {
+            if let Some(semantic) = semantic {
+                for segment in self.report.segments[before_segment..]
+                    .iter_mut()
+                    .filter(|segment| segment.cycle.is_none() && !segment.is_dwell())
+                {
+                    segment.semantic = Some(semantic);
+                }
             }
-        }
+            self.apply_wear(change, before_segment)
+        });
+        let before_segment = match result {
+            Ok(before) => before,
+            Err(error) => {
+                self.xyz = start;
+                self.rotary = start_rotary;
+                self.interpolation = start_interpolation;
+                self.vector_tcp = start_vector_tcp;
+                self.report.segments.truncate(before_segment);
+                self.report.events.truncate(before_event);
+                return Err(error);
+            }
+        };
+        let segments = &self.report.segments[before_segment..];
         if let Some(segment) = segments.iter().find(|segment| {
             segment.feed_per_rev.is_some()
                 && segment.feed_mm_min.is_none()
@@ -376,6 +402,123 @@ impl<'a> Interpreter<'a> {
             });
         }
         Ok(())
+    }
+
+    fn wear_change(
+        &self,
+        block: &Block,
+        motion: Option<u16>,
+        semantic: Option<MoveSemantic>,
+        first: usize,
+    ) -> Result<Option<wear::Change>, Problem> {
+        let code = block.g(CUTTER_COMPENSATION);
+        let enabling = matches!(code, Some(410 | 420));
+        if self.wear.is_none() && !enabling {
+            return Ok(None);
+        }
+        if !block.wear_compatible()
+            || self.interpolation == Interpolation::Tcp
+            || block
+                .g(PLANE)
+                .map_or(self.plane != Plane::Xy, |plane| plane != 170)
+            || block
+                .g(FEED_MODE)
+                .map_or(self.feed_mode == FeedMode::InverseTime, |code| code == 930)
+            || semantic.is_some_and(MoveSemantic::is_non_cutting)
+            || motion.is_some_and(|motion| !matches!(motion, 10 | 20 | 30))
+        {
+            return Err(wear::invalid(
+                "Cutter compensation requires fixed-axis G17 cutting feeds, with G40 before links, mode changes, or program end",
+            ));
+        }
+        match (self.wear, code) {
+            (None, Some(410 | 420)) => {
+                let register = whole_number(
+                    required(block.word(b'D'), "G41/G42 requires a D tool number")?,
+                    "Wear register D",
+                )?;
+                if register == 0 {
+                    return Err(wear::invalid(
+                        "Use an explicit positive D tool number for wear",
+                    ));
+                }
+                self.tool_record(register)?;
+                let diameter = self
+                    .machine
+                    .wear_diameters_mm
+                    .get(&register)
+                    .copied()
+                    .unwrap_or(0.0);
+                let (command, left_radius) = if code == Some(410) {
+                    (CutterCompensation::Left { register }, diameter / 2.0)
+                } else {
+                    (CutterCompensation::Right { register }, -diameter / 2.0)
+                };
+                Ok(Some(wear::Change::On {
+                    command,
+                    active: wear::Active { first, left_radius },
+                }))
+            }
+            (Some(active), Some(400)) => Ok(Some(wear::Change::Off(active))),
+            (Some(_), Some(410 | 420)) => Err(wear::invalid(
+                "Cancel cutter compensation before enabling it again",
+            )),
+            _ => Ok(None),
+        }
+    }
+
+    fn apply_wear(
+        &mut self,
+        change: Option<wear::Change>,
+        before: usize,
+    ) -> Result<usize, Problem> {
+        let segments = &mut self.report.segments;
+        if let Some(change) = change {
+            let [segment] = &mut segments[before..] else {
+                return Err(wear::invalid(
+                    "G41, G42 and G40 transitions require an XY G1 lead in the same block",
+                ));
+            };
+            let (command, minimum, lead) = match change {
+                wear::Change::On { command, active } => {
+                    (command, active.left_radius.abs(), "entry")
+                }
+                wear::Change::Off(active) => (
+                    CutterCompensation::Off,
+                    2.0 * active.left_radius.abs(),
+                    "exit",
+                ),
+            };
+            if segment.kind != SegmentKind::Feed
+                || wear::xy_length(segment.start_work, segment.end_work) <= minimum
+            {
+                return Err(wear::invalid(format!(
+                    "Cutter compensation {lead} requires a G1 move longer than {minimum:.6} mm in XY"
+                )));
+            }
+            segment.compensation = Some(command);
+            match change {
+                wear::Change::On { active, .. } => self.wear = Some(active),
+                wear::Change::Off(active) => {
+                    if active.left_radius != 0.0 {
+                        let adjusted =
+                            wear::offset_run(&segments[active.first..], active.left_radius)?;
+                        segments.truncate(active.first);
+                        segments.extend(adjusted);
+                    }
+                    self.wear = None;
+                    return Ok(segments.len() - 1);
+                }
+            }
+        } else if self.wear.is_some()
+            && segments[before..].iter().any(|segment| {
+                segment.kind == SegmentKind::Feed
+                    && wear::xy_length(segment.start_work, segment.end_work) == 0.0
+            })
+        {
+            return Err(wear::invalid("A compensated feed requires XY motion"));
+        }
+        Ok(before)
     }
 
     // LinuxCNC applies modal groups in interpreter order irrespective of the
@@ -609,6 +752,10 @@ impl<'a> Interpreter<'a> {
             ));
         }
         for (word, accepted) in [
+            (
+                b'D',
+                matches!(block.g(CUTTER_COMPENSATION), Some(410 | 420)),
+            ),
             (
                 b'H',
                 length_code.is_some_and(|code| {
@@ -1063,6 +1210,7 @@ impl<'a> Interpreter<'a> {
             interpolation: self.interpolation,
             tool_axis: None,
             semantic: None,
+            compensation: None,
             arc: None,
             feed_mm_min: None,
             feed_deg_min: None,

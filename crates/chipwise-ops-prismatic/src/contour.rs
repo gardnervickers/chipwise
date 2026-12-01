@@ -26,6 +26,8 @@ use chipwise_geom::{
     tolerance::ToleranceStage,
 };
 
+use chipwise_toolpath::CompensationSide;
+
 pub use chipwise_geom::plane2d::{TabPlacement, TabShape};
 
 use metric::MetricFrame;
@@ -89,10 +91,7 @@ pub enum Compensation {
     /// The computed path includes the tool radius and requested stock allowance.
     #[default]
     Computer,
-    /// The same nominal path, intended for a wear-only controller register.
-    ///
-    /// The current chart pass and TCP post have no wear handoff. A caller must
-    /// reject controller output in this mode until the post can emit it.
+    /// The same nominal path with a wear-only controller register.
     Wear,
 }
 
@@ -133,19 +132,29 @@ pub enum Lead {
     Line(f64),
     /// A tangent quarter-circle with a line fallback of the same size.
     Arc(f64),
+    /// A tangent quarter-circle with a straight segment of the same length on its outer end.
+    ArcWithLine(f64),
 }
 
 impl Lead {
-    fn styles(self) -> Vec<LeadStyle> {
+    fn styles(self, compensation: Compensation) -> Vec<LeadStyle> {
         match self {
             Self::None => vec![LeadStyle::None],
             Self::Line(length) => vec![LeadStyle::PerpendicularLine { length }, LeadStyle::None],
+            Self::Arc(_) if compensation == Compensation::Wear => vec![LeadStyle::None],
             Self::Arc(radius) => vec![
                 LeadStyle::TangentArc {
                     radius,
                     vertical: false,
                 },
                 LeadStyle::PerpendicularLine { length: radius },
+                LeadStyle::None,
+            ],
+            Self::ArcWithLine(size) => vec![
+                LeadStyle::TangentArcWithLine {
+                    radius: size,
+                    length: size,
+                },
                 LeadStyle::None,
             ],
         }
@@ -212,8 +221,8 @@ impl Contour {
     /// explicit fed entry strategies for a blank that surrounds the profile.
     pub fn link_options(&self, lead_in: Lead, lead_out: Lead) -> LinkOptions {
         LinkOptions {
-            lead_in: lead_in.styles(),
-            lead_out: lead_out.styles(),
+            lead_in: lead_in.styles(self.compensation),
+            lead_out: lead_out.styles(self.compensation),
             lead_side: if self
                 .boundaries
                 .iter()
@@ -338,10 +347,20 @@ impl Contour {
                     })?;
                     for pass in &mut generated {
                         if let Pass::Chart {
-                            path, projection, ..
+                            path,
+                            projection,
+                            info,
                         } = pass
                         {
                             *projection = Some(Projection::CheckOnly);
+                            if self.compensation == Compensation::Wear
+                                && (step.finishing || self.finishing.is_none())
+                            {
+                                info.wear = Some(match self.direction {
+                                    Direction::Climb => CompensationSide::Left,
+                                    Direction::Conventional => CompensationSide::Right,
+                                });
+                            }
                             frame
                                 .to_chart(path, tolerance)
                                 .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
@@ -389,6 +408,16 @@ impl Contour {
                 ctx,
                 PlanErrorKind::RegionEmpty,
                 "Select at least one profile boundary.",
+            ));
+        }
+        if self.compensation == Compensation::Wear
+            && self
+                .boundaries
+                .iter()
+                .any(|boundary| boundary.side == Side::On)
+        {
+            return Err(invalid(
+                "Wear compensation needs an inside or outside boundary side.",
             ));
         }
         let height = self.top - self.floor;
