@@ -20,6 +20,30 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     let field = |label: &str, field: &str| json!({"label":label, "field":field});
     let mut actions = Vec::new();
     let title = match code {
+        "invalid_selection" => {
+            let keys = diagnostic["settings"]
+                .as_object()
+                .into_iter()
+                .flat_map(|settings| settings.keys())
+                .map(|key| super::client_param(key))
+                .collect::<Vec<_>>();
+            let label = match keys.as_slice() {
+                ["boundary", "containment"] => "Clear both boundaries".into(),
+                [key] => format!(
+                    "Clear saved {}",
+                    match *key {
+                        "avoid" => "avoid zones",
+                        "slopeMin" => "minimum slope",
+                        "slopeMax" => "maximum slope",
+                        "containment" => "rectangle",
+                        field => field,
+                    }
+                ),
+                _ => "Clear invalid settings".into(),
+            };
+            actions.push(json!({"label":label,"patch":{"reset":keys}}));
+            "Invalid saved selection"
+        }
         "entry_blocked" => {
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));

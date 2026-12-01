@@ -228,9 +228,6 @@ impl App {
         mut draft: Draft,
         upload: Option<Vec<u8>>,
     ) -> Result<Arc<Session>, ApiError> {
-        draft
-            .validate_finish_selections()
-            .map_err(ApiError::invalid)?;
         let step = &mut draft.engine.step;
         check_filename(&step.filename).map_err(ApiError::invalid)?;
         if !valid_sha(&step.sha256) {
@@ -327,10 +324,6 @@ impl App {
             }
         })?;
         let persisted: Saved = serde_json::from_slice(&persisted).map_err(ApiError::internal)?;
-        persisted
-            .draft
-            .validate_finish_selections()
-            .map_err(ApiError::invalid)?;
         let step = &persisted.draft.engine.step;
         if !valid_sha(&step.sha256) {
             return Err(ApiError::internal("Invalid saved STEP fingerprint"));

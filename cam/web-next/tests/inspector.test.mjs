@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import test from 'node:test';
 import { opPanel, panelPatch, selectionRows, startPanel } from '../operations.js';
 import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary, geometryPickMode, updateZone } from '../geometry-panels.js';
+import { axisRequest, refreshAxis } from '../axis-panel.js';
 import { setupPanel } from '../setup.js';
 import { makeOp, machines, materials, posts, tools } from './fixtures.mjs';
 
@@ -103,6 +104,38 @@ test('depth-limit actions reach the staged field before a floor override exists'
   }
 });
 
+test('invalid saved selections stay visible and can be cleared without decoding them', () => {
+  for (const [kind,key,value,rowKey] of [
+    ['parallel','boundary',{source:{kind:'edgeLoop',edges:7}},'boundary'],
+    ['parallel','avoid',{zones:42},'limits'],['parallel','height',{bottom:5,top:0},'limits'],
+    ['parallel','slopeMin',-20,'limits'],['facing','avoid',[null],'limits'],
+  ]) {
+    const op = makeOp(1,kind);
+    op.params[key] = {source:'override',valid:false,value,message:'Saved selection is invalid.'};
+    const state = jobState(op);
+    assert.match(opPanel(state),new RegExp('Invalid saved '+key));
+    const row = selectionRows(state,op).find(({key}) => key === rowKey);
+    state.panel = startPanel(state,op,row);
+    assert.match(opPanel(state),/Remove saved settings/);
+    assert.equal(panelPatch(state,op,state.panel),null);
+    state.panel.draft.mode = 'clear';
+    assert.deepEqual(panelPatch(state,op,state.panel),{reset:[key]});
+    assert.deepEqual(op.params[key].value,value);
+  }
+});
+
+test('either geometry panel repairs conflicting saved settings together on a disabled operation', () => {
+  const op = makeOp(1,'parallel');
+  op.enabled = false;
+  for (const key of ['boundary','avoid']) op.params[key] = {source:'override',valid:false,value:false,message:'Invalid'};
+  const state = jobState(op);
+  for (const key of ['boundary','limits']) {
+    const panel = startPanel(state,op,selectionRows(state,op).find((row) => row.key === key));
+    assert.deepEqual(panel.draft.invalid,['boundary','avoid']);
+    assert.deepEqual(panelPatch(state,op,{...panel,draft:{...panel.draft,mode:'clear'}}),{reset:['boundary','avoid']});
+  }
+});
+
 test('the machine power explanation appears next to the spindle power reading', () => {
   const op = makeOp(1,'adaptive');
   const powerNote = 'This cut is limited by machine power. The planner reserves at least 15% of rated spindle power.';
@@ -120,6 +153,17 @@ test('the inspector shows the arc feed ranges when supplied by the plan', () => 
   const panel = opPanel(jobState(op));
   assert.match(panel,/Arc tool centre<\/dt><dd>200–250 mm\/min/);
   assert.match(panel,/Outer edge equivalent<\/dt><dd>300–375 mm\/min/);
+});
+
+test('numeric parameters show calculated values as placeholders and keep explicit zero', () => {
+  const op = makeOp(1,'facing',{}, {passAngle:0});
+  op.params.passAngle.calc = 45;
+  op.params.stepdown.value = 3.14159;
+  const html = opPanel(jobState(op));
+  assert.match(html,/id="param-stepdown"[^>]*placeholder="3.14" value=""/);
+  assert.match(html,/id="param-passAngle"[^>]*placeholder="45" value="0"/);
+  assert.match(html,/aria-label="Reset Pass angle to calculated"/);
+  assert.match(html,/id="param-totalDepth"[^>]*disabled[^>]*value="2"/);
 });
 
 test('the contour inspector shows the feeds and stepdowns of the generated passes', () => {
@@ -161,17 +205,62 @@ test('a rotary draft preserves the other machine angle and can restore setup Z',
   const draft = geometryDraft(state,op,'axis');
   const controls = geometryControls(state,op,'axis',draft);
   assert.match(controls,/data-bind="panel-field:A"[^>]*value="270"/);
-  assert.match(controls,/Current plan: A-90°, C12.5°/);
-  assert.equal(geometryPatch(state,op,'axis',draft),null);
-  assert.deepEqual(geometryPatch(state,op,'axis',{...draft,A:'45'}),{orientation:{kind:'rotary',a:45,c:12.5}});
-  assert.deepEqual(geometryPatch(state,op,'axis',{...draft,mode:'setup'}),{orientation:null});
+  assert.deepEqual(axisRequest(state,op,{...draft,angles:{...draft.angles,A:'45'}}),{orientation:{kind:'rotary',a:45,c:12.5}});
+  assert.deepEqual(axisRequest(state,op,{...draft,mode:'setup'}),{orientation:null});
 
   op.orientation = {kind:'tool_axis',axis:[0,0.6,0.8]};
   const vector = geometryDraft(state,op,'axis');
   assert.match(geometrySummary(state,op,'axis',vector),/Tool axis \[0, 0.6, 0.8\]/);
-  assert.equal(geometryPatch(state,op,'axis',vector),null);
-  assert.deepEqual(geometryPatch(state,op,'axis',{...vector,mode:'rotary',C:'10'}),{orientation:{kind:'rotary',a:-90,c:10}});
+  assert.deepEqual(axisRequest(state,op,vector),{orientation:op.orientation});
+  assert.deepEqual(axisRequest(state,op,{...vector,mode:'rotary',angles:{...vector.angles,C:'10'}}),{orientation:{kind:'rotary',a:-90,c:10}});
   assert.deepEqual(op.orientation,{kind:'tool_axis',axis:[0,0.6,0.8]});
+});
+
+test('face picking previews one direction, suppresses old drafts and revisions and applies only a reachable preview', async () => {
+  const op = makeOp(1,'contour');
+  const s = jobState(op);
+  s.job.rev = 7;
+  s.machines = [{...s.machines[0],rotaryAxes:['B']}];
+  const panel = s.panel = startPanel(s,op,selectionRows(s,op).find(({key}) => key === 'axis'));
+  Object.assign(panel.draft,{mode:'face',face:'face-3'});
+  assert.equal(geometryPickMode(panel),'Faces');
+  const calls = [];
+  const request = (body) => new Promise((resolve) => calls.push({body,resolve}));
+  let shown = 0;
+  const refresh = () => refreshAxis(s,panel,op,request,() => true,() => shown++);
+  const refused = {rev:7,inTravel:false,angles:{B:15},axis:[1,0,0],nearestAxis:[0,0,1],errorDeg:90};
+  const reachable = {rev:7,inTravel:true,angles:{B:-90},axis:[-1,0,0],errorDeg:0,orientation:{kind:'tool_axis',axis:[-1,0,0]}};
+  const first = refresh();
+  panel.draft.flip = true;
+  const flipped = refresh();
+  assert.deepEqual(calls.map(({body}) => body),[{face:'face-3',flip:false},{face:'face-3',flip:true}]);
+  calls[0].resolve(reachable);
+  await first;
+  assert.equal(shown,0);
+  assert.equal(panelPatch(s,op,panel),null);
+  calls[1].resolve(refused);
+  await flipped;
+  assert.match(opPanel(s),/Nearest machine axis.*90° away/);
+  assert.match(opPanel(s),/Nearest rotary B/);
+  assert.match(opPanel(s),/data-action="apply-panel"[^>]*disabled/);
+  assert.equal(panelPatch(s,op,panel),null);
+  panel.draft.face = 'face-4';
+  const next = refresh();
+  assert.doesNotMatch(opPanel(s),/Nearest machine axis/);
+  calls[2].resolve(reachable);
+  await next;
+  assert.deepEqual(panelPatch(s,op,panel),{orientation:reachable.orientation});
+  assert.equal(op.orientation,undefined);
+  panel.draft.angles.B = '10';
+  panel.draft.mode = 'rotary';
+  assert.equal(panelPatch(s,op,panel),null);
+  const afterEdit = refresh();
+  assert.deepEqual(calls[3].body,{orientation:{kind:'rotary',b:10}});
+  s.job.rev++;
+  calls[3].resolve(reachable);
+  await afterEdit;
+  assert.equal(shown,2);
+  assert.equal(panelPatch(s,op,panel),null);
 });
 
 test('the boundary stages all rectangle bounds and clears an existing rectangle in one patch', () => {
@@ -200,7 +289,10 @@ test('limits preserve unedited precision and can reset one override while editin
   assert.equal(geometrySummary(state,op,'limits',draft),'Z to -6.12 mm · 45°–82° slope');
   assert.deepEqual(geometryPatch(state,op,'limits',draft),{reset:['slopeMin'],params:{slopeMax:82}});
   assert.equal(geometryPatch(state,op,'limits',{...draft,slopeMax:'44'}),null);
-  assert.equal(geometryPatch(state,op,'limits',{...draft,slopeMax:''}),null);
+  assert.deepEqual(geometryPatch(state,op,'limits',{...draft,slopeMax:''}),{reset:['slopeMin','slopeMax']});
+  assert.match(geometryControls(state,op,'limits',draft),/id="param-floorZ"[^>]*placeholder="-6.12" value=""/);
+  assert.match(geometryControls(state,op,'limits',draft),/id="param-slopeMin"[^>]*placeholder="45" value=""/);
+  assert.deepEqual(geometryPatch(state,op,'limits',{...draft,floorZ:'-6.12345'}),{params:{slopeMax:82,floorZ:-6.12345},reset:['slopeMin']});
   const scallop = makeOp(2,'scallop');
   state.operationKinds = [{id:'scallop',editableParams:['floorZ']}];
   assert.deepEqual(geometryRows(state,scallop,'scallop').map(({key}) => key),['limits','axis']);
@@ -238,8 +330,8 @@ test('unsupported saved slopes and orientations can be removed without authoring
   assert.deepEqual(geometryPatch(state,op,'limits',{...draft,slopeMin:'$calc',floorZ:-6}),{params:{floorZ:-6},reset:['slopeMin']});
   const axis = geometryDraft(state,op,'axis');
   assert.doesNotMatch(geometryControls(state,op,'axis',axis),/id="index-A"/);
-  assert.equal(geometryPatch(state,op,'axis',{...axis,A:45}),null);
-  assert.deepEqual(geometryPatch(state,op,'axis',{...axis,mode:'setup'}),{orientation:null});
+  assert.equal(axisRequest(state,op,{...axis,angles:{A:45}}),null);
+  assert.deepEqual(axisRequest(state,op,{...axis,mode:'setup'}),{orientation:null});
 });
 
 test('all three finishing strategies stage one boundary, with signed outward offsets', () => {

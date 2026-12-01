@@ -740,8 +740,32 @@ fn operation_view(
     {
         ra["overriddenBy"] = json!(ra_control);
     }
+    // Native-only saved restrictions may have no entry in the operation's
+    // editable catalog. Keep their original values visible and resettable.
+    let selection_issues = outcome["diagnostic"]["settings"]
+        .as_object()
+        .map(|settings| {
+            settings
+                .iter()
+                .filter_map(|(key, msg)| Some((key.as_str(), msg.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_else(|| crate::draft::selection_issues(op, edit, None));
+    for (native, reason) in &selection_issues {
+        let key = client_param(native);
+        let Some(value) = crate::draft::saved_selection(op, edit, native) else {
+            continue;
+        };
+        let param = params
+            .entry(key.to_owned())
+            .or_insert_with(|| parameter(value.clone(), "override", unit(key)));
+        param["value"] = value.clone();
+        param["source"] = json!("override");
+        param["valid"] = json!(false);
+        param["message"] = json!(reason);
+    }
     let invalid = params.values().any(|value| value["valid"] == false);
-    if op.enabled && !working {
+    if op.enabled && !working && selection_issues.is_empty() {
         for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
             let message = param["message"]
                 .as_str()
@@ -768,6 +792,8 @@ fn operation_view(
         "planning"
     } else if outcome["status"] == "unavailable" {
         "unavailable"
+    } else if outcome["diagnostic"]["code"] == "invalid_selection" {
+        "refused"
     } else if invalid {
         "blocked"
     } else {
@@ -785,7 +811,10 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
-    if op.enabled && matches!(status, "noTool" | "refused" | "uncertain" | "blocked") && !invalid {
+    if op.enabled
+        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (!invalid || !selection_issues.is_empty())
+    {
         let mut blocker = issue(
             match status {
                 "noTool" => "tool",

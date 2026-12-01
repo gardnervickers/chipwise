@@ -4,6 +4,7 @@ use crate::Part;
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub fn supports_kind(kind: &str) -> bool {
@@ -11,6 +12,128 @@ pub fn supports_kind(kind: &str) -> bool {
         kind,
         "parallel_finish" | "waterline_finish" | "scallop_finish"
     )
+}
+
+const SETTINGS: &[&str] = &[
+    "boundary",
+    "containment",
+    "avoid",
+    "height",
+    "slope_from_deg",
+    "slope_to_deg",
+];
+
+/// Check the saved restrictions before generating any cutting motion. Return
+/// every offending setting so one reset can recover even a multiply-invalid file.
+pub fn issues<'a>(
+    kind: &str,
+    part: Option<&Part>,
+    get: impl Fn(&str) -> Option<&'a Value>,
+) -> Vec<(&'static str, String)> {
+    let value = |key: &str| {
+        get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| get(slope_alias(key)).filter(|v| !v.is_null()))
+    };
+    let both_boundaries = value("boundary").is_some() && value("containment").is_some();
+    let reversed_slope = value("slope_from_deg")
+        .and_then(Value::as_f64)
+        .zip(value("slope_to_deg").and_then(Value::as_f64))
+        .is_some_and(|(min, max)| min > max);
+    SETTINGS
+        .iter()
+        .filter_map(|&key| {
+            let value = value(key)?;
+            let alias = slope_alias(key);
+            let message =
+                if alias != key && get(alias).is_some_and(|a| get(key).is_some_and(|b| a != b)) {
+                    format!("Conflicting saved values for {alias}.")
+                } else if kind == "outside_profile" && key == "containment" {
+                    "Contour containment is unsupported. Contour follows the selected walls.".into()
+                } else if !supports_kind(kind) {
+                    format!("{kind} does not support {key}.")
+                } else if both_boundaries && matches!(key, "boundary" | "containment") {
+                    "An operation can have only one boundary.".into()
+                } else if reversed_slope && matches!(key, "slope_from_deg" | "slope_to_deg") {
+                    "The minimum finishing slope exceeds the maximum.".into()
+                } else {
+                    validate_setting(key, value, part).err()?
+                };
+            Some((key, message))
+        })
+        .collect()
+}
+
+pub fn native_key(key: &str) -> &str {
+    match key {
+        "slopeMin" => "slope_from_deg",
+        "slopeMax" => "slope_to_deg",
+        key => key,
+    }
+}
+
+pub fn normalize_slopes(overrides: &mut serde_json::Map<String, Value>) {
+    for native in ["slope_from_deg", "slope_to_deg"] {
+        let alias = slope_alias(native);
+        if !overrides.contains_key(native)
+            && let Some(value) = overrides.remove(alias)
+        {
+            overrides.insert(native.into(), value);
+        }
+    }
+}
+
+pub fn slope_alias(key: &str) -> &str {
+    match key {
+        "slope_from_deg" => "slopeMin",
+        "slope_to_deg" => "slopeMax",
+        key => key,
+    }
+}
+
+fn validate_setting(key: &str, value: &Value, part: Option<&Part>) -> Result<(), String> {
+    let invalid = |err| format!("Invalid {key}: {err}");
+    match key {
+        "boundary" | "height" if !value.is_object() => Err(format!("Supply one {key} object.")),
+        "boundary" => {
+            let boundary = BoundarySpec::deserialize(value).map_err(invalid)?;
+            boundary.validate()?;
+            if let (Some(part), BoundarySource::EdgeLoop { edges }) = (part, &boundary.source) {
+                part.edge_loop(edges)?;
+            }
+            Ok(())
+        }
+        "height" => HeightSpec::deserialize(value)
+            .map_err(invalid)?
+            .range()
+            .map(|_| ()),
+        "avoid"
+            if !value
+                .as_array()
+                .is_some_and(|zones| zones.iter().all(Value::is_object)) =>
+        {
+            Err("Supply avoid zones as a list of objects.".into())
+        }
+        "avoid" => Vec::<AvoidSpec>::deserialize(value)
+            .map_err(invalid)?
+            .into_iter()
+            .try_for_each(|zone| zone.checked(part).map(|_| ())),
+        "containment" => {
+            let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
+            if matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d) {
+                Ok(())
+            } else {
+                Err("Containment needs ordered X and Y bounds.".into())
+            }
+        }
+        _ if value
+            .as_f64()
+            .is_some_and(|angle| (0.0..=90.0).contains(&angle)) =>
+        {
+            Ok(())
+        }
+        _ => Err("Finishing slope must be between 0 and 90 degrees.".into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -113,6 +236,10 @@ fn pick_id(id: &str, prefix: &str) -> Option<u32> {
 
 impl AvoidSpec {
     pub fn resolve(self, part: &Part) -> Result<Avoid, String> {
+        self.checked(Some(part))
+    }
+
+    fn checked(self, part: Option<&Part>) -> Result<Avoid, String> {
         let zone = match self {
             Self::Faces {
                 name,
@@ -141,10 +268,12 @@ impl AvoidSpec {
         match &zone.geometry {
             AvoidGeometry::Faces(faces) => {
                 if faces.is_empty()
-                    || faces.iter().any(|id| {
-                        !part.analysis["faces"].as_array().is_some_and(|rows| {
-                            rows.iter()
-                                .any(|face| face["id"].as_u64() == Some(u64::from(id.0)))
+                    || part.is_some_and(|part| {
+                        faces.iter().any(|id| {
+                            !part.analysis["faces"].as_array().is_some_and(|rows| {
+                                rows.iter()
+                                    .any(|face| face["id"].as_u64() == Some(u64::from(id.0)))
+                            })
                         })
                     })
                 {

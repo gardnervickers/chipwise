@@ -108,6 +108,7 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `POST /ops` | `{kind,setup,after?,targets?,params?,orientation?}` | `op,job` |
 | `PATCH /ops/bulk-feeds` | `{scope,field,value}` for one revisioned bulk edit. | `bulkEdit:{applied,skipped},job` |
 | `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?,orientation?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+| `POST /ops/{opId}/axis-preview` | `{face,flip?}` or `{orientation}`, with optional `If-Match` or `rev`. | `rev,orientation,axis,nearestAxis,previousAngles,angles,errorDeg,inTravel,codes` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
 | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
@@ -168,8 +169,11 @@ cutting boundary.
 
 Saved `containment:{minX,maxX,minY,maxY}` rectangles retain their centre-inside,
 zero-offset meaning. Use `{"reset":["boundary","containment"]}` to clear either spelling. Clearing it
-restores whole-part containment and preserves face targets. An unsupported
-selection edit returns **422** or produces a structured operation refusal.
+restores whole-part containment and preserves face targets. Creating an
+operation with, setting or duplicating an invalid selection returns **422**. Other
+edits to an operation that already holds one are accepted.
+Opening a saved job preserves those values. The affected operation has no path
+and reports an `invalid_selection` refusal with a reset action in the inspector.
 
 - `height:{"bottom":-8,"top":-1}` selects an inclusive interval along operation Z. Either end can be omitted. The resolver tests contact height on contact-resolved motion and tip height on tip-only motion. `floorZ` remains the strategy's depth setting.
 - `slopeMin` and `slopeMax` are in degrees from horizontal in the operation frame. The planner uses the contact normal. Workbench shading estimates slope from mesh triangles.
@@ -188,8 +192,13 @@ The operation snapshot includes the authored `orientation` and the planned
 physical positions in `readouts.rotaryIndex`, keyed by uppercase joint
 letter. When the index resolves, `readouts.selectionFrame` has the same
 `originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes`.
-The Workbench's Rotary index controls author joint angles. The setup sheet
-lists the planned positions for each operation.
+The Tool axis panel previews a planar STEP face's outward normal, its flipped
+normal, or authored joint angles. The read-only preview returns the exact
+`orientation` for PATCH. The requested `axis` and `nearestAxis` are in model
+coordinates. On an unreachable request, `angles` gives the nearest rotary
+position and `errorDeg` gives its angular deviation. The check covers rotary
+orientation only. Linear travel and clearance require planning and verification.
+The setup sheet lists the planned positions for each operation.
 In the saved job's `engine.operations`, directly authored indexed geometry
 uses coordinates relative to the setup origin in the indexed chart. A
 `trace` operation takes `geometry.points` as XY pairs, `geometry.floor_z`,

@@ -5,6 +5,7 @@ import { focusRange, jointsAt, playbackRange, selectionHead, SimulationStockCach
 import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, displayNumber, displaySetup, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, refusalSetupPoint, selectionProblems, simulationProblems, simulationProblemSetup, targetFilters, time, titleCase } from './ui.js';
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, fillAddDialog, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
+import { axisResult, refreshAxis } from './axis-panel.js';
 import { geometryPickMode, updateZone } from './geometry-panels.js';
 import { tangentFaces } from './selection-preview.js';
 import { featuresPanel, isTargetPanel, matchesFilter } from './target-panel.js';
@@ -653,7 +654,11 @@ function pick(hit, extend) {
     if (!key) return;
     const id = geometryHit(hit,key);
     if (!id) return;
-    if (s.panel.key === 'boundary') toggleBoundaryEdge(id);
+    if (s.panel.key === 'axis') {
+      Object.assign(s.panel.draft,{face:id,flip:false});
+      s.panel.pickPoint = hit.xyz;
+      refreshAxisPanel();
+    } else if (s.panel.key === 'boundary') toggleBoundaryEdge(id);
     else if (s.panel.key === 'limits') updateZone(s.panel.draft,'zone-face',id);
     else setPanelTargets(key,pickIds(key,id));
     render();
@@ -1225,8 +1230,34 @@ function openPanel(key) {
     restPlayback();
   }
   s.panel = startPanel(s,op,row,key === 'boundary' ? partBounds() : undefined);
+  if (key === 'axis') refreshAxisPanel();
   render();
   byId('inspector').querySelector('[data-action="cancel-panel"]')?.focus({preventScroll:true});
+}
+
+function refreshAxisPanel() {
+  const panel = s.panel, op = activeOp(s);
+  const epoch = model.epoch;
+  const update = () => {
+    patch(byId('axis-result'),axisResult(s,op,panel));
+    patch(byId('inspector').querySelector('.panel-footer'),panelFooter(s,op,panel));
+    viewport.panelPreview(panel,op,setupForOp(s.job,s.op),s.features);
+  };
+  void refreshAxis(s,panel,op,(body) => api.axisPreview(model.jobId,op.id,body,panel.rev).catch((error) => {
+    if (model.epoch === epoch) model.observeConflict(error);
+    throw error;
+  }),() => model.epoch === epoch && panel.rev >= model.revFloor && !s.pending && !s.planning,update);
+  update();
+}
+
+function setAxisMode(mode) {
+  const {draft,axisPreview} = s.panel;
+  if (mode === 'rotary' && draft.mode !== mode && axisPreview?.result) {
+    Object.assign(draft.angles,axisPreview.result.angles);
+  }
+  draft.mode = mode;
+  refreshAxisPanel();
+  render();
 }
 
 function cancelPanel() {
@@ -1427,6 +1458,16 @@ const actions = {
       submitText:'Add setup',submit:(data) => model.enqueue('Add setup',(id) => api.addSetup(id,{side:data.get('setup-side'),fixture:data.get('setup-fixture')})),
     }),
   'open-panel':openPanel,
+  'axis-mode':setAxisMode,
+  'pick-axis':() => {
+    Object.assign(s.panel.draft,{face:null,flip:false});
+    setAxisMode('face');
+  },
+  'flip-axis':() => {
+    s.panel.draft.flip = !s.panel.draft.flip;
+    refreshAxisPanel();
+    render();
+  },
   'cancel-panel':cancelPanel,
   'apply-panel':applyPanel,
   'panel-set':(value) => {
@@ -1657,8 +1698,15 @@ function handleBinding(el, typing = false) {
   if (!bind || el.disabled) return;
   const [type, first, second, third] = bind.split(':');
   if (s.panel && (type === 'panel-field' || type === 'zone-field')) {
+    if (s.panel.key === 'axis') {
+      if (s.panel.draft.angles[first] !== el.value) {
+        s.panel.draft.angles[first] = el.value;
+        refreshAxisPanel();
+      }
+      return;
+    }
     if (type === 'zone-field') s.panel.draft.avoid[first][second] = el.value;
-    else s.panel.draft[first] = el.value;
+    else s.panel.draft[first] = el.validity.badInput ? NaN : el.value;
     if (el.tagName === 'SELECT' || type === 'zone-field' && !typing) render();
     else {
       patch(byId('inspector').querySelector('.panel-footer'),panelFooter(s,activeOp(s),s.panel));
@@ -1675,7 +1723,10 @@ function handleBinding(el, typing = false) {
   }
   if (typing && !['ui','target-search','scrub'].includes(type)) return;
   if (el.type === 'radio' && !el.checked) return;
-  if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
+  if (el.type === 'number' && (el.value === '' || el.validity.badInput)) {
+    if (type === 'param' && !el.validity.badInput) editOp(first,{reset:[second]},`Reset ${titleCase(second).toLowerCase()}`);
+    return;
+  }
   const value = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? Number(el.value) : el.value;
   if (type === 'ui') {
     if (s[first] !== value) { s[first] = value; render(); }
@@ -1807,8 +1858,9 @@ function commitBinding(el) {
   const key = el.dataset.bind;
   const persisted = /^(settings:|machine-profile$|origin:|custom-origin:|stock-size:|stock-bound:|vise:|fixture:|fixture-applies:|fixture-depth:|param:|op:|tab:)/;
   if (key && el.matches('input[type=text],input[type=number],select') && persisted.test(key)) {
-    if (el.type === 'number' && (el.value === '' || el.validity.badInput)) {
-      el.value = submittedFields.get(key) ?? el.defaultValue;
+    const previous = submittedFields.get(key) ?? el.defaultValue;
+    if (el.type === 'number' && (el.validity.badInput || el.value === '' && (!key.startsWith('param:') || previous === ''))) {
+      el.value = previous;
       return;
     }
     // Enter commits before blur. The following change event can carry the same value.

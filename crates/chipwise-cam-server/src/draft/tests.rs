@@ -42,16 +42,16 @@ fn rotary_orientation_can_be_authored_restored_and_cleared() {
 
     let axis = json!({"kind":"tool_axis","axis":[0.0,0.6,0.8]});
     restored
-        .edit_op("generated", &json!({"orientation":axis}))
+        .edit_op(None, "generated", &json!({"orientation":axis}))
         .unwrap();
     let malformed = json!({"orientation":{"kind":"tool_axis","axis":[0,1]}});
-    assert!(restored.edit_op("generated", &malformed).is_err());
+    assert!(restored.edit_op(None, "generated", &malformed).is_err());
     assert_eq!(
         serde_json::to_value(&restored.engine.operations[0].orientation).unwrap(),
         axis
     );
     restored
-        .edit_op("generated", &json!({"orientation":null}))
+        .edit_op(None, "generated", &json!({"orientation":null}))
         .unwrap();
     assert!(restored.prepare(&part).unwrap().operations.is_empty());
 
@@ -425,14 +425,14 @@ fn legacy_contour_containment_reaches_the_planner_until_cleared() {
         draft.prepare(&part).unwrap().operations[0].overrides["containment"],
         boundary
     );
-    assert_eq!(
+    assert!(
         draft
             .edit("duplicate", Some("profile"), &json!({}), None, &part)
-            .unwrap_err(),
-        CONTOUR_CONTAINMENT
+            .unwrap_err()
+            .contains("Contour containment")
     );
     draft
-        .edit_op("profile", &json!({"reset":["containment"]}))
+        .edit_op(None, "profile", &json!({"reset":["containment"]}))
         .unwrap();
     assert!(draft.prepare(&part).unwrap().operations.is_empty());
 }
@@ -508,16 +508,17 @@ fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
         for source in &sources {
             for mode in ["inside", "center", "on", "outside"] {
                 draft
-                    .edit_op(kind, &json!({"params":{"containment":legacy}}))
+                    .edit_op(None, kind, &json!({"params":{"containment":legacy}}))
                     .unwrap();
                 let boundary = json!({"source":source,"mode":mode,"offset":-0.25});
                 let limits =
                     json!({"boundary":boundary,"avoid":[],"height":{"bottom":-1},"slopeMax":90});
-                draft.edit_op(kind, &json!({"params":limits})).unwrap();
+                draft
+                    .edit_op(None, kind, &json!({"params":limits}))
+                    .unwrap();
                 let edit = &draft.ops[kind];
                 assert!(!edit.params.contains_key("containment"));
                 assert_eq!(edit.params["boundary"], boundary);
-                draft.validate_finish_selections().unwrap();
             }
         }
         for invalid in [
@@ -532,20 +533,67 @@ fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
             json!({"boundary":{"mode":"center","source":{"kind":"silhouette"}},"containment":legacy}),
             json!({"height":{"bottom":10,"top":-1}}),
             json!({"height":{}}),
+            json!({"slopeMax":"steep", "slope_to_deg":75}),
             json!({"height":{"top":3,"advice":"ignore"}}),
             json!({"avoid":{"name":"zone"}}),
             json!({"avoid":[{"name":"zone","faces":[],"unknown":true}]}),
+            json!({"avoid":[{"name":"zone","faces":[]}]}),
+            json!({"avoid":[{"name":"zone","faces":["face-01"]}]}),
+            json!({"avoid":[{"name":"","faces":["face-0"]}]}),
+            json!({"avoid":[{"name":"zone","faces":["face-0"],"clearance":-1}]}),
+            json!({"avoid":[{"name":"native","geometry":{"faces":[]}}]}),
         ] {
+            let mut candidate = draft.clone();
             assert!(
-                draft.edit_op(kind, &json!({"params":invalid})).is_err(),
+                candidate
+                    .edit_op(None, kind, &json!({"params":invalid}))
+                    .is_err(),
                 "{invalid}"
             );
         }
     }
     for key in ["boundary", "containment", "avoid", "height", "slopeMax"] {
         assert!(
-            draft.edit_op("facing", &json!({"params":{key:0}})).is_err(),
+            draft
+                .edit_op(None, "facing", &json!({"params":{key:0}}))
+                .is_err(),
             "{key}"
         );
+    }
+}
+
+#[test]
+fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
+    let part = example_part();
+    for native_only in [false, true] {
+        let mut draft = Draft::new("part.step", &part.sha256);
+        let fields = json!({"slopeMax":"steep","slope_to_deg":null});
+        let mut op = Operation {
+            id: "finish".into(),
+            kind: "parallel_finish".into(),
+            ..Operation::default()
+        };
+        if native_only {
+            op.overrides = fields.as_object().unwrap().clone();
+        } else {
+            draft.ops.entry(op.id.clone()).or_default().params =
+                fields.as_object().unwrap().clone();
+        }
+        draft.engine.operations.push(op);
+        let native = draft.prepare(&part).unwrap();
+        let projected = &native.operations[0];
+        let issues = selection_issues(projected, None, Some(&part));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].0, "slope_to_deg");
+        assert!(issues[0].1.contains("Conflicting"));
+        assert!(
+            draft
+                .edit("duplicate", Some("finish"), &json!({}), None, &part)
+                .is_err()
+        );
+        draft
+            .edit_op(Some(&part), "finish", &json!({"reset":["slopeMax"]}))
+            .unwrap();
+        assert!(draft.prepare(&part).unwrap().operations.is_empty());
     }
 }

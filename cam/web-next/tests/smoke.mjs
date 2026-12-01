@@ -327,16 +327,23 @@ async function run() {
     await page.getByRole('spinbutton',{name:'Surface finish Ra (µm)'}).waitFor();
     await pressNumber('#param-ra',.9);
     await ready();
+    const feed = page.locator('#param-feed');
+    const calculatedFeed = await feed.getAttribute('placeholder');
+    assert.equal(await feed.inputValue(),'');
+    assert.ok(Number(calculatedFeed) > 0);
     await pressNumber('#param-feed',900000);
     await page.locator('#readiness[data-state=blocked]').waitFor();
     await page.locator('#param-feed[aria-invalid=true]').waitFor();
     assert.equal(await page.locator('#param-feed').inputValue(),'900000');
     await screenshot('02-inspector');
-    await page.getByRole('button',{name:'Reset Feed to calculated'}).click();
-    await ready();
-
-    await disclosure('#inspector .op-more');
     const opPath = /\/ops\/[^/]+$/;
+    assert.equal(await feed.getAttribute('placeholder'),calculatedFeed);
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-feed','')),{reset:['feed']});
+    assert.equal(await feed.inputValue(),'');
+    assert.equal(await feed.getAttribute('placeholder'),calculatedFeed);
+    assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-feed',525)),{params:{feed:525}});
+    assert.deepEqual(await patchBody(opPath,() => page.getByRole('button',{name:'Reset Feed to calculated'}).click()),{reset:['feed']});
+    await disclosure('#inspector .op-more');
     assert.deepEqual(await patchBody(opPath,() => page.locator('#param-linking').selectOption('oneWay')),
       {params:{linking:'oneWay'}});
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-passAngle',0)),

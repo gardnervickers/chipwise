@@ -425,8 +425,8 @@ export class Viewport {
   }
 
   panelPreview(panel, op, setup, features) {
-    const key = this.renderer && op && !this.partPending && ['boundary','limits'].includes(panel?.key)
-      ? JSON.stringify([op.id,panel.rev,panel.key,panel.draft]) : '';
+    const key = this.renderer && op && !this.partPending && ['boundary','limits','axis'].includes(panel?.key)
+      ? JSON.stringify([op.id,panel.rev,panel.key,panel.draft,panel.pickPoint,panel.axisPreview?.result]) : '';
     if (key === this.previewKey && (!key || features === this.previewFeatures)) return;
     this.previewKey = key;
     this.previewFeatures = key ? features : null;

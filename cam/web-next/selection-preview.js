@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
+import { calculatedValue } from './ui.js';
 
 const boundaryColour = 0x126cc4;
 const avoidColour = 0xcd4833;
@@ -218,7 +219,8 @@ function limitsPreview(group, part, fixtureLayer, draft, op, setup, toChart) {
   for (const zone of draft.avoid || []) {
     for (const face of zone.faces || zone.geometry?.faces || []) avoid.add(String(face).replace(/^(?:face-)?(\d+)$/,'face-$1'));
   }
-  const slope = (key,defaultValue) => Number(draft[key] === '$calc' ? op.params?.[key]?.calc ?? defaultValue : draft[key] ?? defaultValue);
+  const slope = (key,defaultValue) => Number(draft[key] === '$calc' || draft[key] === ''
+    ? calculatedValue(op.params?.[key],defaultValue) : draft[key] ?? defaultValue);
   const min = slope('slopeMin',0), max = slope('slopeMax',90);
   const eligible = [], excluded = [];
   const normal = new THREE.Vector3();
@@ -260,6 +262,35 @@ function limitsPreview(group, part, fixtureLayer, draft, op, setup, toChart) {
 }
 
 export function drawPanelPreview(layer, part, fixtureLayer, panel, op, setup, features) {
+  if (panel?.draft.invalid) return;
+  if (panel.key === 'axis') {
+    const {result} = panel.axisPreview || {};
+    if (panel.draft.mode !== 'face' || !panel.pickPoint || !setup?.frame) return;
+    const origin = vector(panel.pickPoint);
+    const model = modelToFrame(setup.frame);
+    const color = result?.inTravel === false ? avoidColour : boundaryColour;
+    const positions = [];
+    const bounds = new THREE.Box3();
+    triangles(part,new THREE.Matrix4(),(a,b,c,id) => {
+      bounds.expandByPoint(a); bounds.expandByPoint(b); bounds.expandByPoint(c);
+      if (id === panel.draft.face) positions.push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z);
+    });
+    fill(layer,positions,color,.55);
+    if (!result?.axis || bounds.isEmpty()) return;
+    const length = bounds.getSize(new THREE.Vector3()).length() * .16;
+    const arrow = (direction,colour) => {
+      const helper = new THREE.ArrowHelper(direction,origin,length,colour);
+      for (const child of helper.children) {
+        child.material.depthTest = false;
+        child.renderOrder = 8;
+      }
+      layer.add(helper);
+    };
+    arrow(vector(result.axis).transformDirection(model),color);
+    if (!result.inTravel && result.nearestAxis) arrow(vector(result.nearestAxis).transformDirection(model),boundaryColour);
+    else if (Math.abs(vector(result.axis).transformDirection(model).z) < .999) arrow(new THREE.Vector3(0,0,1),0x586c64);
+    return;
+  }
   const chart = chartToDisplay(op,setup);
   if (!chart) return;
   const group = new THREE.Group();

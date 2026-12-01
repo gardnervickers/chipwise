@@ -65,8 +65,17 @@ export async function checkFinishLimits(page,jobUrl,opId,face) {
 }
 
 async function checkFacesPanel(page) {
+  await page.setViewportSize({width:1440,height:900});
   await page.getByRole('button',{name:'Try a sample: Mold',exact:true}).click();
   await page.locator('#step-paths[aria-current="step"]').waitFor({timeout:90_000});
+  const duration = page.locator('.tree-duration').filter({hasText:'tool changes'});
+  await duration.waitFor();
+  assert.ok(await duration.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el.parentNode);
+    const lines = [...range.getClientRects()];
+    return lines.every((r) => r.top === lines[0].top && r.right <= el.closest('.tree').getBoundingClientRect().right);
+  }), 'the mold operation count and both times fit on one line at 1440 px');
   const jobId = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')).jobId);
   const url = new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url());
   const snapshot = async () => (await page.request.get(url.href)).json();

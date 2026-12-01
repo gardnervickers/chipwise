@@ -296,31 +296,6 @@ pub(crate) fn run(
     inputs: JobInputs<'_>,
     stock: &JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let finishing = crate::finish_selection::supports_kind(&operation.kind);
-    if !finishing
-        && let Some(key) = [
-            "boundary",
-            "containment",
-            "avoid",
-            "height",
-            "slope_from_deg",
-            "slope_to_deg",
-        ]
-        .into_iter()
-        .find(|key| {
-            operation
-                .overrides
-                .get(*key)
-                .is_some_and(|value| !value.is_null())
-        })
-    {
-        let reason = if key == "containment" && operation.kind == "outside_profile" {
-            "Contour containment requires the shared Selection API".to_owned()
-        } else {
-            format!("{key} is unsupported for {}", operation.kind)
-        };
-        return Err(input_error(operation, reason));
-    }
     let JobInputs {
         part,
         job,
@@ -424,7 +399,7 @@ pub(crate) fn run(
         };
         if operation.kind == "edge_chamfer" {
             chamfer::checked_path(op, input)
-        } else if finishing {
+        } else if crate::finish_selection::supports_kind(&operation.kind) {
             let (path, trimmed) = chain::plan_finishing(op, input)?;
             let mut planned = PlannedOperation::with_path(path, op.allowance);
             planned.execution = Some(OperationExecution {

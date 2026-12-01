@@ -527,6 +527,9 @@ fn plan_inner(
     registry: &engine::NextRegistry,
     final_stock: bool,
 ) -> Result<Planned, String> {
+    for op in &mut job.operations {
+        finish_selection::normalize_slopes(&mut op.overrides);
+    }
     job.validate(&part.sha256)?;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
@@ -682,19 +685,31 @@ fn plan_inner(
                 .ok_or("operation is missing from the job")?;
             let operation = &job.operations[operation_index];
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
-            let operation_index_result =
-                if !operation.enabled || !registry.supports(&operation.kind) {
-                    Ok(None)
-                } else if let Some(mount) = &mount {
-                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
-                } else if operation.orientation.is_some() {
-                    Err(engine::NextPlanError::Input {
-                        operation: id.clone(),
-                        message: "Indexed operations require a rotary profile with TCP".into(),
-                    })
-                } else {
-                    Ok(None)
-                };
+            let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
+                operation.overrides.get(key)
+            });
+            if let Some((_, reason)) = selection_issues.first() {
+                target["refusal"] = json!(reason);
+                outcome["diagnostic"] = json!({
+                    "code":"invalid_selection", "stage":"Selection", "detail":reason,
+                    "settings":selection_issues.iter().cloned().collect::<BTreeMap<_,_>>()
+                });
+            }
+            let operation_index_result = if !operation.enabled
+                || !registry.supports(&operation.kind)
+                || !selection_issues.is_empty()
+            {
+                Ok(None)
+            } else if let Some(mount) = &mount {
+                engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+            } else if operation.orientation.is_some() {
+                Err(engine::NextPlanError::Input {
+                    operation: id.clone(),
+                    message: "Indexed operations require a rotary profile with TCP".into(),
+                })
+            } else {
+                Ok(None)
+            };
             let (index, operation_setup) = match operation_index_result {
                 Ok(Some(index)) if !target["refusal"].is_string() => {
                     match engine::indexed::prepare(
@@ -757,6 +772,11 @@ fn plan_inner(
             let operation = &job.operations[operation_index];
             let mut planning = None;
             let planned = match registry.planner(&operation.kind) {
+                _ if operation.enabled && !selection_issues.is_empty() => {
+                    outcome["status"] = json!("refused");
+                    outcome["reason"] = target["refusal"].clone();
+                    None
+                }
                 Err(error) => {
                     if operation.enabled {
                         outcome["status"] = json!("unavailable");

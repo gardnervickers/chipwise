@@ -123,7 +123,7 @@ export function tree(s) {
   const updating = s.planning || s.pending;
   const timed = !updating && s.job.planRevision !== null;
   const findings = !updating && s.verified && s.verification?.rev === s.job.rev ? simulationProblems(s) : [];
-  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · ${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total}${changes ? ` + ${time(changes)} tool changes` : ''}`}</p>
+  return `<header class="list-head"><h1>Toolpaths</h1><p>${countLabel(allOps(s.job).length,'operation')}${unavailable || !timed ? '' : ` · <span class="tree-duration">${previousTotal && previousTotal !== total ? previousTotal + ' → ' : ''}${total}${changes ? ` + ${time(changes)} tool changes` : ''}</span>`}</p>
     ${unavailable ? `<p role="status">${h(unavailable)}</p>` : ''}</header>
     <div class="pbody op-list" role="listbox" aria-label="Setups and operations">${s.job.setups.map((setup,i) => `<section role="group" aria-label="${h(setup.name)}">
     <ul class="ops" role="presentation"><li role="presentation"><button type="button" role="option" id="tree-setup-${h(setup.id)}" data-action="select-setup" data-value="${h(setup.id)}"
@@ -301,7 +301,7 @@ export function viewportControls(s) {
     ${popover('layers','Layers',layerItems + (legend ? `<ul class="path-key" aria-label="Toolpath colours">${legend}</ul>` : ''))}</div><div class="scene-tools">${popover('camera',`View · ${s.camera}`,cameras+reference)}</div></div>
     ${s.drawing ? '<p class="view-note note">Drag a rectangle in the top view. Press Escape to cancel.</p>' : ''}
     ${s.panel ? (panelMode ? `<div class="ctxbar"><div class="t" role="status">
-      <b>Pick ${h(panelMode.toLowerCase())}</b> · Click to add or remove · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
+      ${s.panel.key === 'axis' ? '<b>Pick a face for the tool axis</b> · Click another face to change' : `<b>Pick ${h(panelMode.toLowerCase())}</b> · Click to add or remove`} · Esc cancels</div></div>` : '') : context ? `<div class="ctxbar">
       <div class="t" role="status"><b>${picking ? `Pick ${s.selectionMode.toLowerCase()} · ` : ''}${count} selected</b>
       ${h(count ? names.join(' · ') + (count > names.length ? ' …' : '') : picking ? 'Click geometry to toggle it.' : 'Vertex')}
       ${count || (!s.geometryPick && picking) ? link(picking && !s.geometryPick ? 'Exit picking' : 'Clear','clear-selection') : ''}</div>

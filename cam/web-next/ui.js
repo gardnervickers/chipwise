@@ -6,7 +6,7 @@ export const titleCase = (text = '') => text.replace(/([a-z])([A-Z])/g, '$1 $2')
 export const displayNumber = (value, digits) => Number.isFinite(value) ? Number(value.toFixed(digits)) : value;
 // Use the same precision on editable controls, calculated readouts and reset suggestions.
 // Formatting leaves the job snapshot intact. Only a user edit commits a new quantity.
-function quantity(value, unit) {
+export function quantity(value, unit) {
   if (!Number.isFinite(value)) return value;
   switch (unit?.trim()) {
     case 'rpm': case 'mm/min': return Math.round(value);
@@ -15,6 +15,8 @@ function quantity(value, unit) {
   }
 }
 export const fmt = (value, suffix = '') => value == null ? '—' : `${quantity(value,suffix)}${suffix}`;
+export const calculatedValue = (param, fallback) =>
+  (param?.source === 'override' ? param.calc : param?.value) ?? fallback;
 export function time(value) {
   if (typeof value === 'string') return value;
   if (!Number.isFinite(value)) return '—';
@@ -35,7 +37,7 @@ export const note = (text, style = '') => `<p class="note ${style}">${h(text)}</
 export const choices = (...items) => items.map((item) => typeof item === 'string' ? [item, item] : item);
 const bindings = (binding) => binding ? ` data-bind="${h(binding)}"` : '';
 
-export function control(id, label, value, { type = 'text', options, unit = '', bind, min, max, invalid, source, extra = '', disabled } = {}) {
+export function control(id, label, value, { type = 'text', options, unit = '', bind, min, max, invalid, source, placeholder, extra = '', disabled } = {}) {
   const attrs = `id="${h(id)}" name="${h(id)}" aria-label="${h(unit ? `${label} (${unit})` : label)}"${bindings(bind)}${invalid ? ' aria-invalid="true"' : ''}${disabled ? ' disabled' : ''} ${extra}`;
   if (options) {
     const option = ([key, name, unavailable]) => `<option value="${h(key)}"${String(key) === String(value) ? ' selected' : ''}${unavailable ? ' disabled' : ''}>${h(name)}</option>`;
@@ -45,7 +47,7 @@ export function control(id, label, value, { type = 'text', options, unit = '', b
       ${options.map((item) => Array.isArray(item) ? option(item) : `<optgroup label="${h(item.label)}">${item.options.map(option).join('')}</optgroup>`).join('')}
     </select>`;
   }
-  return `<input type="${type}" ${attrs} value="${h(type === 'number' && !invalid ? quantity(value,unit) : value)}" class="${invalid ? 'err' : source === 'override' ? 'ovr' : ''}"
+  return `<input type="${type}" ${attrs}${placeholder == null ? '' : ` placeholder="${h(quantity(placeholder,unit))}"`} value="${h(type === 'number' && !invalid ? quantity(value,unit) : value)}" class="${invalid ? 'err' : source === 'override' ? 'ovr' : ''}"
     ${type === 'number' ? `step="any"${min == null ? '' : ` min="${min}"`}${max == null ? '' : ` max="${max}"`}` : ''}>`;
 }
 

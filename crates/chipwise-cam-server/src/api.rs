@@ -145,6 +145,7 @@ async fn asset(uri: Uri) -> Response {
         "views.js",
         "operations.js",
         "geometry-panels.js",
+        "axis-panel.js",
         "surface-panels.js",
         "selection-preview.js",
         "target-panel.js",
@@ -580,9 +581,6 @@ async fn mutate(
             "restore" => {
                 draft =
                     serde_json::from_value::<Draft>(edit.body).map_err(ApiError::internal_json)?;
-                draft
-                    .validate_finish_selections()
-                    .map_err(ApiError::invalid)?;
                 if draft.engine.step.sha256 != part.sha256 {
                     return Err(ApiError::invalid(
                         "Job file SHA-256 does not match the uploaded STEP",

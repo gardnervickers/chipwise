@@ -23,6 +23,10 @@ async function openFixture(page,url,jobId,noVolume) {
       {...ops[0],id:'disabled',n:3,name:'Skipped cut',enabled:false,time:0});
     await route.fulfill({response,json:job});
   });
+  await page.route('**/api/machines',async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({response,json:(await response.json()).map((machine) => ({...machine,rotaryAxes:['B']}))});
+  });
   await page.route('**/features?*',async (route) => {
     const response = await route.fetch();
     const features = await response.json();
@@ -144,6 +148,39 @@ async function checkSelection(page) {
   await page.setViewportSize({width:1360,height:900});
 }
 
+async function checkAxisPicking(page,point) {
+  const before = await page.evaluate(() => window.workbench.s.job.rev);
+  const requests = [];
+  await page.route('**/axis-preview',async (route) => {
+    const body = route.request().postDataJSON();
+    assert.equal(route.request().headers()['if-match'],String(before));
+    requests.push(body);
+    const refused = body.face && !body.flip;
+    const axis = body.face ? [refused ? -1 : 1,0,0] : [0,0,1];
+    await route.fulfill({json:{rev:before,axis,nearestAxis:refused ? [0,0,1] : axis,
+      errorDeg:refused ? 90 : 0,inTravel:!refused,previousAngles:{B:0},angles:{B:refused ? 0 : 90},
+      orientation:body.face ? {kind:'tool_axis',axis} : body.orientation}});
+  });
+  await page.locator('[data-action="open-panel"][data-value="axis"]').click();
+  await page.getByRole('radio',{name:'Face normal',exact:true}).click();
+  await page.getByText('Pick a face for the tool axis',{exact:true}).waitFor();
+  await page.mouse.click(point.x,point.y);
+  const inspector = page.locator('#inspector');
+  await inspector.getByText('Nearest rotary B',{exact:true}).waitFor();
+  assert.equal(await inspector.getByRole('button',{name:'Apply and plan'}).isEnabled(),false);
+  await inspector.getByRole('button',{name:'Flip',exact:true}).click();
+  await inspector.locator('[data-action="apply-panel"]:enabled').waitFor();
+  assert.deepEqual(requests.slice(-2),[{face:'F1',flip:false},{face:'F1',flip:true}]);
+  await inspector.getByRole('radio',{name:'Angles',exact:true}).click();
+  assert.equal(await inspector.locator('#index-B').inputValue(),'90');
+  await inspector.locator('#index-B').fill('42');
+  await inspector.locator('[data-action="apply-panel"]:enabled').waitFor();
+  assert.deepEqual(requests.at(-1),{orientation:{kind:'rotary',b:42}});
+  await inspector.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(await page.evaluate(() => window.workbench.s.job.rev),before);
+  await page.unroute('**/axis-preview');
+}
+
 async function checkPicking(page,noVolume) {
   await row(page,'op-1').click();
   await page.locator('#view-camera > summary').click();
@@ -231,6 +268,7 @@ async function checkPicking(page,noVolume) {
   await cancel.click();
   await faces.getByText('Whole part (auto)',{exact:true}).waitFor();
   assert.deepEqual((await sample()).pixel,solid.pixel);
+  if (!noVolume) await checkAxisPicking(page,editing);
   await row(page,'op-2').click();
   await page.locator('[data-action="open-panel"][data-value="compensation"]').click();
   await page.locator('[data-action="wear-mode"][data-value="wear"]').click();

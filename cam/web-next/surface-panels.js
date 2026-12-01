@@ -100,6 +100,7 @@ export function boundaryControls(s, draft, editable, legacyEditable) {
 
 export function geometryPickMode(panel) {
   const draft = panel?.draft;
+  if (panel?.key === 'axis' && draft.mode === 'face') return 'Faces';
   if (panel?.key === 'boundary' && draft.mode === 'edgeLoop') return 'Edges';
   return panel?.key === 'limits' && Array.isArray(draft.avoid?.[draft.zone]?.faces) ? 'Faces' : null;
 }
