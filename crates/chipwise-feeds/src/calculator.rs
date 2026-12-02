@@ -396,7 +396,20 @@ pub(crate) fn resolve_adjusted_surface_speed(
     let effective = if let Some(limited) =
         machine_limited_surface_speed(milling_range, &profiles.tool, &profiles.machine)
     {
-        warnings.push(format!("Spindle maximum {:.0} rpm limits cutting speed to {:.1} m/min, below the profile range {:.1}-{:.1} m/min; chipload is kept within its profile range.",profiles.machine.max_rpm,limited.maximum,milling_range.minimum,milling_range.maximum));
+        let rpm = profiles.machine.max_rpm;
+        let maximum = limited.maximum;
+        let note = if maximum < milling_range.minimum {
+            format!(
+                "Spindle maximum {rpm:.0} rpm limits cutting speed to {maximum:.1} m/min, below the profile minimum of {:.1} m/min.",
+                milling_range.minimum
+            )
+        } else {
+            format!(
+                "Spindle maximum {rpm:.0} rpm lowers the profile's upper cutting speed bound from {:.1} to {maximum:.1} m/min.",
+                milling_range.maximum
+            )
+        };
+        warnings.push(note);
         limited
     } else {
         milling_range
@@ -449,7 +462,10 @@ pub fn slowed_surface_speed(
 }
 pub fn slowed_speed_warning(range: Range, tool: &ToolProfile, machine: &MachineProfile) -> String {
     let rpm = range.minimum * 1000.0 / (PI * tool.diameter_mm);
-    format!("No cut fits at the spindle's top speed of {:.0} rpm, so the speed may drop to {rpm:.0} rpm ({:.0} m/min), where the spindle has more torque. The catalog speed is above this spindle's reach either way.",machine.max_rpm,range.minimum)
+    format!(
+        "No cut fits in the spindle-limited speed range (up to {:.0} rpm). The speed may drop to {rpm:.0} rpm ({:.0} m/min), where the spindle has more torque.",
+        machine.max_rpm, range.minimum
+    )
 }
 
 pub fn calculate(
