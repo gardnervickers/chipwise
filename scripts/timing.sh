@@ -29,8 +29,32 @@ steps=(
     "-p chipwise-cam-server --test api manifold_verifies_with_top_roughing_enabled"
 )
 
+# Wall-clock budgets only mean something on a quiet host. Wait for the
+# one-minute load average to drop below TIMING_MAX_LOAD before each step,
+# for at most TIMING_MAX_WAIT seconds in total, and log the load used.
+max_load="${TIMING_MAX_LOAD:-12}"
+max_wait="${TIMING_MAX_WAIT:-1800}"
+waited=0
+wait_for_quiet() {
+    local load
+    while :; do
+        read -r load _ </proc/loadavg
+        if awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l < m) }'; then
+            echo "timing: load $load"
+            return
+        fi
+        if ((waited >= max_wait)); then
+            echo "timing: load $load is still at or above $max_load after ${waited} s; running anyway"
+            return
+        fi
+        sleep 15
+        waited=$((waited + 15))
+    done
+}
+
 export CHIPWISE_ENFORCE_PLAN_BUDGET=1
 for step in "${steps[@]}"; do
+    wait_for_quiet
     read -ra args <<<"$step"
     filters=() extra=()
     for arg in "${args[@]}"; do
