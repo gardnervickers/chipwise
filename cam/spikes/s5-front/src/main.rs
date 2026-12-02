@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{eval::Metrics, section::Level};
 
-const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir>\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
+const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir> [--fronts distance|poisson|harmonic|field]\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
 
 #[derive(Deserialize)]
 struct LevelDump {
@@ -67,7 +67,25 @@ fn run() -> Result<(), Box<dyn Error>> {
             evaluate_directory(input, &out)
         }
         [command, input, out] if command == Path::new("eval") => evaluate_directory(input, out),
-        [command, input, out] if command == Path::new("plan") => plan_directory(input, out),
+        [command, input, out] if command == Path::new("plan") => {
+            plan_directory(input, out, plan::FrontMode::default())
+        }
+        [command, input, out, flag, mode]
+            if command == Path::new("plan") && flag == Path::new("--fronts") =>
+        {
+            let name = mode.to_str().ok_or(USAGE)?;
+            if !matches!(name, "distance" | "poisson" | "harmonic" | "field") {
+                return Err(USAGE.into());
+            }
+            plan_directory(
+                input,
+                out,
+                plan::FrontMode {
+                    poisson: matches!(name, "poisson" | "field"),
+                    harmonic: matches!(name, "harmonic" | "field"),
+                },
+            )
+        }
         [command, input, out, options @ ..] if command == Path::new("compare") => {
             let mut options = options.iter();
             let mut requested = Vec::new();
@@ -105,13 +123,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn plan_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
+fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
     fs::create_dir_all(out)?;
     for (index, file) in &files {
         let dump = read_level(*index, file)?;
-        let planned =
-            plan::plan(&dump.level).map_err(|err| format!("{}: {err}", file.display()))?;
+        let planned = plan::plan_with_fronts(&dump.level, mode)
+            .map_err(|err| format!("{}: {err}", file.display()))?;
         write_json(&after_file(out, *index), &planned)?;
         println!("Planned level {index}");
     }

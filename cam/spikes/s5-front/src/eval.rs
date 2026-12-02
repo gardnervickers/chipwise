@@ -872,9 +872,12 @@ fn replay(
     result.metrics.retract_groups = result.metrics.lifts;
     result.metrics.est_cycle_s =
         result.metrics.cut_s + result.metrics.link_s + result.metrics.rapid_s;
+    let reachable = Mask::dilated(lattice, &section.centre_domain_polylines, radius);
+    if section.local_refinement {
+        material.intersect(&reachable);
+    }
     result.metrics.total_residue_mm2 = material.count() as f64 * cell_area;
     material.subtract(&retained_buffer);
-    let reachable = Mask::dilated(lattice, &section.centre_domain_polylines, radius);
     material.intersect(&reachable);
     result.metrics.reachable_residue_mm2 = material.count() as f64 * cell_area;
     result.reachable_residue_spans = material.horizontal_spans();

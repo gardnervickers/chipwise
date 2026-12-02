@@ -12,7 +12,7 @@ use super::{
 
 const FRONT_LAYERS: usize = 64;
 
-fn contains(ring: &[Point], p: Point) -> bool {
+pub(super) fn contains(ring: &[Point], p: Point) -> bool {
     ring.iter()
         .zip(ring.iter().cycle().skip(1))
         .filter(|&(a, b)| {
@@ -26,7 +26,7 @@ fn contains(ring: &[Point], p: Point) -> bool {
 
 /// Put successive contours on a common seam ray before matching by
 /// arc length. A fixed seam keeps the blend from walking around the wall.
-fn align_at_seam(points: &[Point], seed: Point, ray: Point) -> Option<Vec<Point>> {
+pub(super) fn align_at_seam(points: &[Point], seed: Point, ray: Point) -> Option<Vec<Point>> {
     let axis = left(ray);
     let (i, at) = (0..points.len())
         .filter_map(|i| {
@@ -43,13 +43,13 @@ fn align_at_seam(points: &[Point], seed: Point, ray: Point) -> Option<Vec<Point>
     Some(std::iter::once(at).chain(rest).collect())
 }
 
-struct ArcLength<'a> {
+pub(super) struct ArcLength<'a> {
     points: &'a [Point],
     stations: Vec<f64>,
 }
 
 impl<'a> ArcLength<'a> {
-    fn new(points: &'a [Point]) -> Self {
+    pub(super) fn new(points: &'a [Point]) -> Self {
         let mut stations = vec![0.0];
         for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
             stations.push(stations.last().unwrap() + distance(a, b));
@@ -57,7 +57,7 @@ impl<'a> ArcLength<'a> {
         Self { points, stations }
     }
 
-    fn at(&self, fraction: f64) -> Point {
+    pub(super) fn at(&self, fraction: f64) -> Point {
         let t = fraction * self.stations.last().unwrap();
         let i = self.stations.partition_point(|&s| s < t).saturating_sub(1);
         let a = self.stations[i];
@@ -269,22 +269,20 @@ impl Planner<'_> {
     }
 
     pub(super) fn clear_entry_fronts(&mut self) {
-        if !self.clear_exterior_wall() {
-            for component in 0..self.components {
-                if self
-                    .field
-                    .remaining
-                    .iter()
-                    .zip(&self.labels)
-                    .enumerate()
-                    .any(|(i, (&stock, &label))| {
-                        stock
-                            && label == component
-                            && self.field.near_open(self.field.index_point(i), self.radius)
-                    })
-                {
-                    self.clear_component(component);
-                }
+        for component in self.stock_region_order() {
+            if self
+                .field
+                .remaining
+                .iter()
+                .zip(&self.labels)
+                .enumerate()
+                .any(|(i, (&stock, &label))| {
+                    stock
+                        && label == component
+                        && self.field.near_open(self.field.index_point(i), self.radius)
+                })
+            {
+                self.clear_component(component);
             }
         }
     }
@@ -698,15 +696,15 @@ impl Planner<'_> {
 
     fn commit_pocket(&mut self, mut trial: Trial) {
         self.extend_pocket_exit(&mut trial);
-        let start = trial.chain[0];
-        if !matches!(trial.join, Join::Continue)
-            && let Some(mut route) = self.pocket_link(start, trial.chain.get(1).copied())
-        {
-            route.pop();
-            trial.join = Join::Down;
-            trial.return_link = route;
-        } else if !matches!(trial.join, Join::Continue) {
-            trial.join = Join::Lift(None);
+        if super::link::legacy_links() && !matches!(trial.join, Join::Continue) {
+            let start = trial.chain[0];
+            if let Some(mut route) = self.pocket_link(start, trial.chain.get(1).copied()) {
+                route.pop();
+                trial.join = Join::Down;
+                trial.return_link = route;
+            } else {
+                trial.join = Join::Lift(None);
+            }
         }
         self.commit(trial);
     }

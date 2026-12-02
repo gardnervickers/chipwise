@@ -1,15 +1,25 @@
 //! Stay-down routing through the stock left by committed cuts.
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{cmp::Reverse, collections::BinaryHeap, sync::OnceLock};
 
 use crate::{
     eval::path_seconds,
     section::{MoveKind, PathPoint, Point},
 };
 
-use super::{LINK_MARGIN, Planner, Stage, Work, geometry::distance};
+use super::{
+    EPS, Join, LINK_MARGIN, Planner, Shape, Stage, Trial, Work,
+    geometry::{distance, lerp},
+};
 
 const MAX_EXPANSIONS: usize = 20_000;
+const CHORD_TOLERANCE: f64 = 0.02;
+
+/// Retain the run 7 link policy for the controlled comparison.
+pub(super) fn legacy_links() -> bool {
+    static LEGACY: OnceLock<bool> = OnceLock::new();
+    *LEGACY.get_or_init(|| std::env::var_os("S5_LEGACY_LINKS").is_some_and(|value| value == "1"))
+}
 
 impl Planner<'_> {
     /// The endpoints and the entire swept capsule must pass the same
@@ -31,7 +41,10 @@ impl Planner<'_> {
         } else if let Some(route) = self.retrace_link(from, to) {
             (route, Work::RetracedLinks)
         } else {
-            (self.lattice_link(from, to)?, Work::LatticeLinks)
+            (
+                self.lattice_link(from, to, self.radius * 0.5, MAX_EXPANSIONS)?,
+                Work::LatticeLinks,
+            )
         };
         if self.down_is_faster(&route, next) {
             self.profile.count(work);
@@ -40,6 +53,54 @@ impl Planner<'_> {
             self.profile.count(Work::SlowerLinks);
             None
         }
+    }
+
+    /// Only search for a return once the next cut has been selected. Rejected
+    /// cut candidates cannot consume the shared route search budget.
+    pub(super) fn prefer_stay_down(&self, trial: &mut Trial, start: Point) {
+        if legacy_links()
+            || !matches!(trial.join, Join::Lift(None))
+            || !(trial.front || trial.shape == Shape::Front)
+        {
+            return;
+        }
+        let Some(current) = self
+            .path
+            .last()
+            .filter(|p| (p.z_chart_depth - self.level.depth).abs() <= EPS)
+        else {
+            return;
+        };
+        let from = current.xy();
+        if from == start {
+            trial.join = Join::ClearRapid;
+            return;
+        }
+        if !self.pocket_link_clear(from, from) || !self.pocket_link_clear(start, start) {
+            self.profile.count(Work::BlockedLinkEndpoints);
+            return;
+        }
+
+        let _timer = self.profile.measure(Stage::Links);
+        let (mut route, work) = if self.pocket_link_clear(from, start) {
+            (vec![start], Work::DirectLinks)
+        } else if let Some(route) = self
+            .lattice_link(from, start, self.radius * 0.5, 750)
+            .or_else(|| self.lattice_link(from, start, self.radius / 8.0, 1_500))
+        {
+            (route, Work::LatticeLinks)
+        } else if let Some(route) = self.retrace_link(from, start) {
+            (self.shortcut_link(from, &route), Work::RetracedLinks)
+        } else {
+            return;
+        };
+        route = self.round_link(from, &route);
+        route.pop();
+        trial.return_link = route;
+        // The independent replay certifies same-depth Rapid with the same
+        // inflated cutter capsule as a fed Link.
+        trial.join = Join::ClearRapid;
+        self.profile.count(work);
     }
 
     fn down_is_faster(&self, route: &[Point], next: Option<Point>) -> bool {
@@ -92,12 +153,24 @@ impl Planner<'_> {
         None
     }
 
-    fn lattice_link(&self, from: Point, to: Point) -> Option<Vec<Point>> {
-        let pitch = self.radius * 0.5;
+    fn lattice_link(
+        &self,
+        from: Point,
+        to: Point,
+        pitch: f64,
+        search_budget: usize,
+    ) -> Option<Vec<Point>> {
+        let max = search_budget.min(MAX_EXPANSIONS.saturating_sub(self.profile.link_nodes.get()));
+        if max == 0 {
+            return None;
+        }
         let f = &self.field;
         let width = (f.width as f64 * f.pitch / pitch).ceil() as usize;
         let height = (f.height as f64 * f.pitch / pitch).ceil() as usize;
-        let goal = width * height;
+        let goal = width.saturating_mul(height);
+        if goal > 300_000 {
+            return None;
+        }
         let point = |id| {
             if id == goal {
                 to
@@ -130,7 +203,6 @@ impl Planner<'_> {
                 }
             }
         }
-        let max = MAX_EXPANSIONS.saturating_sub(self.profile.link_nodes.get());
         for _ in 0..max {
             let Reverse((_, g, i)) = pending.pop()?;
             if g != best[i] {
@@ -194,5 +266,56 @@ impl Planner<'_> {
             from = to;
         }
         result
+    }
+
+    fn round_link(&self, from: Point, route: &[Point]) -> Vec<Point> {
+        let corners: Vec<_> = std::iter::once(from).chain(route.iter().copied()).collect();
+        let mut result = Vec::new();
+        let mut previous = from;
+        for pair in corners.windows(3) {
+            let [a, b, c] = [pair[0], pair[1], pair[2]];
+            let incoming = distance(a, b);
+            let outgoing = distance(b, c);
+            let mut rounded = None;
+            if incoming > EPS && outgoing > EPS {
+                for trim in [0.2 * self.radius, 0.07 * self.radius] {
+                    let trim = trim.min(0.25 * incoming.min(outgoing));
+                    let entry = lerp(b, a, trim / incoming);
+                    let exit = lerp(b, c, trim / outgoing);
+                    let steps = ((0.5 * trim / CHORD_TOLERANCE).sqrt().ceil() as usize).max(2);
+                    let points: Vec<_> = (0..=steps)
+                        .map(|i| {
+                            let t = i as f64 / steps as f64;
+                            lerp(lerp(entry, b, t), lerp(b, exit, t), t)
+                        })
+                        .collect();
+                    if self.pocket_link_clear(previous, entry)
+                        && points
+                            .windows(2)
+                            .all(|w| self.pocket_link_clear(w[0], w[1]))
+                    {
+                        rounded = Some(points);
+                        break;
+                    }
+                }
+            }
+            if let Some(points) = rounded {
+                previous = *points.last().unwrap();
+                result.extend(points);
+            } else {
+                previous = b;
+                result.push(b);
+            }
+        }
+        result.push(*route.last().unwrap());
+        if std::iter::once(from)
+            .chain(result.iter().copied())
+            .zip(result.iter().copied())
+            .all(|(a, b)| self.pocket_link_clear(a, b))
+        {
+            result
+        } else {
+            route.to_vec()
+        }
     }
 }

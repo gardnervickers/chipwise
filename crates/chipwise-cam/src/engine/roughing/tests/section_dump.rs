@@ -4,9 +4,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use chipwise_camcore::{
+    pattern::Pass,
+    pipeline::{PlanErrorKind, Stage},
+};
 use chipwise_geom::{
     Chart, ChartPoint, Part as PartFrame, Point2, Point3, PointIn, Rigid,
     plane2d::{ClassifiedEdge2, EdgeKind, Seg2},
@@ -28,6 +32,15 @@ const DEPTH_MATCH_MM: f64 = 1e-3;
 const ORIENTATION: &str = "ccw_outer_cw_holes";
 const KERNEL_LEVEL_SCOPE: &str = "isolated operation from section request through linking; shared full-schedule work and inter-level transitions are excluded";
 
+// Use the production rule on the exact section inputs recorded by the pattern.
+// The family callback alone sees each section before this rule limits its centres.
+#[path = "../../../../../chipwise-ops-prismatic/src/adaptive/refinement.rs"]
+mod refinement;
+
+fn error(ctx: &PatternCtx<'_>, kind: PlanErrorKind, message: impl Into<String>) -> PlanError {
+    PlanError::new(ctx.op, Stage::Pattern, None, kind, message)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SectionSource {
@@ -42,6 +55,15 @@ struct RecordedSection {
     source: SectionSource,
     section_wall_ms: Option<f64>,
     kernel_level_ms: Option<f64>,
+    refined_domain: Option<Region2>,
+}
+
+impl RecordedSection {
+    fn centre_domain(&self) -> &Region2 {
+        self.refined_domain
+            .as_ref()
+            .unwrap_or(&self.section.centre_domain)
+    }
 }
 
 struct SectionCall {
@@ -100,6 +122,7 @@ impl LevelFamily for Recording<'_> {
             source,
             section_wall_ms,
             kernel_level_ms: None,
+            refined_domain: None,
         });
         Ok(section)
     }
@@ -125,6 +148,7 @@ impl LevelFamily for Recording<'_> {
                 source: SectionSource::Floor,
                 section_wall_ms: None,
                 kernel_level_ms: None,
+                refined_domain: None,
             }));
         Ok(sections)
     }
@@ -148,6 +172,79 @@ impl LevelFamily for Recording<'_> {
 
     fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
         self.inner.lift(ctx, at, depth)
+    }
+}
+
+struct CachedSections<'a>(&'a RecordedLevels);
+
+impl LevelFamily for CachedSections<'_> {
+    fn levels(
+        &self,
+        _ctx: &PatternCtx<'_>,
+        _params: &RoughingParams,
+    ) -> Result<Vec<RoughingLevel>, PlanError> {
+        Ok(self.0.schedule.clone())
+    }
+
+    fn section(
+        &self,
+        _ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        _params: &RoughingParams,
+    ) -> Result<AdaptiveSection, PlanError> {
+        Ok(self
+            .0
+            .sections
+            .iter()
+            .find(|record| record.level == level && record.source != SectionSource::Floor)
+            .expect("Refinement must request the same recorded sections")
+            .section
+            .clone())
+    }
+}
+
+struct CaptureRefinedDomains<'a> {
+    adaptive: &'a Adaptive<'a>,
+    recording: &'a Recording<'a>,
+    readback_time: OnceLock<Duration>,
+}
+
+impl Pattern for CaptureRefinedDomains<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let passes = self.adaptive.generate(ctx)?;
+        if self.recording.refines_sloping_pockets() {
+            let started = Instant::now();
+            let mut data = self.recording.data.lock().unwrap();
+            let cached = CachedSections(&data);
+            let base: Vec<_> = data
+                .schedule
+                .iter()
+                .map(|level| {
+                    &data
+                        .sections
+                        .iter()
+                        .find(|record| {
+                            record.level == *level && record.source == SectionSource::Base
+                        })
+                        .expect("Adaptive must record each base section")
+                        .section
+                })
+                .collect();
+            let strategy = Adaptive {
+                levels: &cached,
+                ..*self.adaptive
+            };
+            let refined = refinement::levels(ctx, &strategy, &data.schedule, &base)?;
+            for (level, section) in refined {
+                for record in &mut data.sections {
+                    if record.level == level && record.source == SectionSource::Additional {
+                        record.refined_domain = Some(section.centre_domain.clone());
+                    }
+                }
+            }
+            self.readback_time.set(started.elapsed()).unwrap();
+        }
+        Ok(passes)
     }
 }
 
@@ -258,6 +355,7 @@ struct RecordedPlan {
     frame: Rigid<Chart, PartFrame>,
     started: Instant,
     ended: Instant,
+    readback_time: Duration,
     params: RoughingParams,
     data: RecordedLevels,
 }
@@ -451,7 +549,12 @@ impl NextPlanner for RecordingPlanner {
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
         };
-        let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
+        let capture = CaptureRefinedDomains {
+            adaptive: &adaptive,
+            recording: &recording,
+            readback_time: OnceLock::new(),
+        };
+        let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &capture };
         let mut options = link_options();
         options.local_stock_clearance = region.is_some();
         if !floor_levels.is_empty() {
@@ -501,12 +604,20 @@ impl NextPlanner for RecordingPlanner {
         let full_moves = chart_moves(planned.path.as_ref().unwrap(), frame);
         let mut timings = Vec::with_capacity(data.sections.len());
         for record in &data.sections {
-            if !full_moves.iter().any(|motion| {
-                motion.kind == MoveKind::Cut
-                    && motion
-                        .points
-                        .iter()
-                        .all(|p| (record.level.depth - p.z).abs() <= DEPTH_MATCH_MM)
+            if !full_moves.iter().enumerate().any(|(i, motion)| {
+                let at_depth = |p: &Point3| (record.level.depth - p.z).abs() <= DEPTH_MATCH_MM;
+                match motion.kind {
+                    MoveKind::Cut => motion.points.iter().all(at_depth),
+                    MoveKind::Ramp => {
+                        (record.source != SectionSource::Additional
+                            || record.refined_domain.is_some())
+                            && motion.points.last().is_some_and(at_depth)
+                            && full_moves.get(i + 1).is_none_or(|next| {
+                                !matches!(next.kind, MoveKind::Ramp | MoveKind::Plunge)
+                            })
+                    }
+                    _ => false,
+                }
             }) {
                 timings.push(None);
                 continue;
@@ -563,6 +674,7 @@ impl NextPlanner for RecordingPlanner {
             frame,
             started,
             ended,
+            readback_time: capture.readback_time.get().copied().unwrap_or_default(),
             params,
             data,
         });
@@ -624,7 +736,9 @@ fn edge_points(edge: &ClassifiedEdge2) -> Vec<[f64; 2]> {
         .collect()
 }
 
-fn section_json(section: &AdaptiveSection) -> Value {
+fn section_json(record: &RecordedSection) -> Value {
+    let section = &record.section;
+    let domain = record.centre_domain();
     let edges: Vec<_> = section
         .edges
         .iter()
@@ -645,8 +759,9 @@ fn section_json(section: &AdaptiveSection) -> Value {
         "approach_stock_polylines": section.approach_stock.as_ref().map(polylines),
         "removable": section.removable,
         "removable_polylines": polylines(&section.removable),
-        "centre_domain": section.centre_domain,
-        "centre_domain_polylines": polylines(&section.centre_domain),
+        "centre_domain": domain,
+        "centre_domain_polylines": polylines(domain),
+        "local_refinement": record.refined_domain.is_some(),
         "protected": section.protected,
         "protected_polylines": polylines(&section.protected),
         "wall_offset": section.wall_offset,
@@ -735,7 +850,7 @@ fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<
                 .map(|(index, section)| {
                     // Allow the declared chord deviation when a chord approaches
                     // a hole boundary. Sample chord middles as well as vertices.
-                    let domain = &section.section.centre_domain;
+                    let domain = section.centre_domain();
                     let middle = motion.points.windows(2).map(|p| p[0].midpoint(p[1]));
                     let outside = motion
                         .points
@@ -770,9 +885,61 @@ fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<
         destinations.push(level);
     }
 
+    // A narrow pocket can be cleared by its ramp alone. Recognize a complete
+    // ramp group ending in its legal floor before assigning the surrounding
+    // positioning moves by the next cutting destination.
+    let mut previous = 0;
+    let mut index = 0;
+    while index < moves.len() {
+        if let Some(level) = destinations[index] {
+            previous = level;
+        }
+        if moves[index].kind != MoveKind::Ramp {
+            index += 1;
+            continue;
+        }
+        let end = index
+            + moves[index..]
+                .iter()
+                .take_while(|motion| matches!(motion.kind, MoveKind::Ramp | MoveKind::Plunge))
+                .count();
+        let tip = *moves[end - 1].points.last().unwrap();
+        let next_cut = destinations[end..]
+            .iter()
+            .flatten()
+            .next()
+            .copied()
+            .unwrap_or(sections.len());
+        if let Some(level) = (previous..next_cut)
+            .filter(|&level| {
+                let section = &sections[level];
+                (section.source != SectionSource::Additional || section.refined_domain.is_some())
+                    && (section.level.depth - tip.z).abs() <= DEPTH_MATCH_MM
+                    && section
+                        .centre_domain()
+                        .signed_clearance_within(tip.truncate(), 2.0 * CHORD_ERROR_MM)
+                        >= -CHORD_ERROR_MM
+            })
+            .min_by(|&a, &b| {
+                (sections[a].level.depth - tip.z)
+                    .abs()
+                    .total_cmp(&(sections[b].level.depth - tip.z).abs())
+            })
+        {
+            destinations[end - 1] = Some(level);
+            previous = level;
+        }
+        index = end;
+    }
+
     // Entry/transition motion belongs to the destination level. Keep the
     // terminal exit/retract on the last level so no physical motion is lost.
-    let mut destination = *cut_levels.last().expect("No Cut moves in sample roughing");
+    let mut destination = *destinations
+        .iter()
+        .rev()
+        .flatten()
+        .next()
+        .expect("No cut or ramp moves in sample roughing");
     for level in destinations.iter_mut().rev() {
         if let Some(cut_level) = *level {
             destination = cut_level;
@@ -883,6 +1050,7 @@ fn dump_sample(profile: &str) {
         frame,
         started,
         ended,
+        readback_time,
         params,
         data,
     } = recording
@@ -908,7 +1076,7 @@ fn dump_sample(profile: &str) {
         .filter(|(record, path)| record.source != SectionSource::Additional || !path.is_empty())
         .collect();
 
-    let kernel_total_ms = duration_ms(started, ended);
+    let kernel_total_ms = (ended - started - readback_time).as_secs_f64() * 1_000.0;
     let kernel_threads = rayon::current_num_threads();
     let call_windows: Vec<_> = data
         .calls
@@ -943,6 +1111,10 @@ fn dump_sample(profile: &str) {
 
     let mut levels = Vec::new();
     for (index, (record, before_path)) in sections.iter().enumerate() {
+        assert!(
+            record.source != SectionSource::Additional || record.refined_domain.is_some(),
+            "Generated refinement level must carry its local centre domain"
+        );
         let file = format!("level-{index}.json");
         let chart_level = record.level;
         let kernel_level_scope = if record.source == SectionSource::Additional {
@@ -968,7 +1140,7 @@ fn dump_sample(profile: &str) {
                 "kernel_level_scope": kernel_level_scope,
                 "section_source": record.source,
                 "section_wall_ms": record.section_wall_ms,
-                "section": section_json(&record.section),
+                "section": section_json(record),
                 "before_path": before_path,
             }),
         );

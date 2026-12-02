@@ -121,6 +121,10 @@ pub struct Section {
     pub centre_domain_polylines: Polylines,
     pub wall_offset_polylines: Polylines,
     pub protected_polylines: Polylines,
+    /// Additional taper cuts use only the recorded centre domain and its
+    /// cutter-reachable stock as their material-removal target.
+    #[serde(default)]
+    pub local_refinement: bool,
     #[serde(default)]
     pub approach_stock_polylines: Option<Polylines>,
     pub edges: Vec<Edge>,

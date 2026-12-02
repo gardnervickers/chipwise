@@ -205,7 +205,13 @@ impl Planner<'_> {
                         trial.lead = lead;
                         return Ok(trial);
                     }
-                    Err(reason) => failure = reason,
+                    Err(reason) => {
+                        // The cleared lead may change the return to this
+                        // station. Its angle cannot change the already
+                        // rejected cut beginning at the fixed tangent.
+                        failure = reason;
+                        break;
+                    }
                 }
             }
         }
@@ -373,10 +379,7 @@ impl Planner<'_> {
                 .clear_capsule(a, b, self.radius + LINK_MARGIN)
         };
         let front_link = trial.shape == Shape::Front && cleared();
-        let crossing = (self.reused_entry_chords > 0
-            || self.pass_family == Some(super::PassFamily::OffsetRing))
-            && !front_link
-            && self.cut_chords.crosses(a, b, self.step);
+        let crossing = !front_link && self.cut_chords.crosses(a, b, self.step);
         let clear = front_link || (crossing && trial.shape != Shape::Front && cleared());
         if crossing && !clear {
             self.profile.guard("committed_cut_crossings", b, 1.0, 0.0);

@@ -57,6 +57,22 @@ impl Field {
         })
         .unwrap_or(([0.0; 2], [0.0; 2]));
         let origin = low.map(|v| v - band - pitch);
+        let refinement = section
+            .local_refinement
+            .then(|| bounds(&section.centre_domain_polylines))
+            .flatten();
+        let (origin, high) = refinement.map_or((origin, high), |(lo, hi)| {
+            // Keep the full stock lattice's stations. A band wider than the
+            // cutter keeps all local trial and link queries inside this window.
+            let first = |axis: usize| {
+                origin[axis]
+                    + (((lo[axis] - band - pitch - origin[axis]) / pitch)
+                        .floor()
+                        .max(0.0))
+                        * pitch
+            };
+            ([first(0), first(1)], hi)
+        });
         let width = ((high[0] + band - origin[0]) / pitch).ceil() as usize;
         let height = ((high[1] + band - origin[1]) / pitch).ceil() as usize;
         if pitch <= 0.0 || width < 2 || height < 2 || width.saturating_mul(height) > 4_000_000 {
@@ -104,7 +120,13 @@ impl Field {
         let in_removable = field.rasterize(&removable);
         let in_protected = field.rasterize(&field.protected);
         field.original = (0..width * height)
-            .map(|i| in_stock[i] && in_removable[i] && !in_protected[i])
+            .map(|i| {
+                in_stock[i]
+                    && in_removable[i]
+                    && !in_protected[i]
+                    && (!section.local_refinement
+                        || field.can_reach(field.index_point(i), level.tool_radius))
+            })
             .collect();
         // Centre corridors disconnected from an open boundary are enclosed.
         // A narrow interior wall can require a tighter join than an open
@@ -231,13 +253,16 @@ impl Field {
     }
 
     pub(super) fn can_reach(&self, point: Point, radius: f64) -> bool {
-        self.domain.contains(point)
-            || self
-                .domain
-                .any_edge_in(point[1] - radius, point[1] + radius, |a, b| {
-                    boxes_overlap(point, point, a, b, radius)
-                        && point_segment_distance2(point, a, b) <= radius.powi(2)
-                })
+        self.domain.bounds.is_some_and(|(low, high)| {
+            boxes_overlap(point, point, low, high, radius + EPS)
+                && (self.domain.contains(point)
+                    || self
+                        .domain
+                        .any_edge_in(point[1] - radius, point[1] + radius, |a, b| {
+                            boxes_overlap(point, point, a, b, radius)
+                                && point_segment_distance2(point, a, b) <= radius.powi(2)
+                        }))
+        })
     }
 
     pub(super) fn inside_stock(&self, point: Point) -> bool {
@@ -631,6 +656,7 @@ fn transform(mask: &[bool], stride: usize, rect: Rect, site_value: bool) -> (Vec
 
 struct Polygon {
     edges: Vec<(Point, Point)>,
+    bounds: Option<(Point, Point)>,
     rows: Vec<Vec<(Point, Point)>>,
     min_y: f64,
     row_height: f64,
@@ -642,6 +668,7 @@ impl Polygon {
         let Some((lo, hi)) = bounds(rings) else {
             return Self {
                 edges,
+                bounds: None,
                 rows: Vec::new(),
                 min_y: 0.0,
                 row_height: 1.0,
@@ -652,6 +679,7 @@ impl Polygon {
         let row_height = ((hi[1] + EPS - min_y) / count as f64).max(EPS);
         let mut polygon = Self {
             edges,
+            bounds: Some((lo, hi)),
             rows: vec![Vec::new(); count],
             min_y,
             row_height,
@@ -855,6 +883,7 @@ mod tests {
             protected_polylines: Vec::new(),
             wall_offset_polylines: Vec::new(),
             approach_stock_polylines: None,
+            local_refinement: false,
             edges: Vec::new(),
         };
         let mut field = Field::new(&Level {

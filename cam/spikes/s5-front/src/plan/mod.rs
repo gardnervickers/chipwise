@@ -4,13 +4,16 @@ mod entry;
 mod fallback;
 mod field;
 mod front;
+mod fronts_pde;
 mod geometry;
 mod link;
 mod material;
 mod motion;
+mod order;
 mod pocket;
 mod profile;
 mod ring;
+mod round_refinement;
 #[cfg(test)]
 mod tests;
 
@@ -129,9 +132,21 @@ struct Planner<'a> {
     ring_stats: RingStats,
     cut_chords: geometry::CutChords,
     pocket_checks: Vec<TipCheck>,
+    front_mode: FrontMode,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FrontMode {
+    pub(crate) poisson: bool,
+    pub(crate) harmonic: bool,
+}
+
+#[cfg(test)]
 pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
+    plan_with_fronts(level, FrontMode::default())
+}
+
+pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
     let started = Instant::now();
     let profile = Rc::new(Profile::default());
     let fields = profile.measure(Stage::Fields);
@@ -177,14 +192,21 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
         ring_stats: RingStats::default(),
         cut_chords: geometry::CutChords::default(),
         pocket_checks: Vec::new(),
+        front_mode,
     };
     drop(fields);
     planner.reuse_entries();
-    if !planner.clear_ring() {
-        if planner.reused_entry_chords > 0 {
-            planner.clear_entry_fronts();
-        } else if !planner.clear_exterior_wall() {
-            planner.clear();
+    if level.section.local_refinement || !planner.clear_ring() {
+        let exterior_finished = !level.section.local_refinement && planner.clear_exterior_wall();
+        if front_mode.harmonic {
+            planner.try_harmonic_fronts();
+        }
+        if !exterior_finished {
+            if planner.reused_entry_chords == 0 {
+                planner.clear();
+            } else if !level.section.local_refinement {
+                planner.clear_entry_fronts();
+            }
         }
     }
     let gaps = planner.record_fine_residue();
@@ -303,6 +325,12 @@ impl Planner<'_> {
     }
 
     fn clear(&mut self) {
+        if !link::legacy_links() {
+            for component in self.stock_region_order() {
+                self.clear_component(component);
+            }
+            return;
+        }
         let mut order: Vec<_> = (0..self.components).collect();
         while !order.is_empty() {
             let current = self.current().unwrap_or([0.0, 0.0]);
@@ -466,9 +494,10 @@ impl Planner<'_> {
         let samples: Vec<_> = self.material.residue_cells().collect();
         let mut remaining: HashMap<_, _> = samples
             .iter()
-            .map(|&cell| {
+            .filter_map(|&cell| {
                 let point = self.material.cell_point(cell);
-                (cell, self.field.can_reach(point, self.radius))
+                let reachable = self.field.can_reach(point, self.radius);
+                (reachable || !self.level.section.local_refinement).then_some((cell, reachable))
             })
             .collect();
         let mut gaps = Vec::new();
@@ -673,6 +702,7 @@ impl Planner<'_> {
                 let end = first + len;
                 let down = first == 0
                     || end + 1 == points.len()
+                    || !link::legacy_links()
                     || self.contour_link_cheaper(points, first, end);
                 spans.push((first, end, down));
                 first = end;
@@ -750,9 +780,10 @@ impl Planner<'_> {
         self.commit_as(trial, family);
     }
 
-    fn commit_as(&mut self, trial: Trial, family: PassFamily) {
+    fn commit_as(&mut self, mut trial: Trial, family: PassFamily) {
         let first = self.path.len();
         let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
+        self.prefer_stay_down(&mut trial, start);
         let depth = self.level.depth;
         // A legacy wall rail can run across faces whose previous levels
         // already cleared the whole band.
@@ -845,11 +876,8 @@ impl Planner<'_> {
             if kind.is_cut_pass() {
                 self.field
                     .stamp(chain[index], chain[index + 1], self.radius);
-                if self.reused_entry_chords > 0 || self.pass_family == Some(PassFamily::OffsetRing)
-                {
-                    self.cut_chords
-                        .insert(chain[index], chain[index + 1], self.step);
-                }
+                self.cut_chords
+                    .insert(chain[index], chain[index + 1], self.step);
             }
             self.emit(chain[index + 1], depth, kind);
             index += 1;

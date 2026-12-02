@@ -299,6 +299,7 @@ mod tests {
                 wall_offset_polylines: Vec::new(),
                 protected_polylines: Vec::new(),
                 approach_stock_polylines: None,
+                local_refinement: false,
                 edges: vec![Edge {
                     kind: EdgeKind::Open,
                     points: vec![[0.0, 0.0], [30.0, 0.0]],

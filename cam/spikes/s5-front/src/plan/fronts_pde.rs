@@ -1,0 +1,625 @@
+//! Coarse elliptic guide fields. The fine material replay owns every emitted chord.
+
+use crate::section::{PassFamily, Point, bounds};
+
+use super::{
+    Block, EPS, Join, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, Work,
+    contour::{Contour, marching_squares},
+    geometry::{distance, lerp, scale, sub, unit},
+    pocket::{ArcLength, align_at_seam, contains},
+};
+
+const MAX_CELLS: usize = 65_536;
+const MAX_ITERATIONS: usize = 192;
+const REL_RESIDUAL: f64 = 1e-6;
+const MAX_LAPS: usize = 48;
+const BISECTIONS: usize = 7;
+const FIT_TOLERANCE_MM: f64 = 0.02;
+
+#[derive(Clone, Copy)]
+enum Cell {
+    Unknown,
+    Boundary(f64),
+}
+
+struct Grid {
+    origin: Point,
+    pitch: f64,
+    width: usize,
+    height: usize,
+    values: Vec<f64>,
+}
+
+impl Grid {
+    fn solve(
+        ring: &[Point],
+        pitch: f64,
+        source: f64,
+        mask: impl Fn(Point) -> Cell,
+    ) -> Option<Self> {
+        let (lo, hi) = bounds(&[ring.to_vec()])?;
+        let dimensions = [0, 1].map(|i| ((hi[i] - lo[i]) / pitch).ceil() as usize + 5);
+        let [width, height] = dimensions;
+        let size = width.checked_mul(height)?;
+        if size > MAX_CELLS {
+            return None;
+        }
+        let mut grid = Self {
+            origin: lo.map(|x| x - 2.0 * pitch),
+            pitch,
+            width,
+            height,
+            values: vec![0.0; size],
+        };
+        let mut ids = vec![usize::MAX; size];
+        let mut active = Vec::new();
+        for (i, id) in ids.iter_mut().enumerate() {
+            match mask(grid.point(i % width, i / width)) {
+                Cell::Unknown => {
+                    if i % width == 0 || i % width == width - 1 || i < width || i >= size - width {
+                        return None;
+                    }
+                    *id = active.len();
+                    active.push(i);
+                }
+                Cell::Boundary(value) => grid.values[i] = value,
+            }
+        }
+        if active.is_empty() {
+            return None;
+        }
+        let mut neighbors = Vec::with_capacity(active.len());
+        let mut rhs = Vec::with_capacity(active.len());
+        for &i in &active {
+            let adjacent = [i - 1, i - width, i + 1, i + width];
+            rhs.push(
+                source * pitch * pitch
+                    + adjacent
+                        .iter()
+                        .filter(|&&j| ids[j] == usize::MAX)
+                        .map(|&j| grid.values[j])
+                        .sum::<f64>(),
+            );
+            neighbors.push(adjacent.map(|j| ids[j]));
+        }
+        for (i, value) in active.into_iter().zip(solve(&neighbors, &rhs)?) {
+            grid.values[i] = value;
+        }
+        Some(grid)
+    }
+
+    fn point(&self, x: usize, y: usize) -> Point {
+        [
+            self.origin[0] + x as f64 * self.pitch,
+            self.origin[1] + y as f64 * self.pitch,
+        ]
+    }
+
+    fn trace(&self, iso: f64) -> Vec<Contour> {
+        marching_squares(self.width, self.height, &self.values, iso, |x, y| {
+            self.point(x, y)
+        })
+    }
+}
+
+// Five-point Dirichlet stencil with an IC(0) preconditioner. Off-diagonal
+// stencil neighbors have no triangles, so their lower factors need no fill.
+fn solve(neighbors: &[[usize; 4]], rhs: &[f64]) -> Option<Vec<f64>> {
+    let n = rhs.len();
+    let mut diagonal = vec![0.0_f64; n];
+    for (i, adjacent) in neighbors.iter().enumerate() {
+        let sum = adjacent[..2]
+            .iter()
+            .filter_map(|&j| diagonal.get(j))
+            .map(|d| d.recip().powi(2))
+            .sum::<f64>();
+        diagonal[i] = (4.0 - sum).sqrt();
+    }
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let tolerance2 = dot(rhs, rhs) * REL_RESIDUAL.powi(2);
+    let precondition = |r: &[f64], z: &mut [f64]| {
+        for (i, a) in neighbors.iter().enumerate() {
+            z[i] = (r[i]
+                + a[..2]
+                    .iter()
+                    .filter_map(|&j| z.get(j).map(|v| v / diagonal[j]))
+                    .sum::<f64>())
+                / diagonal[i];
+        }
+        for (i, a) in neighbors.iter().enumerate().rev() {
+            z[i] = (z[i] + a[2..].iter().filter_map(|&j| z.get(j)).sum::<f64>() / diagonal[i])
+                / diagonal[i];
+        }
+    };
+    let mut x = vec![0.0; n];
+    let mut r = rhs.to_vec();
+    let mut z = vec![0.0; n];
+    let mut stencil = vec![0.0; n];
+    if tolerance2 == 0.0 {
+        return Some(x);
+    }
+    precondition(&r, &mut z);
+    let mut p = z.clone();
+    let mut rz = dot(&r, &z);
+    for _ in 0..MAX_ITERATIONS {
+        for (i, a) in neighbors.iter().enumerate() {
+            stencil[i] = 4.0 * p[i] - a.iter().filter_map(|&j| p.get(j)).sum::<f64>();
+        }
+        let alpha = rz / dot(&p, &stencil);
+        for i in 0..n {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * stencil[i];
+        }
+        if dot(&r, &r) <= tolerance2 {
+            return Some(x);
+        }
+        precondition(&r, &mut z);
+        let next = dot(&r, &z);
+        let beta = next / rz;
+        for i in 0..n {
+            p[i] = z[i] + beta * p[i];
+        }
+        rz = next;
+    }
+    None
+}
+
+fn area(ring: &[Point]) -> f64 {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f64>()
+        * 0.5
+}
+
+fn hole_point(ring: &[Point]) -> Option<Point> {
+    let (lo, hi) = bounds(&[ring.to_vec()])?;
+    let mid = lerp(lo, hi, 0.5);
+    if contains(ring, mid) {
+        return Some(mid);
+    }
+    // Use scanline interior intervals for nonconvex or asymmetric islands.
+    let mut crosses = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .filter(|&(a, b)| (a[1] > mid[1]) != (b[1] > mid[1]))
+        .map(|(a, b)| lerp(*a, *b, (mid[1] - a[1]) / (b[1] - a[1]))[0])
+        .collect::<Vec<_>>();
+    crosses.sort_by(f64::total_cmp);
+    crosses
+        .chunks_exact(2)
+        .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+        .map(|x| [(x[0] + x[1]) * 0.5, mid[1]])
+}
+
+fn boss_offsets<'a>(rings: &'a [Vec<Point>], outer: usize) -> Vec<(&'a [Point], Point)> {
+    rings
+        .iter()
+        .filter(|ring| {
+            area(ring) < 0.0
+                && contains(&rings[outer], ring[0])
+                && !rings.iter().enumerate().any(|(i, other)| {
+                    i != outer
+                        && area(other) > 0.0
+                        && contains(&rings[outer], other[0])
+                        && contains(other, ring[0])
+                })
+        })
+        .filter_map(|ring| Some((ring.as_slice(), hole_point(ring)?)))
+        .collect()
+}
+
+fn guide(trace: Contour, spacing: f64) -> Option<Vec<Point>> {
+    let mut dense = trace.resample(spacing, MAX_VERTICES)?;
+    dense.smooth(5);
+    Some(dense.points)
+}
+
+fn seam_loop(
+    mut points: Vec<Point>,
+    seed: Point,
+    ray: Point,
+    clockwise: bool,
+) -> Option<Vec<Point>> {
+    if clockwise {
+        points.reverse();
+    }
+    let mut points = align_at_seam(&points, seed, ray)?;
+    if clockwise {
+        points[1..].reverse();
+    }
+    Some(points)
+}
+
+// Move each interior vertex up to the fit tolerance. The original and fitted
+// chords have matching endpoints, so their linear correspondence has the same
+// bound throughout each chord. Never certify or emit the unfitted chain.
+fn fit(chain: &[Point]) -> Vec<Point> {
+    let mut fitted = chain.to_vec();
+    for (i, w) in chain.windows(3).enumerate() {
+        let target = lerp(w[1], lerp(w[0], w[2], 0.5), 0.5);
+        let delta = sub(target, w[1]);
+        fitted[i + 1] = lerp(
+            w[1],
+            target,
+            (FIT_TOLERANCE_MM / distance(delta, [0.0; 2])).min(1.0),
+        );
+    }
+    fitted
+}
+
+impl Planner<'_> {
+    pub(super) fn try_poisson_front(&mut self, seed: Point, orbit: f64) -> bool {
+        let Some(index) = self.pocket_domain(seed) else {
+            return false;
+        };
+        let rings = &self.level.section.centre_domain_polylines;
+        if !boss_offsets(rings, index).is_empty() {
+            return false;
+        }
+        let wall = &rings[index];
+        let grid = {
+            let _timer = self.profile.measure(Stage::Fields);
+            Grid::solve(wall, self.radius / 8.0, 1.0, |p| {
+                // Project swept material to clearance for the cutter centre.
+                // In particular, the stamped circular entry is an inner boundary.
+                if contains(wall, p)
+                    && distance(p, seed) > orbit
+                    && self.field.sample_distance(p) < self.radius
+                {
+                    Cell::Unknown
+                } else {
+                    Cell::Boundary(0.0)
+                }
+            })
+        };
+        let Some(grid) = grid else {
+            self.field_notice(
+                "poisson_unavailable",
+                seed,
+                "closed-pocket PCG has no bounded converged solution",
+            );
+            return false;
+        };
+        let max = grid.values.iter().copied().fold(0.0, f64::max);
+        let current = self.current().unwrap();
+        let seam = unit(sub(current, seed));
+        let tangent = super::geometry::left(seam);
+        let first = (0..64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 64.0;
+                let d = super::geometry::add(scale(seam, a.cos()), scale(tangent, a.sin()));
+                super::geometry::add(seed, scale(d, orbit))
+            })
+            .collect();
+        let spacing = self.spacing * 0.6;
+        let trace = |phase: f64| {
+            if phase >= 1.0 {
+                return align_at_seam(wall, seed, seam);
+            }
+            let mut c = grid
+                .trace(phase * max)
+                .into_iter()
+                .find(|c| c.closed && area(&c.points) < 0.0 && contains(&c.points, seed))?;
+            c.points.reverse();
+            align_at_seam(&guide(c, spacing)?, seed, seam)
+        };
+        self.grow_field(
+            first,
+            0.0,
+            1.0,
+            PassFamily::SpiralToOffset,
+            "poisson_front",
+            trace,
+        )
+    }
+
+    pub(super) fn try_harmonic_fronts(&mut self) {
+        let rings = &self.level.section.centre_domain_polylines;
+        let spacing = self.spacing * 0.6;
+        for (index, outer) in rings.iter().enumerate().filter(|(_, r)| area(r) > 0.0) {
+            let bosses = boss_offsets(rings, index);
+            if bosses.is_empty() {
+                continue;
+            }
+            let grid = {
+                let _timer = self.profile.measure(Stage::Fields);
+                Grid::solve(outer, self.radius / 8.0, 0.0, |p| {
+                    if !contains(outer, p) {
+                        Cell::Boundary(1.0)
+                    } else if bosses.iter().any(|(ring, _)| contains(ring, p)) {
+                        Cell::Boundary(0.0)
+                    } else {
+                        Cell::Unknown
+                    }
+                })
+            };
+            let Some(grid) = grid else {
+                self.field_notice(
+                    "harmonic_unavailable",
+                    outer[0],
+                    "boss-region PCG has no bounded converged solution",
+                );
+                continue;
+            };
+            for &(wall, seed) in &bosses {
+                let single = |c: &Contour| {
+                    c.closed
+                        && area(&c.points) < 0.0
+                        && contains(&c.points, seed)
+                        && bosses
+                            .iter()
+                            .all(|&(_, other)| other == seed || !contains(&c.points, other))
+                };
+                // Find the topmost sublevel branch surrounding just this boss.
+                // A shared contour above the saddle never becomes a boss pass.
+                let mut low = 0.0;
+                let mut high = 1.0;
+                if bosses.len() == 1 {
+                    low = 0.999;
+                } else {
+                    for _ in 0..10 {
+                        let mid = (low + high) * 0.5;
+                        if grid.trace(mid).iter().any(&single) {
+                            low = mid;
+                        } else {
+                            high = mid;
+                        }
+                    }
+                    self.field_notice(
+                        "harmonic_saddle_search",
+                        seed,
+                        "bisection tests for a one-boss branch below the first contour merger",
+                    );
+                }
+                if low <= EPS {
+                    self.field_notice(
+                        "harmonic_saddle_unresolved",
+                        seed,
+                        "the coarse grid exposes no contour separating this boss from its neighbors",
+                    );
+                    continue;
+                }
+                let Some(first) = grid
+                    .trace(low)
+                    .into_iter()
+                    .find(&single)
+                    .and_then(|c| guide(c, spacing))
+                else {
+                    continue;
+                };
+                let starts = (0..first.len()).filter(|&i| {
+                    self.legal(first[i], first[i])
+                        && self.material.clear_capsule(
+                            first[i],
+                            first[i],
+                            self.radius + super::LINK_MARGIN,
+                        )
+                });
+                let Some(i) = starts.min_by(|&a, &b| {
+                    let from = self.current().unwrap_or(outer[0]);
+                    distance(first[a], from).total_cmp(&distance(first[b], from))
+                }) else {
+                    self.field_notice(
+                        "harmonic_front_blocked",
+                        seed,
+                        "the isolated branch has no swept-clear start below the saddle",
+                    );
+                    continue;
+                };
+                let ray = unit(sub(first[i], seed));
+                let Some(first) = seam_loop(first, seed, ray, true) else {
+                    continue;
+                };
+                let trace = |phase: f64| {
+                    if phase >= 1.0 {
+                        return seam_loop(wall.to_vec(), seed, ray, true);
+                    }
+                    let c = grid.trace(low * (1.0 - phase)).into_iter().find(&single)?;
+                    seam_loop(guide(c, spacing)?, seed, ray, true)
+                };
+                self.grow_field(
+                    first,
+                    0.0,
+                    1.0,
+                    PassFamily::OffsetRing,
+                    "harmonic_front",
+                    trace,
+                );
+            }
+        }
+    }
+
+    fn grow_field(
+        &mut self,
+        mut previous: Vec<Point>,
+        mut phase: f64,
+        end: f64,
+        family: PassFamily,
+        kind: &'static str,
+        trace: impl Fn(f64) -> Option<Vec<Point>>,
+    ) -> bool {
+        let mut advanced = false;
+        let previous_family = self.pass_family.replace(family);
+        for _ in 0..MAX_LAPS {
+            if phase >= end - EPS {
+                break;
+            }
+            let mut best = None;
+            let mut blocked = None;
+            let mut low = phase;
+            let mut high = end;
+            for attempt in 0..=BISECTIONS {
+                let at = if attempt == 0 {
+                    high
+                } else {
+                    (low + high) * 0.5
+                };
+                self.profile.count(Work::ContourTraces);
+                let points = {
+                    let _timer = self.profile.measure(Stage::Tracing);
+                    trace(at)
+                };
+                let Some(points) = points else {
+                    high = at;
+                    continue;
+                };
+                match self.check_field_lap(&previous, &points) {
+                    Ok(trial)
+                        if trial.peak <= self.aim
+                            || (at == end && trial.peak <= 1.1 * self.aim) =>
+                    {
+                        best = Some((at, points, trial));
+                        low = at;
+                        if at == end {
+                            break;
+                        }
+                    }
+                    Ok(_) => {
+                        blocked = Some(Block {
+                            at: points[0],
+                            reason: "fitted lap exceeds the measured engagement aim",
+                        });
+                        high = at;
+                    }
+                    Err(block) => {
+                        blocked = Some(block);
+                        high = at;
+                    }
+                }
+            }
+            let Some((at, points, mut trial)) = best else {
+                let block = blocked.unwrap_or(Block {
+                    at: previous[0],
+                    reason: "no nested front remains below the isotherm ridge or saddle",
+                });
+                self.field_notice("field_lap_blocked", block.at, block.reason);
+                break;
+            };
+            if at == end {
+                // The blend approaches the exact wall, but only the following
+                // revolution is fully on it.
+                self.field_notice(
+                    kind,
+                    points[0],
+                    "checked blend reaches the centre-domain wall offset",
+                );
+            } else {
+                self.field_notice(
+                    kind,
+                    points[0],
+                    "arc-length blend bisected on measured cutting engagement",
+                );
+            }
+            trial.spiral = true;
+            self.commit_as(trial, family);
+            previous = points;
+            phase = at;
+            advanced = true;
+            if at == end {
+                match self.check_field_lap(&previous, &previous) {
+                    Ok(mut wall) => {
+                        wall.wall_contour_start = Some(0);
+                        self.commit_as(wall, family);
+                    }
+                    Err(block) => self.field_notice("field_wall_blocked", block.at, block.reason),
+                }
+            }
+        }
+        self.pass_family = previous_family;
+        advanced
+    }
+
+    fn check_field_lap(&self, previous: &[Point], target: &[Point]) -> Result<Trial, Block> {
+        let count = target.len().max(previous.len());
+        let from = ArcLength::new(previous);
+        let to = ArcLength::new(target);
+        let chain: Vec<_> = (0..=count)
+            .map(|i| {
+                let t = i as f64 / count as f64;
+                let ramp = (t / 0.45).min(1.0);
+                lerp(from.at(t), to.at(t), ramp * ramp * (3.0 - 2.0 * ramp))
+            })
+            .collect();
+        let mut chain = fit(&chain);
+        let join = if self.current().is_some_and(|p| distance(p, chain[0]) < 1e-6) {
+            chain[0] = self.current().unwrap();
+            Join::Continue
+        } else {
+            self.join(chain[0]).ok_or(Block {
+                at: chain[0],
+                reason: "no verified clear start for the fitted lap",
+            })?
+        };
+        let trial = self.try_chain(chain, join, false, Shape::Front)?;
+        if let Some(block) = trial.blocked {
+            return Err(block);
+        }
+        if trial.engaged < 0.45 * trial.length || trial.work < 0.035 * self.step * trial.length {
+            return Err(Block {
+                at: previous[0],
+                reason: "fitted lap does not sustain loaded cutting",
+            });
+        }
+        Ok(trial)
+    }
+
+    fn field_notice(&mut self, kind: &'static str, location: Point, reason: &'static str) {
+        self.fallbacks.push(Notice {
+            kind,
+            location,
+            reason,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elliptic_stencil_preserves_boundary_values_and_source() {
+        let ring = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+        for source in [0.0, 1.0] {
+            let grid = Grid::solve(&ring, 1.0, source, |[x, y]| {
+                if x > 0.0 && x < 8.0 && y > 0.0 && y < 8.0 {
+                    Cell::Unknown
+                } else {
+                    Cell::Boundary(if source == 0.0 { x / 8.0 } else { 0.0 })
+                }
+            })
+            .unwrap();
+            let i = 6 * grid.width + 6;
+            if source == 0.0 {
+                assert!((grid.values[i] - 0.5).abs() < 1e-6);
+            }
+            let sum = [i - 1, i + 1, i - grid.width, i + grid.width]
+                .into_iter()
+                .map(|j| grid.values[j])
+                .sum::<f64>();
+            assert!((4.0 * grid.values[i] - sum - source).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn harmonic_annulus_traces_clockwise_around_the_boss() {
+        let ring = [[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]];
+        let centre = [0.0, 0.0];
+        let grid = Grid::solve(&ring, 0.5, 0.0, |p| {
+            if distance(p, centre) <= 2.0 {
+                Cell::Boundary(0.0)
+            } else if contains(&ring, p) {
+                Cell::Unknown
+            } else {
+                Cell::Boundary(1.0)
+            }
+        })
+        .unwrap();
+        for iso in [0.25, 0.50, 0.75] {
+            let contours = grid.trace(iso);
+            assert_eq!(contours.len(), 1);
+            assert!(contours[0].closed && area(&contours[0].points) < 0.0);
+            assert!(contains(&contours[0].points, centre));
+        }
+    }
+}

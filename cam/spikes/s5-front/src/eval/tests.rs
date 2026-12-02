@@ -22,6 +22,7 @@ fn level(removable: Vec<Point>) -> Level {
             wall_offset_polylines: Vec::new(),
             protected_polylines: Vec::new(),
             approach_stock_polylines: None,
+            local_refinement: false,
             edges: Vec::new(),
         },
         before_path: Vec::new(),
@@ -35,6 +36,19 @@ fn point(x: f64, z: f64, kind: MoveKind) -> PathPoint {
         z_chart_depth: z,
         kind,
     }
+}
+
+#[test]
+fn refinement_residue_is_scoped_to_cutter_reach() {
+    let mut level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
+    level.section.centre_domain_polylines = vec![rectangle([-1.0, 1.0], [-1.0, 1.0])];
+    let full = evaluate(&level, &[]).unwrap().metrics;
+    assert_eq!(full.total_residue_mm2, 64.0);
+    level.section.local_refinement = true;
+    let local = evaluate(&level, &[]).unwrap().metrics;
+    assert_eq!(local.total_residue_mm2, full.reachable_residue_mm2);
+    assert_eq!(local.total_residue_mm2, local.reachable_residue_mm2);
+    assert!((local.total_residue_mm2 - (12.0 + std::f64::consts::PI)).abs() < 0.02);
 }
 
 #[test]

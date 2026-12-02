@@ -65,7 +65,7 @@ struct Edge {
     incoming: bool,
 }
 
-fn marching_squares(
+pub(super) fn marching_squares(
     width: usize,
     height: usize,
     values: &[f64],

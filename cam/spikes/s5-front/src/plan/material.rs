@@ -27,8 +27,32 @@ impl Material {
         let (lo, hi) = bounds(&section.stock_polylines)
             .or_else(|| bounds(&section.protected_polylines))
             .unwrap_or(([0.0; 2], [0.0; 2]));
-        let width = ((hi[0] - lo[0] + 4.0 * radius) / pitch).ceil() as usize;
-        let height = ((hi[1] - lo[1] + 4.0 * radius) / pitch).ceil() as usize;
+        let full_origin = lo.map(|p| p - 2.0 * radius);
+        let full_end = hi.map(|p| p + 2.0 * radius);
+        let scoped = section
+            .local_refinement
+            .then(|| bounds(&section.centre_domain_polylines))
+            .flatten();
+        let (origin, end) = scoped.map_or((full_origin, full_end), |(lo, hi)| {
+            // Keep the original lattice stations. Every certified centre is
+            // inside this domain and its inflated footprint fits in the pad.
+            let first = |i: usize| {
+                full_origin[i]
+                    + ((lo[i] - 2.0 * radius - full_origin[i]) / pitch)
+                        .floor()
+                        .max(0.0)
+                        * pitch
+            };
+            ([first(0), first(1)], hi.map(|p| p + 2.0 * radius))
+        });
+        let [width, height] = [0, 1].map(|i| {
+            let span = if scoped.is_some() {
+                end[i] - origin[i]
+            } else {
+                hi[i] - lo[i] + 4.0 * radius
+            };
+            (span / pitch).ceil() as usize
+        });
         if width.saturating_mul(height) > 100_000_000 {
             return Err(format!(
                 "unsupported planning probe raster {width} × {height}"
@@ -38,7 +62,7 @@ impl Material {
         let mut result = Self {
             pitch,
             radius,
-            origin: [lo[0] - 2.0 * radius, lo[1] - 2.0 * radius],
+            origin,
             width,
             height,
             words,

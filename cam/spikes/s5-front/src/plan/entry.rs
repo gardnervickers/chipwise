@@ -7,6 +7,7 @@ use crate::section::{ExceptionKind, MoveKind, PathPoint, Point};
 use super::{
     Block, EPS, Join, Notice, Planner, Shape, Trial, Work, fallback,
     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
+    order::RegionPose,
     ring::LAP_LOADED_LENGTH,
 };
 
@@ -35,12 +36,20 @@ impl Planner<'_> {
                 regions.push((region, vec![range]));
             }
         }
-        for (region, entries) in regions {
+        let poses: Vec<_> = regions
+            .iter()
+            .map(|(_, entries)| RegionPose {
+                entry: before[entries[0].start],
+                exit: before[entries.last().unwrap().end - 1].xy(),
+            })
+            .collect();
+        for i in self.region_order(&poses) {
+            let (region, entries) = &mut regions[i];
             let reused_before = self.reused_entry_chords;
-            for range in entries {
+            for range in std::mem::take(entries) {
                 self.reuse_entry(&before[range]);
             }
-            if let Some(index) = region
+            if let Some(index) = *region
                 && reused_before < self.reused_entry_chords
             {
                 self.finish_entry_pocket(index);
@@ -97,6 +106,12 @@ impl Planner<'_> {
         });
         if let Some(seed) = floor_circle(&sweeps, self.material.pitch) {
             let radius = distance(seed, end.xy());
+            if self.front_mode.poisson && self.try_poisson_front(seed, radius) {
+                return;
+            }
+            if self.level.section.local_refinement && self.round_refinement(seed, radius) {
+                return;
+            }
             if self.morph_pocket(seed, radius) {
                 return;
             }
@@ -201,6 +216,8 @@ impl Planner<'_> {
             "The verified floor entry follows the reused racetrack inside a slot narrower than one stepover.",
         );
         let ridge = scale(across, (a - b) * 0.5);
+        let width = a + b;
+        let transition = (2.0 * width).clamp(1.5 * self.spacing, self.radius);
         self.fallbacks.push(Notice {
             kind: "racetrack_ridge_slotted",
             location: add(middle, ridge),
@@ -221,36 +238,71 @@ impl Planner<'_> {
             // This is an axial arrival in the previously swept raceway.
             // It needs a clear disc but does not traverse a lateral link.
             let join = Join::Lift(None);
-            let length = distance(start, stop);
-            let n = (length / (self.spacing * 0.5)).ceil() as usize;
             let extension = limit(self, stop, heading, self.radius);
             let end = add(stop, scale(heading, (extension - 0.012).max(0.0)));
-            let points = (0..=n + 1)
-                .map(|j| {
-                    let p = if j <= n {
-                        lerp(start, stop, j as f64 / n as f64)
+            let length = distance(start, end);
+            let prefix = (length - self.spacing).max(0.0);
+            let lead_intervals = (prefix / (0.5 * self.spacing)).ceil().max(1.0) as usize;
+            let tip_intervals = ((length - prefix) / self.material.pitch).ceil() as usize;
+            // Reaching the side promptly keeps the other flank off the left
+            // of the first cut in a very narrow raceway. Finer stations at
+            // the tip allow the certificate to stop at the actual end load.
+            let points = (0..=lead_intervals + tip_intervals)
+                .map(|i| {
+                    let travel = if i <= lead_intervals {
+                        prefix * i as f64 / lead_intervals as f64
                     } else {
-                        end
+                        prefix
+                            + (length - prefix) * (i - lead_intervals) as f64 / tip_intervals as f64
                     };
-                    let t = (distance(p, start) / self.radius).min(1.0);
-                    let requested = ((a + b) * 0.5 - 0.012) * t * t * (3.0 - 2.0 * t);
-                    add(p, scale(outward, requested))
+                    let t = (travel / transition).min(1.0);
+                    let requested = (0.5 * width - 0.012) * t * t * (3.0 - 2.0 * t);
+                    add(
+                        add(start, scale(heading, travel)),
+                        scale(outward, requested),
+                    )
                 })
-                .collect();
-            if let Ok(trial) = self.try_chain(points, join, false, Shape::Open) {
-                self.fallbacks.push(Notice {
-                    kind: "slot_front",
-                    location: start,
-                    reason: "one-way wall approach from the source racetrack ridge",
-                });
-                let first = self.path.len();
-                self.commit(trial);
-                self.record_pocket_exception(
-                    first,
-                    &[ExceptionKind::Lead, ExceptionKind::TinyMove],
-                    "The slotted racetrack is narrower than one stepover and the side rail starts axially in the swept raceway.",
-                );
+                .collect::<Vec<_>>();
+            let mut trial = match self.try_chain(points.clone(), join, false, Shape::Open) {
+                Ok(trial) => trial,
+                Err(block) => {
+                    self.fallbacks.push(Notice {
+                        kind: "slot_rail_blocked",
+                        location: block.at,
+                        reason: block.reason,
+                    });
+                    continue;
+                }
+            };
+            if trial
+                .blocked
+                .is_some_and(|block| block.reason == "engagement above normal ceiling")
+                && trial.length >= prefix
+                && let Ok(finish) = self.try_chain(points, join, true, Shape::Open)
+                && finish.length > trial.length
+                && self.finish_budget(&finish)
+            {
+                trial = finish;
             }
+            if let Some(block) = trial.blocked {
+                self.fallbacks.push(Notice {
+                    kind: "slot_rail_limit",
+                    location: block.at,
+                    reason: block.reason,
+                });
+            }
+            self.fallbacks.push(Notice {
+                kind: "slot_front",
+                location: start,
+                reason: "one-way wall approach from the source racetrack ridge",
+            });
+            let first = self.path.len();
+            self.commit(trial);
+            self.record_pocket_exception(
+                first,
+                &[ExceptionKind::Lead, ExceptionKind::TinyMove],
+                "The slotted racetrack is narrower than one stepover and the side rail starts axially in the swept raceway.",
+            );
         }
         for i in 0..2 {
             let end = add(section[i], ridge);

@@ -1,5 +1,133 @@
 # S5 front-following spike
 
+## Run 8
+
+The release planner retains the run 7 distance fronts and tests the solved
+guides with `plan --fronts poisson`, `harmonic`, or `field` (both). Both
+guides solve a five-point Dirichlet stencil at `R / 8`. Incomplete-Cholesky
+PCG visits cells in row order, stops at a relative residual of `10⁻⁶`, and
+caps work at 192 iterations and 65,536 grid points. The Poisson guide uses
+both the legal wall and the swept entry projected to cutter-centre clearance
+as zero boundaries. The harmonic guide counts the protected holes belonging
+to each positive centre-domain ring. When there are several bosses, a
+bisection on contour connectivity finds the highest sampled one-boss branch
+below its first merge. A branch needs a swept-clear start to become a pass.
+The planner matches loop stations by normalised arc length, bisects on
+engagement replay against the live stock, and fits candidate vertices within
+0.02 mm before running the chord checks. The independent evaluator replays
+the emitted chords at its original resolution and limits.
+
+The Poisson boundary conditions produce an inner and an outer contour in
+an annular band even when the workpiece has no boss. The inner branch from
+the entry ends at an isotherm ridge. A pass can continue to the wall only
+when the fitted transition passes the geometry and engagement checks.
+Manifold L5 has two enclosed legal lobes. Its material region surrounds a
+boss, but a cutter-centre wrap through either bridge is outside the legal
+domain. Drawing a single smooth loop on the stock silhouette cannot make
+that route legal.
+
+Mold refinement uses the exact centre components selected by the production
+refinement stage. Residue for both paths counts stock within one cutter
+radius of those components. Stock used for engagement, protected material,
+and clear links still represents the full section. The dump owns source
+ramps by their floor depth, which recovers the round L11 entry and exposes
+the ramp-only oblong refinement at L15. Levels 16 and 17 are the former L15
+and L16. Feed returns try a certified direct chord, retraced cuts and a
+bounded raster search before lifting. Region ordering uses directed
+motion-time estimates with Held–Karp for up to twelve regions and
+deterministic greedy ordering plus 2-opt above twelve. Return moves are
+checked against the stock that exists at commit.
+
+Field methods draw on [Leroy, Lavernhe and Rivière-Lorphèvre (2024)](https://www.mdpi.com/2076-3417/14/17/7492)
+and [Bieterman and Sandström (2003)](https://doi.org/10.1115/1.1596579).
+The channel trial uses the engagement-bisected placement approach of
+[Held and Pfeiffer (2025)](https://www.cad-journal.net/files/vol_22/CAD_22%285%29_2025_731-747.pdf).
+
+### Solved fields versus distance fronts
+
+The two variants used the same dump, stock model, links, fitting limits,
+and independent evaluation. Each cell shows distance → solved field for
+the whole level. The two variants emitted identical paths, pass tags, and
+residue patches on both levels. Planning time is a wall-clock measurement.
+
+| Sample and level | Accepted field laps | Reachable mm² | Plan ms | Lifts | Reversals / short passes | Neighbour p95 / spacing CV | Tiny / short family / fed air | Crossings |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- |
+| Manifold L5 | 0 | 216.76 → 216.76 | 1915 → 2107 | 121 → 121 | 101 / 110 → 101 / 110 | 18.2° / 2.562 → 18.2° / 2.562 | 130 / 6 / 0.70% → 130 / 6 / 0.70% | 0 → 0 |
+| Mold L11 | 0 | 408.40 → 408.40 | 26540 → 26565 | 120 → 120 | 0 / 38 → 0 / 38 | 22.3° / 1.574 → 22.3° / 1.574 | 115 / 26 / 16.00% → 115 / 26 / 16.00% | 0 → 0 |
+
+Both variants pass replay and miss residue, timing and orderliness on both
+levels. The kernel leaves 154.79 mm² in 568 ms on Manifold L5 and 170.89 mm²
+in 988 ms on Mold L11. The [probe replays](out/run8/probes) retain all the
+legacy and orderliness results.
+
+| Region | Retained strategy | Decision |
+| --- | --- | --- |
+| Open edge bands | Distance and wall-guided climb offsets | Bracket retains its open geometry. On Mold L11 the trial offsets of the combined walls, cross-section peels, and a 12-start search left 4,220.82, 967.52 and 2,379.11 mm² of reachable stock. |
+| Enclosed pockets | Existing entry blend and certified fronts. Measured wall-guided spirals on near-circular refinement | Neither Manifold lobe sustained a first Poisson lap. The new direct wall guide for small round refinement reduced residue on eight of nine scoped round levels in the focused comparison. |
+| One boss | Existing distance fallback | Manifold L5 has no closed boss wrap at the two bridges. The exterior branch also lacked a swept-clear start. The harmonic solver traced a single clockwise loop at three levels in the annulus regression fixture. |
+| Several bosses | Existing distance fallback | Mold L11 has a centre gap of about 0.30 mm between its bosses. The 0.75 mm grid joined their zero boundaries and exposed no one-boss branch. |
+| Narrow channels | Reused ridge-sweeping entry and certified side rails | Trial trochoid radii of 0.27–0.52 mm fit the 1.29 mm Manifold slot. No arcs passed the engagement check. The trial raised reachable residue from 30.39 to 30.99 mm². The retained width-based rails reduced it to 27.65 mm². |
+
+Run from the workspace root. Refresh the Mold dump to obtain its local
+refinement domains and standalone source entries.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+S5_SAMPLE=mold nix develop --offline -c cargo test --release --offline -j 6 \
+  -p chipwise-cam --lib s5_section_dump -- --ignored --nocapture
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run8
+for sample in bracket manifold mold; do
+  "$s5" plan "target/s5/$sample" "$out/$sample"
+done
+"$s5" compare target/s5/bracket "$out/bracket"
+"$s5" compare target/s5/manifold "$out/manifold" --levels 5
+"$s5" compare target/s5/mold "$out/mold" --levels 11
+python3 "$out/report.py" "$out" bracket manifold mold > "$out/report.md"
+```
+
+[Run 8 report](out/run8/report.md) contains the legacy, orderliness and
+tiny-motion tables and the gate misses. It links the paired images and
+every machinist view.
+
+### Remaining geometric defects
+
+- **Bracket L2.** The isolated notch peels converge at the mouth. Their
+  spacing CV is 0.694 across 73 samples. The straight right band is at
+  0.0013. The best trial arc family lowered notch CV to 0.054 and raised
+  reachable residue to 19.07 mm² against the kernel's 13.97 mm². The
+  retained peels leave 12.14 mm².
+- **Manifold L2–3 and L5–7.** The wall-facing paths bunch at the ends of the
+  two lobes. They make repeated short feeds and lifts along the flanks. The
+  two L5 bridge patches remain. L4 has opposing climb rails on its narrow
+  slot and still leaves end crescents. The single outside lap on L8–11
+  has a shallow blended entry whose radius fails the lead check. Trial
+  tool-radius rolls failed to replace that approach.
+- **Mold L11.** The recovered entry clears the round pocket. The side
+  peels hit the other protected component near (118.18, 83.36),
+  (112.60, −4.22), and (55.88, 88.19). The full wall rung stops on
+  minimum radius near (29.76, 89.79). The generic distance fallback
+  exhausts admissible continuations in the wedge near (50.30, 46.17),
+  leaving a 349.53 mm² patch. Lead run-up deduplication cut the checked
+  chords from 5.94 million to 3.02 million in a controlled replay with
+  identical output geometry.
+- **Mold L12.** The wall rung reaches the engagement ceiling near
+  (52.29, −2.24). Concave connections at (50.67, 50.58) and
+  (50.67, 33.38) concentrate the fallback passes. The constrained replay
+  refuses crossings and leaves the two visible flanks. The upper patch is
+  near (51.33, 50.67). The larger lower patch extends from the cusp toward
+  (49.27, 23.95). About 70.82 mm² between the tips is outside cutter reach.
+  The acute-tip trial found no certified stay-down entrance into either tip.
+- **Mold L13.** The rails now reach farther from the reused racetrack.
+  The end checks still find stock on the left or above the normal load
+  limit near (94.04, 19.87) and (80.06, 20.13). There is 5.64 mm² of
+  reachable residue against 5.33 mm² for the kernel.
+
 ## Run 7
 
 The exterior-band planner divides the measured width into equal nominal

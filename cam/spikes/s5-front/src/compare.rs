@@ -109,6 +109,7 @@ struct LevelComparison {
     level: usize,
     top: f64,
     depth: f64,
+    local_refinement: bool,
     legacy_gate_misses: Vec<&'static str>,
     #[serde(flatten)]
     comparison: Comparison,
@@ -175,7 +176,7 @@ pub(super) fn run(
         render::render_pair(&level, &before, &after, &before_dir, &after_dir)?;
         render::render_machinist(&level, &planned.after_path, &after, out)?;
         let kernel_ms = dump.kernel_level_ms.or(dump.plan_wall_ms);
-        let misses = legacy_gate(
+        let mut misses = legacy_gate(
             &before.metrics,
             &after.metrics,
             dump.kernel_level_ms,
@@ -183,10 +184,14 @@ pub(super) fn run(
             kernel_timing.as_ref().unwrap(),
             &verification,
         );
+        if sample == "mold" && after.metrics.lifts > before.metrics.lifts {
+            misses.push("Mold lifts");
+        }
         levels.push(LevelComparison {
             level: index,
             top: level.top,
             depth: level.depth,
+            local_refinement: level.section.local_refinement,
             legacy_gate_misses: misses,
             comparison: Comparison {
                 before: TimedMetrics {
