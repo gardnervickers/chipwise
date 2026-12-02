@@ -7,8 +7,8 @@ use std::{
 
 use chipwise_cam::{Job, Part, analyse_step};
 use chipwise_cam_server::{
-    plan_for_part, post_for_part, read_job_file, router_with_event_log, write_aligned_parts,
-    write_atomic,
+    plan_for_part, post_for_part, post_job_file_for_part, read_job_file, router_with_event_log,
+    write_aligned_job_parts, write_atomic,
 };
 use clap::{Parser, Subcommand};
 
@@ -64,7 +64,7 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
     },
-    /// Write a part STL and stock bounds in each setup's posted work frame.
+    /// Write work-frame part STLs and setup metadata for posted stock replay.
     AlignedPart {
         /// Input part model in .step or .stp format.
         step: PathBuf,
@@ -97,17 +97,13 @@ enum Action {
     },
 }
 
-fn read_job(step: &Path, job: Option<&Path>) -> Result<(Part, String, Job), Box<dyn Error>> {
+fn read_part(step: &Path) -> Result<(Part, String), Box<dyn Error>> {
     let filename = step
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Expected a UTF-8 STEP filename")?;
     let part = analyse_step(&fs::read(step)?)?;
-    let job = match job {
-        Some(path) => read_job_file(&part, &fs::read(path)?)?,
-        None => Job::default(),
-    };
-    Ok((part, filename.into(), job))
+    Ok((part, filename.into()))
 }
 
 fn open_browser(url: &str) {
@@ -141,14 +137,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
             axum::serve(listener, routes).await?;
         }
         Action::Plan { step, job, out } => {
-            let (part, filename, job) = read_job(&step, job.as_deref())?;
+            let (part, filename) = read_part(&step)?;
+            let job = match job {
+                Some(path) => read_job_file(&part, &fs::read(path)?)?,
+                None => Job::default(),
+            };
             let planned = plan_for_part(&part, &filename, job)?;
             write_atomic(&out, &serde_json::to_vec_pretty(&planned)?)?;
         }
         Action::AlignedPart { step, job, out } => {
-            let (part, filename, job) = read_job(&step, Some(&job))?;
-            let planned = plan_for_part(&part, &filename, job)?;
-            write_aligned_parts(&part, &planned, &out)?;
+            let (part, filename) = read_part(&step)?;
+            write_aligned_job_parts(&part, &filename, &fs::read(job)?, &out)?;
         }
         Action::Post {
             step,
@@ -156,11 +155,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
             post,
             out,
         } => {
-            let (part, filename, mut job) = read_job(&step, job.as_deref())?;
-            if let Some(post) = post {
-                job.postprocessor = post;
+            let (part, filename) = read_part(&step)?;
+            let files = match job {
+                Some(path) => {
+                    post_job_file_for_part(&part, &filename, &fs::read(path)?, post.as_deref())?
+                }
+                None => {
+                    let mut job = Job::default();
+                    if let Some(post) = post {
+                        job.postprocessor = post;
+                    }
+                    post_for_part(&part, &filename, job)?
+                }
             }
-            let files = post_for_part(&part, &filename, job)?.files;
+            .files;
             if out.is_dir() {
                 for file in files {
                     write_atomic(&out.join(file.name), file.text.as_bytes())?;

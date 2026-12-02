@@ -32,7 +32,7 @@ mod sessions;
 mod setup_context;
 mod simulation;
 
-pub use aligned_part::write_aligned_parts;
+pub use aligned_part::{write_aligned_job_parts, write_aligned_parts};
 pub use api::{router, router_with_event_log};
 pub use geometry::{WorkFrameMesh, work_frame_mesh};
 
@@ -121,9 +121,15 @@ fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<Job, String>
 
 /// Parse a standalone engine job or the workbench file returned by the HTTP API.
 pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
+    read_job_with_draft(part, bytes).map(|(job, _)| job)
+}
+
+fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::Draft>), String> {
     let file: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if !file["engine"].is_object() {
-        return serde_json::from_value(file).map_err(|error| error.to_string());
+        return serde_json::from_value(file)
+            .map(|job| (job, None))
+            .map_err(|error| error.to_string());
     }
     let draft: draft::Draft = serde_json::from_value(file).map_err(|error| error.to_string())?;
     let limitations = draft.limitations_details();
@@ -134,7 +140,7 @@ pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
             .collect::<Vec<_>>()
             .join("\n"));
     }
-    draft.prepare(part)
+    Ok((draft.prepare(part)?, Some(draft)))
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
@@ -154,7 +160,12 @@ pub struct PostResult {
     checks: Vec<Value>,
 }
 
-fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiError> {
+fn post_job(
+    part: &Part,
+    filename: &str,
+    job: Job,
+    draft: Option<&draft::Draft>,
+) -> Result<PostResult, ApiError> {
     let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
     let planned = Planner::default()
         .plan_with_final_stock(part, job)
@@ -162,9 +173,9 @@ fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiErro
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));
     }
+    let labels = presentation::DiagnosticLabels::new(draft, Some(&planned));
     if !planned.export.eligible {
         let mut blocked = ApiError::invalid("Export is blocked by the plan");
-        let labels = presentation::DiagnosticLabels::new(None, Some(&planned));
         blocked.details = Some(json!(
             planned
                 .export
@@ -175,12 +186,15 @@ fn post_job(part: &Part, filename: &str, job: Job) -> Result<PostResult, ApiErro
         ));
         return Err(blocked);
     }
-    write_posts(part, &planned).map_err(ApiError::invalid)
+    write_posts(part, &planned, &labels).map_err(ApiError::invalid)
 }
 
-fn write_posts(part: &Part, planned: &Planned) -> Result<PostResult, String> {
+fn write_posts(
+    part: &Part,
+    planned: &Planned,
+    labels: &presentation::DiagnosticLabels,
+) -> Result<PostResult, String> {
     let post = output::lookup(&planned.job.postprocessor)?;
-    let labels = presentation::DiagnosticLabels::new(None, Some(planned));
     let mut result = PostResult {
         files: Vec::new(),
         warnings: planned
@@ -210,7 +224,7 @@ fn write_posts(part: &Part, planned: &Planned) -> Result<PostResult, String> {
             post.as_ref(),
             &options,
             number,
-            &labels,
+            labels,
             &[],
         )?;
         let name = output::program_file_name(&stem, post.file_extension(), Some(index));
@@ -227,7 +241,30 @@ fn write_posts(part: &Part, planned: &Planned) -> Result<PostResult, String> {
 }
 
 pub fn post_for_part(part: &Part, filename: &str, job: Job) -> Result<PostResult, String> {
-    post_job(part, filename, job).map_err(|error| match error.details {
+    post_for_part_with_draft(part, filename, job, None)
+}
+
+/// Post a standalone or saved workbench job with its operation display labels.
+pub fn post_job_file_for_part(
+    part: &Part,
+    filename: &str,
+    bytes: &[u8],
+    post: Option<&str>,
+) -> Result<PostResult, String> {
+    let (mut job, draft) = read_job_with_draft(part, bytes)?;
+    if let Some(post) = post {
+        job.postprocessor = post.into();
+    }
+    post_for_part_with_draft(part, filename, job, draft.as_ref())
+}
+
+fn post_for_part_with_draft(
+    part: &Part,
+    filename: &str,
+    job: Job,
+    draft: Option<&draft::Draft>,
+) -> Result<PostResult, String> {
+    post_job(part, filename, job, draft).map_err(|error| match error.details {
         Some(details) => format!("{}\n{details}", error.message),
         None => error.message,
     })

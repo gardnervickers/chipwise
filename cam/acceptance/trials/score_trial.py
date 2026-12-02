@@ -4,6 +4,7 @@
 import argparse
 from decimal import Decimal, InvalidOperation
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -63,7 +64,7 @@ def match_setup(program, setups):
     dimensions = tuple(map(Decimal, size.groups()))
     matches = [
         setup for setup in setups
-        if setup["workOffset"] == wcs and len(setup["stockSize"]) == 3
+        if not setup.get("skipped") and setup["workOffset"] == wcs and len(setup["stockSize"]) == 3
         and all(abs(actual - Decimal(str(expected))) <= Decimal("0.01")
                 for actual, expected in zip(dimensions, setup["stockSize"]))
     ]
@@ -191,15 +192,12 @@ def aligned_setups(args, assignment, round_dir, job, output):
     return setups
 
 
-def simulate(args, binary, output, program, stock, part):
-    low, high = stock
-    stock_input = str(args.sim_stock.resolve()) if args.sim_stock else f"{point_arg(low)}:{point_arg(high)}"
-    machine = Path(args.machine).expanduser()
-    profile = str(machine.resolve()) if machine.is_file() else args.machine
-    command = [binary, "sim", str(program), "--machine", profile, "--stock", stock_input, "--json"]
-    if part:
-        command.extend(("--part", str(part)))
-    report = output / f"{program.name}.sim.json"
+def machine_profile(machine):
+    profile = Path(machine).expanduser()
+    return str(profile.resolve()) if profile.is_file() else machine
+
+
+def run_simulator(args, command, report):
     # The native output includes the motion timeline and can be much larger than the checker report.
     with report.open("w", encoding="utf-8") as stream:
         try:
@@ -208,23 +206,105 @@ def simulate(args, binary, output, program, stock, part):
         except (OSError, subprocess.TimeoutExpired) as error:
             return {"status": "ERROR", "message": str(error), "command": command}
     status = {0: "PASS", 1: "FAIL"}.get(result.returncode, "ERROR")
-    simulation = {
+    return {
         "status": status,
-        "scope": "stock and part" if part else "stock only",
         "exit_code": result.returncode,
         "command": command,
         "report": report.name if status != "ERROR" else None,
-        "stderr": result.stderr if result.stderr else None,
+        "stderr": result.stderr or None,
     }
-    if status != "ERROR":
+
+
+def summary_metrics(summary, keys):
+    metrics = {key: summary[key] for key in keys}
+    for key, value in metrics.items():
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"Invalid {key}: {value}")
+    return metrics
+
+
+def simulate(args, binary, output, program, stock, part):
+    low, high = stock
+    stock_input = str(args.sim_stock.resolve()) if args.sim_stock else f"{point_arg(low)}:{point_arg(high)}"
+    command = [binary, "sim", str(program), "--machine", machine_profile(args.machine),
+               "--stock", stock_input, "--json"]
+    if part:
+        command.extend(("--part", str(part)))
+    report = output / f"{program.name}.sim.json"
+    simulation = run_simulator(args, command, report)
+    simulation["scope"] = "stock and part" if part else "stock only"
+    if simulation["status"] != "ERROR":
         try:
-            summary = read_json(report)["summary"]
-            simulation.update({key: summary[key] for key in (
-                "gougeMaxMm", "leftoverMaxMm", "leftoverInScopeMaxMm",
-            )})
+            simulation.update(summary_metrics(read_json(report)["summary"], (
+                "gougeMaxMm", "authorizedGougeMaxMm", "leftoverMaxMm", "leftoverInScopeMaxMm",
+            )))
         except (OSError, ValueError, KeyError, TypeError) as error:
             simulation.update(status="ERROR", message=f"Invalid simulator summary: {error}")
     return simulation
+
+
+def chain_programs(programs, setups, alignment_dir):
+    active = {}
+    ids = set()
+    for index, setup in enumerate(setups):
+        setup_id = setup["id"]
+        if setup["index"] != index or setup_id in ids:
+            raise ValueError(f"Duplicate or out-of-order setup {setup_id}")
+        ids.add(setup_id)
+        if setup.get("skipped"):
+            continue
+        if not (alignment_dir / setup["stl"]).is_file():
+            raise ValueError(f"Missing aligned STL for setup {setup_id}: {setup['stl']}")
+        active[setup_id] = setup
+    if not active:
+        raise ValueError("No setups have programs to replay")
+    matched = {}
+    for program in programs:
+        setup_id = match_setup(program, active.values())["id"]
+        if setup_id in matched:
+            raise ValueError(f"Multiple programs match setup {setup_id}")
+        matched[setup_id] = program
+    if missing := active.keys() - matched.keys():
+        raise ValueError(f"Missing programs for setups {', '.join(sorted(missing))}")
+    return {setup_id: matched[setup_id] for setup_id in active}
+
+
+def simulate_chain(args, binary, output, alignment_dir, ordered):
+    command = [binary, "sim-chain", *map(str, ordered.values()), "--machine",
+               machine_profile(args.machine), "--alignment", str(alignment_dir / "alignment.json"), "--json"]
+    if args.sim_stock:
+        command.extend(("--stock", str(args.sim_stock.resolve())))
+    elif args.stock:
+        corner = args.stock.split(",")
+        command.extend(("--stock", ":".join((",".join(corner[:3]), ",".join(corner[3:])))))
+    report = output / "chain.sim.json"
+    chain = run_simulator(args, command, report)
+    if chain["status"] == "ERROR":
+        return chain, {}, {}
+    try:
+        native = read_json(report)
+        summary = native["summary"]
+        keys = ["finalLeftoverMaxMm", "gougeMaxMm", "authorizedGougeMaxMm"]
+        if "finalLeftoverInScopeMaxMm" in summary:
+            keys.append("finalLeftoverInScopeMaxMm")
+        metrics = summary_metrics(summary, keys)
+        simulation = {}
+        for (setup_id, program), row in zip(ordered.items(), native["perSetup"], strict=True):
+            if (row["setupId"] != setup_id or row["program"] != str(program)
+                    or row["status"] not in ("PASS", "FAIL")):
+                raise ValueError(f"Unexpected replay result for {setup_id}: {row['setupId']} {row['program']}")
+            simulation[program.name] = {
+                "status": row["status"], "setup_id": setup_id, "scope": "chained stock and part",
+                "report": report.name, "stockFit": row["stockFit"],
+                **({"flipCleanupStatus": row["flipCleanup"]["status"]} if "flipCleanup" in row else {}),
+                **summary_metrics(row["summary"], (
+                    "perSetupLeftoverMaxMm", "gougeMaxMm", "authorizedGougeMaxMm",
+                )),
+            }
+        return chain, simulation, metrics
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        chain.update(status="ERROR", message=f"Invalid simulator chain report: {error}")
+        return chain, {}, {}
 
 
 def score(args):
@@ -233,13 +313,25 @@ def score(args):
     assignment = next((row for row in manifest["trials"] if row["id"] == trial.name), None)
     if assignment is None:
         raise ValueError(f"{trial.name} is absent from the round manifest")
-    programs = programs_in(trial, args.programs)
     job = job_in(trial, args.job)
     output = trial / "checks"
     output.mkdir(exist_ok=True)
     event_log = capture_round_events(trial.parent, manifest.get("server_event_dir"))
+    aligned_replay = args.machine and job and not args.sim_part
+    try:
+        programs = programs_in(trial, args.programs)
+    except FileNotFoundError as error:
+        if not aligned_replay:
+            raise
+        write_json(output / "score.json", {"status": "ERROR", "programs": args.programs,
+                   "chain": {"status": "UNALIGNED", "message": f"Missing program {error}"},
+                   "event_log": event_log})
+        return output / "score.json", 2
     if not programs:
-        write_json(output / "score.json", {"status": "NO_PROGRAM", "programs": [], "event_log": event_log})
+        report = {"status": "NO_PROGRAM", "programs": [], "event_log": event_log}
+        if aligned_replay:
+            report.update(status="ERROR", chain={"status": "UNALIGNED", "message": "No programs to replay"})
+        write_json(output / "score.json", report)
         return output / "score.json", 2
     command = [
         sys.executable, str(HERE.parent / "check_ngc.py"), *map(str, programs),
@@ -268,48 +360,41 @@ def score(args):
     write_json(output / "check-ngc.json", checker)
     binary = simulator_binary(args.simulator) if args.machine else None
     alignment_dir = output / "aligned"
-    setups = None
-    alignment_error = None
-    if args.machine and job and not args.sim_part:
+    simulation = {}
+    chain = {}
+    metrics = {}
+    if aligned_replay:
         try:
             setups = aligned_setups(args, assignment, trial.parent, job, alignment_dir)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-            alignment_error = f"Part alignment failed: {error}"
-
-    simulation = {}
-    for program, row in zip(programs, checker["results"], strict=True):
-        if alignment_error:
-            simulation[program.name] = {"status": "UNALIGNED", "message": alignment_error}
-            continue
-        setup = None
-        part = args.sim_part.expanduser().resolve() if args.sim_part else None
-        box = None
-        if setups is not None:
-            try:
-                setup = match_setup(program, setups)
-                part = alignment_dir / setup["stl"]
-                if not part.is_file():
-                    raise ValueError(f"Missing aligned STL for setup {setup['id']}: {part}")
-                box = (setup["stockMin"], setup["stockMax"])
-            except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as error:
-                simulation[program.name] = {"status": "UNALIGNED", "message": str(error)}
-                continue
-        if binary:
-            if not stock and setup is None:
-                box = header_stock(program)
-            sim = simulate(args, binary, output, program, row["stock_mm"] if stock or not box else box, part)
-            if box and not stock:
-                sim["stock_source"] = "aligned setup" if setup else "program header"
+            ordered = chain_programs(programs, setups, alignment_dir)
+        except (OSError, ValueError, KeyError, TypeError, InvalidOperation, subprocess.TimeoutExpired) as error:
+            chain = {"status": "UNALIGNED", "message": f"Part alignment failed: {error}"}
         else:
-            sim = {"status": "SKIPPED", "message": (
-                "No simulator machine supplied." if not args.machine else "chipwise-gcode executable unavailable."
-            )}
-        if setup:
-            sim["setup_id"] = setup["id"]
-        simulation[program.name] = sim
+            if binary:
+                chain, simulation, metrics = simulate_chain(args, binary, output, alignment_dir, ordered)
+                chain["skippedSetups"] = [setup for setup in setups if setup.get("skipped")]
+            else:
+                chain = {"status": "ERROR", "message": "chipwise-gcode executable unavailable."}
+        if not simulation:
+            simulation = {program.name: {**chain} for program in programs}
+    else:
+        part = args.sim_part.expanduser().resolve() if args.sim_part else None
+        for program, row in zip(programs, checker["results"], strict=True):
+            if binary:
+                box = None if stock else header_stock(program)
+                sim = simulate(args, binary, output, program, box or row["stock_mm"], part)
+                if box:
+                    sim["stock_source"] = "program header"
+            else:
+                sim = {"status": "SKIPPED", "message": (
+                    "No simulator machine supplied." if not args.machine else "chipwise-gcode executable unavailable."
+                )}
+            simulation[program.name] = sim
     statuses = {item["status"] for item in simulation.values()}
     status = checker["verdict"]
-    if "FAIL" in statuses:
+    if chain.get("status") in ("ERROR", "UNALIGNED"):
+        status = "ERROR"
+    elif "FAIL" in statuses or chain.get("status") == "FAIL":
         status = "FAIL"
     elif status != "FAIL" and (statuses & {"ERROR", "UNALIGNED"} or (args.machine and "SKIPPED" in statuses)):
         status = "ERROR"
@@ -319,6 +404,8 @@ def score(args):
         "checker": {"status": checker["verdict"], "report": "check-ngc.json", "command": command,
                     "exit_code": result.returncode},
         "simulator": simulation,
+        **({"chain": chain} if chain else {}),
+        **metrics,
         "event_log": event_log,
     })
     return output / "score.json", {"PASS": 0, "FAIL": 1, "MANUAL": 2, "ERROR": 2}[status]

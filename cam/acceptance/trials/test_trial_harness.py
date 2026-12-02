@@ -171,8 +171,10 @@ def test_match_setup_uses_offset_and_stock_dimensions(tmp_path):
         score_trial.match_setup(program, [match, {**match, "id": "other"}])
 
 
-@pytest.mark.parametrize("outcome", ["aligned", "mismatch", "export-error"])
-def test_score_aligns_saved_job_before_simulation(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize("outcome", [
+    "aligned", "skipped", "mismatch", "missing", "duplicate", "partial", "export-error", "cleanup-fail",
+])
+def test_score_aligns_and_replays_saved_job(tmp_path, monkeypatch, outcome):
     trial = tmp_path / "bracket-trial"
     trial.mkdir()
     job = trial / "bracket.chipwise.json"
@@ -182,57 +184,91 @@ def test_score_aligns_saved_job_before_simulation(tmp_path, monkeypatch, outcome
         "id": trial.name, "part": "bracket", "part_file": "parts/round-bracket.step",
         "challenge": "no-coolant", "part_spec": None,
     }]})
-    program = trial / "posted.ngc"
-    program.write_text(
-        "(PROGRAM Work offset = G55)\n"
-        "(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n"
-    )
-    stock_min, stock_max = [-62, -42, -26], [62, 42, 1]
+    top, bottom = [trial / name for name in ("top.ngc", "bottom.ngc")]
+    top.write_text("(PROGRAM Work offset = G54)\n(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n")
+    bottom_offset = "G54" if outcome == "duplicate" else "G55"
+    bottom.write_text(f"(PROGRAM Work offset = {bottom_offset})\n"
+                      "(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n")
+    # Supply the programs out of order. The chain must use setup order.
+    programs = [bottom] if outcome in ("skipped", "missing") else [bottom, top]
     alignment = trial / "checks/aligned"
-    stl = alignment / "bottom.stl"
-    metrics = {"gougeMaxMm": 0.0, "leftoverMaxMm": 0.25, "leftoverInScopeMaxMm": 0.125}
+    manifest = alignment / "alignment.json"
+    setup_base = {"stockSize": [124, 84, 27], "stockMin": [-62, -42, -26], "stockMax": [62, 42, 1]}
+    top_setup = {**setup_base, "id": "top", "index": 0, "workOffset": "G54", "stl": "top.stl"}
+    bottom_setup = {**setup_base, "id": "bottom", "index": 1, "workOffset": "G55", "stl": "bottom.stl"}
+    skip = {"id": "top", "index": 0, "skipped": True, "reason": "No toolpaths to post"}
+    metrics = {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125, "finalLeftoverMaxMm": 0.25,
+               "finalLeftoverInScopeMaxMm": 0.125 if outcome == "cleanup-fail" else 0.0}
+    fit = {"status": "outsideExpectedBounds", "carried": {"min": [-63, -42, -26]}}
     calls = []
 
     def run(command, **kwargs):
         calls.append(command)
         if command[0] == sys.executable:
-            report = {"verdict": "PASS", "results": [{"stock_mm": [[0, 0, -27], [124, 84, 0]]}]}
+            report = {"verdict": "PASS", "results": [{} for _ in programs]}
             return subprocess.CompletedProcess(command, 0, json.dumps(report))
         if command[0] == "/custom/chipwise-cam":
             assert command[1:] == ["aligned-part", str(step), "--job", str(job), "--out", str(alignment)]
             if outcome == "export-error":
                 return subprocess.CompletedProcess(command, 1, "", "Job SHA-256 does not match the supplied STEP")
             alignment.mkdir()
-            stl.touch()
-            new_round.write_json(alignment / "alignment.json", {"setups": [{
-                "id": "bottom", "workOffset": "G54" if outcome == "mismatch" else "G55",
-                "stockSize": [124, 84, 27], "stockMin": stock_min, "stockMax": stock_max,
-                "stl": stl.name,
-            }]})
+            (alignment / "bottom.stl").touch()
+            if outcome != "skipped":
+                (alignment / "top.stl").touch()
+            new_round.write_json(manifest, {"setups": [
+                skip if outcome == "skipped" else top_setup,
+                {**bottom_setup, "workOffset": "G56"} if outcome == "mismatch" else bottom_setup,
+            ]})
             return subprocess.CompletedProcess(command, 0, "", "")
-        assert outcome == "aligned", "Unaligned programs must never reach the simulator"
-        assert command == ["/stub/chipwise-gcode", "sim", str(program), "--machine", "generic-mill",
-                           "--stock", "-62,-42,-26:62,42,1", "--json", "--part", str(stl)]
-        json.dump({"summary": metrics}, kwargs["stdout"])
-        return subprocess.CompletedProcess(command, 0, stderr="")
+        ordered = [bottom] if outcome == "skipped" else [top, bottom]
+        assert outcome in ("aligned", "skipped", "partial", "cleanup-fail")
+        assert command == ["/stub/chipwise-gcode", "sim-chain", *map(str, ordered),
+                           "--machine", "generic-mill", "--alignment", str(manifest), "--json"]
+        rows = [{
+            "setupId": program.stem, "program": str(program),
+            "status": "FAIL" if program == bottom and outcome == "cleanup-fail" else "PASS",
+            "stockFit": fit if program == bottom and outcome != "skipped" else None,
+            "summary": {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125 if program == top else 0.0,
+                        "perSetupLeftoverMaxMm": 16.0 if program == top else 0.25},
+        } for program in ordered]
+        if outcome == "cleanup-fail":
+            rows[-1]["flipCleanup"] = {"status": "FAIL"}
+        json.dump({"summary": metrics, "perSetup": rows[:1] if outcome == "partial" else rows}, kwargs["stdout"])
+        return subprocess.CompletedProcess(command, int(outcome == "cleanup-fail"), stderr="")
 
     monkeypatch.setattr(score_trial.subprocess, "run", run)
     monkeypatch.setattr(score_trial.shutil, "which", lambda name: {
         "chipwise-gcode": "/stub/chipwise-gcode", "/custom/chipwise-cam": "/custom/chipwise-cam",
     }.get(name))
-    exit_code = score_trial.main([str(trial), "--machine", "generic-mill", "--cam", "/custom/chipwise-cam"])
+    exit_code = score_trial.main([str(trial), *(program.name for program in programs),
+                                 "--machine", "generic-mill", "--cam", "/custom/chipwise-cam"])
     report = load(trial / "checks/score.json")
-    entry = report["simulator"][program.name]
-    if outcome == "aligned":
-        assert (exit_code, report["status"], entry["status"]) == (0, "PASS", "PASS")
+    entry = report["simulator"][bottom.name]
+    if outcome in ("aligned", "skipped", "cleanup-fail"):
+        expected = (1, "FAIL") if outcome == "cleanup-fail" else (0, "PASS")
+        assert (exit_code, report["status"]) == expected
+        assert report["chain"]["skippedSetups"] == ([skip] if outcome == "skipped" else [])
         assert entry["setup_id"] == "bottom"
-        assert entry["scope"] == "stock and part"
-        assert {key: entry[key] for key in metrics} == metrics
+        assert entry["scope"] == "chained stock and part"
+        assert {key: report[key] for key in metrics} == metrics
+        assert entry["perSetupLeftoverMaxMm"] == 0.25
+        if outcome == "cleanup-fail":
+            assert entry["flipCleanupStatus"] == "FAIL"
+        if outcome != "skipped":
+            assert entry["stockFit"] == fit
+            assert report["simulator"][top.name]["perSetupLeftoverMaxMm"] == 16.0
         assert len(calls) == 3
     else:
-        assert (exit_code, report["status"], entry["status"]) == (2, "ERROR", "UNALIGNED")
-        assert ("No setup matches" if outcome == "mismatch" else "Job SHA-256") in entry["message"]
-        assert len(calls) == 2
+        assert (exit_code, report["status"], entry["status"]) == (
+            2, "ERROR", "ERROR" if outcome == "partial" else "UNALIGNED",
+        )
+        assert {
+            "mismatch": "No setup matches", "export-error": "Job SHA-256",
+            "missing": "Missing programs for setups top", "duplicate": "Multiple programs match setup top",
+            "partial": "Invalid simulator chain report",
+        }[outcome] in entry["message"]
+        assert not metrics.keys() & report.keys()
+        assert len(calls) == (3 if outcome == "partial" else 2)
 
 
 def test_job_selection_requires_explicit_path_for_multiple_saved_jobs(tmp_path):

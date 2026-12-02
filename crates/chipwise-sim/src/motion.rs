@@ -270,7 +270,16 @@ fn gauge_length(gauge_lengths: &BTreeMap<u32, f64>, number: Option<u32>) -> f64 
 /// `(OP 1: Name)` or `(OP 1)`. Indices follow source order.
 /// Native post callers can supply exact physical move ranges instead.
 pub fn comment_operations(source: &str) -> Vec<(String, OperationLines)> {
-    let mut operations: Vec<(String, OperationLines)> = Vec::new();
+    numbered_comment_operations(source)
+        .into_iter()
+        .map(|(_, name, lines)| (name.to_owned(), lines))
+        .collect()
+}
+
+/// Read the printed operation numbers as well as the replay indices, which
+/// always follow physical comment order.
+pub fn numbered_comment_operations(source: &str) -> Vec<(usize, &str, OperationLines)> {
+    let mut operations: Vec<(usize, &str, OperationLines)> = Vec::new();
     let mut line_count = 0;
     for (index, line) in chipwise_gcode::linuxcnc::source_lines(source).enumerate() {
         line_count = index + 1;
@@ -285,14 +294,15 @@ pub fn comment_operations(source: &str) -> Vec<(String, OperationLines)> {
             continue;
         };
         let (number, name) = label.split_once(':').unwrap_or((label, label));
-        if number.trim().parse::<usize>().is_err() {
+        let Ok(number) = number.trim().parse::<usize>() else {
             continue;
-        }
-        if let Some((_, previous)) = operations.last_mut() {
+        };
+        if let Some((_, _, previous)) = operations.last_mut() {
             previous.last = index;
         }
         operations.push((
-            name.trim().to_owned(),
+            number,
+            name.trim(),
             OperationLines {
                 first: line_count,
                 last: line_count,
@@ -301,7 +311,7 @@ pub fn comment_operations(source: &str) -> Vec<(String, OperationLines)> {
             },
         ));
     }
-    if let Some((_, previous)) = operations.last_mut() {
+    if let Some((_, _, previous)) = operations.last_mut() {
         previous.last = line_count;
     }
     operations

@@ -48,6 +48,17 @@ impl Frame {
         })
     }
 
+    pub(crate) fn model_to_work(
+        self,
+    ) -> Result<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Work>, String> {
+        use chipwise_geom::glam::{DMat3, DQuat, DVec3};
+
+        let [x, y, z] = self.rows.map(DVec3::from_array);
+        let rotation = DQuat::from_mat3(&DMat3::from_cols(x, y, z).transpose());
+        chipwise_geom::Rigid::from_rotation_translation(rotation, self.work([0.0; 3]).into())
+            .map_err(|error| error.to_string())
+    }
+
     /// Map a point in this setup's stock frame to another setup's stock frame.
     pub(crate) fn transform_into(self, other: Self) -> chipwise_kinematics::Transform {
         let shift = other.work(self.origin);
@@ -831,14 +842,22 @@ pub(crate) fn simulation_mesh(
         vertices,
         triangles,
     } = work_frame_mesh(part, planned, setup)?;
-    let mut face_ids = vec![usize::MAX; triangles.len()];
+    let face_ids = simulation_face_ids(part, triangles.len())?;
+    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
+}
+
+pub(crate) fn simulation_face_ids(
+    part: &Part,
+    triangle_count: usize,
+) -> Result<Vec<usize>, String> {
+    let mut face_ids = vec![usize::MAX; triangle_count];
     for (id, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
         face_ids
             .get_mut(start..start + count)
             .ok_or("face range outside STEP mesh")?
             .fill(id);
     }
-    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
+    Ok(face_ids)
 }
 
 pub(crate) fn deviation(
