@@ -398,6 +398,8 @@ dependencies = [
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-ops-multiaxis",
+ "chipwise-ops-prismatic",
+ "chipwise-ops-surface",
  "chipwise-post",
  "chipwise-sim",
  "chipwise-stockview",
