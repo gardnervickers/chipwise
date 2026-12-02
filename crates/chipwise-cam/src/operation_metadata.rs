@@ -259,3 +259,7 @@ pub(crate) fn common_calculation(regions: &[Value]) -> Option<Value> {
     }
     Some(Value::Object(common))
 }
+
+#[cfg(test)]
+#[path = "../tests/support/operation_metadata_capture.rs"]
+mod operation_metadata_capture;
