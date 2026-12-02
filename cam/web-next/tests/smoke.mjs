@@ -31,7 +31,7 @@ function control(name) {
   return page.getByRole('button',{name,exact:true});
 }
 async function ready() {
-  await page.locator('#readiness[data-state=ready]').waitFor();
+  await page.locator('#readiness:is([data-state=ready], [data-state=incomplete])').waitFor();
 }
 async function pressNumber(id,value) {
   await page.locator(id).fill(String(value));
@@ -76,7 +76,7 @@ async function testToolSelection() {
     });
     assert.equal(selected.length,2);
     // Small cutters take the native planner a while to rough the bracket.
-    await page.waitForFunction(() => ['ready','blocked'].includes(document.querySelector('#readiness').dataset.state),null,{timeout:90_000});
+    await page.waitForFunction(() => ['ready','incomplete','blocked'].includes(document.querySelector('#readiness').dataset.state),null,{timeout:90_000});
     const allowedWrites = writes.filter((write) => Array.isArray(write.allowed));
     assert.deepEqual(allowedWrites.map((write) => write.allowed),[selected]);
     await control('Select all').click();
@@ -297,7 +297,7 @@ async function run() {
   await corner.getByRole('spinbutton',{name:'Size Y (mm)'}).fill('16');
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
-  await page.locator('#readiness:is([data-state=ready], [data-state=blocked], [data-state=idle])').waitFor();
+  await page.locator('#readiness:is([data-state=ready], [data-state=incomplete], [data-state=blocked], [data-state=idle])').waitFor();
   if (native) {
     // The K1 corner covers part of the profile. Planning trims those paths around it and reports the leftover.
     const job = await currentJob(), {jobId} = job;
@@ -485,7 +485,7 @@ async function run() {
   }));
   await control('Run verification').click();
   if (extended) assert.ok(await progress,'verification progress reaches the readiness bar');
-  await details.getByText(/^Verified · revision /).waitFor();
+  await details.getByRole('status').filter({hasText:/^(?:Ready to run|Part incomplete ·|Posting blocked ·|Checked stock changed since acceptance)/}).waitFor();
   await closeDialog();
   const playhead = page.getByRole('slider',{name:'Program position'});
   await page.locator('#program-position:enabled').waitFor();
@@ -539,7 +539,7 @@ async function run() {
     await selected.getByText(/XYZ 24\.13, 6, -12/).waitFor();
   }
   await disclosure('#view-display');
-  await control('Show verified stock').click();
+  await control('Show final stock').click();
   await checkVerifiedStockLegend(page);
   await screenshot('04-verified-stock');
   await ready();

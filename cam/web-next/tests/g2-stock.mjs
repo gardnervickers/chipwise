@@ -24,6 +24,8 @@ export async function checkStockReview(page) {
   const group = details.locator('#readiness-problem-group-left');
   assert.match(await group.locator(':scope > summary').textContent(),/\d+ regions? · (?:Largest footprint|Footprint).* at X .*?, Y .*? · up to .*? mm thick/);
   const blocking = group.locator('.finding-location').filter({has:page.locator('.finding-status',{hasText:'Blocks posting'})});
+  const accepted = group.locator('.finding-status').filter({hasText:'Accepted'});
+  const previousAcceptances = await accepted.count();
   const count = await blocking.count();
   assert.ok(count > 0);
   for (let remaining = count; remaining > 0; remaining--) {
@@ -36,9 +38,8 @@ export async function checkStockReview(page) {
       review.getByRole('button',{name:'Accept region',exact:true}).click(),
     ]);
     assert.equal(response.status(),200);
-    const {rev} = await response.json();
     await openDetails();
-    await details.getByText(`Verified · revision ${rev}`,{exact:true}).waitFor();
+    await accepted.nth(previousAcceptances + count - remaining).waitFor({state:'attached'});
     assert.equal(await blocking.count(),remaining-1);
   }
   await details.getByRole('button',{name:'Close',exact:true}).click();

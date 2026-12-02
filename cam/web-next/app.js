@@ -205,9 +205,7 @@ function messageNote() {
 }
 
 function currentReadinessDetails() {
-  return s.pending || s.planning || s.job.rev < model.revFloor
-    ? '<p class="muted" role="status">Updating readiness for the current plan…</p>'
-    : readinessDetails(s);
+  return readinessDetails(s,s.job.rev < model.revFloor);
 }
 
 function viewMarkup() {
