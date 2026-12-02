@@ -8,6 +8,10 @@ use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_op
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
+use super::spec::params::{
+    CUT_DIRECTION, FEED, FLOOR_Z, LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM,
+    STEPDOWN, STEPOVER,
+};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use crate::Operation;
 
@@ -41,39 +45,36 @@ impl NextPlanner for Planner {
             .as_f64()
             .filter(|diameter| diameter.is_finite() && *diameter > 0.)
             .ok_or_else(|| invalid("The facing tool needs a positive diameter.".into()))?;
-        let number = |key: &str| {
-            parameter(op, key)
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| invalid(format!("Facing requires a finite {key}.")))
+        let number = |param: &Param<f64>| {
+            param
+                .decode(parameter(op, param))
+                .ok_or_else(|| invalid(format!("Facing requires a finite {}.", param.key())))
         };
-        let feed = number("feed_mm_min")?;
-        let plunge = number("plunge_mm_min")?;
-        let rpm = number("spindle_rpm")?;
+        let feed = number(&FEED)?;
+        let plunge = number(&PLUNGE)?;
+        let rpm = number(&SPINDLE_RPM)?;
         if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
             return Err(invalid(
                 "Facing feeds and spindle speed must be positive.".into(),
             ));
         }
-        let floor = op.params["floor_z_mm"]
-            .get("value")
-            .and_then(Value::as_f64)
-            .filter(|floor| floor.is_finite())
-            .map_or_else(|| number("floor_z_mm"), Ok)?;
-        let pattern_direction = match parameter(op, "pattern").and_then(Value::as_str) {
+        let floor = FLOOR_Z
+            .decode(FLOOR_Z.get_resolved(&op.params))
+            .map_or_else(|| number(&FLOOR_Z), Ok)?;
+        let pattern_direction = match PATTERN.decode(parameter(op, &PATTERN)) {
             Some("zigzag") => LineDirection::Zigzag,
             Some("parallel" | "one-way") => LineDirection::OneWay,
             _ => return Err(invalid("Facing pattern must be zigzag or one-way.".into())),
         };
-        let direction = match parameter(op, "linking") {
+        let direction = match parameter(op, &LINKING) {
             None => pattern_direction,
-            Some(value) => match value.as_str() {
+            value => match LINKING.decode(value) {
                 Some("zigzag") => LineDirection::Zigzag,
                 Some("one-way" | "oneWay") => LineDirection::OneWay,
                 _ => return Err(invalid("Facing linking must be zigzag or one-way.".into())),
             },
         };
-        let cut_direction = match parameter(op, "cut_direction").and_then(Value::as_str) {
+        let cut_direction = match CUT_DIRECTION.decode(parameter(op, &CUT_DIRECTION)) {
             Some("climb") => CutDirection::Climb,
             Some("conventional") => CutDirection::Conventional,
             _ => {
@@ -84,9 +85,9 @@ impl NextPlanner for Planner {
         };
         let params = FacingParams {
             floor,
-            stepdown: number("stepdown_mm")?,
-            stepover: number("stepover_mm")?,
-            angle: number("pass_angle_deg")?.to_radians(),
+            stepdown: number(&STEPDOWN)?,
+            stepover: number(&STEPOVER)?,
+            angle: number(&PASS_ANGLE)?.to_radians(),
             direction,
             cut_direction,
             overhang: diameter * 0.1,
@@ -143,12 +144,12 @@ impl NextPlanner for Planner {
     }
 }
 
-fn parameter<'a>(operation: &'a Operation, key: &str) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
     operation
         .overrides
-        .get(key)
-        .or_else(|| operation.params[key].get("value"))
-        .or_else(|| operation.calculated.as_ref()?.get(key))
+        .get(param.key())
+        .or_else(|| param.get_resolved(&operation.params))
+        .or_else(|| param.get(operation.calculated.as_ref()?))
 }
 
 #[cfg(test)]
