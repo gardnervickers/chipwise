@@ -90,6 +90,101 @@ pub enum DefaultValue {
     Bool(bool),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingFamily {
+    Cut,
+    Feeds,
+    Heights,
+    Leads,
+    Links,
+    Orientation,
+    Coolant,
+    Tool,
+    Allowances,
+    Holes,
+    Threads,
+    Tabs,
+    FinishLimits,
+    Rest,
+    Swarf,
+    Geometry,
+}
+
+impl SettingFamily {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cut => "cut",
+            Self::Feeds => "feeds",
+            Self::Heights => "heights",
+            Self::Leads => "leads",
+            Self::Links => "links",
+            Self::Orientation => "orientation",
+            Self::Coolant => "coolant",
+            Self::Tool => "tool",
+            Self::Allowances => "allowances",
+            Self::Holes => "holes",
+            Self::Threads => "threads",
+            Self::Tabs => "tabs",
+            Self::FinishLimits => "finish-limits",
+            Self::Rest => "rest",
+            Self::Swarf => "swarf",
+            Self::Geometry => "geometry",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Widget {
+    Tool,
+    Geometry,
+    Orientation,
+    Point,
+    Tabs,
+    Range,
+    Containment,
+    Boundary,
+    Avoid,
+    Height,
+    ProfileStart,
+    TabPositions,
+}
+
+impl Widget {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Geometry => "geometry",
+            Self::Orientation => "orientation",
+            Self::Point => "point",
+            Self::Tabs => "tabs",
+            Self::Range => "range",
+            Self::Containment => "containment",
+            Self::Boundary => "boundary",
+            Self::Avoid => "avoid",
+            Self::Height => "height",
+            Self::ProfileStart => "profileStart",
+            Self::TabPositions => "tabPositions",
+        }
+    }
+}
+
+/// A predicate over sibling workbench keys, including the `kind` pseudo-key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisibleWhen {
+    Equals {
+        key: &'static str,
+        value: &'static str,
+    },
+    In {
+        key: &'static str,
+        values: &'static [&'static str],
+    },
+    Truthy {
+        key: &'static str,
+    },
+    All(&'static [Self]),
+}
+
 pub struct Setting {
     pub client: &'static str,
     pub native: &'static str,
@@ -108,6 +203,9 @@ pub struct Setting {
     pub server_validates: bool,
     pub unit_display: UnitDisplay,
     pub choice_error: Option<&'static str>,
+    pub family: SettingFamily,
+    pub widget: Option<Widget>,
+    pub visible_when: Option<VisibleWhen>,
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +358,9 @@ pub struct StrategySpec {
     pub parameter_condition: &'static [(&'static str, &'static str)],
     pub listed: bool,
     pub capabilities: Capabilities,
+    /// Chart and axis cells used by the application adapters. Tilted means
+    /// an operation indexed away from the physical setup's tool axis.
+    pub app_supported: &'static [(ChartKind, AxisMode, Machine)],
     pub planner: fn() -> Box<dyn NextPlanner>,
     pub(crate) coolant: CoolantLookup,
 }
@@ -287,6 +388,7 @@ impl StrategySpec {
             capabilities,
             planner,
             coolant: CoolantLookup::Job,
+            app_supported: capabilities::PLANAR_FIXED,
         }
     }
 
@@ -297,6 +399,25 @@ impl StrategySpec {
                 Box::new(holes::Planner)
             })
         }
+    }
+
+    pub fn visibility(&self, field: &Setting) -> Option<VisibleWhen> {
+        self.parameter_condition
+            .iter()
+            .find_map(|&(native, condition)| {
+                (native == field.native).then_some(match condition {
+                    // Both workbench choices use the engine's drilling method.
+                    "drilling" => VisibleWhen::In {
+                        key: "kind",
+                        values: &["drill", "peck"],
+                    },
+                    choice => VisibleWhen::Equals {
+                        key: "kind",
+                        value: choice,
+                    },
+                })
+            })
+            .or(field.visible_when)
     }
 }
 
@@ -443,6 +564,7 @@ static SPECS: &[StrategySpec] = &[
         client_kinds: client_aliases!("swarf"),
         inspector_fields: client::SWARF_FIELDS,
         overrides: client::SWARF,
+        app_supported: capabilities::SETUP_FIXED,
         ..StrategySpec::new(
             ui_kinds!("Swarf flank finishing", Finishing, "swarf_finish"),
             fields!(
@@ -706,6 +828,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::CHAMFER_FIELDS,
         overrides: client::CHAMFER,
         chain: Chain::Custom(chamfer::checked_path),
+        app_supported: capabilities::SETUP_FIXED,
         ..StrategySpec::new(
             ui_kinds!("Chamfer edges", Edges, "edge_chamfer"),
             fields!(
@@ -724,6 +847,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::REST,
         native_display_aliases: &["rest_pocket"],
         chain: Chain::Finishing,
+        app_supported: capabilities::SETUP_FIXED,
         ..StrategySpec::new(
             ui_kinds!("Rest finishing", Rest, "rest"),
             fields!(
@@ -742,6 +866,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
         seeds_rolling_stock: true,
+        app_supported: capabilities::SETUP_FIXED,
         ..StrategySpec::new(
             ui_kinds!("Rest roughing", Rest, "rest_rough"),
             fields!(COMMON_CUT, REST_COMMON, REST_FIELDS, &[&STEPDOWN]),
@@ -754,6 +879,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::PENCIL_FIELDS,
         overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
+        app_supported: capabilities::SETUP_FIXED,
         ..StrategySpec::new(
             ui_kinds!("Pencil finishing", Rest, "pencil"),
             fields!(COMMON_CUT, REST_COMMON, REST_FIELDS, &[&OFFSET_PASSES]),

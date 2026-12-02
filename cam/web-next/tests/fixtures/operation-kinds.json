@@ -33,7 +33,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -45,7 +46,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -57,7 +59,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -69,7 +72,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -81,7 +85,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -93,7 +98,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -105,7 +111,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -142,7 +149,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepoverPct",
@@ -154,7 +162,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -166,7 +175,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -178,7 +188,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "totalDepth",
@@ -190,7 +201,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "leaveFloors",
@@ -202,7 +214,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "floorZ",
@@ -214,7 +227,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "pattern",
@@ -239,7 +253,8 @@
           ],
           "default": "parallel",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "passAngle",
@@ -251,7 +266,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "orientation"
         },
         {
           "key": "linking",
@@ -272,7 +288,8 @@
           ],
           "default": "oneWay",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "cutDirection",
@@ -293,7 +310,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "toolId",
@@ -305,7 +323,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "ra",
@@ -317,7 +337,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         }
       ],
       "capabilities": {
@@ -349,7 +370,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -385,7 +433,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -397,7 +446,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -409,7 +459,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -421,7 +472,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -433,7 +485,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -445,7 +498,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -457,7 +511,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -494,7 +549,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "radialEngagementPct",
@@ -506,7 +562,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -518,7 +575,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -530,7 +588,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "cutDirection",
@@ -551,7 +610,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -563,7 +623,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -575,7 +636,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "toolId",
@@ -587,7 +649,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "floorZ",
@@ -599,7 +663,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "strategy",
@@ -611,7 +676,8 @@
           "choices": [],
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "chipClearance",
@@ -623,7 +689,12 @@
           "choices": null,
           "default": true,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "links",
+          "visibleWhen": {
+            "key": "chipClearance",
+            "truthy": true
+          }
         }
       ],
       "capabilities": {
@@ -655,7 +726,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -691,7 +789,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -703,7 +802,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -715,7 +815,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -727,7 +828,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -739,7 +841,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -751,7 +854,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -763,7 +867,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -800,7 +905,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "radialEngagementPct",
@@ -812,7 +918,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -824,7 +931,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "cutDirection",
@@ -845,7 +953,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -857,7 +966,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -869,7 +979,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "entry",
@@ -894,7 +1005,8 @@
           ],
           "default": "helix",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "restFrom",
@@ -906,7 +1018,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "rest"
         },
         {
           "key": "toolId",
@@ -918,7 +1031,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "stepover",
@@ -930,7 +1045,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "floorZ",
@@ -942,7 +1058,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "strategy",
@@ -954,7 +1071,8 @@
           "choices": [],
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "chipClearance",
@@ -966,7 +1084,12 @@
           "choices": null,
           "default": true,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "links",
+          "visibleWhen": {
+            "key": "chipClearance",
+            "truthy": true
+          }
         }
       ],
       "capabilities": {
@@ -998,7 +1121,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -1034,7 +1184,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -1046,7 +1197,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -1058,7 +1210,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -1070,7 +1223,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -1082,7 +1236,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -1094,7 +1249,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -1106,7 +1262,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -1143,7 +1300,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "radialEngagementPct",
@@ -1155,7 +1313,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -1167,7 +1326,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "cutDirection",
@@ -1188,7 +1348,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -1200,7 +1361,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -1212,7 +1374,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "entry",
@@ -1237,7 +1400,8 @@
           ],
           "default": "helix",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "restFrom",
@@ -1249,7 +1413,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "rest"
         },
         {
           "key": "toolId",
@@ -1261,7 +1426,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "stepover",
@@ -1273,7 +1440,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "floorZ",
@@ -1285,7 +1453,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "strategy",
@@ -1297,7 +1466,8 @@
           "choices": [],
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "chipClearance",
@@ -1309,7 +1479,12 @@
           "choices": null,
           "default": true,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "links",
+          "visibleWhen": {
+            "key": "chipClearance",
+            "truthy": true
+          }
         }
       ],
       "capabilities": {
@@ -1341,7 +1516,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -1378,7 +1580,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -1390,7 +1593,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -1402,7 +1606,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -1414,7 +1619,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -1426,7 +1632,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -1438,7 +1645,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -1450,7 +1658,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -1487,7 +1696,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepover",
@@ -1499,7 +1709,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -1511,7 +1722,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "floorZ",
@@ -1523,7 +1735,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "ra",
@@ -1535,7 +1748,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "slopeMin",
@@ -1547,7 +1761,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "slopeMax",
@@ -1559,7 +1774,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "cutDirection",
@@ -1580,7 +1796,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "toolId",
@@ -1592,7 +1809,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "boundary",
@@ -1604,7 +1823,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "boundary"
         },
         {
           "key": "containment",
@@ -1616,7 +1837,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "avoid",
@@ -1628,7 +1851,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
         },
         {
           "key": "height",
@@ -1640,7 +1865,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -1732,7 +1959,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -1769,7 +2023,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -1781,7 +2036,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -1793,7 +2049,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -1805,7 +2062,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -1817,7 +2075,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -1829,7 +2088,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -1841,7 +2101,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -1878,7 +2139,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepover",
@@ -1890,7 +2152,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -1902,7 +2165,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "floorZ",
@@ -1914,7 +2178,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "ra",
@@ -1926,7 +2191,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "slopeMin",
@@ -1938,7 +2204,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "slopeMax",
@@ -1950,7 +2217,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "cutDirection",
@@ -1971,7 +2239,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "toolId",
@@ -1983,7 +2252,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "boundary",
@@ -1995,7 +2266,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "boundary"
         },
         {
           "key": "containment",
@@ -2007,7 +2280,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "avoid",
@@ -2019,7 +2294,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
         },
         {
           "key": "height",
@@ -2031,7 +2308,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -2123,7 +2402,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -2159,7 +2465,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -2171,7 +2478,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -2183,7 +2491,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -2195,7 +2504,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -2207,7 +2517,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -2219,7 +2530,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -2231,7 +2543,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -2268,7 +2581,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepdown",
@@ -2280,7 +2594,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "cutDirection",
@@ -2301,7 +2616,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -2313,7 +2629,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "toolId",
@@ -2325,7 +2642,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "containment",
@@ -2337,7 +2656,9 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "floorOffset",
@@ -2349,7 +2670,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "swarf"
         },
         {
           "key": "maxSegment",
@@ -2361,7 +2683,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "swarf"
         },
         {
           "key": "maxFanning",
@@ -2373,7 +2696,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "swarf"
         },
         {
           "key": "maxTilt",
@@ -2385,7 +2709,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "swarf"
         },
         {
           "key": "nearRuledTolerance",
@@ -2397,7 +2722,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "swarf"
         }
       ],
       "capabilities": {
@@ -2429,7 +2755,24 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -2466,7 +2809,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -2478,7 +2822,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -2490,7 +2835,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -2502,7 +2848,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -2514,7 +2861,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -2526,7 +2874,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -2538,7 +2887,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -2575,7 +2925,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepover",
@@ -2587,7 +2938,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -2599,7 +2951,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "floorZ",
@@ -2611,7 +2964,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "ra",
@@ -2623,7 +2977,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "slopeMin",
@@ -2635,7 +2990,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "slopeMax",
@@ -2647,7 +3003,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "cutDirection",
@@ -2668,7 +3025,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "toolId",
@@ -2680,7 +3038,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "boundary",
@@ -2692,7 +3052,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "boundary"
         },
         {
           "key": "containment",
@@ -2704,7 +3066,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "avoid",
@@ -2716,7 +3080,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
         },
         {
           "key": "height",
@@ -2728,7 +3094,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -2805,7 +3173,34 @@
             "machine": "xyza-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -2843,7 +3238,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -2855,7 +3251,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -2867,7 +3264,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -2879,7 +3277,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -2891,7 +3290,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -2903,7 +3303,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -2915,7 +3316,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -2952,7 +3354,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "ra",
@@ -2964,7 +3367,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -2976,7 +3380,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -2988,7 +3393,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "pattern",
@@ -3017,7 +3423,8 @@
           ],
           "default": "parallel",
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "passAngle",
@@ -3029,7 +3436,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "orientation"
         },
         {
           "key": "linking",
@@ -3050,7 +3458,8 @@
           ],
           "default": "oneWay",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "cutDirection",
@@ -3071,7 +3480,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -3083,7 +3493,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -3095,7 +3506,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "toolId",
@@ -3107,7 +3519,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "containment",
@@ -3119,7 +3533,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "boundaryCleanup",
@@ -3131,7 +3547,26 @@
           "choices": null,
           "default": false,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "all": [
+              {
+                "key": "pattern",
+                "in": [
+                  "parallel",
+                  "zigzag"
+                ]
+              },
+              {
+                "key": "linking",
+                "in": [
+                  "oneWay",
+                  "one-way"
+                ]
+              }
+            ]
+          }
         }
       ],
       "capabilities": {
@@ -3163,7 +3598,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -3214,7 +3676,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -3226,7 +3689,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -3238,7 +3702,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -3250,7 +3715,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -3262,7 +3728,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -3274,7 +3741,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "coolant",
@@ -3311,7 +3779,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "side",
@@ -3336,7 +3805,8 @@
           ],
           "default": "outside",
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "cutDirection",
@@ -3357,7 +3827,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -3369,7 +3840,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "finishPasses",
@@ -3381,7 +3853,8 @@
           "choices": null,
           "default": 1.0,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "roughingStepdown",
@@ -3393,7 +3866,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "roughingStepover",
@@ -3405,7 +3879,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "roughingFeed",
@@ -3417,7 +3892,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "finishStepdownMode",
@@ -3438,7 +3914,8 @@
           ],
           "default": "full",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "cut"
         },
         {
           "key": "finishStepdown",
@@ -3450,7 +3927,12 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "finishStepdownMode",
+            "equals": "value"
+          }
         },
         {
           "key": "springPasses",
@@ -3462,7 +3944,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "leave",
@@ -3474,7 +3957,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "allowances"
         },
         {
           "key": "ra",
@@ -3486,7 +3970,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "floorZ",
@@ -3498,7 +3983,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "breakthrough",
@@ -3510,7 +3996,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "compensation",
@@ -3531,7 +4018,8 @@
           ],
           "default": "computer",
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leadInType",
@@ -3560,7 +4048,8 @@
           ],
           "default": "line",
           "tier": "advanced",
-          "editable": true
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "leadInSize",
@@ -3572,7 +4061,8 @@
           "choices": null,
           "default": null,
           "tier": "advanced",
-          "editable": true
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "leadOutType",
@@ -3601,7 +4091,8 @@
           ],
           "default": "line",
           "tier": "advanced",
-          "editable": true
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "leadOutSize",
@@ -3613,7 +4104,8 @@
           "choices": null,
           "default": null,
           "tier": "advanced",
-          "editable": true
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "profileStart",
@@ -3625,7 +4117,9 @@
           "choices": null,
           "default": null,
           "tier": "advanced",
-          "editable": true
+          "editable": true,
+          "family": "leads",
+          "widget": "profileStart"
         },
         {
           "key": "toolId",
@@ -3637,7 +4131,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "holdingTabs",
@@ -3649,7 +4145,9 @@
           "choices": null,
           "default": false,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tabs",
+          "widget": "tabs"
         },
         {
           "key": "tabCount",
@@ -3661,7 +4159,8 @@
           "choices": null,
           "default": 4.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tabs"
         },
         {
           "key": "tabWidth",
@@ -3673,7 +4172,8 @@
           "choices": null,
           "default": 3.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tabs"
         },
         {
           "key": "tabHeight",
@@ -3685,7 +4185,8 @@
           "choices": null,
           "default": 1.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tabs"
         },
         {
           "key": "tabPlacement",
@@ -3710,7 +4211,8 @@
           ],
           "default": "auto",
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tabs"
         },
         {
           "key": "tabPositions",
@@ -3722,7 +4224,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tabs",
+          "widget": "tabPositions"
         },
         {
           "key": "stepover",
@@ -3734,7 +4238,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -3746,7 +4251,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -3758,7 +4264,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         }
       ],
       "capabilities": {
@@ -3850,7 +4357,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -3879,7 +4413,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -3891,7 +4426,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -3903,7 +4439,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -3915,7 +4452,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -3927,7 +4465,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -3939,7 +4478,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -3951,7 +4491,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -3988,7 +4529,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "cycle",
@@ -4017,7 +4559,8 @@
           ],
           "default": "G81",
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "peck",
@@ -4029,7 +4572,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "dwell",
@@ -4041,7 +4585,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "depth",
@@ -4053,7 +4598,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "breakthrough",
@@ -4065,7 +4611,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "retractR",
@@ -4077,7 +4624,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "holeEntryZ",
@@ -4089,7 +4637,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "boreEntryZ",
@@ -4101,7 +4650,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "modelBoreEndZ",
@@ -4113,7 +4663,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "modelBoreDepth",
@@ -4125,7 +4676,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "drillTipZ",
@@ -4137,7 +4689,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "drillDepth",
@@ -4149,7 +4702,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "fullDiameterDepth",
@@ -4161,7 +4715,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "toolId",
@@ -4173,7 +4728,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "spot_diameter_mm",
@@ -4185,7 +4742,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "depthZ",
@@ -4197,7 +4755,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         }
       ],
       "capabilities": {
@@ -4229,7 +4788,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -4262,7 +4848,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -4274,7 +4861,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -4286,7 +4874,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -4298,7 +4887,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -4310,7 +4900,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -4322,7 +4913,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -4334,7 +4926,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -4371,7 +4964,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "thread",
@@ -4383,7 +4977,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "threads"
         },
         {
           "key": "tapMode",
@@ -4412,7 +5007,8 @@
           ],
           "default": "rigid",
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "pitch",
@@ -4424,7 +5020,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "depth",
@@ -4436,7 +5033,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "threadDirection",
@@ -4457,7 +5055,8 @@
           ],
           "default": "bottom_up",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "threadHand",
@@ -4478,7 +5077,8 @@
           ],
           "default": "right",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "radialPasses",
@@ -4490,7 +5090,8 @@
           "choices": null,
           "default": 1.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "springPasses",
@@ -4502,7 +5103,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "mode",
@@ -4531,7 +5133,8 @@
           ],
           "default": "rigid",
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "threads"
         },
         {
           "key": "toolId",
@@ -4543,7 +5146,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "tap_drill_mm",
@@ -4555,7 +5160,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "tap_lead_mm",
@@ -4567,7 +5173,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         }
       ],
       "capabilities": {
@@ -4599,7 +5206,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -4631,7 +5265,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -4643,7 +5278,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -4655,7 +5291,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -4667,7 +5304,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -4679,7 +5317,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -4691,7 +5330,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -4703,7 +5343,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -4740,7 +5381,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "cycle",
@@ -4769,7 +5411,8 @@
           ],
           "default": "G81",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "peck",
@@ -4781,7 +5424,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "dwell",
@@ -4793,7 +5437,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "toolId",
@@ -4805,7 +5450,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -4817,7 +5464,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "depthZ",
@@ -4829,7 +5477,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "pilot_diameter_mm",
@@ -4841,7 +5490,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         }
       ],
       "capabilities": {
@@ -4873,7 +5523,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -4902,7 +5579,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -4914,7 +5592,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -4926,7 +5605,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -4938,7 +5618,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -4950,7 +5631,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -4962,7 +5644,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -4974,7 +5657,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -5011,7 +5695,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "floorZ",
@@ -5023,7 +5708,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "cycle",
@@ -5052,7 +5738,8 @@
           ],
           "default": "G81",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "dwell",
@@ -5064,7 +5751,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "toolId",
@@ -5076,7 +5764,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -5108,7 +5798,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -5145,7 +5862,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -5157,7 +5875,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -5169,7 +5888,12 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "stickout",
@@ -5181,7 +5905,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -5193,7 +5918,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -5205,7 +5931,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -5217,7 +5944,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -5254,7 +5982,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "cycle",
@@ -5283,7 +6012,8 @@
           ],
           "default": "G81",
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "peck",
@@ -5295,7 +6025,15 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "holes",
+          "visibleWhen": {
+            "key": "kind",
+            "in": [
+              "drill",
+              "peck"
+            ]
+          }
         },
         {
           "key": "dwell",
@@ -5307,7 +6045,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "depth",
@@ -5319,7 +6058,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "breakthrough",
@@ -5331,7 +6071,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "retractR",
@@ -5343,7 +6084,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "holeEntryZ",
@@ -5355,7 +6097,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "boreEntryZ",
@@ -5367,7 +6110,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "modelBoreEndZ",
@@ -5379,7 +6123,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "modelBoreDepth",
@@ -5391,7 +6136,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "drillTipZ",
@@ -5403,7 +6149,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "drillDepth",
@@ -5415,7 +6162,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "fullDiameterDepth",
@@ -5427,7 +6175,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "toolId",
@@ -5439,7 +6188,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -5451,7 +6202,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "depthZ",
@@ -5463,7 +6215,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "stepdown",
@@ -5475,7 +6228,12 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "stepover",
@@ -5487,7 +6245,12 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "boreFinishAllowance",
@@ -5499,7 +6262,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveWalls",
@@ -5511,7 +6275,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -5523,7 +6288,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         }
       ],
       "capabilities": {
@@ -5555,7 +6321,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -5592,7 +6385,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -5604,7 +6398,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -5616,7 +6411,12 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "stickout",
@@ -5628,7 +6428,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -5640,7 +6441,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -5652,7 +6454,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -5664,7 +6467,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -5701,7 +6505,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "cycle",
@@ -5730,7 +6535,8 @@
           ],
           "default": "G81",
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "peck",
@@ -5742,7 +6548,15 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "holes",
+          "visibleWhen": {
+            "key": "kind",
+            "in": [
+              "drill",
+              "peck"
+            ]
+          }
         },
         {
           "key": "dwell",
@@ -5754,7 +6568,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "depth",
@@ -5766,7 +6581,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "breakthrough",
@@ -5778,7 +6594,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "retractR",
@@ -5790,7 +6607,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "holeEntryZ",
@@ -5802,7 +6620,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "boreEntryZ",
@@ -5814,7 +6633,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "modelBoreEndZ",
@@ -5826,7 +6646,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "modelBoreDepth",
@@ -5838,7 +6659,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "drillTipZ",
@@ -5850,7 +6672,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "drillDepth",
@@ -5862,7 +6685,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "fullDiameterDepth",
@@ -5874,7 +6698,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "toolId",
@@ -5886,7 +6711,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -5898,7 +6725,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "depthZ",
@@ -5910,7 +6738,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "stepdown",
@@ -5922,7 +6751,12 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "stepover",
@@ -5934,7 +6768,12 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "boreFinishAllowance",
@@ -5946,7 +6785,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveWalls",
@@ -5958,7 +6798,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -5970,7 +6811,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         }
       ],
       "capabilities": {
@@ -6002,7 +6844,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -6039,7 +6908,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -6051,7 +6921,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -6063,7 +6934,12 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "stickout",
@@ -6075,7 +6951,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -6087,7 +6964,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -6099,7 +6977,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -6111,7 +6990,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -6148,7 +7028,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "depth",
@@ -6160,7 +7041,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "stepdown",
@@ -6172,7 +7054,12 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "stepover",
@@ -6184,7 +7071,12 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut",
+          "visibleWhen": {
+            "key": "kind",
+            "equals": "bore"
+          }
         },
         {
           "key": "boreFinishAllowance",
@@ -6196,7 +7088,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveWalls",
@@ -6208,7 +7101,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -6220,7 +7114,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "toolId",
@@ -6232,7 +7127,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "cycle",
@@ -6244,7 +7141,8 @@
           "choices": [],
           "default": "G81",
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "peck",
@@ -6256,7 +7154,15 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes",
+          "visibleWhen": {
+            "key": "kind",
+            "in": [
+              "drill",
+              "peck"
+            ]
+          }
         },
         {
           "key": "chip_break_mm",
@@ -6268,7 +7174,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         },
         {
           "key": "dwell",
@@ -6280,7 +7187,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "depthZ",
@@ -6292,7 +7200,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "holes"
         }
       ],
       "capabilities": {
@@ -6324,7 +7233,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -6358,7 +7294,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -6370,7 +7307,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -6382,7 +7320,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -6394,7 +7333,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -6406,7 +7346,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -6418,7 +7359,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -6430,7 +7372,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -6467,7 +7410,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "depth",
@@ -6479,7 +7423,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "stepdown",
@@ -6491,7 +7436,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -6503,7 +7449,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "boreFinishAllowance",
@@ -6515,7 +7462,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveWalls",
@@ -6527,7 +7475,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -6539,7 +7488,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "toolId",
@@ -6551,7 +7501,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "dwell",
@@ -6563,7 +7515,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": false
+          "editable": false,
+          "family": "holes"
         },
         {
           "key": "floorZ",
@@ -6575,7 +7528,8 @@
           "choices": null,
           "default": null,
           "tier": "hidden",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         }
       ],
       "capabilities": {
@@ -6607,7 +7561,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -6640,7 +7621,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -6652,7 +7634,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -6664,7 +7647,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -6676,7 +7660,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -6688,7 +7673,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -6700,7 +7686,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -6712,7 +7699,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -6749,7 +7737,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepdown",
@@ -6761,7 +7750,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -6773,7 +7763,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -6785,7 +7776,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -6797,7 +7789,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "floorZ",
@@ -6809,7 +7802,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "toolId",
@@ -6821,7 +7815,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "chipClearance",
@@ -6833,13 +7829,45 @@
           "choices": null,
           "default": true,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "links",
+          "visibleWhen": {
+            "key": "chipClearance",
+            "truthy": true
+          }
         }
       ],
       "capabilities": {
         "library": null,
         "supported": []
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -6870,7 +7898,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -6882,7 +7911,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -6894,7 +7924,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -6906,7 +7937,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -6918,7 +7950,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -6930,7 +7963,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -6942,7 +7976,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -6979,7 +8014,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "thread",
@@ -6991,7 +8027,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "threads"
         },
         {
           "key": "tapMode",
@@ -7020,7 +8057,8 @@
           ],
           "default": "rigid",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "threads"
         },
         {
           "key": "pitch",
@@ -7032,7 +8070,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "threads"
         },
         {
           "key": "depth",
@@ -7044,7 +8083,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "threadDirection",
@@ -7065,7 +8105,8 @@
           ],
           "default": "bottom_up",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "threadHand",
@@ -7086,7 +8127,8 @@
           ],
           "default": "right",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "radialPasses",
@@ -7098,7 +8140,8 @@
           "choices": null,
           "default": 1.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "springPasses",
@@ -7110,7 +8153,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "toolId",
@@ -7122,7 +8166,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -7154,7 +8200,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -7188,7 +8261,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -7200,7 +8274,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -7212,7 +8287,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -7224,7 +8300,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -7236,7 +8313,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -7248,7 +8326,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -7260,7 +8339,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -7297,7 +8377,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "cutDirection",
@@ -7318,7 +8399,8 @@
           ],
           "default": "climb",
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -7330,7 +8412,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "ra",
@@ -7342,7 +8425,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "leaveWalls",
@@ -7354,7 +8438,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "leaveFloors",
@@ -7366,7 +8451,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "allowances"
         },
         {
           "key": "floorZ",
@@ -7378,7 +8464,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "springPasses",
@@ -7390,7 +8477,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "threads"
         },
         {
           "key": "toolId",
@@ -7402,7 +8490,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -7434,7 +8524,34 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -7464,7 +8581,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -7476,7 +8594,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -7488,7 +8607,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -7500,7 +8620,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -7512,7 +8633,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -7524,7 +8646,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -7536,7 +8659,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -7573,7 +8697,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "chamferWidth",
@@ -7585,7 +8710,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "angle",
@@ -7597,7 +8723,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "tipOffset",
@@ -7609,7 +8736,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false
+          "editable": false,
+          "family": "tool"
         },
         {
           "key": "cutDirection",
@@ -7630,7 +8758,8 @@
           ],
           "default": "climb",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "toolId",
@@ -7642,7 +8771,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -7679,7 +8810,24 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -7725,7 +8873,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -7737,7 +8886,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -7749,7 +8899,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -7761,7 +8912,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -7773,7 +8925,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -7785,7 +8938,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -7797,7 +8951,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -7834,7 +8989,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepover",
@@ -7846,7 +9002,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepdown",
@@ -7858,7 +9015,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "passAngle",
@@ -7870,7 +9028,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "orientation"
         },
         {
           "key": "finishStrategy",
@@ -7895,7 +9054,8 @@
           ],
           "default": "automatic",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restSlope",
@@ -7907,7 +9067,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restSource",
@@ -7928,7 +9089,8 @@
           ],
           "default": "in_process",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceDiameter",
@@ -7940,7 +9102,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceCornerRadius",
@@ -7952,7 +9115,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceAllowance",
@@ -7964,7 +9128,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restTolerance",
@@ -7976,7 +9141,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "minRestVolume",
@@ -7988,7 +9154,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restOverlap",
@@ -8000,7 +9167,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "stockToLeave",
@@ -8012,7 +9180,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "toolId",
@@ -8024,7 +9193,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "floorZ",
@@ -8036,7 +9207,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "slopeMin",
@@ -8048,7 +9220,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "slopeMax",
@@ -8060,7 +9233,8 @@
           "choices": null,
           "default": 90.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "containment",
@@ -8072,7 +9246,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "avoid",
@@ -8084,7 +9260,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
         },
         {
           "key": "height",
@@ -8096,7 +9274,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -8158,7 +9338,24 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -8201,7 +9398,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -8213,7 +9411,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -8225,7 +9424,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -8237,7 +9437,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -8249,7 +9450,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -8261,7 +9463,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -8273,7 +9476,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -8310,7 +9514,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepdown",
@@ -8322,7 +9527,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -8334,7 +9540,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "restSource",
@@ -8355,7 +9562,8 @@
           ],
           "default": "in_process",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceDiameter",
@@ -8367,7 +9575,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceCornerRadius",
@@ -8379,7 +9588,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceAllowance",
@@ -8391,7 +9601,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restTolerance",
@@ -8403,7 +9614,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "minRestVolume",
@@ -8415,7 +9627,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restOverlap",
@@ -8427,7 +9640,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "stockToLeave",
@@ -8439,7 +9653,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "toolId",
@@ -8451,7 +9666,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "floorZ",
@@ -8463,7 +9680,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "slopeMin",
@@ -8475,7 +9693,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "slopeMax",
@@ -8487,7 +9706,8 @@
           "choices": null,
           "default": 90.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "containment",
@@ -8499,7 +9719,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "avoid",
@@ -8511,7 +9733,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
         },
         {
           "key": "height",
@@ -8523,7 +9747,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -8560,7 +9786,24 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   },
   {
@@ -8603,7 +9846,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "feed",
@@ -8615,7 +9859,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "plunge",
@@ -8627,7 +9872,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stickout",
@@ -8639,7 +9885,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "clearance",
@@ -8651,7 +9898,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "retract",
@@ -8663,7 +9911,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "heights"
         },
         {
           "key": "lead",
@@ -8675,7 +9924,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "leads"
         },
         {
           "key": "coolant",
@@ -8712,7 +9962,8 @@
           ],
           "default": "job",
           "tier": "standard",
-          "editable": false
+          "editable": false,
+          "family": "coolant"
         },
         {
           "key": "stepover",
@@ -8724,7 +9975,8 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": true
+          "editable": true,
+          "family": "cut"
         },
         {
           "key": "offsetPasses",
@@ -8736,7 +9988,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restSource",
@@ -8757,7 +10010,8 @@
           ],
           "default": "in_process",
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceDiameter",
@@ -8769,7 +10023,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceCornerRadius",
@@ -8781,7 +10036,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "referenceAllowance",
@@ -8793,7 +10049,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restTolerance",
@@ -8805,7 +10062,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "minRestVolume",
@@ -8817,7 +10075,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "restOverlap",
@@ -8829,7 +10088,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "stockToLeave",
@@ -8841,7 +10101,8 @@
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": true
+          "editable": true,
+          "family": "rest"
         },
         {
           "key": "toolId",
@@ -8853,7 +10114,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         },
         {
           "key": "floorZ",
@@ -8865,7 +10128,8 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "heights"
         },
         {
           "key": "slopeMin",
@@ -8877,7 +10141,8 @@
           "choices": null,
           "default": 0.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "slopeMax",
@@ -8889,7 +10154,8 @@
           "choices": null,
           "default": 90.0,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits"
         },
         {
           "key": "containment",
@@ -8901,7 +10167,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
         },
         {
           "key": "avoid",
@@ -8913,7 +10181,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
         },
         {
           "key": "height",
@@ -8925,7 +10195,9 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": true
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -8957,7 +10229,24 @@
             "machine": "xyzac-table-table"
           }
         ]
-      }
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ]
     }
   }
 ]
