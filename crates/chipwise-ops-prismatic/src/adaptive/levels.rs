@@ -10,7 +10,7 @@ use chipwise_geom::{
     plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
     tolerance::ToleranceStage,
 };
-use chipwise_stockview::PlaneFrame;
+use chipwise_stockview::{PlaneFrame, StockError};
 
 use super::RoughingParams;
 
@@ -372,7 +372,19 @@ impl PlanarLevels<'_> {
             .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
         let stock = incoming
             .section(&frame, window, pitch)
-            .map_err(|err| geometry(format!("Reading the planar stock section: {err}")))?
+            .map_err(|err| match err {
+                StockError::LimitExceeded(reason) => {
+                    let location = ctx.region.map_or(Point2::ZERO, |region| region.bounds().center());
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        ctx.chart.lift(location, level.depth).ok().map(|point| point.point),
+                        PlanErrorKind::StockSectionLimit,
+                        format!("{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."),
+                    )
+                }
+                _ => geometry(format!("Reading the planar stock section: {err}")),
+            })?
             .region
             .clone();
         let stock_time = started.elapsed();

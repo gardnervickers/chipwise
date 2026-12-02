@@ -5,7 +5,7 @@
 
 use super::index::BoundsIndex;
 use super::{
-    Approximation, Boundary, Component, Contour2, Plane2dError, Region2, Result, constructed,
+    Approximation, Boundary, Component, Contour2, Plane2dError, Region2, Result, Seg2, constructed,
 };
 use crate::{Aabb2, Point2};
 use cavalier_contours::core::math::{Vector2, is_left};
@@ -252,34 +252,90 @@ pub(super) fn match_components(
     Ok(region)
 }
 
+pub(super) enum IntegerPathUse {
+    Boolean,
+    Offset,
+}
+
+pub(super) const INTEGER_GRID_FLOOR_MM: f64 = 1e-8;
+pub(super) const COLLAPSED_OFFSET_BOUNDARY: &str =
+    "offset input boundary collapsed at integer resolution. Widen or remove the thin feature";
+
 pub(super) fn integer_paths(
     region: &Region2,
     origin: Point2,
     grid: f64,
     chord: f64,
+    path_use: IntegerPathUse,
 ) -> Result<Paths64> {
-    region
-        .contours()
-        .map(|c| {
-            let (vertices, _) = c.sample(chord, f64::INFINITY)?;
-            let mut path = Vec::with_capacity(vertices.len());
-            for p in vertices {
-                let point = integer_coordinate(p, origin, grid)?;
-                if path.last() != Some(&point) {
-                    path.push(point);
-                }
+    let quantize = |contour: &Contour2| {
+        let path = snap_path(contour, origin, grid, chord)?;
+        // A crossing can have cancelling signed area. Leave such paths to
+        // the clipping kernel's winding rule.
+        if has_noncollinear_vertices(&path) {
+            return Ok(Some(path));
+        }
+        // A coarse chord can erase a curved ring that fits on the grid.
+        if chord > grid
+            && contour
+                .segments()
+                .iter()
+                .any(|s| matches!(s, Seg2::Arc { .. }))
+        {
+            let refined = snap_path(contour, origin, grid, grid)?;
+            if has_noncollinear_vertices(&refined) {
+                return Ok(Some(refined));
             }
-            if path.len() > 1 && path.first() == path.last() {
-                path.pop();
+        }
+        match path_use {
+            IntegerPathUse::Boolean => Ok(None),
+            // An offset can grow a collapsed boundary into a resolved island or hole.
+            IntegerPathUse::Offset => Err(Plane2dError::Resolution(COLLAPSED_OFFSET_BOUNDARY)),
+        }
+    };
+    let mut paths = Vec::new();
+    for component in region.components() {
+        let Some(outer) = quantize(&component.outer)? else {
+            // The component's holes have no enclosing filled area on this grid.
+            continue;
+        };
+        paths.push(outer);
+        for hole in &component.holes {
+            if let Some(path) = quantize(hole)? {
+                paths.push(path);
             }
-            if path.len() < 3 {
-                return Err(Plane2dError::Resolution(
-                    "quantization collapsed an input boundary",
-                ));
-            }
-            Ok(path)
-        })
-        .collect()
+        }
+    }
+    Ok(paths)
+}
+
+fn snap_path(contour: &Contour2, origin: Point2, grid: f64, chord: f64) -> Result<Vec<Point64>> {
+    let (vertices, _) = contour.sample(chord, f64::INFINITY)?;
+    let mut path = Vec::with_capacity(vertices.len());
+    for p in vertices {
+        let point = integer_coordinate(p, origin, grid)?;
+        if path.last() != Some(&point) {
+            path.push(point);
+        }
+    }
+    if path.len() > 1 && path.first() == path.last() {
+        path.pop();
+    }
+    Ok(path)
+}
+
+fn integer_cross(a: Point64, b: Point64, c: Point64) -> i128 {
+    i128::from(b.x - a.x) * i128::from(c.y - a.y) - i128::from(b.y - a.y) * i128::from(c.x - a.x)
+}
+
+fn has_noncollinear_vertices(path: &[Point64]) -> bool {
+    let Some((&a, rest)) = path.split_first() else {
+        return false;
+    };
+    let Some(&b) = rest.iter().find(|&&p| p != a) else {
+        return false;
+    };
+    rest.iter().any(|&c| integer_cross(a, b, c) != 0)
 }
 
 pub(super) fn integer_coordinate(p: Point2, origin: Point2, grid: f64) -> Result<Point64> {
@@ -301,16 +357,26 @@ pub(super) fn integer_result(
 ) -> Result<Region2> {
     let (mut positives, mut negatives) = (Vec::new(), Vec::new());
     for path in paths {
+        let Some(&origin) = path.first() else {
+            continue;
+        };
+        let area: i128 = path
+            .windows(2)
+            .map(|edge| integer_cross(origin, edge[0], edge[1]))
+            .sum();
+        if area == 0 {
+            if has_noncollinear_vertices(&path) {
+                return Err(Plane2dError::Kernel(
+                    "integer result has a self-cancelling boundary",
+                ));
+            }
+            continue;
+        }
         let mut p = Polyline::new_closed();
         for v in path {
             p.add(v.x as f64 * grid, v.y as f64 * grid, 0.0);
         }
-        if p.vertex_count() < 3 || p.area() == 0.0 {
-            return Err(Plane2dError::Kernel(
-                "integer result has a collapsed boundary",
-            ));
-        }
-        if p.area() > 0.0 {
+        if area > 0 {
             positives.push(p);
         } else {
             negatives.push(p);
@@ -335,6 +401,115 @@ pub(super) fn analytic<T>(f: impl FnOnce() -> Result<T> + std::panic::UnwindSafe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plane2d::{BooleanOp, Containment, OffsetOptions};
+
+    #[test]
+    fn boolean_keeps_resolved_area_when_input_boundaries_collapse_on_grid() {
+        let point = Point2::new;
+        let options = OffsetOptions {
+            tolerance_mm: 0.001,
+        };
+        let tiny = options.tolerance_mm / 1024.0;
+        let rectangles = [
+            (point(1.0, 1.0), point(3.0, 3.0)),
+            (point(0.5, 0.5), point(0.5 + tiny, 0.5 + tiny)),
+            (point(1.5, 1.5), point(1.5 + tiny, 1.5 + tiny)),
+            (point(1.25, 2.0), point(2.5, 2.0 + tiny)),
+            (point(2.5, 2.5), point(2.75, 2.75)),
+        ];
+        let retained = Region2::from_contours(
+            rectangles
+                .into_iter()
+                .map(|(min, max)| {
+                    Region2::rectangle(min, max).unwrap().components()[0]
+                        .outer
+                        .clone()
+                })
+                .collect(),
+            0.0,
+        )
+        .unwrap();
+        let stock = Region2::rectangle(point(0.0, 0.0), point(4.0, 4.0)).unwrap();
+        let result = stock
+            .boolean(&retained, BooleanOp::Difference, options)
+            .unwrap();
+
+        assert_eq!(result.region.components().len(), 2);
+        assert_eq!(
+            result.region.contains(point(0.5, 0.5), 0.0),
+            Containment::Inside
+        );
+        assert_eq!(
+            result
+                .region
+                .contains(point(1.5 + tiny / 2.0, 1.5 + tiny / 2.0), 0.0),
+            Containment::Outside
+        );
+        assert_eq!(
+            result.region.contains(point(2.0, 2.0 + tiny / 2.0), 0.0),
+            Containment::Outside
+        );
+        assert_eq!(
+            result.region.contains(point(2.6, 2.6), 0.0),
+            Containment::Inside
+        );
+        assert_eq!(
+            result.approximation.quantization_grid_mm,
+            options.tolerance_mm / 128.0
+        );
+    }
+
+    #[test]
+    fn integer_result_keeps_nonzero_grid_area() {
+        let point = Point64::new;
+        let far = 80_000_000_000_000;
+        let side = 400;
+        let grid = 1e-8;
+        let paths = vec![
+            vec![point(0, 0), point(10, 0), point(20, 0)],
+            vec![
+                point(far, far),
+                point(far + side, far),
+                point(far, far + side),
+            ],
+        ];
+        let result =
+            integer_result(paths, Point2::ZERO, grid, 0.0, Approximation::default()).unwrap();
+        assert_eq!(result.components().len(), 1);
+        assert!((result.area() - 0.5 * (side as f64 * grid).powi(2)).abs() < 1e-15);
+    }
+
+    #[test]
+    fn dilation_refines_the_grid_to_preserve_a_small_island() {
+        let point = Point2::new;
+        let island = point(1.5, 1.5);
+        let contours = [
+            (Point2::ZERO, point(2.0, 1.0)),
+            (island, island + Point2::splat(1e-6)),
+        ]
+        .into_iter()
+        .map(|(min, max)| {
+            Region2::rectangle(min, max).unwrap().components()[0]
+                .outer
+                .clone()
+        })
+        .collect();
+        let region = Region2::from_contours(contours, 0.0).unwrap();
+        let offset = region
+            .offset(
+                0.1,
+                OffsetOptions {
+                    tolerance_mm: 0.001,
+                },
+            )
+            .unwrap();
+        assert_eq!(offset.region.components().len(), 2);
+        assert_eq!(offset.region.contains(island, 0.0), Containment::Inside);
+        assert_eq!(
+            offset.approximation.quantization_grid_mm,
+            INTEGER_GRID_FLOOR_MM
+        );
+    }
 
     #[test]
     fn indexed_kernel_winding_preserves_cavalier_boundary_ties() {

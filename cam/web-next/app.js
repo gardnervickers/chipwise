@@ -495,7 +495,7 @@ function settings(path,value) {
       if (path === 'material') {
         const entry = s.materials.find((material) => material.id === value);
         // Without a plan in the response the change is counted when it arrives.
-        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
+        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:entry?.recommendedCoolant };
       }
       if (path === 'post') {
         s.postOptions.options = {};
