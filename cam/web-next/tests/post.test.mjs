@@ -6,7 +6,7 @@ import { fillAddDialog, opPanel } from '../operations.js';
 import { readyClaim } from '../ready-claim.js';
 import { setupPanel } from '../setup.js';
 import { wearControls, wearPatch, wearSummary } from '../wear.js';
-import { makeOp, machines, materials, tools } from './fixtures.mjs';
+import { makeOp, machines, materials, operationKinds, tools } from './fixtures.mjs';
 
 // Use the same vendored entry as the browser's import map.
 const three = new URL('../vendor/three.module.min.js',import.meta.url).href;
@@ -30,7 +30,7 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
     job:{jobId:'sample',rev:1,programEmpty:true,programMessage,file:{name:'sample.step',size:[100,70,40]},
       settings:{material:materials[0].id,machine:{profileId:machines[0].id},post:'linuxcnc',prefs:{pocketRoughing:'adaptive'}},
       setups:[{id:'setup-1',name:'Setup 1',ops:[op]}]},
-    op:op.id, materials, machines, tools, features:[], step:'paths', selected:{},
+    op:op.id, materials, machines, operationKinds, tools, features:[], step:'paths', selected:{},
     posts:[{id:'linuxcnc',name:'LinuxCNC',optionsSchema:{properties:{g28:{type:'boolean'}}}}],
     setupSections:new Set(), materialSearch:'', toolSearch:'',
     postFiles:[], postOptions:{options:{},programNumber:'O1001'},
@@ -281,7 +281,7 @@ test('the Post panel compares cutter assignments with the exact setup sheet', ()
 
 test('wear mode previews the assigned D register and signed diameter correction', () => {
   const op = {...makeOp(8,'contour'),toolNumber:36};
-  const state = {tools};
+  const state = {operationKinds,tools};
   assert.equal(wearSummary(state,op),'Computer');
   assert.equal(wearSummary(state,op,'wear'),'Wear, D36');
   const wear = wearControls(state,op,'wear');

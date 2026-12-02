@@ -4,13 +4,13 @@ import { opPanel, panelPatch, selectionRows, startPanel } from '../operations.js
 import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary, geometryPickMode, updateZone } from '../geometry-panels.js';
 import { axisRequest, refreshAxis } from '../axis-panel.js';
 import { setupPanel } from '../setup.js';
-import { makeOp, machines, materials, posts, tools } from './fixtures.mjs';
+import { makeOp, machines, materials, operationKinds, posts, restrictedOperationKinds, tools } from './fixtures.mjs';
 
 function jobState(op, prefs = {}) {
   return {
     job:{ file:{size:[100,70,40]}, settings:{material:materials[0].id,machine:{profileId:machines[0].id},prefs},
       setups:[{ops:[op]}] },
-    op:op.id, materials, machines, posts, tools, features:[],
+    op:op.id, materials, machines, operationKinds, posts, tools, features:[],
     setupSections:new Set(), materialSearch:'', toolSearch:'',
   };
 }
@@ -48,7 +48,7 @@ test('wall finishing shows the planned levels and stock limit', () => {
 test('one-way parallel floor finishing offers an optional boundary cleanup pass', () => {
   const op = makeOp(1,'flatFinish',{}, {pattern:'parallel',linking:'oneWay'});
   const state = jobState(op);
-  state.operationKinds = [{id:'flatFinish',editableParams:['pattern','linking','boundaryCleanup']}];
+  state.operationKinds = restrictedOperationKinds(op.kind,['pattern','linking','boundaryCleanup']);
   const input = /id="param-boundaryCleanup"[^>]+data-bind="param:op-1:boundaryCleanup"[^>]*/;
   assert.doesNotMatch(opPanel(state).match(input)[0],/ checked/);
   op.params.boundaryCleanup = {value:true,source:'override'};
@@ -128,7 +128,7 @@ test('depth-limit actions reach the staged field before a floor override exists'
   for (const kind of ['contour','facing','parallel','waterline','restRough','rest','pencil']) {
     const op = makeOp(1,kind);
     const state = jobState(op);
-    state.operationKinds = [{id:kind,editableParams:['floorZ']}];
+    state.operationKinds = restrictedOperationKinds(kind,['floorZ']);
     if (kind === 'facing') {
       assert.match(opPanel(state),/id="param-floorZ"[^>]+data-bind="param:op-1:floorZ"/);
       continue;
@@ -145,7 +145,7 @@ test('rest strategies can author a centre rectangle in the shared Boundary panel
   for (const kind of ['restRough','rest','pencil']) {
     const op = makeOp(1,kind);
     const state = jobState(op);
-    state.operationKinds = [{id:kind,editableParams:['containment','avoid','height']}];
+    state.operationKinds = restrictedOperationKinds(kind,['containment','avoid','height']);
     const row = selectionRows(state,op).find(({key}) => key === 'boundary');
     assert.equal(row.editable,true);
     const panel = startPanel(state,op,row,[[-5,-3,-10],[14,9,0]]);
@@ -220,7 +220,7 @@ test('facing depth and allowance are editable alongside other numeric parameters
   op.params.passAngle.calc = 45;
   op.params.stepdown.value = 3.14159;
   const state = jobState(op);
-  state.operationKinds = [{id:'facing',editableParams:['stepdown','passAngle','totalDepth','leaveFloors']}];
+  state.operationKinds = restrictedOperationKinds(op.kind,['stepdown','passAngle','totalDepth','leaveFloors']);
   const html = opPanel(state);
   assert.match(html,/id="param-stepdown"[^>]*placeholder="3.14" value=""/);
   assert.match(html,/id="param-passAngle"[^>]*placeholder="45" value="0"/);
@@ -377,7 +377,7 @@ test('limits preserve unedited precision and can reset one override while editin
   assert.match(geometryControls(state,op,'limits',draft),/id="param-slopeMin"[^>]*placeholder="45" value=""/);
   assert.deepEqual(geometryPatch(state,op,'limits',{...draft,floorZ:'-6.12345'}),{params:{slopeMax:82,floorZ:-6.12345},reset:['slopeMin']});
   const scallop = makeOp(2,'scallop');
-  state.operationKinds = [{id:'scallop',editableParams:['floorZ']}];
+  state.operationKinds = restrictedOperationKinds('scallop',['floorZ']);
   assert.deepEqual(geometryRows(state,scallop,'scallop').map(({key}) => key),['limits','axis']);
   assert.doesNotMatch(geometryControls(state,scallop,'limits',geometryDraft(state,scallop,'limits')),/slopeMin|slopeMax/);
 });

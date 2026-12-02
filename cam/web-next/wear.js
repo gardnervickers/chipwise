@@ -1,3 +1,4 @@
+import { contour } from './strategies/contour.js';
 import { h, hint, note, section, segmented } from './ui.js';
 
 function registerNumber(s, op) {
@@ -11,7 +12,7 @@ export function wearSummary(s, op, mode = op.params?.compensation?.value ?? 'com
 }
 
 export function wearControls(s, op, mode) {
-  const modes = segmented('Compensation',[['computer','Computer'],['wear','Wear (G41/G42)']],mode,'wear-mode');
+  const modes = segmented('Compensation',[['computer','Computer'],['wear',contour.panelFields.compensation.choiceLabels.wear]],mode,'wear-mode');
   const settings = `<section class="sect">${modes}${hint(mode === 'wear'
     ? 'Wear applies to finish and spring passes. Roughing uses computer compensation.'
     : 'The program includes the full cutter offset.')}</section>`;

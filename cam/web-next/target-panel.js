@@ -1,4 +1,5 @@
 import { button, check, choices, featureLabel, featureTargets, field, filters, h, hint, section, segmented, targetFilters } from './ui.js';
+import { kindHooks } from './strategies/index.js';
 
 export const isTargetPanel = (key) => ['faces','walls','targets'].includes(key);
 const categories = ['faces','edges','features'];
@@ -96,7 +97,7 @@ export function matchesFilter(feature, filter) {
 }
 
 export function featuresPanel(s, draft, filter, query, kind) {
-  const contourRim = kind === 'contour' && filter === 'allOuterTopEdges' &&
+  const contourRim = kindHooks(kind).contourRimEdges && filter === 'allOuterTopEdges' &&
     s.features.some((feature) => feature.tags?.includes('contour-edge'));
   const list = s.features.filter((feature) => {
     if (contourRim && !feature.tags?.includes('contour-edge')) return false;

@@ -1,5 +1,6 @@
-import { activeOp, allOps, blocksPosting, button, calculatedValue, check, choices, coolantModes, directions, displayNumber, featureLabel, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, quantity, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
+import { activeOp, allOps, blocksPosting, button, calculatedValue, check, choices, displayNumber, featureLabel, field, filters, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, quantity, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
+import { isDedicatedExtra, operationKind, strategyHooks } from './strategies/index.js';
 import { axisPatch } from './axis-panel.js';
 import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary } from './geometry-panels.js';
 import { wearControls, wearPatch, wearSummary } from './wear.js';
@@ -11,89 +12,17 @@ export const operationGroups = {
   Holes: choices(['spot','Spot drill'],['drill','Drill'],['peck','Peck drill'],['tap','Tap'],['threadMill','Thread mill'],['bore','Bore/Helical'],['counterbore','Counterbore']),
   '3D': choices(['rough3d','3D rough'],['restRough','Rest roughing'],['rest','Rest finishing'],['parallel','Parallel'],['waterline','Waterline'],['scallop','Scallop'],['pencil','Pencil']),
 };
-const options = (...values) => choices(...values.map((value) => [value,titleCase(value)]));
-const num = (key, label, unit, defaultValue) => [key,label,{ type:'number', unit },defaultValue];
-const select = (key, label, options, defaultValue = options[0][0]) => [key,label,{ options },defaultValue];
-const direction = select('cutDirection','Cut direction',directions);
-const pattern = select('pattern','Pattern',choices(['parallel','Parallel'],['zigzag','Zig-zag'],['offset','Offset']));
-const floorPattern = select('pattern','Pattern',choices(['parallel','Parallel'],['zigzag','Zig-zag'],
-  ['offset','Offset, inside out'],['offset-outside-in','Offset, outside in']));
-const linking = select('linking','Linking',choices(['oneWay','One-way'],['zigzag','Zig-zag']));
-const passAngle = num('passAngle','Pass angle','°');
-const stepover = num('stepover','Stepover','mm');
-const stepoverPct = num('stepoverPct','Stepover %','%');
-const stepdown = num('stepdown','Stepdown','mm');
-const floorZ = num('floorZ','Depth limit Z','mm');
-const walls = num('leaveWalls','Leave on walls','mm');
-const floors = num('leaveFloors','Leave on floors','mm');
-const engagement = num('radialEngagementPct','Radial engagement','%');
-const ra = num('ra','Surface finish Ra','µm');
-const lead = num('lead','Lead in/out','mm');
-const profileLeads = choices(['line','Line'],['arc','Arc'],['arc_with_line','Arc with line'],['none','None']);
-const entry = select('entry','Entry',options('helix','ramp','plunge'));
-const pocket = [engagement,stepdown,direction,walls,floors,entry,['restFrom','Rest from',{}]];
-const restSource = select('restSource','Rest source',choices(['in_process','In-process stock'],['reference_tool','Reference tool']));
-const restFields = [restSource,num('referenceDiameter','Reference diameter','mm'),
-  num('referenceCornerRadius','Reference corner radius','mm'),num('referenceAllowance','Reference allowance','mm'),
-  num('restTolerance','Rest tolerance','mm'),num('minRestVolume','Minimum residue volume','mm³'),
-  num('restOverlap','Overlap','mm'),num('stockToLeave','Stock to leave','mm')];
-const rough = [engagement,stepdown,stepover,direction,walls,floors];
-const finish3d = [stepover,stepdown,num('floorZ','Finish depth limit Z','mm'),ra,num('slopeMin','Slope limits minimum','°'),num('slopeMax','Slope limits maximum','°'),direction];
-const drill = [select('cycle','Cycle',choices(['G81','G81'],['G83','G83 peck'],['G73','G73 chipbreak'],['G82','G82 dwell'])),
-  num('peck','Peck','mm'),num('dwell','Dwell','s',0),num('depth','Depth','mm'),num('breakthrough','Breakthrough','mm'),num('retractR','Retract R','mm'),
-  num('holeEntryZ','Hole entry Z','mm'),num('boreEntryZ','Bore entry Z','mm'),num('modelBoreEndZ','Modeled bore end Z','mm'),
-  num('modelBoreDepth','Modeled bore depth','mm'),num('drillTipZ','Drill tip Z','mm'),num('drillDepth','Drill tip travel','mm'),num('fullDiameterDepth','Full-diameter depth','mm')];
-const tapModes = choices(['rigid','Rigid tapping (G33.1)'],['floating','Floating holder (G84)'],['threadMill','Thread mill'],['manual','Manual']);
-const threads = [['thread','Thread',{}],select('tapMode','Mode',tapModes),num('pitch','Thread pitch','mm'),num('depth','Depth','mm')];
-const threadMill = [...threads, select('threadDirection','Milling direction',choices(['bottom_up','Bottom-up'],['top_down','Top-down'])),
-  select('threadHand','Thread hand',choices(['right','Right-hand'],['left','Left-hand'])),
-  num('radialPasses','Radial passes','passes',1),num('springPasses','Spring passes','passes',0)];
-const bore = [num('depth','Depth','mm'),stepdown,stepover,
-  num('boreFinishAllowance','Radial finish allowance','mm',0),walls,floors];
-
-const strategies = {
-  facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),num('leaveFloors','Top allowance','mm'),floorZ,pattern,passAngle,linking,direction],
-  adaptive:pocket, pocket, slot:[stepdown,stepover,walls,floors,floorZ],
-  rough3d:rough, restRough:[stepdown,stepover,...restFields],
-  rest:[stepover,stepdown,passAngle,select('finishStrategy','Finishing pattern',options('automatic','parallel','waterline')),
-    num('restSlope','Steep slope threshold','°'),...restFields],
-  contour:[select('side','Side',options('outside','inside','on')),direction,stepdown,num('finishPasses','Finish passes','passes',1),
-    num('roughingStepdown','Roughing stepdown limit','mm'),num('roughingStepover','Roughing stepover limit','mm'),num('roughingFeed','Roughing feed','mm/min'),
-    select('finishStepdownMode','Finish stepdown',choices(['full','Full depth'],['value','Value'])),num('finishStepdown','Finish stepdown value','mm'),
-    num('springPasses','Spring passes','passes',0),num('leave','Leave','mm'),ra,floorZ,num('breakthrough','Breakthrough','mm'),
-    select('compensation','Compensation',options('computer','wear')),
-    select('leadInType','Lead in',profileLeads),num('leadInSize','Lead-in length or radius','mm'),
-    select('leadOutType','Lead out',profileLeads),num('leadOutSize','Lead-out length or radius','mm'),
-    ['profileStart','Start point (auto or X, Y)',{}]],
-  wallFinish:[direction,stepdown,ra,num('leaveWalls','Starting radial allowance','mm'),
-    num('leaveFloors','Floor clearance','mm'),floorZ,num('springPasses','Spring passes','passes',0)],
-  flatFinish:[ra,stepover,num('stepdown','Finishing stepdown limit','mm'),floorPattern,passAngle,linking,direction,walls,floors],
-  parallel:finish3d, waterline:finish3d, scallop:finish3d, pencil:[stepover,num('offsetPasses','Offsets per side','passes'),...restFields], finish3d,
-  drill, peck:drill, spot:drill, tap:threads, threadMill, bore, counterbore:bore,
-  chamfer:[num('chamferWidth','Chamfer width','mm'),num('angle','Angle','°'),num('tipOffset','Tool tip offset','mm'),direction],
-};
-const aliases = {
-  face:'facing', 'flat-finish':'flatFinish', flat_finish:'flatFinish', finish:'flatFinish',
-  roughing:'rough3d', '3d-rough':'rough3d', rough_3d:'rough3d', 'rest-rough':'restRough', rest_rough:'restRough',
-  parallel_finish:'parallel', waterline_finish:'waterline', scallop_finish:'scallop',
-  wall_finish:'wallFinish', outside_profile:'contour', profile:'contour', edge_chamfer:'chamfer', holes:'drill',
-  'thread-mill':'threadMill', thread_mill:'threadMill', 'peck-drill':'peck', deburr:'chamfer',
-};
-const knownFields = [...new Map(Object.values(strategies).flat().map((definition) => [definition[0],definition])).values()];
-const common = [
-  num('rpm','Spindle','rpm'),num('feed','Feed','mm/min'),num('plunge','Plunge / ramp','mm/min'),
-  num('stickout','Stickout','mm'),num('clearance','Clearance Z','mm'),num('retract','Retract Z','mm'),lead,
-  select('coolant','Coolant',choices(['job','Job setting'],...coolantModes)),
-];
-const advancedProfile = new Set(['breakthrough','compensation','leadInType','leadInSize','leadOutType','leadOutSize','profileStart']);
 
 export function selectionRows(s, op) {
-  const kind = aliases[op.kind] || op.kind;
+  const catalog = operationKind(s,op.kind);
+  const kind = catalog?.id ?? op.kind;
   const rows = [targetRow(s,op,kind),...geometryRows(s,op,kind)];
-  if (kind === 'contour') {
-    rows.splice(rows.findIndex(({key}) => key === 'axis'),0,{
-      key:'compensation',label:'Compensation',value:wearSummary(s,op),
-      changed:op.params?.compensation?.value === 'wear',editable:true,
+  const compensation = catalog?.schema?.fields.find(({key,tier}) => key === 'compensation' && tier === 'panel');
+  if (compensation) {
+    const axis = rows.findIndex(({key}) => key === 'axis');
+    rows.splice(axis < 0 ? rows.length : axis,0,{
+      key:compensation.key,label:compensation.label,value:wearSummary(s,op),
+      changed:op.params?.compensation?.value === 'wear',editable:compensation.editable,
     });
   }
   return rows;
@@ -104,7 +33,7 @@ export function startPanel(s, op, row, bounds) {
   const targets = isTargetPanel(key);
   const draft = targets ? targetDraft(s,op,key) : key === 'compensation'
     ? {mode:op.params?.compensation?.value ?? 'computer'} : geometryDraft(s,op,key,bounds);
-  const mode = draft.features?.length ? 'Features' : draft.edges?.length || op.kind === 'chamfer' ||
+  const mode = draft.features?.length ? 'Features' : draft.edges?.length || operationKind(s,op.kind)?.id === 'chamfer' ||
     key === 'walls' && !draft.faces?.length ? 'Edges' : 'Faces';
   return {...row,opId:op.id,rev:s.job.rev,draft,initial:structuredClone(draft),mode,
     filter:mode.toLowerCase(),query:'',tangent:false,angle:5};
@@ -145,72 +74,74 @@ function rowMarkup(row, disabled) {
     ${contents}<span aria-hidden="true">›</span></button>` : `<div class="selection-row">${contents}</div>`;
 }
 
-function operationKind(s, kind) {
-  return s.operationKinds?.find((entry) => entry.id === kind);
-}
-
 // Why no toolpath can be generated for this kind of operation. Empty when one can.
 export function noStrategy(s, op) {
-  const entry = operationKind(s,aliases[op.kind] || op.kind);
-  return entry?.available === false ? entry.reason || 'No strategy available yet.' : '';
+  const entry = operationKind(s,op.kind);
+  return !entry?.schema?.fields || entry.available === false ? entry?.reason || 'No strategy available yet.' : '';
 }
 
 function resetControl(key, label, calculated, unit) {
   return `<div class="param-reset">${calculated == null ? '' : `Calculated ${h(fmt(calculated,unit ? ' '+unit : ''))} · `}${link('Reset','reset-param',{value:key,name:`Reset ${label} to calculated`})}</div>`;
 }
 
-function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
+function parameter(op, definition, hooks) {
+  const {key,label,editable,default:fallback} = definition;
   const p = op.params?.[key];
   if (!editable && p?.value == null) return '';
-  let value = p?.value ?? fallback;
-  if (['tapMode','mode'].includes(key) && value === 'floating_holder') value = 'floating';
+  let value = definition.value ?? p?.value ?? fallback;
   if (key === 'linking' && value === 'one-way') value = 'oneWay';
+  // Compound inputs take a coordinate expression. A unit suffix is only meaningful for a scalar.
+  const type = definition.type === 'compound' ? 'text' : definition.type;
+  const unit = definition.type === 'compound' ? '' : definition.unit || p?.unit;
+  const options = definition.choices?.map(({value,label}) => [value,label]);
   const calculated = calculatedValue(p,fallback);
   const regionValues = calculated == null ? (op.regions || []).map((region) =>
     calculatedValue(region.params?.[key],p?.source === 'override' ? undefined : region[key])).filter(Number.isFinite) : [];
   const regionRange = regionValues.length ? [...new Set([Math.min(...regionValues),Math.max(...regionValues)]
-    .map((n) => quantity(n,attrs.unit || p?.unit)))].join('–') : '';
+    .map((n) => quantity(n,unit)))].join('–') : '';
   const placeholder = calculated ?? (regionRange ? `${regionRange} by region` : 'Unset');
   const source = p?.source;
   const presetField = ['cycle','dwell','finishPasses','finishStepdownMode','finishStepdown','passes'].includes(key) ||
-    key === 'springPasses' && op.kind !== 'threadMill';
-  const synchronized = op.kind === 'tap' && op.params?.tapMode?.value !== 'threadMill' && ['feed','plunge'].includes(key);
-  const readOnly = synchronized || !editable || attrs.disabled || key === 'coolant' || source === 'job' && presetField;
-  const numeric = attrs.type === 'number' && !readOnly;
+    key === 'springPasses' && hooks.jobPreset?.(key) !== false;
+  const synchronized = hooks.readOnlyText?.(op,key);
+  const readOnly = synchronized || !editable || source === 'job' && presetField;
+  const numeric = type === 'number' && !readOnly;
   return field(`param-${key}`,label,numeric && source !== 'override' ? '' : value,{
-    ...attrs, type:synchronized ? 'text' : attrs.type, placeholder:numeric || value == null && attrs.type === 'number' ? placeholder : undefined,
-    min:p?.min ?? attrs.min, max:p?.max ?? attrs.max,
-    extra:p?.min === 0 && ['stepdown','stepover'].includes(key) ? 'data-positive' : attrs.extra,
-    disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
+    options, unit, type:synchronized ? 'text' : type, placeholder:numeric || value == null && type === 'number' ? placeholder : undefined,
+    min:p?.min, max:p?.max,
+    extra:p?.min === 0 && ['stepdown','stepover'].includes(key) ? 'data-positive' : undefined,
+    disabled:readOnly, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
-  }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
+  }) + (source === 'override' ? resetControl(key,label,p.calc,unit) : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
-      ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,attrs.unit ? ' '+attrs.unit : '')} (calculated)`,'fix-param',{value:key})}</p>` : '');
+      ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,unit ? ' '+unit : '')} (calculated)`,'fix-param',{value:key})}</p>` : '');
 }
 
-function booleanParameter(op, key, label, id = `param-${key}`) {
+function booleanParameter(op, definition, id = `param-${definition.key}`) {
+  const {key,label,editable} = definition;
   const p = op.params?.[key];
-  return check(id,label,Boolean(p?.value),`param:${op.id}:${key}`) +
+  if (!editable && p?.value == null) return '';
+  return check(id,label,Boolean(p?.value ?? definition.default),editable ? `param:${op.id}:${key}` : undefined,editable ? '' : 'disabled') +
     (p?.source === 'override' ? resetControl(key,label,p.calc) : '');
 }
 
-function tabs(op) {
-  const enabled = Boolean(op.params?.holdingTabs?.value);
-  const placement = op.params?.tabPlacement?.value || 'auto';
+function tabs(op, fields, workholdingKeys, param) {
+  const {holdingTabs,tabPlacement,tabPositions,tabCount} = fields;
+  const enabled = op.params?.holdingTabs?.value ?? holdingTabs.default;
+  const placement = op.params?.tabPlacement?.value ?? tabPlacement?.default;
   const positions = op.params?.tabPositions?.value || [];
-  return `<fieldset><legend>Tabs</legend>${booleanParameter(op,'holdingTabs','Holding tabs','holding-tabs')}
-    ${enabled ? [
-      placement === 'auto' ? parameter(op,num('tabCount','Count','tabs',4)) : field('param-tabCount','Count',positions.length,{type:'number',unit:'tabs',disabled:true}),
-      ...[num('tabWidth','Width','mm',3),num('tabHeight','Height','mm',1),
-        select('tabPlacement','Placement',choices(['auto','Auto evenly'],['pick','Pick in view'],['typed','Typed positions table'],...(placement === 'positions' ? [['positions','Explicit positions']] : []))),
-      ].map((def) => parameter(op,def)),
-    ].join('') : ''}
-    ${enabled && placement !== 'auto' ? `<table class="t"><thead><tr><th>Tab</th><th>X (mm)</th><th>Y (mm)</th><th>Delete</th></tr></thead><tbody>
+  const controls = Object.values(fields).filter((f) => workholdingKeys.includes(f.key) &&
+    f !== holdingTabs && f !== tabPositions).map((f) => f === tabCount && placement !== 'auto'
+    ? field(`param-${f.key}`,f.label,positions.length,{type:f.type,unit:f.unit,disabled:true})
+    : param(f));
+  return `<fieldset><legend>Tabs</legend>${booleanParameter(op,holdingTabs,'holding-tabs')}
+    ${enabled ? controls.join('') : ''}
+    ${enabled && tabPositions && placement !== 'auto' ? `<table class="t"><thead><tr><th>Tab</th><th>X (mm)</th><th>Y (mm)</th><th>Delete</th></tr></thead><tbody>
       ${positions.map((xy, i) => `<tr><th>${i+1}</th>${['X','Y'].map((axis,j) =>
         `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(displayNumber(xy[j],2))}" data-bind="tab:${op.id}:${i}:${j}"></td>`).join('')}
         <td>${button('Delete','tab-delete',{name:`Delete tab ${i+1}`,value:i})}</td></tr>`).join('')}
       </tbody></table><p>${button('+ Typed position','tab-add')}</p>
-      ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
+      ${op.params?.tabPositions?.source === 'override' ? resetControl(tabPositions.key,tabPositions.label) : ''}${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
     </fieldset>`;
 }
 
@@ -242,7 +173,7 @@ function cycleTime(op) {
   </details>`;
 }
 
-function refusalPanel(s, op, color) {
+function refusalPanel(s, op, color, fields) {
   const {title,detail,code,actions = []} = op.refusal;
   const buttons = [];
   const xyz = refusalSetupPoint(op);
@@ -253,7 +184,7 @@ function refusalPanel(s, op, color) {
   }
   const lead = actions.find(({patch}) => patch?.params?.leadInType)?.patch.params;
   const oldLead = op.params?.leadInType?.value;
-  const leadName = (type) => profileLeads.find(([key]) => key === type)?.[1] || type;
+  const leadName = (type) => fields.leadInType?.choices?.find(({value}) => value === type)?.label || type;
   const change = oldLead && lead && Number.isFinite(lead.leadInSize)
     ? `Lead in ${leadName(oldLead)} → ${leadName(lead.leadInType)} ${lead.leadInSize.toFixed(2)} mm` : '';
   return `<section class="op-refusal note ${color}">
@@ -265,6 +196,33 @@ function refusalPanel(s, op, color) {
   </section>`;
 }
 
+function primaryKeys(available, priority = []) {
+  const keys = available.map(({key}) => key);
+  const essential = available.filter(({tier}) => tier === 'essential').map(({key}) => key);
+  const ranked = new Set([...priority.filter((key) => keys.includes(key)),...essential,...keys]);
+  return new Set([...ranked].slice(0,3));
+}
+
+function scalarExtras(op, catalog, schema, fixed, hooks, param) {
+  const declared = new Set([...schema.filter((f) => f.tier !== 'hidden'),...fixed].map((f) => f.key));
+  // Saved job and machine context can also occur in the legacy params map.
+  const reserved = new Set(['material','tool','wcs','rigidTap']);
+  for (const entry of catalog) {
+    for (const f of entry.schema?.fields ?? []) {
+      if (f.tier === 'panel' && f.type === 'compound') reserved.add(f.key);
+    }
+  }
+  return Object.entries(op.params || {}).map(([key,p]) => {
+    if (declared.has(key) && !hooks.useExtra?.(op,key)) return '';
+    if (reserved.has(key) || isDedicatedExtra(key)) return '';
+    const scalar = typeof p?.value;
+    if (!['string','number','boolean'].includes(scalar)) return '';
+    const editable = schema.find((f) => f.key === key)?.editable ?? false;
+    const type = scalar === 'boolean' && editable ? 'bool' : scalar === 'number' ? 'number' : 'text';
+    return param({key,label:titleCase(key),type,editable});
+  }).join('');
+}
+
 export function opPanel(s) {
   const op = activeOp(s);
   if (!op) return `<header class="phead"><h2>Operations</h2></header><div class="sect">${note('Select an operation to inspect its geometry, tool and parameters.')}
@@ -272,8 +230,8 @@ export function opPanel(s) {
   if (s.panel?.opId === op.id) return focusedPanel(s,op,s.panel);
   const rows = selectionRows(s,op);
   const [status, color, reason] = opState(op,s.planning);
-  const kind = aliases[op.kind] || op.kind;
-  const catalog = operationKind(s,kind);
+  const catalog = operationKind(s,op.kind);
+  const kind = catalog?.id;
   const unavailable = noStrategy(s,op);
   // Cutting values would suggest that the operation can be switched on.
   if (unavailable) return `<header class="op-heading">
@@ -283,26 +241,32 @@ export function opPanel(s) {
     <div class="pbody op-inspector"><div class="sect">${note(`${unavailable}${op.enabled === false ? ' This operation cannot be enabled.' : ' Disable it to post the rest of the program.'}`,'warn')}</div>
       <section class="selection-rows" aria-label="Operation geometry">${rows.map((row) => rowMarkup(row,s.pending || s.planning)).join('')}</section>
     </div>`;
-  const canEdit = (key) => catalog ? catalog.editableParams?.includes(key) : kind !== 'tap' || !['feed','plunge'].includes(key);
-  const param = (definition) => parameter(op,definition,canEdit(definition[0]));
-  const selectedThreadMill = kind === 'tap' && op.params?.tapMode?.value === 'threadMill';
-  const definitions = selectedThreadMill ? threadMill : strategies[kind];
+  const schema = catalog.schema.fields;
+  const hooks = strategyHooks(catalog);
+  const definitions = hooks.field ? schema.map((f) => hooks.field(op,f,schema)).filter(Boolean) : schema;
+  const fields = Object.fromEntries(definitions.map((f) => [f.key,f]));
+  const panel = Object.fromEntries(definitions.filter((f) => f.tier === 'panel').map((f) => [f.key,f]));
+  const param = (f) => f.type === 'bool' ? booleanParameter(op,f) : parameter(op,f,hooks);
   const readouts = op.readouts || {};
-  const contourPasses = kind === 'contour' ? readouts.contourPasses : null;
-  const roughs = contourPasses?.roughing || contourPasses?.slotting;
-  const feedFields = roughs ? [common[0],num('feed','Finish feed','mm/min')] : common.slice(0,2);
-  const strategy = (definitions || knownFields.filter(([key]) => op.params?.[key])).map((definition) => {
-    if (roughs && definition[0] === 'stepdown') return num('stepdown','Finish stepdown','mm');
-    if (definition[0] === 'tapMode' && !op.params?.tapMode && op.params?.mode) return select('mode','Mode',tapModes);
-    if (definition[0] === 'tapMode' && kind === 'tap' && !op.params?.thread_mill_alternative?.value && op.params?.tapMode?.value !== 'threadMill') {
-      return select('tapMode','Mode',tapModes.filter(([value]) => value !== 'threadMill'));
-    }
-    return definition;
-  });
-  const existing = new Set([...common,...strategy].map(([key]) => key));
-  const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative','chipClearance','boundaryCleanup'].includes(key) &&
-    ['string','number','boolean'].includes(typeof p?.value));
+  const contourPasses = readouts.contourPasses;
+
+  // The catalog supplies the controls. These bindings place common values in their named sections.
+  const feedFields = [], cuttingData = [], heights = [], strategy = [];
+  for (const f of definitions) {
+    if (['hidden','panel'].includes(f.tier)) continue;
+    if (['rpm','feed'].includes(f.key)) feedFields.push(f);
+    else if (['plunge','stickout'].includes(f.key)) cuttingData.push(f);
+    else if (['clearance','retract','lead','coolant'].includes(f.key)) heights.push(f);
+    else strategy.push(f);
+  }
+  const fixed = hooks.strategyFields?.(op,strategy,s.operationKinds) ?? strategy;
+  const available = fixed.filter((f) => f.tier !== 'advanced' && (f.editable || op.params?.[f.key]?.value != null));
+  const keyFields = primaryKeys(available,hooks.primary?.(op));
+  const strategyFields = (primary) => fixed.filter((f) => keyFields.has(f.key) === primary && f.key !== hooks.afterExtras)
+    .map(param).join('');
+  const extras = scalarExtras(op,s.operationKinds,schema,fixed,hooks,param);
+  const trailing = fields[hooks.afterExtras];
+  const advancedStrategy = strategyFields(false) + extras + (trailing ? param(trailing) : '');
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
   const allowed = (tool) => !toolSettings.restrict || toolAllowed(tool,toolSettings.allowed);
@@ -314,43 +278,10 @@ export function opPanel(s) {
   if (!op.toolId && regionalTools.size) toolOptions.unshift(['',`Automatic · ${regionalTools.size} regional tool${regionalTools.size === 1 ? '' : 's'}`,true]);
   const machine = s.machines.find((m) => m.id === s.job.settings.machine?.profileId);
   const power = s.job.settings.machine?.powerKw ?? machine?.powerKw;
-  const panelFields = new Set();
-  if (rows.some(({key}) => key === 'limits')) ['floorZ','slopeMin','slopeMax'].forEach((key) => panelFields.add(key));
-  if (kind === 'contour') ['floorZ','breakthrough','compensation'].forEach((key) => panelFields.add(key));
-  const allowance = finishAllowances(s.job.settings.prefs?.finishAllowance);
-  const visibleStrategy = strategy.filter(([key]) => !panelFields.has(key) && (key !== 'finishStepdown' || op.params?.finishStepdownMode?.value === 'value'));
-  const essentialKeys = {
-    facing:['totalDepth','leaveFloors','stepoverPct','stepover','stepdown'],
-    contour:roughs ? ['side','roughingStepdown','roughingStepover'] : ['side','stepdown','finishPasses'],
-    flatFinish:['ra','pattern','stepover'],
-    wallFinish:['leaveWalls','stepdown','cutDirection'],
-    drill:['cycle','depth','drillDepth'], peck:['cycle','peck','depth'], spot:['cycle','depth','dwell'],
-    tap:['thread','tapMode','mode','depth'], threadMill:['thread','pitch','depth'],
-    chamfer:['chamferWidth','angle','tipOffset'],
-    bore:['depth','stepdown','stepover'], counterbore:['depth','stepdown','stepover'],
-  };
-  const preferred = essentialKeys[kind] || (strategies[kind] === finish3d
-    ? ['stepover','floorZ'] : ['radialEngagementPct','stepdown','stepover']);
-  const available = visibleStrategy.map(([key]) => key).filter((key) =>
-    (kind !== 'contour' || !advancedProfile.has(key)) && (canEdit(key) || op.params?.[key]?.value != null));
-  const ranked = [...new Set([...preferred.filter((key) => available.includes(key)),...available])];
-  const keyFields = new Set(ranked.slice(0,3));
-  const strategyFields = (primary) => visibleStrategy.filter(([key]) => keyFields.has(key) === primary).map(param).join('');
-  const floorFill = op.params?.pattern?.value ?? 'parallel';
-  const floorLinking = op.params?.linking?.value ?? (floorFill === 'zigzag' ? 'zigzag' : 'oneWay');
-  const showCleanup = kind === 'flatFinish' && ['parallel','zigzag'].includes(floorFill) &&
-    ['oneWay','one-way'].includes(floorLinking) && canEdit('boundaryCleanup');
-  const advancedStrategy = strategyFields(false) +
-    (showCleanup ? booleanParameter(op,'boundaryCleanup','Boundary cleanup pass') : '') +
-    extra.map(([key,p]) => typeof p.value === 'boolean' && canEdit(key) ?
-      booleanParameter(op,key,titleCase(key)) :
-      param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
-  const finishNote = (kind === 'facing' && ['oneWay','one-way'].includes(op.params?.linking?.value)
-    ? hint('Every pass runs in the same direction, with retracts between passes.') : '') +
-    (kind === 'wallFinish' ? `<p>Job finish allowance ${h(fmt(allowance.walls,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
+  const finishNote = hooks.note?.(s,op) ?? '';
   const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
-    p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));
+    p?.valid === false && !keyFields.has(key) && !feedFields.some((f) => f.key === key));
   const regionalReasons = kind === 'chamfer' ? [] : (op.regions || [])
     .filter(({status,reason}) => reason && reason !== op.reason && ['blocked','noTool','refused','uncertain'].includes(status));
   const calculationNotes = op.calculationNotes || [];
@@ -363,13 +294,14 @@ export function opPanel(s) {
       .filter((text) => text && !explained.has(text));
     if (!lines.length) return [];
     lines.forEach((text) => explained.add(text));
-    const label = [...common,...strategy].find(([id]) => id === key)?.[1] || titleCase(key);
+    const label = fields[key]?.label || titleCase(key);
     return [`<li><strong>${h(label)}</strong> · ${h(lines.join(' '))}</li>`];
   });
   explanations.push(...[...new Set(calculationNotes)].filter((text) => !explained.has(text)).map((text) => `<li>${h(text)}</li>`));
-  const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
-    disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
-    (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
+  const tool = panel.toolId;
+  const toolField = tool ? field('op-tool',tool.label,op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:${tool.key}`,
+    disabled:!tool.editable,source:op.toolSource}) +
+    (op.toolSource === 'override' ? resetControl(tool.key,tool.label) : '') : '';
   const restNotes = (readouts.restNotes || []).map(({kind,location,volumeMm3,levelZMm}) => {
     const point = location.map((axis) => fmt(axis)).join(', ');
     if (kind === 'open_part_section')
@@ -385,7 +317,7 @@ export function opPanel(s) {
       <h2>${h(op.name)}</h2>
     </header>
     <div class="pbody op-inspector">
-      ${op.refusal && !s.planning && op.enabled !== false ? refusalPanel(s,op,color) :
+      ${op.refusal && !s.planning && op.enabled !== false ? refusalPanel(s,op,color,fields) :
         op.enabled === false && op.switchedOff && !s.planning ? `<div class="sect">${note(`Switched off. ${op.switchedOff}`,'warn')}</div>` :
         status === 'No strategy' ? `<div class="sect">${hint(reason)}</div>` :
         op.reason && ['bad','warn'].includes(color) ? `<div class="sect">${note(op.reason,color)}${link('Review tools','settings',{value:'tools'})}</div>` : ''}
@@ -416,13 +348,12 @@ export function opPanel(s) {
                 targetFilters(op.targets?.filter).includes(filter) || (edges.length > 0 && edges.every((f) => op.targets?.edges?.includes(f.id))),`chamfer:${filter}`);
             }).join('')}</fieldset>` : ''))}
         ${regions(s,op)}
-        ${kind === 'contour' ? section('Workholding',tabs(op)) : ''}
-        ${advancedStrategy || finishNote || op.params?.chipClearance ? section('Strategy',advancedStrategy + finishNote +
-          (op.params?.chipClearance && canEdit('chipClearance') ? booleanParameter(op,'chipClearance','Clear chips in deep closed cavities') : '')) : ''}
-        ${section('Cutting data',`<p class="muted">${h(source)}</p>` + param(common[2]) + param(common[3]) +
+        ${panel.holdingTabs && hooks.workholdingKeys ? section('Workholding',tabs(op,panel,hooks.workholdingKeys,param)) : ''}
+        ${advancedStrategy || finishNote ? section('Strategy',advancedStrategy + finishNote) : ''}
+        ${section('Cutting data',`<p class="muted">${h(source)}</p>` + cuttingData.map(param).join('') +
           (readouts.mrr == null ? '' : hint(`Material removal rate ${fmt(readouts.mrr,' cm³/min')}`)) +
           (readouts.powerKw == null ? '' : hint(`Spindle power ${fmt(readouts.powerKw,' kW')} / ${fmt(power,' kW')}`)))}
-        ${section('Heights & linking',common.slice(4).filter(([key]) => key !== 'lead' || kind !== 'contour').map(param).join('') +
+        ${section('Heights & linking',heights.map(param).join('') +
           hint('Auto clearance is above the highest fixture.'))}
         ${explanations.length ? section('Calculation notes',`<ul>${explanations.join('')}</ul>`) : ''}
         ${overridden ? `<p class="op-reset-all">${link('Reset all to calculated','reset-op')}</p>` : ''}
