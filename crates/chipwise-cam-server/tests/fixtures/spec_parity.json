@@ -1,0 +1,5392 @@
+{
+  "messages": [
+    null,
+    "Enter a finite number.",
+    "Enter a positive number.",
+    "Enter zero or a positive number.",
+    "Choose whether to include a boundary cleanup pass.",
+    "Choose whether to retract for chip clearance.",
+    "Choose one of computer, wear.",
+    "Containment needs ordered X and Y bounds.",
+    "Choose one of climb, conventional.",
+    "The requested feed exceeds the machine's maximum feed.",
+    "Enter a whole number.",
+    "Choose one of automatic, parallel, waterline, scallop.",
+    "Choose whether to leave holding tabs.",
+    "Choose one of arc, arc_with_line, line, none.",
+    "Choose one of one-way, oneWay, zigzag.",
+    "Enter a percentage up to 100.",
+    "Choose one of parallel, zigzag, offset, offset-outside-in.",
+    "Enter auto or an X,Y start point in setup coordinates.",
+    "Finishing slope must be between 0 and 90 degrees.",
+    "Choose one of in_process, reference_tool.",
+    "Enter a spindle speed between 1 and 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 RPM.",
+    "Enter a spindle speed between 100 and 20000 RPM.",
+    "Choose a supported strategy.",
+    "Enter a tab count up to 256.",
+    "Choose one of auto, positions, pick, typed.",
+    "Each tab position must contain X and Y.",
+    "Choose one of rigid, floating, floating_holder, threadMill, manual.",
+    "Choose one of bottom_up, top_down.",
+    "Choose one of right, left."
+  ],
+  "keys": {
+    "Drill": {
+      "client": "Drill",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "Pocket": {
+      "client": "Pocket",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "adaptive": {
+      "client": "adaptive",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "angle": {
+      "client": "angle",
+      "unit": "°",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "angle_deg": {
+      "client": "angle",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "arc": {
+      "client": "arc",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "arc_with_line": {
+      "client": "arc_with_line",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "auto": {
+      "client": "auto",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "automatic": {
+      "client": "automatic",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "available": {
+      "client": "available",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "avoid": {
+      "client": "avoid",
+      "unit": "",
+      "finish": true,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "bore": {
+      "client": "bore",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "boreEntryZ": {
+      "client": "boreEntryZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "boreFinishAllowance": {
+      "client": "boreFinishAllowance",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "bore_entry_z_mm": {
+      "client": "boreEntryZ",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "bore_finish_allowance_mm": {
+      "client": "boreFinishAllowance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "bottom_allowance_mm": {
+      "client": "leaveFloors",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "bottom_up": {
+      "client": "bottom_up",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "boundary": {
+      "client": "boundary",
+      "unit": "",
+      "finish": true,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "boundaryCleanup": {
+      "client": "boundaryCleanup",
+      "unit": "",
+      "finish": false,
+      "errors": "4 0 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 0 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4"
+    },
+    "boundary_cleanup": {
+      "client": "boundaryCleanup",
+      "unit": "",
+      "finish": false,
+      "errors": "4 0 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 0 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4"
+    },
+    "breakthrough": {
+      "client": "breakthrough",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "breakthrough_mm": {
+      "client": "breakthrough",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "chamferWidth": {
+      "client": "chamferWidth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "chipClearance": {
+      "client": "chipClearance",
+      "unit": "",
+      "finish": false,
+      "errors": "5 0 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 0 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5"
+    },
+    "chip_break_mm": {
+      "client": "chip_break_mm",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "chip_clearance": {
+      "client": "chipClearance",
+      "unit": "",
+      "finish": false,
+      "errors": "5 0 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 0 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5"
+    },
+    "clearance": {
+      "client": "clearance",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "clearance_z_mm": {
+      "client": "clearance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "climb": {
+      "client": "climb",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "compensation": {
+      "client": "compensation",
+      "unit": "",
+      "finish": false,
+      "errors": "6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6"
+    },
+    "computer": {
+      "client": "computer",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "containment": {
+      "client": "containment",
+      "unit": "",
+      "finish": true,
+      "errors": "0 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 0 0 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 0"
+    },
+    "conventional": {
+      "client": "conventional",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "cutDirection": {
+      "client": "cutDirection",
+      "unit": "",
+      "finish": false,
+      "errors": "8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8"
+    },
+    "cut_direction": {
+      "client": "cutDirection",
+      "unit": "",
+      "finish": false,
+      "errors": "8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8"
+    },
+    "cycle": {
+      "client": "cycle",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "depth": {
+      "client": "depth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "depthReference": {
+      "client": "depthReference",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "depthZ": {
+      "client": "depthZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "depth_reference": {
+      "client": "depthReference",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "depth_z_mm": {
+      "client": "depthZ",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "display_name": {
+      "client": "display_name",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drill": {
+      "client": "drill",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drillDepth": {
+      "client": "drillDepth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drillPointAngle": {
+      "client": "drillPointAngle",
+      "unit": "°",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drillTipLength": {
+      "client": "drillTipLength",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drillTipZ": {
+      "client": "drillTipZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drill_depth_mm": {
+      "client": "drillDepth",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drill_point_angle_deg": {
+      "client": "drillPointAngle",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drill_tip_length_mm": {
+      "client": "drillTipLength",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "drill_tip_z_mm": {
+      "client": "drillTipZ",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "dwell": {
+      "client": "dwell",
+      "unit": "s",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "dwell_s": {
+      "client": "dwell_s",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "editableParams": {
+      "client": "editableParams",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "editable_params": {
+      "client": "editable_params",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "feed": {
+      "client": "feed",
+      "unit": "mm/min",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
+    "feed_mm_min": {
+      "client": "feed",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
+    "finishPasses": {
+      "client": "finishPasses",
+      "unit": "passes",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "finishStepdown": {
+      "client": "finishStepdown",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "finishStrategies": {
+      "client": "finishStrategies",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "finishStrategy": {
+      "client": "finishStrategy",
+      "unit": "",
+      "finish": false,
+      "errors": "11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11"
+    },
+    "finish_strategies": {
+      "client": "finish_strategies",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "finish_strategy": {
+      "client": "finishStrategy",
+      "unit": "",
+      "finish": false,
+      "errors": "11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11"
+    },
+    "floating": {
+      "client": "floating",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "floating_holder": {
+      "client": "floating_holder",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "floorOffset": {
+      "client": "floorOffset",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "floorZ": {
+      "client": "floorZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "floor_offset_mm": {
+      "client": "floorOffset",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "floor_z_mm": {
+      "client": "floorZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "fullDiameterDepth": {
+      "client": "fullDiameterDepth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "full_diameter_depth_mm": {
+      "client": "fullDiameterDepth",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "height": {
+      "client": "height",
+      "unit": "",
+      "finish": true,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "holdingTabs": {
+      "client": "holdingTabs",
+      "unit": "",
+      "finish": false,
+      "errors": "12 0 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 0 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12"
+    },
+    "holeEntryZ": {
+      "client": "holeEntryZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "hole_entry_z_mm": {
+      "client": "holeEntryZ",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "holes": {
+      "client": "holes",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "id": {
+      "client": "id",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "in_process": {
+      "client": "in_process",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "lead": {
+      "client": "lead",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadInSize": {
+      "client": "leadInSize",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadInType": {
+      "client": "leadInType",
+      "unit": "",
+      "finish": false,
+      "errors": "13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13"
+    },
+    "leadOutSize": {
+      "client": "leadOutSize",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadOutType": {
+      "client": "leadOutType",
+      "unit": "",
+      "finish": false,
+      "errors": "13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13"
+    },
+    "lead_in_mm": {
+      "client": "leadInSize",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_in_type": {
+      "client": "leadInType",
+      "unit": "",
+      "finish": false,
+      "errors": "13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13"
+    },
+    "lead_out_mm": {
+      "client": "leadOutSize",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_out_type": {
+      "client": "leadOutType",
+      "unit": "",
+      "finish": false,
+      "errors": "13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13"
+    },
+    "leave": {
+      "client": "leave",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "leaveFloors": {
+      "client": "leaveFloors",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leaveWalls": {
+      "client": "leaveWalls",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "left": {
+      "client": "left",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "line": {
+      "client": "line",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "linking": {
+      "client": "linking",
+      "unit": "",
+      "finish": false,
+      "errors": "14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14"
+    },
+    "machine": {
+      "client": "machine",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "manual": {
+      "client": "manual",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "maxFanning": {
+      "client": "maxFanning",
+      "unit": "°/mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "maxFeed": {
+      "client": "maxFeed",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "maxSegment": {
+      "client": "maxSegment",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "maxTilt": {
+      "client": "maxTilt",
+      "unit": "°",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "maxX": {
+      "client": "maxX",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "maxY": {
+      "client": "maxY",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "max_engagement_pct": {
+      "client": "radialEngagementPct",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 15 15 15 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 15 15 15 1 1 1 1"
+    },
+    "max_fanning_deg_per_mm": {
+      "client": "maxFanning",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "max_segment_mm": {
+      "client": "maxSegment",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "max_tilt_deg": {
+      "client": "maxTilt",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "minRestVolume": {
+      "client": "minRestVolume",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "minX": {
+      "client": "minX",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "minY": {
+      "client": "minY",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "minimum_rest_volume_mm3": {
+      "client": "minRestVolume",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "mm": {
+      "client": "mm",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "modelBoreDepth": {
+      "client": "modelBoreDepth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "modelBoreEndZ": {
+      "client": "modelBoreEndZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "modelTipLimitZ": {
+      "client": "modelTipLimitZ",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "model_bore_depth_mm": {
+      "client": "modelBoreDepth",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "model_bore_end_z_mm": {
+      "client": "modelBoreEndZ",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "model_tip_limit_z_mm": {
+      "client": "modelTipLimitZ",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "name": {
+      "client": "name",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "nativeKind": {
+      "client": "nativeKind",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "nearRuledTolerance": {
+      "client": "nearRuledTolerance",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "near_ruled_tolerance_mm": {
+      "client": "nearRuledTolerance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "none": {
+      "client": "none",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "offset": {
+      "client": "offset",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "offsetPasses": {
+      "client": "offsetPasses",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "offset_passes": {
+      "client": "offsetPasses",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "oneWay": {
+      "client": "oneWay",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "parallel": {
+      "client": "parallel",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "passAngle": {
+      "client": "passAngle",
+      "unit": "°",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "pass_angle_deg": {
+      "client": "passAngle",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "passes": {
+      "client": "passes",
+      "unit": "passes",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "pattern": {
+      "client": "pattern",
+      "unit": "",
+      "finish": false,
+      "errors": "16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16 16"
+    },
+    "peck": {
+      "client": "peck",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "peck_mm": {
+      "client": "peck",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "pick": {
+      "client": "pick",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "pilot_diameter_mm": {
+      "client": "pilot_diameter_mm",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "pitch": {
+      "client": "pitch",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "pitch_mm": {
+      "client": "pitch",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "plunge": {
+      "client": "plunge",
+      "unit": "mm/min",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
+    "plunge_mm_min": {
+      "client": "plunge",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
+    "pocket": {
+      "client": "pocket",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "positions": {
+      "client": "positions",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "profileId": {
+      "client": "profileId",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "profileStart": {
+      "client": "profileStart",
+      "unit": "mm",
+      "finish": false,
+      "errors": "17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 0 0 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 0 0 17"
+    },
+    "ra": {
+      "client": "ra",
+      "unit": "µm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "radialEngagementPct": {
+      "client": "radialEngagementPct",
+      "unit": "%",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 15 15 15 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 15 15 15 1 1 1 1"
+    },
+    "radialPasses": {
+      "client": "radialPasses",
+      "unit": "passes",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "radial_allowance_mm": {
+      "client": "leaveWalls",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "radial_passes": {
+      "client": "radialPasses",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "raster": {
+      "client": "raster",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "reason": {
+      "client": "reason",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "referenceAllowance": {
+      "client": "referenceAllowance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "referenceCornerRadius": {
+      "client": "referenceCornerRadius",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "referenceDiameter": {
+      "client": "referenceDiameter",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "reference_allowance_mm": {
+      "client": "referenceAllowance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "reference_corner_radius_mm": {
+      "client": "referenceCornerRadius",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "reference_diameter_mm": {
+      "client": "referenceDiameter",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "reference_tool": {
+      "client": "reference_tool",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "rest": {
+      "client": "rest",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "restOverlap": {
+      "client": "restOverlap",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "restSlope": {
+      "client": "restSlope",
+      "unit": "",
+      "finish": false,
+      "errors": "0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18 0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18"
+    },
+    "restSource": {
+      "client": "restSource",
+      "unit": "",
+      "finish": false,
+      "errors": "19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19"
+    },
+    "restTolerance": {
+      "client": "restTolerance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "rest_overlap_mm": {
+      "client": "restOverlap",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "rest_slope_deg": {
+      "client": "restSlope",
+      "unit": "",
+      "finish": false,
+      "errors": "0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18 0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18"
+    },
+    "rest_source": {
+      "client": "restSource",
+      "unit": "",
+      "finish": false,
+      "errors": "19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19 19"
+    },
+    "rest_tolerance_mm": {
+      "client": "restTolerance",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "retract": {
+      "client": "retract",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "retractR": {
+      "client": "retractR",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "right": {
+      "client": "right",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "rigid": {
+      "client": "rigid",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "rough3d": {
+      "client": "rough3d",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "roughing": {
+      "client": "roughing",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "roughingFeed": {
+      "client": "roughingFeed",
+      "unit": "mm/min",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
+    "roughingStepdown": {
+      "client": "roughingStepdown",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "roughingStepover": {
+      "client": "roughingStepover",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "roughing_feed_mm_min": {
+      "client": "roughingFeed",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
+    "roughing_stepdown_mm": {
+      "client": "roughingStepdown",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "roughing_stepover_mm": {
+      "client": "roughingStepover",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "rpm": {
+      "client": "rpm",
+      "unit": "rpm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 20 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 21 21 21 21 0 0 0 1 1 1 1"
+    },
+    "rpmMax": {
+      "client": "rpmMax",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "rpmMin": {
+      "client": "rpmMin",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "s": {
+      "client": "s",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "scallop": {
+      "client": "scallop",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "scallopHeight": {
+      "client": "scallopHeight",
+      "unit": "mm",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "slopeMax": {
+      "client": "slopeMax",
+      "unit": "°",
+      "finish": true,
+      "errors": "0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18 0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18"
+    },
+    "slopeMin": {
+      "client": "slopeMin",
+      "unit": "°",
+      "finish": true,
+      "errors": "0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18 0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18"
+    },
+    "slope_from_deg": {
+      "client": "slopeMin",
+      "unit": "",
+      "finish": false,
+      "errors": "0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18 0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18"
+    },
+    "slope_to_deg": {
+      "client": "slopeMax",
+      "unit": "",
+      "finish": false,
+      "errors": "0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18 0 18 18 18 18 18 18 0 0 0 0 0 18 18 18 18 18 18 18"
+    },
+    "spindle_rpm": {
+      "client": "rpm",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 20 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 21 21 21 21 0 0 0 1 1 1 1"
+    },
+    "spot_diameter_mm": {
+      "client": "spot_diameter_mm",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "springPasses": {
+      "client": "springPasses",
+      "unit": "passes",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "spring_passes": {
+      "client": "springPasses",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+    },
+    "start_point": {
+      "client": "profileStart",
+      "unit": "",
+      "finish": false,
+      "errors": "17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 0 0 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 0 0 17"
+    },
+    "stepdown": {
+      "client": "stepdown",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stepdown_mm": {
+      "client": "stepdown",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stepover": {
+      "client": "stepover",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stepoverPct": {
+      "client": "stepoverPct",
+      "unit": "%",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 15 15 15 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 15 15 15 1 1 1 1"
+    },
+    "stepover_mm": {
+      "client": "stepover",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stickout": {
+      "client": "stickout",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stickout_mm": {
+      "client": "stickout",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stockToLeave": {
+      "client": "stockToLeave",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "stock_to_leave_mm": {
+      "client": "stockToLeave",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "strategies": {
+      "client": "strategies",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "strategy": {
+      "client": "strategy",
+      "unit": "",
+      "finish": false,
+      "errors": "22 22 22 22 0 0 22 22 22 22 22 22 22 22 22 22 22 22 22 22 22 22 22 0 0 22 22 22 22 22 22 22 22 22 22 22 22 22"
+    },
+    "surface_finish_ra": {
+      "client": "ra",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "tabCount": {
+      "client": "tabCount",
+      "unit": "tabs",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 23 23 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 23 23 1 1 1 1"
+    },
+    "tabHeight": {
+      "client": "tabHeight",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "tabPlacement": {
+      "client": "tabPlacement",
+      "unit": "",
+      "finish": false,
+      "errors": "24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24 24"
+    },
+    "tabPositions": {
+      "client": "tabPositions",
+      "unit": "",
+      "finish": false,
+      "errors": "25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25 25"
+    },
+    "tabWidth": {
+      "client": "tabWidth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "tabs": {
+      "client": "tabs",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "tapMode": {
+      "client": "tapMode",
+      "unit": "",
+      "finish": false,
+      "errors": "26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26"
+    },
+    "tap_drill_mm": {
+      "client": "tap_drill_mm",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "tap_lead_mm": {
+      "client": "tap_lead_mm",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "tap_mode": {
+      "client": "tapMode",
+      "unit": "",
+      "finish": false,
+      "errors": "26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26 26"
+    },
+    "threadDirection": {
+      "client": "threadDirection",
+      "unit": "",
+      "finish": false,
+      "errors": "27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27"
+    },
+    "threadHand": {
+      "client": "threadHand",
+      "unit": "",
+      "finish": false,
+      "errors": "28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28"
+    },
+    "threadMill": {
+      "client": "threadMill",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "thread_direction": {
+      "client": "threadDirection",
+      "unit": "",
+      "finish": false,
+      "errors": "27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27 27"
+    },
+    "thread_hand": {
+      "client": "threadHand",
+      "unit": "",
+      "finish": false,
+      "errors": "28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28"
+    },
+    "tipOffset": {
+      "client": "tipOffset",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "tool": {
+      "client": "tool",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "toolId": {
+      "client": "toolId",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "top_down": {
+      "client": "top_down",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "totalDepth": {
+      "client": "totalDepth",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "total_depth_mm": {
+      "client": "totalDepth",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "typed": {
+      "client": "typed",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "waterline": {
+      "client": "waterline",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "wear": {
+      "client": "wear",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "width_mm": {
+      "client": "chamferWidth",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "zigzag": {
+      "client": "zigzag",
+      "unit": "",
+      "finish": false,
+      "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    }
+  },
+  "kinds": {
+    "__unknown__": {
+      "native": "__unknown__",
+      "display": "__unknown__",
+      "supported": false,
+      "params": {
+        "Drill": [
+          null,
+          "TTTTTT"
+        ],
+        "Pocket": [
+          null,
+          "TTTTTT"
+        ],
+        "adaptive": [
+          null,
+          "TTTTTT"
+        ],
+        "angle": [
+          null,
+          "TTTTTT"
+        ],
+        "angle_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "arc": [
+          null,
+          "TTTTTT"
+        ],
+        "arc_with_line": [
+          null,
+          "TTTTTT"
+        ],
+        "auto": [
+          null,
+          "TTTTTT"
+        ],
+        "automatic": [
+          null,
+          "TTTTTT"
+        ],
+        "available": [
+          null,
+          "TTTTTT"
+        ],
+        "avoid": [
+          null,
+          "FFFFFF"
+        ],
+        "bore": [
+          null,
+          "TTTTTT"
+        ],
+        "boreEntryZ": [
+          null,
+          "TTTTTT"
+        ],
+        "boreFinishAllowance": [
+          null,
+          "TTTTTT"
+        ],
+        "bore_entry_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "bore_finish_allowance_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "bottom_allowance_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "bottom_up": [
+          null,
+          "TTTTTT"
+        ],
+        "boundary": [
+          null,
+          "FFFFFF"
+        ],
+        "boundaryCleanup": [
+          null,
+          "TTTTTT"
+        ],
+        "boundary_cleanup": [
+          null,
+          "TTTTTT"
+        ],
+        "breakthrough": [
+          null,
+          "TTTTTT"
+        ],
+        "breakthrough_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "chamferWidth": [
+          null,
+          "TTTTTT"
+        ],
+        "chipClearance": [
+          null,
+          "TTTTTT"
+        ],
+        "chip_break_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "chip_clearance": [
+          null,
+          "TTTTTT"
+        ],
+        "clearance": [
+          null,
+          "TTTTTT"
+        ],
+        "clearance_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "climb": [
+          null,
+          "TTTTTT"
+        ],
+        "compensation": [
+          null,
+          "TTTTTT"
+        ],
+        "computer": [
+          null,
+          "TTTTTT"
+        ],
+        "containment": [
+          null,
+          "FFFFFF"
+        ],
+        "conventional": [
+          null,
+          "TTTTTT"
+        ],
+        "cutDirection": [
+          null,
+          "TTTTTT"
+        ],
+        "cut_direction": [
+          null,
+          "TTTTTT"
+        ],
+        "cycle": [
+          null,
+          "TTTTTT"
+        ],
+        "depth": [
+          null,
+          "TTTTTT"
+        ],
+        "depthReference": [
+          null,
+          "TTTTTT"
+        ],
+        "depthZ": [
+          null,
+          "TTTTTT"
+        ],
+        "depth_reference": [
+          null,
+          "TTTTTT"
+        ],
+        "depth_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "display_name": [
+          null,
+          "TTTTTT"
+        ],
+        "drill": [
+          null,
+          "TTTTTT"
+        ],
+        "drillDepth": [
+          null,
+          "TTTTTT"
+        ],
+        "drillPointAngle": [
+          null,
+          "TTTTTT"
+        ],
+        "drillTipLength": [
+          null,
+          "TTTTTT"
+        ],
+        "drillTipZ": [
+          null,
+          "TTTTTT"
+        ],
+        "drill_depth_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "drill_point_angle_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "drill_tip_length_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "drill_tip_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "dwell": [
+          null,
+          "TTTTTT"
+        ],
+        "dwell_s": [
+          null,
+          "TTTTTT"
+        ],
+        "editableParams": [
+          null,
+          "TTTTTT"
+        ],
+        "editable_params": [
+          null,
+          "TTTTTT"
+        ],
+        "feed": [
+          null,
+          "TTTTTT"
+        ],
+        "feed_mm_min": [
+          null,
+          "TTTTTT"
+        ],
+        "finishPasses": [
+          null,
+          "TTTTTT"
+        ],
+        "finishStepdown": [
+          null,
+          "TTTTTT"
+        ],
+        "finishStrategies": [
+          null,
+          "TTTTTT"
+        ],
+        "finishStrategy": [
+          null,
+          "TTTTTT"
+        ],
+        "finish_strategies": [
+          null,
+          "TTTTTT"
+        ],
+        "finish_strategy": [
+          null,
+          "TTTTTT"
+        ],
+        "floating": [
+          null,
+          "TTTTTT"
+        ],
+        "floating_holder": [
+          null,
+          "TTTTTT"
+        ],
+        "floorOffset": [
+          null,
+          "TTTTTT"
+        ],
+        "floorZ": [
+          null,
+          "TTTTTT"
+        ],
+        "floor_offset_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "floor_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "fullDiameterDepth": [
+          null,
+          "TTTTTT"
+        ],
+        "full_diameter_depth_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "height": [
+          null,
+          "FFFFFF"
+        ],
+        "holdingTabs": [
+          null,
+          "FTFTFT"
+        ],
+        "holeEntryZ": [
+          null,
+          "TTTTTT"
+        ],
+        "hole_entry_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "holes": [
+          null,
+          "TTTTTT"
+        ],
+        "id": [
+          null,
+          "TTTTTT"
+        ],
+        "in_process": [
+          null,
+          "TTTTTT"
+        ],
+        "lead": [
+          null,
+          "TTTTTT"
+        ],
+        "leadInSize": [
+          null,
+          "TTTTTT"
+        ],
+        "leadInType": [
+          null,
+          "TTTTTT"
+        ],
+        "leadOutSize": [
+          null,
+          "TTTTTT"
+        ],
+        "leadOutType": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_type": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_type": [
+          null,
+          "TTTTTT"
+        ],
+        "leave": [
+          null,
+          "TTTTTT"
+        ],
+        "leaveFloors": [
+          null,
+          "TTTTTT"
+        ],
+        "leaveWalls": [
+          null,
+          "TTTTTT"
+        ],
+        "left": [
+          null,
+          "TTTTTT"
+        ],
+        "line": [
+          null,
+          "TTTTTT"
+        ],
+        "linking": [
+          null,
+          "TTTTTT"
+        ],
+        "machine": [
+          null,
+          "TTTTTT"
+        ],
+        "manual": [
+          null,
+          "TTTTTT"
+        ],
+        "maxFanning": [
+          null,
+          "TTTTTT"
+        ],
+        "maxFeed": [
+          null,
+          "TTTTTT"
+        ],
+        "maxSegment": [
+          null,
+          "TTTTTT"
+        ],
+        "maxTilt": [
+          null,
+          "TTTTTT"
+        ],
+        "maxX": [
+          null,
+          "TTTTTT"
+        ],
+        "maxY": [
+          null,
+          "TTTTTT"
+        ],
+        "max_engagement_pct": [
+          null,
+          "TTTTTT"
+        ],
+        "max_fanning_deg_per_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "max_segment_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "max_tilt_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "minRestVolume": [
+          null,
+          "TTTTTT"
+        ],
+        "minX": [
+          null,
+          "TTTTTT"
+        ],
+        "minY": [
+          null,
+          "TTTTTT"
+        ],
+        "minimum_rest_volume_mm3": [
+          null,
+          "TTTTTT"
+        ],
+        "mm": [
+          null,
+          "TTTTTT"
+        ],
+        "modelBoreDepth": [
+          null,
+          "TTTTTT"
+        ],
+        "modelBoreEndZ": [
+          null,
+          "TTTTTT"
+        ],
+        "modelTipLimitZ": [
+          null,
+          "TTTTTT"
+        ],
+        "model_bore_depth_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "model_bore_end_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "model_tip_limit_z_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "name": [
+          null,
+          "TTTTTT"
+        ],
+        "nativeKind": [
+          null,
+          "TTTTTT"
+        ],
+        "nearRuledTolerance": [
+          null,
+          "TTTTTT"
+        ],
+        "near_ruled_tolerance_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "none": [
+          null,
+          "TTTTTT"
+        ],
+        "offset": [
+          null,
+          "TTTTTT"
+        ],
+        "offsetPasses": [
+          null,
+          "TTTTTT"
+        ],
+        "offset_passes": [
+          null,
+          "TTTTTT"
+        ],
+        "oneWay": [
+          null,
+          "TTTTTT"
+        ],
+        "parallel": [
+          null,
+          "TTTTTT"
+        ],
+        "passAngle": [
+          null,
+          "TTTTTT"
+        ],
+        "pass_angle_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "passes": [
+          null,
+          "TTTTTT"
+        ],
+        "pattern": [
+          null,
+          "TTTTTT"
+        ],
+        "peck": [
+          null,
+          "TTTTTT"
+        ],
+        "peck_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "pick": [
+          null,
+          "TTTTTT"
+        ],
+        "pilot_diameter_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "pitch": [
+          null,
+          "TTTTTT"
+        ],
+        "pitch_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "plunge": [
+          null,
+          "TTTTTT"
+        ],
+        "plunge_mm_min": [
+          null,
+          "TTTTTT"
+        ],
+        "pocket": [
+          null,
+          "TTTTTT"
+        ],
+        "positions": [
+          null,
+          "TTTTTT"
+        ],
+        "profileId": [
+          null,
+          "TTTTTT"
+        ],
+        "profileStart": [
+          null,
+          "TTTTTT"
+        ],
+        "ra": [
+          null,
+          "TTTTTT"
+        ],
+        "radialEngagementPct": [
+          null,
+          "TTTTTT"
+        ],
+        "radialPasses": [
+          null,
+          "TTTTTT"
+        ],
+        "radial_allowance_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "radial_passes": [
+          null,
+          "TTTTTT"
+        ],
+        "raster": [
+          null,
+          "TTTTTT"
+        ],
+        "reason": [
+          null,
+          "TTTTTT"
+        ],
+        "referenceAllowance": [
+          null,
+          "TTTTTT"
+        ],
+        "referenceCornerRadius": [
+          null,
+          "TTTTTT"
+        ],
+        "referenceDiameter": [
+          null,
+          "TTTTTT"
+        ],
+        "reference_allowance_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "reference_corner_radius_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "reference_diameter_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "reference_tool": [
+          null,
+          "TTTTTT"
+        ],
+        "rest": [
+          null,
+          "TTTTTT"
+        ],
+        "restOverlap": [
+          null,
+          "TTTTTT"
+        ],
+        "restSlope": [
+          null,
+          "TTTTTT"
+        ],
+        "restSource": [
+          null,
+          "TTTTTT"
+        ],
+        "restTolerance": [
+          null,
+          "TTTTTT"
+        ],
+        "rest_overlap_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "rest_slope_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "rest_source": [
+          null,
+          "TTTTTT"
+        ],
+        "rest_tolerance_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "retract": [
+          null,
+          "TTTTTT"
+        ],
+        "retractR": [
+          null,
+          "TTTTTT"
+        ],
+        "right": [
+          null,
+          "TTTTTT"
+        ],
+        "rigid": [
+          null,
+          "TTTTTT"
+        ],
+        "rough3d": [
+          null,
+          "TTTTTT"
+        ],
+        "roughing": [
+          null,
+          "TTTTTT"
+        ],
+        "roughingFeed": [
+          null,
+          "TTTTTT"
+        ],
+        "roughingStepdown": [
+          null,
+          "TTTTTT"
+        ],
+        "roughingStepover": [
+          null,
+          "TTTTTT"
+        ],
+        "roughing_feed_mm_min": [
+          null,
+          "TTTTTT"
+        ],
+        "roughing_stepdown_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "roughing_stepover_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "rpm": [
+          null,
+          "TTTTTT"
+        ],
+        "rpmMax": [
+          null,
+          "TTTTTT"
+        ],
+        "rpmMin": [
+          null,
+          "TTTTTT"
+        ],
+        "s": [
+          null,
+          "TTTTTT"
+        ],
+        "scallop": [
+          null,
+          "TTTTTT"
+        ],
+        "scallopHeight": [
+          null,
+          "TTTTTT"
+        ],
+        "slopeMax": [
+          null,
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          null,
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          null,
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          null,
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          null,
+          "TTTTTT"
+        ],
+        "spot_diameter_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "springPasses": [
+          null,
+          "TTTTTT"
+        ],
+        "spring_passes": [
+          null,
+          "TTTTTT"
+        ],
+        "start_point": [
+          null,
+          "TTTTTT"
+        ],
+        "stepdown": [
+          null,
+          "TTTTTT"
+        ],
+        "stepdown_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "stepover": [
+          null,
+          "TTTTTT"
+        ],
+        "stepoverPct": [
+          null,
+          "TTTTTT"
+        ],
+        "stepover_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "stickout": [
+          null,
+          "TTTTTT"
+        ],
+        "stickout_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "stockToLeave": [
+          null,
+          "TTTTTT"
+        ],
+        "stock_to_leave_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "strategies": [
+          null,
+          "TTTTTT"
+        ],
+        "strategy": [
+          null,
+          "TTTTTT"
+        ],
+        "surface_finish_ra": [
+          null,
+          "TTTTTT"
+        ],
+        "tabCount": [
+          null,
+          "FTFTFT"
+        ],
+        "tabHeight": [
+          null,
+          "FTFTFT"
+        ],
+        "tabPlacement": [
+          null,
+          "FTFTFT"
+        ],
+        "tabPositions": [
+          null,
+          "FTFTFT"
+        ],
+        "tabWidth": [
+          null,
+          "FTFTFT"
+        ],
+        "tabs": [
+          null,
+          "TTTTTT"
+        ],
+        "tapMode": [
+          null,
+          "TTTTTT"
+        ],
+        "tap_drill_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "tap_lead_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "tap_mode": [
+          null,
+          "TTTTTT"
+        ],
+        "threadDirection": [
+          null,
+          "TTTTTT"
+        ],
+        "threadHand": [
+          null,
+          "TTTTTT"
+        ],
+        "threadMill": [
+          null,
+          "TTTTTT"
+        ],
+        "thread_direction": [
+          null,
+          "TTTTTT"
+        ],
+        "thread_hand": [
+          null,
+          "TTTTTT"
+        ],
+        "tipOffset": [
+          null,
+          "TTTTTT"
+        ],
+        "tool": [
+          null,
+          "TTTTTT"
+        ],
+        "toolId": [
+          null,
+          "TTTTTT"
+        ],
+        "top_down": [
+          null,
+          "TTTTTT"
+        ],
+        "totalDepth": [
+          null,
+          "TTTTTT"
+        ],
+        "total_depth_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "typed": [
+          null,
+          "TTTTTT"
+        ],
+        "waterline": [
+          null,
+          "TTTTTT"
+        ],
+        "wear": [
+          null,
+          "TTTTTT"
+        ],
+        "width_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "zigzag": [
+          null,
+          "TTTTTT"
+        ]
+      }
+    },
+    "adaptive": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": false,
+      "params": {}
+    },
+    "bore": {
+      "native": "holes",
+      "display": "holes",
+      "supported": false,
+      "params": {}
+    },
+    "chamfer": {
+      "native": "edge_chamfer",
+      "display": "chamfer",
+      "supported": false,
+      "params": {}
+    },
+    "contour": {
+      "native": "outside_profile",
+      "display": "contour",
+      "supported": false,
+      "params": {}
+    },
+    "counterbore": {
+      "native": "counterbore",
+      "display": "counterbore",
+      "supported": true,
+      "params": {
+        "boreFinishAllowance": [
+          "bore_finish_allowance_mm",
+          "FFFFFF"
+        ],
+        "bore_finish_allowance_mm": [
+          "bore_finish_allowance_mm",
+          "FFFFFF"
+        ],
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "deburr": {
+      "native": "edge_chamfer",
+      "display": "chamfer",
+      "supported": false,
+      "params": {}
+    },
+    "drill": {
+      "native": "holes",
+      "display": "holes",
+      "supported": false,
+      "params": {}
+    },
+    "drilling": {
+      "native": "drilling",
+      "display": "drilling",
+      "supported": true,
+      "params": {
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "depthZ": [
+          "depth_z_mm",
+          "FFFFFF"
+        ],
+        "depth_z_mm": [
+          "depth_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "peck": [
+          "peck_mm",
+          "FFFFFF"
+        ],
+        "peck_mm": [
+          "peck_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "edge_chamfer": {
+      "native": "edge_chamfer",
+      "display": "chamfer",
+      "supported": true,
+      "params": {
+        "angle": [
+          "angle_deg",
+          "FFFFFF"
+        ],
+        "angle_deg": [
+          "angle_deg",
+          "FFFFFF"
+        ],
+        "chamferWidth": [
+          "width_mm",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "width_mm": [
+          "width_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "face": {
+      "native": "facing",
+      "display": "facing",
+      "supported": false,
+      "params": {}
+    },
+    "facing": {
+      "native": "facing",
+      "display": "facing",
+      "supported": true,
+      "params": {
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "linking": [
+          "linking",
+          "FFFFFF"
+        ],
+        "passAngle": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pass_angle_deg": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pattern": [
+          "pattern",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "totalDepth": [
+          "total_depth_mm",
+          "FFFFFF"
+        ],
+        "total_depth_mm": [
+          "total_depth_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "finish": {
+      "native": "flat_finish",
+      "display": "flatFinish",
+      "supported": false,
+      "params": {}
+    },
+    "finish_3d": {
+      "native": "parallel_finish",
+      "display": "parallel",
+      "supported": false,
+      "params": {}
+    },
+    "flatFinish": {
+      "native": "flat_finish",
+      "display": "flatFinish",
+      "supported": false,
+      "params": {}
+    },
+    "flat_finish": {
+      "native": "flat_finish",
+      "display": "flatFinish",
+      "supported": true,
+      "params": {
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "boundaryCleanup": [
+          "boundary_cleanup",
+          "FFFFFF"
+        ],
+        "boundary_cleanup": [
+          "boundary_cleanup",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "linking": [
+          "linking",
+          "FFFFFF"
+        ],
+        "passAngle": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pass_angle_deg": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pattern": [
+          "pattern",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ]
+      }
+    },
+    "floor_finish": {
+      "native": "flat_finish",
+      "display": "flatFinish",
+      "supported": false,
+      "params": {}
+    },
+    "holes": {
+      "native": "holes",
+      "display": "holes",
+      "supported": true,
+      "params": {
+        "boreFinishAllowance": [
+          "bore_finish_allowance_mm",
+          "FFFFFF"
+        ],
+        "bore_finish_allowance_mm": [
+          "bore_finish_allowance_mm",
+          "FFFFFF"
+        ],
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "depthZ": [
+          "depth_z_mm",
+          "FFFFFF"
+        ],
+        "depth_z_mm": [
+          "depth_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "peck": [
+          "peck_mm",
+          "FFFFFF"
+        ],
+        "peck_mm": [
+          "peck_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "outside_profile": {
+      "native": "outside_profile",
+      "display": "contour",
+      "supported": true,
+      "params": {
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "breakthrough": [
+          "breakthrough_mm",
+          "FFFFFF"
+        ],
+        "breakthrough_mm": [
+          "breakthrough_mm",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "compensation": [
+          "compensation",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "holdingTabs": [
+          null,
+          "FFFFFF"
+        ],
+        "leadInSize": [
+          "lead_in_mm",
+          "FFFFFF"
+        ],
+        "leadInType": [
+          "lead_in_type",
+          "FFFFFF"
+        ],
+        "leadOutSize": [
+          "lead_out_mm",
+          "FFFFFF"
+        ],
+        "leadOutType": [
+          "lead_out_type",
+          "FFFFFF"
+        ],
+        "lead_in_mm": [
+          "lead_in_mm",
+          "FFFFFF"
+        ],
+        "lead_in_type": [
+          "lead_in_type",
+          "FFFFFF"
+        ],
+        "lead_out_mm": [
+          "lead_out_mm",
+          "FFFFFF"
+        ],
+        "lead_out_type": [
+          "lead_out_type",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "profileStart": [
+          "start_point",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "roughingFeed": [
+          "roughing_feed_mm_min",
+          "FFFFFF"
+        ],
+        "roughingStepdown": [
+          "roughing_stepdown_mm",
+          "FFFFFF"
+        ],
+        "roughingStepover": [
+          "roughing_stepover_mm",
+          "FFFFFF"
+        ],
+        "roughing_feed_mm_min": [
+          "roughing_feed_mm_min",
+          "FFFFFF"
+        ],
+        "roughing_stepdown_mm": [
+          "roughing_stepdown_mm",
+          "FFFFFF"
+        ],
+        "roughing_stepover_mm": [
+          "roughing_stepover_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "springPasses": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "spring_passes": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "start_point": [
+          "start_point",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "tabCount": [
+          null,
+          "FFFFFF"
+        ],
+        "tabHeight": [
+          null,
+          "FFFFFF"
+        ],
+        "tabPlacement": [
+          null,
+          "FFFFFF"
+        ],
+        "tabPositions": [
+          null,
+          "FFFFFF"
+        ],
+        "tabWidth": [
+          null,
+          "FFFFFF"
+        ]
+      }
+    },
+    "parallel": {
+      "native": "parallel_finish",
+      "display": "parallel",
+      "supported": false,
+      "params": {}
+    },
+    "parallel_finish": {
+      "native": "parallel_finish",
+      "display": "parallel",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "boundary": [
+          "boundary",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ]
+      }
+    },
+    "peck": {
+      "native": "holes",
+      "display": "holes",
+      "supported": false,
+      "params": {}
+    },
+    "pencil": {
+      "native": "pencil",
+      "display": "pencil",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "minRestVolume": [
+          "minimum_rest_volume_mm3",
+          "FFFFFF"
+        ],
+        "minimum_rest_volume_mm3": [
+          "minimum_rest_volume_mm3",
+          "FFFFFF"
+        ],
+        "offsetPasses": [
+          "offset_passes",
+          "FFFFFF"
+        ],
+        "offset_passes": [
+          "offset_passes",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "referenceAllowance": [
+          "reference_allowance_mm",
+          "FFFFFF"
+        ],
+        "referenceCornerRadius": [
+          "reference_corner_radius_mm",
+          "FFFFFF"
+        ],
+        "referenceDiameter": [
+          "reference_diameter_mm",
+          "FFFFFF"
+        ],
+        "reference_allowance_mm": [
+          "reference_allowance_mm",
+          "FFFFFF"
+        ],
+        "reference_corner_radius_mm": [
+          "reference_corner_radius_mm",
+          "FFFFFF"
+        ],
+        "reference_diameter_mm": [
+          "reference_diameter_mm",
+          "FFFFFF"
+        ],
+        "restOverlap": [
+          "rest_overlap_mm",
+          "FFFFFF"
+        ],
+        "restSource": [
+          "rest_source",
+          "FFFFFF"
+        ],
+        "restTolerance": [
+          "rest_tolerance_mm",
+          "FFFFFF"
+        ],
+        "rest_overlap_mm": [
+          "rest_overlap_mm",
+          "FFFFFF"
+        ],
+        "rest_source": [
+          "rest_source",
+          "FFFFFF"
+        ],
+        "rest_tolerance_mm": [
+          "rest_tolerance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stockToLeave": [
+          "stock_to_leave_mm",
+          "FFFFFF"
+        ],
+        "stock_to_leave_mm": [
+          "stock_to_leave_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "pocket": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": false,
+      "params": {}
+    },
+    "pocket_roughing": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": false,
+      "params": {}
+    },
+    "profile": {
+      "native": "outside_profile",
+      "display": "contour",
+      "supported": false,
+      "params": {}
+    },
+    "reaming": {
+      "native": "reaming",
+      "display": "reaming",
+      "supported": true,
+      "params": {
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "rest": {
+      "native": "rest",
+      "display": "rest",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "finishStrategy": [
+          "finish_strategy",
+          "FFFFFF"
+        ],
+        "finish_strategy": [
+          "finish_strategy",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "minRestVolume": [
+          "minimum_rest_volume_mm3",
+          "FFFFFF"
+        ],
+        "minimum_rest_volume_mm3": [
+          "minimum_rest_volume_mm3",
+          "FFFFFF"
+        ],
+        "passAngle": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pass_angle_deg": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "referenceAllowance": [
+          "reference_allowance_mm",
+          "FFFFFF"
+        ],
+        "referenceCornerRadius": [
+          "reference_corner_radius_mm",
+          "FFFFFF"
+        ],
+        "referenceDiameter": [
+          "reference_diameter_mm",
+          "FFFFFF"
+        ],
+        "reference_allowance_mm": [
+          "reference_allowance_mm",
+          "FFFFFF"
+        ],
+        "reference_corner_radius_mm": [
+          "reference_corner_radius_mm",
+          "FFFFFF"
+        ],
+        "reference_diameter_mm": [
+          "reference_diameter_mm",
+          "FFFFFF"
+        ],
+        "restOverlap": [
+          "rest_overlap_mm",
+          "FFFFFF"
+        ],
+        "restSlope": [
+          "rest_slope_deg",
+          "FFFFFF"
+        ],
+        "restSource": [
+          "rest_source",
+          "FFFFFF"
+        ],
+        "restTolerance": [
+          "rest_tolerance_mm",
+          "FFFFFF"
+        ],
+        "rest_overlap_mm": [
+          "rest_overlap_mm",
+          "FFFFFF"
+        ],
+        "rest_slope_deg": [
+          "rest_slope_deg",
+          "FFFFFF"
+        ],
+        "rest_source": [
+          "rest_source",
+          "FFFFFF"
+        ],
+        "rest_tolerance_mm": [
+          "rest_tolerance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stockToLeave": [
+          "stock_to_leave_mm",
+          "FFFFFF"
+        ],
+        "stock_to_leave_mm": [
+          "stock_to_leave_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "rest-rough": {
+      "native": "rest_rough",
+      "display": "restRough",
+      "supported": false,
+      "params": {}
+    },
+    "restRough": {
+      "native": "rest_rough",
+      "display": "restRough",
+      "supported": false,
+      "params": {}
+    },
+    "rest_pocket": {
+      "native": "rest",
+      "display": "rest",
+      "supported": false,
+      "params": {}
+    },
+    "rest_rough": {
+      "native": "rest_rough",
+      "display": "restRough",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "minRestVolume": [
+          "minimum_rest_volume_mm3",
+          "FFFFFF"
+        ],
+        "minimum_rest_volume_mm3": [
+          "minimum_rest_volume_mm3",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "referenceAllowance": [
+          "reference_allowance_mm",
+          "FFFFFF"
+        ],
+        "referenceCornerRadius": [
+          "reference_corner_radius_mm",
+          "FFFFFF"
+        ],
+        "referenceDiameter": [
+          "reference_diameter_mm",
+          "FFFFFF"
+        ],
+        "reference_allowance_mm": [
+          "reference_allowance_mm",
+          "FFFFFF"
+        ],
+        "reference_corner_radius_mm": [
+          "reference_corner_radius_mm",
+          "FFFFFF"
+        ],
+        "reference_diameter_mm": [
+          "reference_diameter_mm",
+          "FFFFFF"
+        ],
+        "restOverlap": [
+          "rest_overlap_mm",
+          "FFFFFF"
+        ],
+        "restSource": [
+          "rest_source",
+          "FFFFFF"
+        ],
+        "restTolerance": [
+          "rest_tolerance_mm",
+          "FFFFFF"
+        ],
+        "rest_overlap_mm": [
+          "rest_overlap_mm",
+          "FFFFFF"
+        ],
+        "rest_source": [
+          "rest_source",
+          "FFFFFF"
+        ],
+        "rest_tolerance_mm": [
+          "rest_tolerance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stockToLeave": [
+          "stock_to_leave_mm",
+          "FFFFFF"
+        ],
+        "stock_to_leave_mm": [
+          "stock_to_leave_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "rough3d": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": false,
+      "params": {}
+    },
+    "roughing": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": true,
+      "params": {
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "chipClearance": [
+          "chip_clearance",
+          "FFFFFF"
+        ],
+        "chip_clearance": [
+          "chip_clearance",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "max_engagement_pct": [
+          "max_engagement_pct",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "radialEngagementPct": [
+          "max_engagement_pct",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "strategy": [
+          "strategy",
+          "FFFFTT"
+        ]
+      }
+    },
+    "scallop": {
+      "native": "scallop_finish",
+      "display": "scallop",
+      "supported": false,
+      "params": {}
+    },
+    "scallop_finish": {
+      "native": "scallop_finish",
+      "display": "scallop",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "boundary": [
+          "boundary",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ]
+      }
+    },
+    "slot": {
+      "native": "slot",
+      "display": "slot",
+      "supported": true,
+      "params": {
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "chipClearance": [
+          "chip_clearance",
+          "FFFFFF"
+        ],
+        "chip_clearance": [
+          "chip_clearance",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "spot": {
+      "native": "spot",
+      "display": "spot",
+      "supported": true,
+      "params": {
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "depthZ": [
+          "depth_z_mm",
+          "FFFFFF"
+        ],
+        "depth_z_mm": [
+          "depth_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "spot_drill": {
+      "native": "spot",
+      "display": "spot",
+      "supported": false,
+      "params": {}
+    },
+    "swarf": {
+      "native": "swarf_finish",
+      "display": "swarf",
+      "supported": false,
+      "params": {}
+    },
+    "swarf_finish": {
+      "native": "swarf_finish",
+      "display": "swarf",
+      "supported": true,
+      "params": {
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorOffset": [
+          "floor_offset_mm",
+          "FFFFFF"
+        ],
+        "floor_offset_mm": [
+          "floor_offset_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "maxFanning": [
+          "max_fanning_deg_per_mm",
+          "FFFFFF"
+        ],
+        "maxSegment": [
+          "max_segment_mm",
+          "FFFFFF"
+        ],
+        "maxTilt": [
+          "max_tilt_deg",
+          "FFFFFF"
+        ],
+        "max_fanning_deg_per_mm": [
+          "max_fanning_deg_per_mm",
+          "FFFFFF"
+        ],
+        "max_segment_mm": [
+          "max_segment_mm",
+          "FFFFFF"
+        ],
+        "max_tilt_deg": [
+          "max_tilt_deg",
+          "FFFFFF"
+        ],
+        "nearRuledTolerance": [
+          "near_ruled_tolerance_mm",
+          "FFFFFF"
+        ],
+        "near_ruled_tolerance_mm": [
+          "near_ruled_tolerance_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
+    "tap": {
+      "native": "tap",
+      "display": "tap",
+      "supported": true,
+      "params": {
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "pitch": [
+          "pitch_mm",
+          "FFFFFF"
+        ],
+        "pitch_mm": [
+          "pitch_mm",
+          "FFFFFF"
+        ],
+        "radialPasses": [
+          "radial_passes",
+          "FFFFFF"
+        ],
+        "radial_passes": [
+          "radial_passes",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "springPasses": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "spring_passes": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "tapMode": [
+          "tap_mode",
+          "FFFFFF"
+        ],
+        "tap_mode": [
+          "tap_mode",
+          "FFFFFF"
+        ],
+        "threadDirection": [
+          "thread_direction",
+          "FFFFFF"
+        ],
+        "threadHand": [
+          "thread_hand",
+          "FFFFFF"
+        ],
+        "thread_direction": [
+          "thread_direction",
+          "FFFFFF"
+        ],
+        "thread_hand": [
+          "thread_hand",
+          "FFFFFF"
+        ]
+      }
+    },
+    "tapping": {
+      "native": "tap",
+      "display": "tap",
+      "supported": false,
+      "params": {}
+    },
+    "thread": {
+      "native": "thread",
+      "display": "threadMill",
+      "supported": true,
+      "params": {
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "radialPasses": [
+          "radial_passes",
+          "FFFFFF"
+        ],
+        "radial_passes": [
+          "radial_passes",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "springPasses": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "spring_passes": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "threadDirection": [
+          "thread_direction",
+          "FFFFFF"
+        ],
+        "threadHand": [
+          "thread_hand",
+          "FFFFFF"
+        ],
+        "thread_direction": [
+          "thread_direction",
+          "FFFFFF"
+        ],
+        "thread_hand": [
+          "thread_hand",
+          "FFFFFF"
+        ]
+      }
+    },
+    "threadMill": {
+      "native": "thread",
+      "display": "threadMill",
+      "supported": false,
+      "params": {}
+    },
+    "thread_mill": {
+      "native": "thread",
+      "display": "threadMill",
+      "supported": false,
+      "params": {}
+    },
+    "trace": {
+      "native": "trace",
+      "display": "trace",
+      "supported": false,
+      "params": {}
+    },
+    "wallFinish": {
+      "native": "wall_finish",
+      "display": "wallFinish",
+      "supported": false,
+      "params": {}
+    },
+    "wall_finish": {
+      "native": "wall_finish",
+      "display": "wallFinish",
+      "supported": true,
+      "params": {
+        "bottom_allowance_mm": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "leaveFloors": [
+          "bottom_allowance_mm",
+          "FFFFFF"
+        ],
+        "leaveWalls": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "radial_allowance_mm": [
+          "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "springPasses": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "spring_passes": [
+          "spring_passes",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ]
+      }
+    },
+    "waterline": {
+      "native": "waterline_finish",
+      "display": "waterline",
+      "supported": false,
+      "params": {}
+    },
+    "waterline_finish": {
+      "native": "waterline_finish",
+      "display": "waterline",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "boundary": [
+          "boundary",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ]
+      }
+    }
+  },
+  "operationKinds": [
+    {
+      "id": "facing",
+      "name": "Face stock",
+      "nativeKind": "facing",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "floorZ",
+        "totalDepth",
+        "leaveFloors",
+        "ra",
+        "pattern",
+        "passAngle",
+        "linking",
+        "cutDirection",
+        "clearance"
+      ]
+    },
+    {
+      "id": "rough3d",
+      "name": "3D roughing",
+      "nativeKind": "roughing",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "radialEngagementPct",
+        "strategy",
+        "cutDirection",
+        "chipClearance",
+        "clearance"
+      ]
+    },
+    {
+      "id": "adaptive",
+      "name": "Adaptive pocket",
+      "nativeKind": "roughing",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "radialEngagementPct",
+        "strategy",
+        "cutDirection",
+        "chipClearance",
+        "clearance"
+      ]
+    },
+    {
+      "id": "pocket",
+      "name": "Pocket",
+      "nativeKind": "roughing",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "radialEngagementPct",
+        "strategy",
+        "cutDirection",
+        "chipClearance",
+        "clearance"
+      ]
+    },
+    {
+      "id": "parallel",
+      "name": "3D parallel finishing",
+      "nativeKind": "parallel_finish",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepover",
+        "ra",
+        "floorZ",
+        "cutDirection",
+        "containment",
+        "boundary",
+        "avoid",
+        "height",
+        "slopeMin",
+        "slopeMax",
+        "clearance"
+      ]
+    },
+    {
+      "id": "waterline",
+      "name": "3D waterline finishing",
+      "nativeKind": "waterline_finish",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "ra",
+        "floorZ",
+        "cutDirection",
+        "containment",
+        "boundary",
+        "avoid",
+        "height",
+        "slopeMin",
+        "slopeMax",
+        "clearance"
+      ]
+    },
+    {
+      "id": "swarf",
+      "name": "Swarf flank finishing",
+      "nativeKind": "swarf_finish",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "leaveWalls",
+        "cutDirection",
+        "containment",
+        "floorOffset",
+        "maxSegment",
+        "maxFanning",
+        "maxTilt",
+        "nearRuledTolerance",
+        "clearance"
+      ]
+    },
+    {
+      "id": "scallop",
+      "name": "3D scallop finishing",
+      "nativeKind": "scallop_finish",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepover",
+        "ra",
+        "floorZ",
+        "cutDirection",
+        "containment",
+        "boundary",
+        "avoid",
+        "height",
+        "slopeMin",
+        "slopeMax",
+        "clearance"
+      ]
+    },
+    {
+      "id": "flatFinish",
+      "name": "Finish flat faces",
+      "nativeKind": "flat_finish",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "leaveWalls",
+        "leaveFloors",
+        "ra",
+        "pattern",
+        "passAngle",
+        "linking",
+        "boundaryCleanup",
+        "cutDirection",
+        "containment",
+        "clearance"
+      ]
+    },
+    {
+      "id": "contour",
+      "name": "Outside profile",
+      "nativeKind": "outside_profile",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "roughingStepdown",
+        "roughingStepover",
+        "roughingFeed",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "springPasses",
+        "cutDirection",
+        "holdingTabs",
+        "tabCount",
+        "tabWidth",
+        "tabHeight",
+        "tabPlacement",
+        "tabPositions",
+        "ra",
+        "breakthrough",
+        "compensation",
+        "leadInType",
+        "leadInSize",
+        "leadOutType",
+        "leadOutSize",
+        "profileStart",
+        "clearance"
+      ]
+    },
+    {
+      "id": "spot",
+      "name": "Spot drill",
+      "nativeKind": "spot",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "spot_diameter_mm",
+        "dwell_s",
+        "depthZ",
+        "clearance"
+      ]
+    },
+    {
+      "id": "tap",
+      "name": "Tap",
+      "nativeKind": "tap",
+      "editableParams": [
+        "rpm",
+        "stickout",
+        "toolId",
+        "tapMode",
+        "tap_drill_mm",
+        "pitch",
+        "tap_lead_mm",
+        "radialPasses",
+        "springPasses",
+        "threadDirection",
+        "threadHand",
+        "clearance"
+      ]
+    },
+    {
+      "id": "drilling",
+      "name": "Drill",
+      "nativeKind": "drilling",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "cycle",
+        "peck",
+        "chip_break_mm",
+        "dwell_s",
+        "depthZ",
+        "pilot_diameter_mm",
+        "clearance"
+      ]
+    },
+    {
+      "id": "reaming",
+      "name": "Ream",
+      "nativeKind": "reaming",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "cycle",
+        "dwell_s",
+        "floorZ",
+        "clearance"
+      ]
+    },
+    {
+      "id": "drill",
+      "name": "Drill",
+      "nativeKind": "holes",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "cycle",
+        "peck",
+        "chip_break_mm",
+        "dwell_s",
+        "depthZ",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "boreFinishAllowance",
+        "leaveWalls",
+        "leaveFloors",
+        "clearance"
+      ]
+    },
+    {
+      "id": "peck",
+      "name": "Peck drill",
+      "nativeKind": "holes",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "cycle",
+        "peck",
+        "chip_break_mm",
+        "dwell_s",
+        "depthZ",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "boreFinishAllowance",
+        "leaveWalls",
+        "leaveFloors",
+        "clearance"
+      ]
+    },
+    {
+      "id": "bore",
+      "name": "Helical bore",
+      "nativeKind": "holes",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "cycle",
+        "peck",
+        "chip_break_mm",
+        "dwell_s",
+        "depthZ",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "boreFinishAllowance",
+        "leaveWalls",
+        "leaveFloors",
+        "clearance"
+      ]
+    },
+    {
+      "id": "counterbore",
+      "name": "Counterbore",
+      "nativeKind": "counterbore",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "boreFinishAllowance",
+        "leaveWalls",
+        "leaveFloors",
+        "dwell_s",
+        "floorZ",
+        "clearance"
+      ]
+    },
+    {
+      "id": "slot",
+      "name": "Mill slot",
+      "nativeKind": "slot",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "leaveWalls",
+        "leaveFloors",
+        "floorZ",
+        "chipClearance",
+        "clearance"
+      ]
+    },
+    {
+      "id": "threadMill",
+      "name": "Thread mill",
+      "nativeKind": "thread",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "radialPasses",
+        "springPasses",
+        "threadDirection",
+        "threadHand",
+        "clearance"
+      ]
+    },
+    {
+      "id": "wallFinish",
+      "name": "Finish walls",
+      "nativeKind": "wall_finish",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "cutDirection",
+        "springPasses",
+        "ra",
+        "clearance"
+      ]
+    },
+    {
+      "id": "chamfer",
+      "name": "Chamfer edges",
+      "nativeKind": "edge_chamfer",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "chamferWidth",
+        "angle",
+        "cutDirection",
+        "clearance"
+      ]
+    },
+    {
+      "id": "rest",
+      "name": "Rest finishing",
+      "nativeKind": "rest",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepover",
+        "floorZ",
+        "clearance",
+        "slopeMin",
+        "slopeMax",
+        "restSource",
+        "referenceDiameter",
+        "referenceCornerRadius",
+        "referenceAllowance",
+        "restTolerance",
+        "minRestVolume",
+        "restOverlap",
+        "stockToLeave",
+        "containment",
+        "avoid",
+        "height",
+        "finishStrategy",
+        "restSlope",
+        "passAngle",
+        "stepdown"
+      ]
+    },
+    {
+      "id": "restRough",
+      "name": "Rest roughing",
+      "nativeKind": "rest_rough",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepover",
+        "floorZ",
+        "clearance",
+        "slopeMin",
+        "slopeMax",
+        "restSource",
+        "referenceDiameter",
+        "referenceCornerRadius",
+        "referenceAllowance",
+        "restTolerance",
+        "minRestVolume",
+        "restOverlap",
+        "stockToLeave",
+        "containment",
+        "avoid",
+        "height",
+        "stepdown"
+      ]
+    },
+    {
+      "id": "pencil",
+      "name": "Pencil finishing",
+      "nativeKind": "pencil",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepover",
+        "floorZ",
+        "clearance",
+        "slopeMin",
+        "slopeMax",
+        "restSource",
+        "referenceDiameter",
+        "referenceCornerRadius",
+        "referenceAllowance",
+        "restTolerance",
+        "minRestVolume",
+        "restOverlap",
+        "stockToLeave",
+        "containment",
+        "avoid",
+        "height",
+        "offsetPasses"
+      ]
+    }
+  ]
+}

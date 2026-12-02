@@ -1271,7 +1271,7 @@ fn is_authored(op: &Operation) -> bool {
     op.geometry.is_some() || op.targets.is_some()
 }
 
-fn native_kind(kind: &str) -> &str {
+pub(crate) fn native_kind(kind: &str) -> &str {
     match kind {
         "face" => "facing",
         "drill" | "peck" | "bore" => "holes",
@@ -1293,7 +1293,7 @@ fn native_kind(kind: &str) -> &str {
     }
 }
 
-fn is_finish_setting(key: &str) -> bool {
+pub(crate) fn is_finish_setting(key: &str) -> bool {
     matches!(
         key,
         "boundary" | "containment" | "avoid" | "height" | "slopeMin" | "slopeMax"
@@ -1451,7 +1451,12 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
     Ok(())
 }
 
-fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>) -> bool {
+pub(crate) fn awaiting_param(
+    kind: &str,
+    key: &str,
+    value: &Value,
+    all: &Map<String, Value>,
+) -> bool {
     if is_finish_setting(client_param(key))
         || value.is_null()
         || key == "dwell" && value.as_f64() == Some(0.)
@@ -1478,7 +1483,7 @@ fn supports_parameter(kind: &str, parameter: &str) -> bool {
     })
 }
 
-fn supports_kind(kind: &str) -> bool {
+pub(crate) fn supports_kind(kind: &str) -> bool {
     engine_kind(kind).is_some()
 }
 

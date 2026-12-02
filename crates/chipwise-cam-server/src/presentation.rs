@@ -118,7 +118,7 @@ fn tool_views(tools: &Value) -> Vec<Value> {
     tools
 }
 
-fn operation_kinds() -> Vec<Value> {
+pub(crate) fn operation_kinds() -> Vec<Value> {
     engine_catalog()
         .iter()
         .flat_map(|native| {
@@ -1627,7 +1627,7 @@ fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
     display_kind_id(&op.kind)
 }
 
-fn display_kind_id(kind: &str) -> &str {
+pub(crate) fn display_kind_id(kind: &str) -> &str {
     match kind {
         "roughing" => "rough3d",
         "rest_pocket" => "rest",
@@ -1728,7 +1728,7 @@ fn parameter(value: Value, source: &str, unit: &str) -> Value {
     json!({"value":value, "source":source, "valid":true, "unit":unit})
 }
 
-fn unit(key: &str) -> &'static str {
+pub(crate) fn unit(key: &str) -> &'static str {
     match key {
         "feed" | "plunge" | "roughingFeed" => "mm/min",
         "rpm" => "rpm",
