@@ -15,7 +15,7 @@ const GENERATED_AT: &str = "2026-11-27 14:02";
 const INPUTS: &[&str] = &["job", "post", "verify", "tools", "machines", "materials"];
 const CASES: &[(&str, usize, &str)] = &[
     ("manifold", 2, "READY TO RUN"),
-    ("bracket-clamps", 1, "READY TO RUN"),
+    ("bracket-clamps", 1, "POSTED — PART INCOMPLETE"),
     ("not-ready", 1, "NOT READY — DO NOT RUN"),
     ("draft", 1, "DRAFT — NOT POSTED"),
     ("disabled-op", 1, "READY TO RUN"),

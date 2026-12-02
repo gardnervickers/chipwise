@@ -18,6 +18,9 @@
   "fixtures": {"vise": {"gripDepth": 6, "jawWidth": 150, "axis": "X"}, "items": []},
   "readiness": {
     "state": "ready",
+    "coverage": {"switchedOff": 0, "materialLeft": 0, "viseStopped": 0, "featuresWithoutCut": 0},
+    "unfinished": [],
+    "blockedCoverage": [],
     "notes": [{"text": "Setup 1 op 3 uses T2 at 26 mm stickout (L/D 6.5). Feeds reduced 20%."}]
   },
   "setups": [

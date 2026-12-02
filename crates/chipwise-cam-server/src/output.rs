@@ -111,9 +111,8 @@ pub fn post(
         .iter()
         .map(|reason| labels.text(reason))
         .collect();
-    if !verification.is_some_and(|report| report["current"] == true && report["rev"] == rev) {
-        blockers.insert("Run verification for the current job revision".into());
-    }
+    let verified =
+        verification.is_some_and(|report| report["current"] == true && report["rev"] == rev);
     let mut review = BTreeMap::new();
     for blocker in snapshot["readiness"]["blockers"]
         .as_array()
@@ -200,6 +199,18 @@ pub fn post(
             }
         }
     }
+    let state = if !blockers.is_empty() || !review.is_empty() {
+        "blocked"
+    } else if !verified {
+        "checking"
+    } else {
+        snapshot["readiness"]["state"]
+            .as_str()
+            .expect("snapshot readiness state")
+    };
+    if !verified {
+        blockers.insert("Run verification for the current job revision".into());
+    }
     let blocked_reasons = blockers
         .iter()
         .chain(review.keys())
@@ -215,7 +226,7 @@ pub fn post(
         "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
         "skippedSetups":skipped_setups,
         "toolNumbers":numbers, "programTools":program_tools,
-        "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(),
+        "export":{"state":state, "eligible":blocked_reasons.is_empty() && !files.is_empty(),
             "canPostAnyway":blockers.is_empty() && !review.is_empty() && !files.is_empty(),
             "blockedReasons":blocked_reasons, "mustResolveReasons": blockers,
             "criticalReviewReasons":critical_reasons, "limitations":limitations},
@@ -473,7 +484,6 @@ pub fn setup_sheet(
     generated_at: &str,
     libraries: &Value,
 ) -> Result<chipwise_report::SheetModel, serde_json::Error> {
-    let program_empty = job["programEmpty"] == true;
     let skipped_setups = if post.is_none() {
         skipped_setup_reasons(&job, false)
     } else {
@@ -551,11 +561,7 @@ pub fn setup_sheet(
         "generatedAt":generated_at, "skippedSetups":skipped_setups,
     });
     let input: chipwise_report::ReportInput = serde_json::from_value(input)?;
-    let mut sheet = chipwise_report::build_model(&input);
-    if program_empty {
-        sheet.status.sentences.insert(0, NO_TOOLPATHS.to_owned());
-    }
-    Ok(sheet)
+    Ok(chipwise_report::build_model(&input))
 }
 
 fn skipped_setup_reasons(snapshot: &Value, post_attempted: bool) -> BTreeMap<String, String> {
@@ -566,10 +572,12 @@ fn skipped_setup_reasons(snapshot: &Value, post_attempted: bool) -> BTreeMap<Str
             .flatten()
     };
     let global = blockers().find_map(|issue| {
-        (issue["target"]["setup"].is_null() && issue["target"]["op"].is_null())
-            .then(|| issue["text"].as_str().or_else(|| issue.as_str()))
-            .flatten()
-            .filter(|text| !text.trim().is_empty())
+        (issue["kind"] != "noToolpaths"
+            && issue["target"]["setup"].is_null()
+            && issue["target"]["op"].is_null())
+        .then(|| issue["text"].as_str().or_else(|| issue.as_str()))
+        .flatten()
+        .filter(|text| !text.trim().is_empty())
     });
     snapshot["setups"]
         .as_array()
@@ -596,7 +604,7 @@ fn skipped_setup_reasons(snapshot: &Value, post_attempted: bool) -> BTreeMap<Str
             let reason = blocker.or(global).unwrap_or_else(|| {
                 if post_attempted || snapshot["programEmpty"] == true {
                     "No toolpaths are available for this setup"
-                } else if snapshot["readiness"]["state"] == "working" {
+                } else if snapshot["readiness"]["state"] == "checking" {
                     "Planning or verification is still pending"
                 } else {
                     "No program has been posted for this revision"

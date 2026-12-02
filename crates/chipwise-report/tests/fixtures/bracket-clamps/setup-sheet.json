@@ -7,10 +7,10 @@
   "sha": "118a…bbaf",
   "generated_at": "2026-11-27 14:02",
   "status": {
-    "class": "ok",
-    "label": "READY TO RUN",
+    "class": "partial",
+    "label": "POSTED — PART INCOMPLETE",
     "sentences": [
-      "No collisions or gouges. Four holding tabs and two clamp lands remain.",
+      "The program leaves part of the job undone: 1 place with material left. No collisions or gouges. Four holding tabs and two clamp lands remain.",
       "2 notes and 0 accepted items below."
     ]
   },
@@ -292,6 +292,6 @@
   "total_time": "29:44",
   "total_changes": 2,
   "total_ops": 4,
-  "footer": "bracket · O1401 · rev 8",
+  "footer": "bracket · O1401 · rev 8 · POSTED — PART INCOMPLETE",
   "pages": 2
 }

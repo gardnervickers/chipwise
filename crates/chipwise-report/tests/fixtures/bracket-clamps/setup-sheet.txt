@@ -1,7 +1,9 @@
 SETUP SHEET  bracket (bracket.step, part 120.0 x 80.0 x 25.0 mm)
 Programs O1401 | job rev 8 | model sha256 118a...bbaf | generated 2026-11-27 14:02
-STATUS: READY TO RUN (No collisions or gouges. Four holding tabs and two clamp lands remain. 2 notes and 0
-        accepted items below.)
+STATUS: POSTED - PART INCOMPLETE
+  - The program leaves part of the job undone: 1 place with material left. No collisions or gouges. Four
+    holding tabs and two clamp lands remain.
+  - 2 notes and 0 accepted items below.
 
 Material    Ti-6Al-4V
 Machine     Small mill (0.8 kW | 6000-24000 rpm)
@@ -29,7 +31,7 @@ CHECKS AND NOTES
             fixture.
   NOTE      The four holding tabs remain 1 mm tall as programmed (setup 1, op 4).
 
-bracket | O1401 | rev 8 | Page 1 of 2
+bracket | O1401 | rev 8 | POSTED - PART INCOMPLETE | Page 1 of 2
 
 ==============================================================================================================
 SETUP 1/1 Top | toe clamps
@@ -65,4 +67,4 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
 SIGN-OFF
   Programmed by __________  Set up by __________  First part checked __________  Date __________
 
-bracket | O1401 | rev 8 | Page 2 of 2
+bracket | O1401 | rev 8 | POSTED - PART INCOMPLETE | Page 2 of 2

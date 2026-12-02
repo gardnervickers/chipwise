@@ -829,7 +829,10 @@
     }
   ],
   "readiness": {
-    "state": "ready",
+    "state": "incomplete",
+    "coverage": {"switchedOff": 0, "materialLeft": 64, "viseStopped": 0, "featuresWithoutCut": 0},
+    "unfinished": ["64 places with material left"],
+    "blockedCoverage": ["64 places with material left."],
     "blockers": [],
     "notes": [
       {

@@ -1,71 +1,19 @@
 {
   "job": {
     "readiness": {
-      "state": "ready",
-      "notes": [
-        {
-          "kind": "blend",
-          "count": 8,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "boss",
-          "count": 1,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "fillet",
-          "count": 4,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "pocket",
-          "count": 2,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "section_recesse",
-          "count": 2,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "step_level",
-          "count": 5,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "switchedOff",
-          "count": 10
-        }
+      "state": "incomplete",
+      "coverage": {
+        "switchedOff": 10,
+        "materialLeft": 0,
+        "viseStopped": 0,
+        "featuresWithoutCut": 22
+      },
+      "unfinished": [
+        "10 operations switched off",
+        "22 features without their own cut"
       ],
       "blockers": [],
-      "blockerGroups": [],
-      "switchedOffCount": 10,
-      "leftoverCount": 0
+      "blockerGroups": []
     },
     "planFailed": false,
     "verification": {
@@ -79,7 +27,7 @@
     "stockReviewChanged": false
   },
   "post": {
-    "eligible": true,
+    "state": "incomplete",
     "blockedReasonCount": 0
   },
   "sheet": {

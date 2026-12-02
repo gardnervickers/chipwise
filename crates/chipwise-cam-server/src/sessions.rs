@@ -847,6 +847,7 @@ impl App {
             return;
         }
         state.verifying = false;
+        state.latest_post = None;
         let result = result.and_then(|mut verification| {
             if let Some(reviews) = state.retain_stock_reviews(&verification) {
                 let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
@@ -1495,10 +1496,37 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_new_part_is_shown_while_its_first_plan_waits() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
         let app = App::open(None, None, None).unwrap();
         let permit = app.planners.acquire().await.unwrap();
+        let _verification_permit = app.verifiers.acquire().await.unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let router = crate::api::router_for(app.clone());
+        let request = |method, tail, expected| {
+            let router = router.clone();
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/api/jobs/{}{tail}", job.id))
+                .header("host", "127.0.0.1:8737")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            async move {
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
         let (mut events, mut live) = {
             let (past, live) = job.subscribe().unwrap();
             (Vec::from(past), live)
@@ -1514,9 +1542,21 @@ mod tests {
             assert_eq!(shown["outline"], true);
             assert_eq!(shown["planRevision"], Value::Null);
             assert_eq!(shown["programEmpty"], false);
-            assert_eq!(shown["readiness"]["state"], "working");
+            assert_eq!(shown["readiness"]["state"], "checking");
+            assert_eq!(shown["verification"]["current"], false);
+            assert_eq!(shown["readiness"]["unfinished"], json!([]));
             assert_eq!(shown["readiness"]["notes"], json!([]));
             let setup = shown["setups"][0]["id"].as_str().unwrap();
+            let sheet = crate::output::setup_sheet(
+                shown.clone(),
+                None,
+                None,
+                "",
+                presentation::libraries(),
+            )
+            .unwrap();
+            assert_eq!(sheet.status.label, "DRAFT — NOT POSTED");
+            assert_eq!(sheet.status.sentences, ["Planning is still pending."]);
             let part = state.part.clone().unwrap();
             let outline = state.display_plan().unwrap();
             for layer in ["part", "stock", "fixtures"] {
@@ -1530,6 +1570,7 @@ mod tests {
             kinds(&shown)
         };
         assert!(!planned_kinds.is_empty());
+        request("POST", "/post", StatusCode::TOO_EARLY).await;
 
         drop(permit);
         let ready = |event: &Value| event["type"] == "rev" && event["state"] == "ready";
@@ -1551,19 +1592,48 @@ mod tests {
                 .all(|pair| pair[0]["pass"] != pair[1]["pass"]
                     || pair[0]["done"].as_u64() < pair[1]["done"].as_u64())
         );
-        let state = job.lock().unwrap();
-        let shown = state.snapshot(&job.id);
-        assert_eq!(shown["outline"], false);
-        assert_eq!(kinds(&shown), planned_kinds);
-        assert!(
-            state
-                .events
-                .iter()
-                .filter(|event| event["op"].is_string())
-                .count()
-                <= 1,
-            "progress must not push earlier events out of the replay buffer"
+        {
+            let state = job.lock().unwrap();
+            let shown = state.snapshot(&job.id);
+            assert_eq!(shown["outline"], false);
+            assert_eq!(kinds(&shown), planned_kinds);
+            assert_eq!(shown["planning"], false);
+            assert_eq!(shown["verification"]["current"], false);
+            assert_eq!(shown["readiness"]["state"], "checking");
+            assert!(
+                state
+                    .events
+                    .iter()
+                    .filter(|event| event["op"].is_string())
+                    .count()
+                    <= 1,
+                "progress must not push earlier events out of the replay buffer"
+            );
+        }
+        assert!(app.start_verification(&job, 1));
+        let preview = request("POST", "/post", StatusCode::OK).await;
+        assert_eq!(preview["export"]["state"], "checking");
+        assert_eq!(preview["export"]["eligible"], false);
+        assert_eq!(
+            preview["export"]["blockedReasons"],
+            json!(["Run verification for the current job revision"])
         );
+        let sheet = request("GET", "/setup-sheet.json", StatusCode::OK).await;
+        assert_eq!(sheet["status"]["label"], "DRAFT — NOT POSTED");
+        assert_eq!(
+            sheet["status"]["sentences"],
+            json!(["Verification is still pending."])
+        );
+
+        app.publish_verification(&job, 1, Err("Check failed".into()));
+        assert!(job.lock().unwrap().latest_post().is_none());
+        let blocked = request("POST", "/post", StatusCode::OK).await;
+        assert_eq!(blocked["export"]["state"], "blocked");
+        assert_eq!(blocked["export"]["eligible"], false);
+        assert_ne!(blocked["postKey"], preview["postKey"]);
+        let sheet = request("GET", "/setup-sheet.json", StatusCode::OK).await;
+        assert_eq!(sheet["status"]["label"], "NOT READY — DO NOT RUN");
+        assert_eq!(sheet["status"]["sentences"][0], "Check failed.");
     }
 
     #[tokio::test(flavor = "multi_thread")]

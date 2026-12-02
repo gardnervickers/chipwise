@@ -53,6 +53,15 @@ pub struct Status {
 }
 
 impl Status {
+    fn draft(reason: &str) -> Self {
+        Self {
+            class: "draft",
+            label: "DRAFT — NOT POSTED",
+            sentences: vec![reason.into()],
+            more: None,
+        }
+    }
+
     /// The posted program passed its checks, whether or not it finishes the part.
     fn runs(&self) -> bool {
         matches!(self.class, "ok" | "partial")
@@ -312,22 +321,76 @@ fn op_number(op: &Op, index: usize) -> u32 {
     op.n.unwrap_or(index as u32 + 1)
 }
 
-fn current_post(input: &ReportInput) -> Option<&PostResult> {
+fn job_failed(job: &Job) -> bool {
+    job.verification.error.is_some()
+        || (job.planning == Some(false)
+            && job.plan_revision.is_none()
+            && job.readiness.state == "blocked")
+}
+
+fn checking_reason(job: &Job) -> Option<&'static str> {
+    if job.planning == Some(true) {
+        return Some("Planning is still pending.");
+    }
+    (job.readiness.state == "checking"
+        || (!job.program_empty && !job_failed(job) && job.verification.current == Some(false)))
+    .then_some("Verification is still pending.")
+}
+
+fn revision_post(input: &ReportInput) -> Option<&PostResult> {
     input
         .post
         .as_ref()
         .filter(|post| post.rev.is_some() && post.rev == input.job.rev)
 }
 
+fn current_post(input: &ReportInput) -> Option<&PostResult> {
+    revision_post(input).filter(|post| {
+        !job_failed(&input.job)
+            && checking_reason(&input.job).is_none()
+            && post.export.state != "checking"
+    })
+}
+
 fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     let job = &input.job;
+    if job.readiness.state != "blocked" {
+        if let Some(reason) = checking_reason(job) {
+            return Status::draft(reason);
+        }
+        if revision_post(input).is_some_and(|post| post.export.state == "checking") {
+            return Status::draft("Verification is still pending.");
+        }
+    }
     let verify = input.verify.as_ref();
     let post = current_post(input);
-    let mut blockers = readiness::blockers(job, post, verify);
-    if job.readiness.state == "blocked" && blockers.is_empty() {
-        blockers.push("The job reports that it is blocked.".into());
+    let post_state = post.map_or("", |p| p.export.state.as_str());
+    let state = if job.readiness.state == "blocked" {
+        "blocked"
+    } else {
+        first(post_state, &job.readiness.state)
+    };
+    // Old post results without an export state still get the existing checks
+    // on their posting evidence.
+    let legacy_post = post_state.is_empty();
+    let legacy_input = legacy_post && (post.is_some() || job.readiness.unfinished.is_none());
+    let mut blockers = if state == "blocked" || legacy_input {
+        readiness::blockers(job, post, verify)
+    } else {
+        Vec::new()
+    };
+    if state == "blocked" && blockers.is_empty() {
+        let text = if job.readiness.state == "blocked" {
+            "The job reports that it is blocked."
+        } else if post.is_some_and(|p| p.export.eligible == Some(false)) {
+            "The post result is ineligible for export."
+        } else {
+            "The post reports that it is blocked."
+        };
+        blockers.push(text.into());
     }
-    if blockers.is_empty() && post.is_some_and(|p| p.export.eligible == Some(false)) {
+    if blockers.is_empty() && legacy_post && post.is_some_and(|p| p.export.eligible == Some(false))
+    {
         blockers.push("The post result is ineligible for export.".into());
     }
     let older_post = matches!(
@@ -340,23 +403,20 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             "No posted program is available."
         };
-        return Status {
-            class: "draft",
-            label: "DRAFT — NOT POSTED",
-            sentences: vec![text.into()],
-            more: None,
-        };
+        return Status::draft(text);
     }
     let verify_current = verify.is_none_or(|verify| {
         verify.current == Some(true) && verify.rev.is_none_or(|rev| job.rev == Some(rev))
     });
     if blockers.is_empty() {
-        if job.readiness.state != "ready" {
+        if !matches!(state, "ready" | "incomplete") {
             blockers.push("The job has no current ready state.".into());
+        } else if legacy_post && job.readiness.unfinished.is_none() {
+            blockers.push("The job has no machining coverage for this revision.".into());
         }
         if post.is_none() {
             blockers.push("The post revision could not be matched to the job revision.".into());
-        } else if post.is_some_and(|p| p.export.eligible != Some(true)) {
+        } else if legacy_post && post.is_some_and(|p| p.export.eligible != Some(true)) {
             blockers.push("The post result has no eligible export.".into());
         }
         if !verify_current {
@@ -377,7 +437,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             None
         };
-        blockers.extend(readiness::blocked_coverage(job));
+        blockers.extend_from_slice(&job.readiness.blocked_coverage);
         return Status {
             class: "bad",
             label: "NOT READY — DO NOT RUN",
@@ -392,7 +452,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         post.and_then(|p| p.checks.iter().find(|c| c.status == "pass"))
             .map_or("", |c| &c.text),
     );
-    let unfinished = readiness::unfinished(job);
+    let incomplete = state == "incomplete";
     let notes = checks.iter().filter(|check| check.tag == "Note").count();
     let accepted = checks
         .iter()
@@ -402,27 +462,29 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         summary,
         "Current posted program is eligible for export",
     ));
+    let summary = if incomplete {
+        let unfinished = job.readiness.unfinished.as_deref().unwrap_or_default();
+        if unfinished.is_empty() {
+            format!("The program leaves part of the job undone. {summary}")
+        } else {
+            format!(
+                "The program leaves part of the job undone: {}. {summary}",
+                unfinished.join(", ")
+            )
+        }
+    } else {
+        summary
+    };
     Status {
-        class: if unfinished.is_empty() {
-            "ok"
-        } else {
-            "partial"
-        },
-        label: if unfinished.is_empty() {
-            "READY TO RUN"
-        } else {
+        class: if incomplete { "partial" } else { "ok" },
+        label: if incomplete {
             "POSTED — PART INCOMPLETE"
+        } else {
+            "READY TO RUN"
         },
         more: None,
         sentences: vec![
-            if unfinished.is_empty() {
-                summary
-            } else {
-                format!(
-                    "The program leaves part of the job undone: {}. {summary}",
-                    unfinished.join(", ")
-                )
-            },
+            summary,
             format!(
                 "{notes} {} and {accepted} accepted {} {}.",
                 if notes == 1 { "note" } else { "notes" },

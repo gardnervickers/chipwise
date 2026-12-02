@@ -74,6 +74,7 @@
     }
   ],
   "export": {
+    "state": "incomplete",
     "eligible": true,
     "blockedReasons": [],
     "limitations": [

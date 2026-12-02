@@ -71,6 +71,8 @@ enum Check {
     SnapshotReadiness,
     SwitchedOffCount,
     MaterialLeftCount,
+    ViseCount,
+    FeatureCount,
     ReadyWithUnfinishedWork,
     BottomZ(u64, u64), // sheet setup and operation numbers
     ApproachZ(u64, u64),
@@ -84,8 +86,7 @@ enum Check {
 #[derive(Debug, PartialEq)]
 enum Evidence<'a> {
     SheetStatus(&'a str),
-    ExportEligible(bool),
-    SnapshotState(&'a str),
+    State(&'a str),
     Count(Option<usize>),
     ReadyClaims {
         sheet: bool,
@@ -96,6 +97,8 @@ enum Evidence<'a> {
         switched_off: usize,
         blockers: usize,
         material_left: usize,
+        stopped_above_vise: usize,
+        features_without_cut: usize,
     },
     Z(Option<f64>),
     Tools(BTreeSet<u32>),
@@ -112,38 +115,9 @@ struct Disagreement<'a> {
 // A known gap is keyed by (Case, Check). Live values, including coverage
 // counts, appear in diagnostics. Geometry checks distinguish individual rows
 // so a disagreement on one operation cannot hide another.
-const EXPORT_WITH_GAPS: &str = "Post eligibility allows incomplete machining coverage.";
-const SNAPSHOT_WITH_GAPS: &str = "Snapshot ready means verification found no posting blocker.";
-const READY_WITH_GAPS: &str =
-    "Export and snapshot allow planner-switched-off work and stock notes.";
-
-use Case::*;
 use Check::*;
 
-const KNOWN_GAPS: &[(Case, Check, &str)] = &[
-    (Bracket, ExportReadiness, EXPORT_WITH_GAPS),
-    (Bracket, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
-    (Bracket, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (Manifold, ExportReadiness, EXPORT_WITH_GAPS),
-    (Manifold, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
-    (Manifold, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (Mold, ExportReadiness, EXPORT_WITH_GAPS),
-    (Mold, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
-    (Mold, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (ManifoldFinishesOff, ExportReadiness, EXPORT_WITH_GAPS),
-    (ManifoldFinishesOff, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
-    (
-        ManifoldFinishesOff,
-        ReadyWithUnfinishedWork,
-        READY_WITH_GAPS,
-    ),
-    (MoldTabs, ExportReadiness, EXPORT_WITH_GAPS),
-    (MoldTabs, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
-    (MoldTabs, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (UserDisabledFinish, ExportReadiness, EXPORT_WITH_GAPS),
-    (UserDisabledFinish, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
-    (UserDisabledFinish, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-];
+const KNOWN_GAPS: &[(Case, Check, &str)] = &[];
 
 fn assert_known_gaps(case: Case, observed: &[Disagreement<'_>]) {
     let expected = KNOWN_GAPS
@@ -315,14 +289,13 @@ async fn check_case(case: Case) {
     eprintln!("{case:?} completed in {:.2?}", started.elapsed());
     assert_known_gaps(case, &gaps);
 
-    let fixture_coverage = unfinished.or_else(|| blocked_material_summary(&sheet));
     check_fixture(
-        case,
+        case.name(),
         &snapshot,
         &verification,
-        &post,
+        Some(&post),
         label,
-        fixture_coverage,
+        unfinished,
     );
 }
 
@@ -335,6 +308,15 @@ fn is_switched_off(op: &Value) -> bool {
         && op["switchedOff"]
             .as_str()
             .is_some_and(|reason| !reason.is_empty())
+}
+
+fn snapshot_is_checking(job: &Value) -> bool {
+    job["readiness"]["state"] == "checking"
+        || job["planning"] == true
+        || (job["verification"]["current"] == false
+            && job["verification"]["error"].is_null()
+            && !job["planRevision"].is_null()
+            && job["programEmpty"] != true)
 }
 
 fn sheet_unfinished<'a>(sheet: &'a Value, label: &str) -> Option<&'a str> {
@@ -366,10 +348,6 @@ fn sheet_count(unfinished: Option<&str>, singular: &str, plural: &str) -> Option
     })
 }
 
-fn blocked_material_summary(sheet: &Value) -> Option<&str> {
-    blocked_status_summary(sheet, "with material left")
-}
-
 /// A blocked sheet's status sentence that ends with `suffix`, such as
 /// "6 operations switched off".
 fn blocked_status_summary<'a>(sheet: &'a Value, suffix: &str) -> Option<&'a str> {
@@ -379,78 +357,110 @@ fn blocked_status_summary<'a>(sheet: &'a Value, suffix: &str) -> Option<&'a str>
     })
 }
 
-fn sheet_switched_off(sheet: &Value, unfinished: Option<&str>) -> Option<usize> {
-    let singular = "operation switched off";
-    let plural = "operations switched off";
-    sheet_count(unfinished, singular, plural)
-        .or_else(|| {
-            sheet_count(
-                blocked_status_summary(sheet, "switched off"),
-                singular,
-                plural,
-            )
-        })
-        .or_else(|| {
-            // A blocked sheet can still print the grouped note. The check table
-            // can be capped, so a missing row does not establish a count of zero.
-            rows(&sheet["checks"]).find_map(|check| {
-                let (heading, _) = check["text"].as_str()?.split_once(':')?;
-                coverage_count(heading, singular, plural)
-            })
-        })
-}
-
 fn compare_readiness<'a>(
     case: Case,
     snapshot: &'a Value,
     verification: &Value,
-    post: &Value,
+    post: &'a Value,
     sheet: &'a Value,
     unfinished: Option<&str>,
     gaps: &mut Vec<Disagreement<'a>>,
 ) {
+    assert!(
+        !snapshot_is_checking(snapshot),
+        "the terminal proof requires a settled snapshot"
+    );
     let label = sheet["status"]["label"].as_str().unwrap();
-    let state = snapshot["readiness"]["state"].as_str().unwrap();
-    let eligible = post["export"]["eligible"].as_bool().unwrap();
-    let sheet_ready = label == SHEET_READY;
-    let snapshot_ready = state == "ready";
-    assert!(matches!(state, "ready" | "blocked"), "{state}");
-    if sheet_ready != eligible {
-        gaps.push(Disagreement {
-            case,
-            check: Check::ExportReadiness,
-            sheet: Evidence::SheetStatus(label),
-            other: Evidence::ExportEligible(eligible),
-        });
-    }
-    if sheet_ready != snapshot_ready {
-        gaps.push(Disagreement {
-            case,
-            check: Check::SnapshotReadiness,
-            sheet: Evidence::SheetStatus(label),
-            other: Evidence::SnapshotState(state),
-        });
+    let sheet_state = match label {
+        SHEET_READY => "ready",
+        SHEET_INCOMPLETE => "incomplete",
+        SHEET_BLOCKED => "blocked",
+        _ => panic!("unexpected setup-sheet status {label:?}"),
+    };
+    let readiness = &snapshot["readiness"];
+    let state = readiness["state"]
+        .as_str()
+        .expect("snapshot readiness state");
+    let export_state = post["export"]["state"].as_str().expect("post export state");
+    for (check, other) in [(SnapshotReadiness, state), (ExportReadiness, export_state)] {
+        assert!(
+            matches!(other, "ready" | "incomplete" | "blocked"),
+            "{other}"
+        );
+        if sheet_state != other {
+            gaps.push(Disagreement {
+                case,
+                check,
+                sheet: Evidence::SheetStatus(label),
+                other: Evidence::State(other),
+            });
+        }
     }
 
-    let off = ops(snapshot).filter(|op| is_switched_off(op)).count();
-    let left = snapshot["readiness"]["leftoverCount"].as_u64().unwrap() as usize;
+    let coverage = readiness["coverage"].as_object().expect("coverage counts");
+    assert_eq!(coverage.len(), 4);
+    let count = |field| coverage[field].as_u64().unwrap() as usize;
+    let (off, left, vise, features) = (
+        count("switchedOff"),
+        count("materialLeft"),
+        count("viseStopped"),
+        count("featuresWithoutCut"),
+    );
+    let server_unfinished = rows(&readiness["unfinished"])
+        .map(|phrase| phrase.as_str().expect("unfinished phrase"))
+        .collect::<Vec<_>>();
+    if let Some(unfinished) = unfinished {
+        assert_eq!(server_unfinished.join(", "), unfinished, "{case:?}");
+    } else {
+        let sentences = sheet["status"]["sentences"].as_array().unwrap();
+        assert!(sentences.ends_with(readiness["blockedCoverage"].as_array().unwrap()));
+    }
+    assert_eq!(off, ops(snapshot).filter(|op| is_switched_off(op)).count());
     assert_eq!(verification["leftoverCount"], left);
-    for (check, sheet, other) in [
+    let mut counts = vec![
         (
-            Check::SwitchedOffCount,
-            sheet_switched_off(sheet, unfinished),
+            SwitchedOffCount,
+            sheet_count(
+                unfinished.or_else(|| blocked_status_summary(sheet, "switched off")),
+                "operation switched off",
+                "operations switched off",
+            )
+            .or_else(|| (sheet_state == "blocked" && off == 0).then_some(0)),
             off,
         ),
         (
-            Check::MaterialLeftCount,
+            MaterialLeftCount,
             sheet_count(
-                unfinished.or_else(|| blocked_material_summary(sheet)),
+                unfinished.or_else(|| blocked_status_summary(sheet, "with material left")),
                 "place with material left",
                 "places with material left",
             ),
             left,
         ),
-    ] {
+    ];
+    if unfinished.is_some() {
+        counts.extend([
+            (
+                ViseCount,
+                sheet_count(
+                    unfinished,
+                    "operation stopped above the vise",
+                    "operations stopped above the vise",
+                ),
+                vise,
+            ),
+            (
+                FeatureCount,
+                sheet_count(
+                    unfinished,
+                    "feature without its own cut",
+                    "features without their own cut",
+                ),
+                features,
+            ),
+        ]);
+    }
+    for (check, sheet, other) in counts {
         if sheet != Some(other) {
             gaps.push(Disagreement {
                 case,
@@ -461,7 +471,7 @@ fn compare_readiness<'a>(
         }
     }
 
-    let blockers = rows(&snapshot["readiness"]["blockers"])
+    let blockers = rows(&readiness["blockers"])
         .filter(|issue| issue["accepted"] != true)
         .count();
     let verified_blockers = rows(&verification["problems"])
@@ -471,19 +481,32 @@ fn compare_readiness<'a>(
         })
         .count();
     let blockers = blockers.max(verified_blockers);
-    if (sheet_ready || eligible || snapshot_ready) && (off > 0 || blockers > 0 || left > 0) {
+    let (sheet_ready, export_ready, snapshot_ready) = (
+        sheet_state == "ready",
+        export_state == "ready",
+        state == "ready",
+    );
+    if (sheet_ready || export_ready || snapshot_ready)
+        && (snapshot["programEmpty"] == true
+            || !server_unfinished.is_empty()
+            || [off, blockers, left, vise, features]
+                .into_iter()
+                .any(|count| count > 0))
+    {
         gaps.push(Disagreement {
             case,
-            check: Check::ReadyWithUnfinishedWork,
+            check: ReadyWithUnfinishedWork,
             sheet: Evidence::ReadyClaims {
                 sheet: sheet_ready,
-                export: eligible,
+                export: export_ready,
                 snapshot: snapshot_ready,
             },
             other: Evidence::Unfinished {
                 switched_off: off,
                 blockers,
                 material_left: left,
+                stopped_above_vise: vise,
+                features_without_cut: features,
             },
         });
     }
@@ -808,44 +831,6 @@ fn compare_z(
     }
 }
 
-fn fixture_notes(readiness: &Value) -> Vec<Value> {
-    let mut counts = BTreeMap::new();
-    for note in rows(&readiness["notes"]).filter(|note| note.is_object()) {
-        let kind = note["kind"].as_str();
-        let status = note["status"].as_str();
-        let targets = match note["targets"].as_array() {
-            Some(targets) if !targets.is_empty() => targets.as_slice(),
-            _ => note
-                .get("target")
-                .filter(|target| !target.is_null())
-                .map_or(&[][..], std::slice::from_ref),
-        };
-        let count = note["count"]
-            .as_u64()
-            .unwrap_or(targets.len().max(1) as u64);
-        let has_feature = !matches!(kind, Some("switchedOff" | "left" | "vise" | "chamfer"))
-            && !matches!(status, Some("pass" | "fail" | "info"))
-            && targets.iter().any(|target| {
-                let feature = &target["feature"];
-                feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
-            });
-        *counts.entry((kind, status, has_feature)).or_insert(0) += count;
-    }
-    counts
-        .into_iter()
-        .map(|((kind, status, has_feature), count)| {
-            let mut note = json!({"kind": kind, "count": count});
-            if let Some(status) = status {
-                note["status"] = json!(status);
-            }
-            if has_feature {
-                note["targets"] = json!([{"feature": 1}]);
-            }
-            note
-        })
-        .collect()
-}
-
 fn fixture_blockers(readiness: &Value, verification: &Value) -> (Vec<Value>, Vec<Vec<Value>>) {
     // readyClaim counts blockers that share a left group as one row. Retain
     // that relationship only where it affects the count.
@@ -885,10 +870,10 @@ fn fixture_blockers(readiness: &Value, verification: &Value) -> (Vec<Value>, Vec
 }
 
 fn check_fixture(
-    case: Case,
+    name: &str,
     job: &Value,
     verification: &Value,
-    post: &Value,
+    post: Option<&Value>,
     label: &str,
     unfinished: Option<&str>,
 ) {
@@ -902,16 +887,15 @@ fn check_fixture(
         && verification["current"] == true
         && job_current
         && !plan_failed
-        && readiness["state"] != "working";
+        && !snapshot_is_checking(job);
     let fixture = json!({
         "job": {
             "readiness": {
                 "state": readiness["state"],
-                "notes": fixture_notes(readiness),
+                "coverage": readiness["coverage"],
+                "unfinished": readiness["unfinished"],
                 "blockers": blockers,
                 "blockerGroups": blocker_groups,
-                "switchedOffCount": ops(job).filter(|op| is_switched_off(op)).count(),
-                "leftoverCount": readiness["leftoverCount"],
             },
             "planFailed": plan_failed,
             "verification": {
@@ -924,15 +908,15 @@ fn check_fixture(
             "verified": verified,
             "stockReviewChanged": stock_review_changed,
         },
-        "post": {
-            "eligible": post["export"]["eligible"],
+        "post": post.map(|post| json!({
+            "state": post["export"]["state"],
             "blockedReasonCount": rows(&post["export"]["blockedReasons"]).count(),
-        },
+        })),
         "sheet": {"statusLabel": label, "unfinished": unfinished.unwrap_or_default()},
     });
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../cam/web-next/tests/fixtures/proof-consistency");
-    let path = dir.join(format!("{}.json", case.name()));
+    let path = dir.join(format!("{name}.json"));
     if std::env::var("CHIPWISE_WRITE_PROOF_FIXTURES").as_deref() == Ok("1") {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -996,4 +980,65 @@ async fn user_disabled_finish() {
 #[tokio::test]
 async fn bracket_blocker() {
     check_case(Case::BracketBlocker).await;
+}
+
+#[tokio::test]
+async fn empty_program_has_one_blocker_and_no_ready_claim() {
+    const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let mut saved = get(&job.path("/file")).await;
+    for op in saved["engine"]["operations"].as_array_mut().unwrap() {
+        op["enabled"] = false.into();
+    }
+    let edit = job.edit("PUT", "/file", saved, rev(&initial)).await;
+    let revision = rev(&edit);
+    job.plan(revision).await;
+    let verification = job.verify(revision).await;
+    let snapshot = get(&job.path("")).await;
+    assert_eq!(rev(&snapshot), revision);
+    assert_eq!(snapshot["verification"]["current"], true);
+    assert!(!snapshot_is_checking(&snapshot));
+    assert_eq!(snapshot["programEmpty"], true);
+    assert_eq!(snapshot["readiness"]["state"], "blocked");
+    assert_eq!(snapshot["readiness"]["unfinished"], json!([]));
+    assert_eq!(
+        snapshot["readiness"]["coverage"],
+        json!({"switchedOff":0, "materialLeft":0, "viseStopped":0, "featuresWithoutCut":0})
+    );
+    assert_eq!(
+        snapshot["readiness"]["blockers"],
+        json!([{"kind":"noToolpaths", "text":MESSAGE, "target":{},
+            "safetyCritical":false, "postDisposition":"resolve"}])
+    );
+    let refused = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({}),
+        Some(rev(&snapshot)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(refused["error"], MESSAGE);
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    assert_eq!(sheet["status"]["label"], SHEET_BLOCKED);
+    assert_eq!(sheet["status"]["sentences"][0], format!("{MESSAGE}."));
+    let text = request(
+        "GET",
+        &job.path("/setup-sheet.txt"),
+        "",
+        axum::body::Body::empty(),
+        None,
+    )
+    .await;
+    let text = response_bytes(text, StatusCode::OK).await;
+    assert_eq!(String::from_utf8(text).unwrap().matches(MESSAGE).count(), 1);
+    check_fixture(
+        "empty-program",
+        &snapshot,
+        &verification,
+        None,
+        SHEET_BLOCKED,
+        None,
+    );
 }

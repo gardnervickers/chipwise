@@ -23,7 +23,10 @@
     ]
   },
   "readiness": {
-    "state": "ready",
+    "state": "incomplete",
+    "coverage": {"switchedOff": 0, "materialLeft": 1, "viseStopped": 0, "featuresWithoutCut": 0},
+    "unfinished": ["1 place with material left"],
+    "blockedCoverage": ["1 place with material left."],
     "notes": ["The two clamp lands remain for a second fixture. Remove the four tabs after the bracket is off the fixture."]
   },
   "setups": [
