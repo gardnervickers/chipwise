@@ -293,6 +293,7 @@ fn operation_schema(choice: &Value) -> Value {
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
+        "targets":strategy.targets,
     })
 }
 

@@ -1,5 +1,8 @@
 //! Stable user operation identity and resolution against setup-local STEP geometry.
-use crate::{Job, Operation, OperationTargets, Part, TargetFilter, spec::targets};
+use crate::{
+    Job, Operation, OperationTargets, Part, TargetFilter,
+    spec::{self, Resolution, StrategySpec, TargetPreset, TargetSpec},
+};
 use std::cell::OnceCell;
 
 mod edge_faces;
@@ -29,33 +32,27 @@ impl Operation {
 }
 
 pub(crate) fn canonical_kind(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "face" | "facing" => "facing",
-        "roughing" | "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
-        "flat_finish" | "flatFinish" | "floor_finish" | "finish" => "flat_finish",
-        "parallel_finish" | "parallel" | "finish_3d" => "parallel_finish",
-        "waterline_finish" | "waterline" => "waterline_finish",
-        "swarf_finish" | "swarf" => "swarf_finish",
-        "scallop_finish" | "scallop" => "scallop_finish",
-        "wall_finish" | "wallFinish" => "wall_finish",
-        "rest" | "rest_pocket" => "rest",
-        "restRough" | "rest_rough" | "rest-rough" => "rest_rough",
-        "pencil" => "pencil",
-        "outside_profile" | "contour" | "profile" => "outside_profile",
-        "chamfer" | "deburr" | "edge_chamfer" => "edge_chamfer",
-        "spot" | "spot_drill" => "spot",
-        "holes" | "drill" | "bore" => "holes",
-        "drilling" => "drilling",
-        "reaming" | "ream" => "reaming",
-        "counterbore" => "counterbore",
-        "tap" | "tapping" => "tap",
-        "thread" | "threadMill" | "thread_mill" => "thread",
-        "slot" => "slot",
-        _ => return None,
-    })
+    target_strategy(kind).map(|strategy| strategy.native_kind)
+}
+
+fn target_strategy(kind: &str) -> Option<&'static StrategySpec> {
+    // The workbench translates "peck" to a native drilling kind and sets
+    // the cycle before calling native creation.
+    let kind = match kind {
+        "peck" => return None,
+        "ream" => "reaming", // Legacy native create spelling.
+        _ => kind,
+    };
+    // Client aliases come first. In particular, creating "bore" uses the
+    // combined holes strategy even though the registry also has a bore planner.
+    spec::spec_for_client(kind)
+        .or_else(|| spec::spec(kind))
+        .filter(|strategy| strategy.targets.supports_selection())
 }
 
 pub(crate) fn roughing_alias(kind: &str, overrides: &mut Map<String, Value>) {
+    // These create aliases supply a cutting method, while all three resolve
+    // targets through the same roughing strategy.
     let strategy = match kind {
         "adaptive" => "adaptive",
         "pocket" | "pocket_roughing" => "pocket",
@@ -84,6 +81,7 @@ impl Job {
             return Err(format!("unknown setup {setup}"));
         }
         roughing_alias(kind, &mut overrides);
+        // The create alias supplies a cutting method for the shared hole planner.
         if kind == "bore" {
             overrides.entry("hole_method").or_insert(json!("bore"));
         }
@@ -226,18 +224,20 @@ pub(crate) fn geometry(
             .cloned()
             .ok_or_else(|| "the duplicated operation's geometry is no longer available".into());
     }
-    let kind = canonical_kind(&operation.kind).ok_or("unknown operation kind")?;
+    let strategy = target_strategy(&operation.kind).ok_or("unknown operation kind")?;
+    let kind = strategy.native_kind;
+    let rules = &strategy.targets;
     let targets = operation
         .targets
         .as_ref()
         .ok_or("missing operation targets")?;
-    if kind == "roughing"
+    if rules.resolution == Resolution::Roughing
         && (!targets.faces.is_empty() || !targets.features.is_empty() || !targets.edges.is_empty())
     {
         return roughing::geometry(targets, templates, surface);
     }
-    if rest_kind(kind) {
-        let faces = surface.faces(targets)?;
+    if rules.resolution == Resolution::Rest {
+        let faces = surface.faces(targets, rules)?;
         let mut geometry = json!({});
         if !faces.is_empty() {
             geometry["target_faces"] = json!(faces);
@@ -245,8 +245,8 @@ pub(crate) fn geometry(
         }
         return Ok(geometry);
     }
-    if kind == "swarf_finish" {
-        let mut faces = surface.faces(targets)?;
+    if rules.resolution == Resolution::Swarf {
+        let mut faces = surface.faces(targets, rules)?;
         if let Some(names) = operation.overrides.get("face_names") {
             for name in names
                 .as_array()
@@ -273,28 +273,34 @@ pub(crate) fn geometry(
                 return Err(format!("Face {id} has no machinable STEP surface"));
             }
         }
-        if faces.is_empty() {
+        if faces.len() < rules.min_count {
             return Err("Select one or more swarf wall faces".into());
         }
         return Ok(json!({"faces":faces,"target_faces":faces}));
     }
-    let nominal_tap = kind == "tap" && operation.overrides.contains_key("tap_drill_mm");
-    let source_kind = match kind {
-        "scallop_finish" | "waterline_finish" => "parallel_finish",
-        "drilling" | "reaming" => "holes",
-        "tap" if nominal_tap => "holes",
-        _ => kind,
-    };
-    let surface_faces = if crate::finish_selection::supports_kind(kind) {
-        surface.faces(targets)?
+    // An explicit tap-drill diameter allows tapping nominal bores in addition
+    // to recognized threads and requires reconstructing the thread geometry.
+    let nominal_holes = rules
+        .nominal_holes
+        .filter(|rule| operation.overrides.contains_key(rule.pilot_setting));
+    let source_kind = nominal_holes.map_or_else(
+        || rules.template_kind.unwrap_or(kind),
+        |rule| rule.template_kind,
+    );
+    let source_rules = spec::native_targets(source_kind).expect("source target strategy");
+    let surface_finish = rules.resolution == Resolution::Surface;
+    let surface_faces = if surface_finish {
+        surface.faces(targets, rules)?
     } else {
         Vec::new()
     };
     if !surface_faces.is_empty() {
         let template = templates
             .iter()
-            .find(|candidate| candidate["kind"] == "parallel_finish")
+            .find(|candidate| candidate["kind"] == source_kind)
             .or_else(|| {
+                // Roughing templates also carry the protected mesh when the
+                // setup has no automatic surface-finishing pass.
                 templates
                     .iter()
                     .find(|candidate| candidate["kind"] == "roughing")
@@ -320,13 +326,11 @@ pub(crate) fn geometry(
         let candidate_kind = candidate["kind"].as_str().unwrap_or("");
         let contour_edges = candidate["contour_edge_ids"]
             .as_array()
-            .filter(|_| targets::takes_contour_edges(source_kind));
+            .filter(|_| !source_rules.contour_edge_targets.is_empty());
         let matches_kind = candidate_kind == source_kind
-            || matches!(
-                (source_kind, candidate_kind),
-                ("thread", "tap") | ("tap", "thread")
-            )
-            || contour_edges.is_some() && targets::contour_edges_reach(source_kind, candidate_kind);
+            || source_rules.alternate_template_kind == Some(candidate_kind)
+            || contour_edges.is_some()
+                && source_rules.contour_edge_targets.contains(&candidate_kind);
         if !matches_kind || candidate.get("refusal").is_some() {
             continue;
         }
@@ -334,13 +338,14 @@ pub(crate) fn geometry(
             candidate["target_filter"]
                 .as_str()
                 .is_some_and(|name| filter.contains(name))
-                || (source_kind == "facing"
-                    || source_kind == "flat_finish" && candidate["top_face"] == true)
-                    && filter.contains("allTopFaces")
+                || (source_rules.resolution == Resolution::Facing
+                    || source_rules.resolution == Resolution::Flat && candidate["top_face"] == true)
+                    && source_rules.accepts_preset(TargetPreset::AllTopFaces)
+                    && filter.contains(TargetPreset::AllTopFaces.as_str())
         });
         let mut exact = OperationTargets::default();
         let hole_faces = candidate["hole_faces"].as_object();
-        let face_ids = if targets::picks_target_faces(source_kind) {
+        let face_ids = if source_rules.picks_target_faces {
             candidate.get("target_faces").unwrap_or(&candidate["faces"])
         } else {
             &candidate["faces"]
@@ -392,14 +397,17 @@ pub(crate) fn geometry(
                 }
             }
         }
-        if source_kind != "edge_chamfer"
+        if source_rules.resolution != Resolution::Chamfer
             && candidate["target_filter"] == "edgeSelection"
             && exact.edges.is_empty()
         {
             continue;
         }
         if let Some(edges) = contour_edges {
-            if filter.is_some_and(|filter| filter.contains("allOuterTopEdges")) {
+            if source_rules.accepts_preset(TargetPreset::AllOuterTopEdges)
+                && filter
+                    .is_some_and(|filter| filter.contains(TargetPreset::AllOuterTopEdges.as_str()))
+            {
                 exact.edges = edges
                     .iter()
                     .filter_map(Value::as_str)
@@ -449,7 +457,7 @@ pub(crate) fn geometry(
     if !missing_faces.is_empty() || !missing_features.is_empty() {
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());
     }
-    if crate::finish_selection::supports_kind(kind) {
+    if surface_finish {
         // The parallel template carries the full protected mesh even if the
         // automatic shallow pass cuts only a band of contact slopes.
         for candidate in &mut matches {
@@ -458,8 +466,8 @@ pub(crate) fn geometry(
             geometry.remove("slope_to_deg");
         }
     }
-    if nominal_tap {
-        let pilot = operation.overrides["tap_drill_mm"]
+    if let Some(rule) = nominal_holes {
+        let pilot = operation.overrides[rule.pilot_setting]
             .as_f64()
             .filter(|value| *value > 0.0)
             .ok_or("Supply a positive tap_drill_mm for the finished hole selection.")?;
@@ -505,15 +513,8 @@ pub(crate) fn geometry(
         }
     }
     match matches.len() {
-        0 if no_targets
-            && matches!(
-                source_kind,
-                "holes" | "spot" | "tap" | "thread" | "counterbore"
-            ) =>
-        {
-            Ok(json!({"centers": []}))
-        }
-        0 if kind == "edge_chamfer" && no_targets => Ok(json!({"regions":[]})),
+        0 if no_targets && source_rules.empty_centers => Ok(json!({"centers": []})),
+        0 if no_targets && rules.resolution == Resolution::Chamfer => Ok(json!({"regions":[]})),
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),
@@ -521,7 +522,7 @@ pub(crate) fn geometry(
 }
 
 pub(crate) fn rest_kind(kind: &str) -> bool {
-    matches!(kind, "rest" | "rest_rough" | "pencil")
+    spec::native_targets(kind).is_some_and(|targets| targets.resolution == Resolution::Rest)
 }
 
 pub(crate) struct SurfaceTargets<'a> {
@@ -539,7 +540,7 @@ impl<'a> SurfaceTargets<'a> {
         }
     }
 
-    fn faces(&self, targets: &OperationTargets) -> Result<Vec<u64>, String> {
+    fn faces(&self, targets: &OperationTargets, rules: &TargetSpec) -> Result<Vec<u64>, String> {
         let mut faces = targets.faces.clone();
         let mut edges = targets.edges.clone();
         for id in &targets.features {
@@ -560,8 +561,12 @@ impl<'a> SurfaceTargets<'a> {
             None => &[],
         };
         for filter in filters {
-            match filter.as_str() {
-                "allTopFaces" => {
+            match rules
+                .filters
+                .iter()
+                .find(|preset| preset.as_str() == filter)
+            {
+                Some(TargetPreset::AllTopFaces) => {
                     let transform = crate::plan::setup_transform(self.setup)?;
                     let top = crate::plan::stock_bounds(self.part.bbox, self.setup, false)
                         .ok_or("Missing setup part bounds")?
@@ -590,7 +595,7 @@ impl<'a> SurfaceTargets<'a> {
                             }),
                     );
                 }
-                "allOuterTopEdges" => {
+                Some(TargetPreset::AllOuterTopEdges) => {
                     edges.extend(
                         self.setup["outer_top_edge_ids"]
                             .as_array()
@@ -600,7 +605,7 @@ impl<'a> SurfaceTargets<'a> {
                             .map(str::to_owned),
                     );
                 }
-                "allHoleEdges" => {
+                Some(TargetPreset::AllHoleEdges) => {
                     edges.extend(
                         self.setup["hole_edge_labels"]
                             .as_object()
@@ -608,7 +613,7 @@ impl<'a> SurfaceTargets<'a> {
                             .flat_map(|labels| labels.keys().cloned()),
                     );
                 }
-                _ => return Err(format!("Unknown finishing target filter {filter}")),
+                None => return Err(format!("Unknown finishing target filter {filter}")),
             }
         }
         if !edges.is_empty() {
@@ -725,11 +730,13 @@ pub(crate) fn retarget(
         .as_array()
         .cloned()
         .unwrap_or_else(|| vec![template.clone()]);
-    let surface_finish = crate::finish_selection::supports_kind(&scoped.kind);
-    if surface_finish {
-        scoped.kind = "parallel_finish".into();
+    let surface_template = spec::native_targets(&scoped.kind)
+        .filter(|rules| rules.resolution == Resolution::Surface)
+        .and_then(|rules| rules.template_kind);
+    if let Some(kind) = surface_template {
+        scoped.kind = kind.into();
         for candidate in &mut templates {
-            candidate["kind"] = json!("parallel_finish");
+            candidate["kind"] = json!(kind);
         }
     }
     // Keep the existing pass when its geometry covers the whole selection. A
@@ -737,7 +744,7 @@ pub(crate) fn retarget(
     // recognized region in this setup.
     let mut selected = geometry(&scoped, &templates, surface)
         .or_else(|_| geometry(&scoped, setup_templates, surface))?;
-    if surface_finish {
+    if surface_template.is_some() {
         for key in ["slope_from_deg", "slope_to_deg"] {
             if let Some(angle) = template.get(key) {
                 selected[key] = angle.clone();
@@ -748,7 +755,8 @@ pub(crate) fn retarget(
 }
 
 fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String> {
-    if candidate["kind"] == "edge_chamfer" {
+    let rules = candidate["kind"].as_str().and_then(spec::native_targets);
+    if rules.is_some_and(|rules| rules.resolution == Resolution::Chamfer) {
         return Ok(select_chamfer(candidate, targets));
     }
     let mut result = candidate.clone();
@@ -780,15 +788,13 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
             result["faces"] = json!(targets.faces);
             result["target_faces"] = json!(targets.faces);
             result["selected_flat_faces"] = json!(true);
-        } else if candidate["kind"] == "facing" {
+        } else if rules.is_some_and(|rules| rules.resolution == Resolution::Facing) {
             result["target_faces"] = json!(targets.faces);
         } else if candidate
             .get("faces")
             .or_else(|| {
-                // Facing was handled above.
-                candidate["kind"]
-                    .as_str()
-                    .is_some_and(targets::picks_target_faces)
+                rules
+                    .is_some_and(|rules| rules.picks_target_faces)
                     .then(|| &candidate["target_faces"])
             })
             .unwrap_or(&Value::Null)
