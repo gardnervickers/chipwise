@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use crate::section::{Level, Point, bounds, segments};
 
-use super::geometry::{distance, dot, sub};
+use super::geometry::{distance, dot, lerp, segment_distance, sub};
 
 #[derive(Clone)]
 pub(super) struct Material {
@@ -101,6 +101,12 @@ impl Material {
                 })
             })
             .filter(move |&p| !self.recently_swept(p))
+    }
+
+    pub(super) fn clear_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
+        !self
+            .residue_near(lerp(a, b, 0.5), radius + distance(a, b) * 0.5)
+            .any(|p| segment_distance(p, a, b) <= radius)
     }
 
     pub(super) fn cell_point(&self, i: usize) -> Point {

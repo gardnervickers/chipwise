@@ -109,12 +109,28 @@ impl Mask {
             .sum()
     }
 
-    pub(super) fn count_intersection(&self, with: &Self) -> usize {
-        self.bits
-            .iter()
-            .zip(&with.bits)
-            .map(|(bits, other)| (bits & other).count_ones() as usize)
-            .sum()
+    pub(super) fn horizontal_spans(&self) -> Vec<[Point; 2]> {
+        let lattice = self.lattice;
+        let edge = |axis, index| lattice.centre(axis, index) - 0.5 * lattice.pitch;
+        let mut spans = Vec::new();
+        for row in 0..lattice.rows {
+            let mut col = 0;
+            while col < lattice.cols {
+                if !self.has_bit(col, row) {
+                    col += 1;
+                    continue;
+                }
+                let left = col;
+                while col < lattice.cols && self.has_bit(col, row) {
+                    col += 1;
+                }
+                spans.push([
+                    [edge(0, left), edge(1, row)],
+                    [edge(0, col), edge(1, row + 1)],
+                ]);
+            }
+        }
+        spans
     }
 
     pub(super) fn occupied(&self, p: Point) -> bool {

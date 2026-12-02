@@ -1,0 +1,3092 @@
+{
+  "schema_version": 4,
+  "sample": "bracket",
+  "kernel_threads": 1,
+  "kernel_profile": "release",
+  "kernel_level_scope": "isolated operation from section request through linking; shared full-schedule work and inter-level transitions are excluded",
+  "levels": [
+    {
+      "level": 0,
+      "top": 0.0,
+      "depth": -4.199999999999999,
+      "before": {
+        "cut_mm": 2648.6182978981265,
+        "lateral_cut_mm": 2648.6182978981265,
+        "entry_mm": 14.300000000007547,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 306.2301941683005,
+        "low_load_cut_fraction": 0.11561884715941013,
+        "wall_contour_mm": 0.0,
+        "link_mm": 657.3746344935423,
+        "rapid_mm": 3357.336093418692,
+        "pass_count": 488,
+        "short_passes": 455,
+        "short_runs_project": 449,
+        "short_run_s": 13.12046508416835,
+        "in_cut_reversals": 10,
+        "station_returns": 169,
+        "station_return_s": 10.472006810518312,
+        "crossing_leads": 129,
+        "engaged_cut_mm": 2549.2664023874095,
+        "counter_flow_fraction": 0.0007870874191649198,
+        "straddled_mm": 0.23999999999999844,
+        "engagement_p50_deg": 40.0,
+        "engagement_p95_deg": 45.0,
+        "engagement_max_deg": 49.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 10.428153991278261,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.18173412082163634,
+        "under_load_s": 15.294173646215336,
+        "tight_radius_mm": 1.5,
+        "tight_turns": 5,
+        "lifts": 107,
+        "retract_groups": 107,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 17.26171875,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 539.2880859375,
+        "est_cycle_s": 128.76635296799213,
+        "cut_s": 60.062391616081584,
+        "link_s": 43.127932361757864,
+        "rapid_s": 25.576028990152686,
+        "air_cut_fraction": 0.03751083936463888,
+        "plan_wall_ms": 417.751334,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 41.7635,
+        "kernel_level_ms": 417.751334,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 2711.85103196587,
+        "lateral_cut_mm": 2711.85103196587,
+        "entry_mm": 57.20000000003019,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 425.412754847239,
+        "low_load_cut_fraction": 0.1819684502500383,
+        "wall_contour_mm": 374.0130481687339,
+        "link_mm": 1987.389105039336,
+        "rapid_mm": 178.6072820011287,
+        "pass_count": 27,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 3,
+        "station_return_s": 4.6820233524962225,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 2363.2244393888345,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 44.5,
+        "engagement_p95_deg": 45.5,
+        "engagement_max_deg": 50.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 9.654590136183915,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.32571511253117613,
+        "under_load_s": 17.775580533847666,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 2,
+        "lifts": 3,
+        "retract_groups": 3,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 13.3857421875,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 529.927734375,
+        "est_cycle_s": 97.58151136735167,
+        "cut_s": 55.60989239850962,
+        "link_s": 40.41681427870537,
+        "rapid_s": 1.5548046901366837,
+        "air_cut_fraction": 0.128556690049534,
+        "plan_wall_ms": 385.205584,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 311.573622,
+          "engagement_control": 0.0,
+          "fields": 31.07737200000001,
+          "links": 1.8230400000000004,
+          "tracing": 0.176668
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.390625,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              92.296875,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.015625,
+              1.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.078125,
+              2.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              2.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.859375,
+              2.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.578125,
+              2.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              3.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.546875,
+              3.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.453125,
+              3.796875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              4.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              5.109375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.765625,
+              5.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              6.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.203125,
+              7.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              8.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              8.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              41.953125
+            ],
+            "reason": "engagement above normal ceiling",
+            "area_mm2": 13.3857421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              18.703125,
+              41.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 312.169921875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              47.671875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              62.015625,
+              66.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 204.01171875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              75.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              75.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              76.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.296875,
+              77.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              77.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.046875,
+              78.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              78.890625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              3.328125,
+              78.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.609375,
+              79.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              79.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              80.296875
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.640625,
+              80.390625
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              80.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.390625,
+              80.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              81.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.796875,
+              81.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.921875,
+              82.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              92.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              82.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.00061136034787,
+              -3.4443483464559734
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.627954945704709,
+              38.95322509070468
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.2403424670575443,
+              39.59644595078241
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.0187307064282094,
+              39.89976598039327
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.425359050217512,
+              79.06741047854122
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 1,
+      "top": -4.199999999999999,
+      "depth": -8.399999999999999,
+      "before": {
+        "cut_mm": 2662.84024683948,
+        "lateral_cut_mm": 2662.84024683948,
+        "entry_mm": 0.0,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 305.6966197413177,
+        "low_load_cut_fraction": 0.11480096115572401,
+        "wall_contour_mm": 0.0,
+        "link_mm": 1064.5539082627608,
+        "rapid_mm": 3205.018675263926,
+        "pass_count": 502,
+        "short_passes": 468,
+        "short_runs_project": 458,
+        "short_run_s": 12.76412602628533,
+        "in_cut_reversals": 13,
+        "station_returns": 186,
+        "station_return_s": 12.567232059876199,
+        "crossing_leads": 219,
+        "engaged_cut_mm": 2566.6508687662117,
+        "counter_flow_fraction": 0.0007477537399033894,
+        "straddled_mm": 0.1527272727272697,
+        "engagement_p50_deg": 40.0,
+        "engagement_p95_deg": 45.0,
+        "engagement_max_deg": 49.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 10.577449193373491,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.1853449602126346,
+        "under_load_s": 15.843997319884075,
+        "tight_radius_mm": 3.0,
+        "tight_turns": 8,
+        "lifts": 87,
+        "retract_groups": 87,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 14.958984375,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 332.9736328125,
+        "est_cycle_s": 146.57793761607795,
+        "cut_s": 60.37840732805757,
+        "link_s": 62.751840945026146,
+        "rapid_s": 23.44768934299423,
+        "air_cut_fraction": 0.03612284972311887,
+        "plan_wall_ms": 467.556625,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 21.122041,
+        "kernel_level_ms": 467.556625,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 2711.855296546605,
+        "lateral_cut_mm": 2711.855296546605,
+        "entry_mm": 40.8,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 425.4148469886809,
+        "low_load_cut_fraction": 0.18196904499108907,
+        "wall_contour_mm": 374.0134564165256,
+        "link_mm": 1987.3863019662317,
+        "rapid_mm": 162.20731397908835,
+        "pass_count": 27,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 3,
+        "station_return_s": 4.6820267067456305,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 2363.2256144030357,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 44.5,
+        "engagement_p95_deg": 45.5,
+        "engagement_max_deg": 50.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 9.653832903259659,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.32570875188960646,
+        "under_load_s": 17.775263344943017,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 2,
+        "lifts": 3,
+        "retract_groups": 3,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 13.3857421875,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 325.9072265625,
+        "est_cycle_s": 97.14847237942104,
+        "cut_s": 55.28197770324263,
+        "link_s": 40.41675823129192,
+        "rapid_s": 1.4497364448864782,
+        "air_cut_fraction": 0.1285576271666872,
+        "plan_wall_ms": 371.887958,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 309.952623,
+          "engagement_control": 0.0,
+          "fields": 27.841706,
+          "links": 1.3506680000000006,
+          "tracing": 0.21395800000000004
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.390625,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              92.296875,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.078125,
+              2.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              2.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.859375,
+              2.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.578125,
+              2.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              3.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.546875,
+              3.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.453125,
+              3.796875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              4.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              5.109375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.765625,
+              5.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              6.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.203125,
+              7.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              8.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              8.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              41.953125
+            ],
+            "reason": "engagement above normal ceiling",
+            "area_mm2": 13.3857421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              18.703125,
+              41.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 312.169921875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              47.671875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              1.734375,
+              75.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              75.140625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              75.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              76.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.296875,
+              77.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              77.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.046875,
+              78.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              78.890625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              3.328125,
+              78.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.609375,
+              79.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              79.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              80.296875
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.640625,
+              80.390625
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              80.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.390625,
+              80.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              81.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.796875,
+              81.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.921875,
+              82.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              92.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              82.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.000879380248126,
+              -3.4450574433400165
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.62813283968806,
+              38.95288501635094
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.2405602370420112,
+              39.59612788145739
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.0189674259500814,
+              39.89946073692953
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.42544313552456,
+              79.06692541190705
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 2,
+      "top": -8.399999999999999,
+      "depth": -10.8,
+      "before": {
+        "cut_mm": 2604.263342396978,
+        "lateral_cut_mm": 2604.263342396978,
+        "entry_mm": 0.0,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 1290.2156027491167,
+        "low_load_cut_fraction": 0.49542439957765383,
+        "wall_contour_mm": 0.0,
+        "link_mm": 1186.1936479101405,
+        "rapid_mm": 3248.453534712106,
+        "pass_count": 361,
+        "short_passes": 322,
+        "short_runs_project": 322,
+        "short_run_s": 15.034511775611245,
+        "in_cut_reversals": 6,
+        "station_returns": 57,
+        "station_return_s": 5.874606649456365,
+        "crossing_leads": 138,
+        "engaged_cut_mm": 1383.6145390530085,
+        "counter_flow_fraction": 0.00012615179272755997,
+        "straddled_mm": 0.7854545454545379,
+        "engagement_p50_deg": 34.0,
+        "engagement_p95_deg": 44.0,
+        "engagement_max_deg": 49.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 13.042000151587406,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5387868157201537,
+        "under_load_s": 32.03890631642725,
+        "tight_radius_mm": 4.5,
+        "tight_turns": 28,
+        "lifts": 62,
+        "retract_groups": 62,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 13.974609375,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 326.14453125,
+        "est_cycle_s": 139.99681192894485,
+        "cut_s": 57.77896483028581,
+        "link_s": 60.17267499200585,
+        "rapid_s": 22.04517210665317,
+        "air_cut_fraction": 0.46871174027297685,
+        "plan_wall_ms": 535.373667,
+        "plan_wall_ms_scope": "level",
+        "kernel_level_ms": 535.373667,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 1572.4575140358,
+        "lateral_cut_mm": 1572.4575140358,
+        "entry_mm": 32.616645601895456,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 283.79009693062596,
+        "low_load_cut_fraction": 0.23679883691902232,
+        "wall_contour_mm": 374.01371835249086,
+        "link_mm": 1416.7088449569424,
+        "rapid_mm": 73.40889042888274,
+        "pass_count": 17,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 2,
+        "station_return_s": 3.784328885245663,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 1035.0490608217997,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 46.0,
+        "engagement_p95_deg": 46.0,
+        "engagement_max_deg": 50.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 6.763690876856108,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.4425493910525103,
+        "under_load_s": 13.982897597944774,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 2,
+        "lifts": 2,
+        "retract_groups": 2,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 13.3857421875,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 325.5556640625,
+        "est_cycle_s": 61.89721944610309,
+        "cut_s": 32.26511761310252,
+        "link_s": 28.804848533144686,
+        "rapid_s": 0.8272532998558848,
+        "air_cut_fraction": 0.34176341708247115,
+        "plan_wall_ms": 215.51287499999998,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 183.27395599999997,
+          "engagement_control": 0.0,
+          "fields": 19.257626,
+          "links": 0.05224800000000001,
+          "tracing": 0.17829100000000003
+        },
+        "gaps": [
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              41.953125
+            ],
+            "reason": "engagement above normal ceiling",
+            "area_mm2": 13.3857421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              18.703125,
+              41.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 312.169921875
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4439102907632804,
+              39.28013003673436
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.0190409792512307,
+              39.8993658887859
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 3,
+      "top": -8.399999999999999,
+      "depth": -12.599999999999998,
+      "before": {
+        "cut_mm": 1449.4385899096976,
+        "lateral_cut_mm": 1449.4385899096976,
+        "entry_mm": 0.0,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 303.43695633049003,
+        "low_load_cut_fraction": 0.2093479216317779,
+        "wall_contour_mm": 0.0,
+        "link_mm": 1354.8546590845615,
+        "rapid_mm": 2372.074199959899,
+        "pass_count": 379,
+        "short_passes": 357,
+        "short_runs_project": 356,
+        "short_run_s": 8.829027927307061,
+        "in_cut_reversals": 12,
+        "station_returns": 91,
+        "station_return_s": 6.642344041808201,
+        "crossing_leads": 184,
+        "engaged_cut_mm": 1403.4501577376593,
+        "counter_flow_fraction": 0.0004149345792666542,
+        "straddled_mm": 0.23127272727272544,
+        "engagement_p50_deg": 39.5,
+        "engagement_p95_deg": 45.0,
+        "engagement_max_deg": 49.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 13.926453426440702,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.2846527864050853,
+        "under_load_s": 12.421913950537704,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 6,
+        "lifts": 58,
+        "retract_groups": 58,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 11.4873046875,
+        "est_cycle_s": 116.58190155355942,
+        "cut_s": 33.53184960682602,
+        "link_s": 66.24276513877084,
+        "rapid_s": 16.807286807962548,
+        "air_cut_fraction": 0.03172844471795134,
+        "plan_wall_ms": 446.81729199999995,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 110.33304100000001,
+        "kernel_level_ms": 446.81729199999995,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 1531.5332927034378,
+        "lateral_cut_mm": 1531.5332927034378,
+        "entry_mm": 25.34443040126363,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 143.77279690420795,
+        "low_load_cut_fraction": 0.12854051410914863,
+        "wall_contour_mm": 413.03148881205914,
+        "link_mm": 720.0814239221872,
+        "rapid_mm": 96.16167401318896,
+        "pass_count": 10,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 1412.8001627103752,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 43.0,
+        "engagement_p95_deg": 44.0,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.809251254472379,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.39943690979976465,
+        "under_load_s": 12.268087891843733,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 1,
+        "retract_groups": 1,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.28125,
+        "est_cycle_s": 46.5798415720798,
+        "cut_s": 31.211762596048832,
+        "link_s": 14.605148718275316,
+        "rapid_s": 0.7629302577556548,
+        "air_cut_fraction": 0.0775256604336758,
+        "plan_wall_ms": 124.722541,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 106.96553799999998,
+          "engagement_control": 0.0,
+          "fields": 13.161456999999997,
+          "links": 0.42354299999999984,
+          "tracing": 0.093832
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.390625,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              2.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.859375,
+              2.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              3.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.546875,
+              3.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              4.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              5.109375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.765625,
+              5.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              6.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.203125,
+              7.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              8.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              8.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              75.140625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              75.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              76.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.296875,
+              77.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              77.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.046875,
+              78.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              3.328125,
+              78.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.609375,
+              79.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              79.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              80.296875
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.640625,
+              80.390625
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              80.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.390625,
+              80.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              81.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.796875,
+              81.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.921875,
+              82.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              82.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              8.953125,
+              82.265625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.07478660775532,
+              -3.473682757433547
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4626635028197805,
+              78.96896794814532
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 4,
+      "top": -12.599999999999998,
+      "depth": -16.799999999999997,
+      "before": {
+        "cut_mm": 1559.5627458314545,
+        "lateral_cut_mm": 1559.5627458314545,
+        "entry_mm": 0.0,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 315.2738998791354,
+        "low_load_cut_fraction": 0.20215531611140944,
+        "wall_contour_mm": 0.0,
+        "link_mm": 1675.7954687993376,
+        "rapid_mm": 2471.380419863909,
+        "pass_count": 422,
+        "short_passes": 397,
+        "short_runs_project": 396,
+        "short_run_s": 10.751874355263451,
+        "in_cut_reversals": 8,
+        "station_returns": 101,
+        "station_return_s": 9.065060611770685,
+        "crossing_leads": 256,
+        "engaged_cut_mm": 1495.0778163718946,
+        "counter_flow_fraction": 0.00046567183178636805,
+        "straddled_mm": 0.31854545454545324,
+        "engagement_p50_deg": 36.0,
+        "engagement_p95_deg": 44.5,
+        "engagement_max_deg": 49.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 15.144875646831599,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.30112113888781344,
+        "under_load_s": 13.907958745241114,
+        "tight_radius_mm": 3.0,
+        "tight_turns": 6,
+        "lifts": 56,
+        "retract_groups": 56,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 10.8720703125,
+        "est_cycle_s": 135.27533549656388,
+        "cut_s": 36.319976400703645,
+        "link_s": 81.87422664469126,
+        "rapid_s": 17.08113245116898,
+        "air_cut_fraction": 0.04134808274427844,
+        "plan_wall_ms": 548.9405,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 87.64683299999999,
+        "kernel_level_ms": 548.9405,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 1531.536306376672,
+        "lateral_cut_mm": 1531.536306376672,
+        "entry_mm": 33.74443040126363,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 143.77461415822023,
+        "low_load_cut_fraction": 0.12854179556932296,
+        "wall_contour_mm": 413.03151560858157,
+        "link_mm": 720.0788075723925,
+        "rapid_mm": 104.56167401318896,
+        "pass_count": 10,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 1412.8013831092408,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 43.0,
+        "engagement_p95_deg": 44.0,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.809078823532722,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.39943785594573444,
+        "under_load_s": 12.268140948428735,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 1,
+        "retract_groups": 1,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.2724609375,
+        "est_cycle_s": 46.79682377996485,
+        "cut_s": 31.379822869514282,
+        "link_s": 14.605096391049337,
+        "rapid_s": 0.8119045194012376,
+        "air_cut_fraction": 0.07752667878198857,
+        "plan_wall_ms": 122.543084,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 105.96579100000001,
+          "engagement_control": 0.0,
+          "fields": 11.969293,
+          "links": 0.41458399999999984,
+          "tracing": 0.091833
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.390625,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              2.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.859375,
+              2.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              3.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.546875,
+              3.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              4.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              5.109375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.765625,
+              5.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              6.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.203125,
+              7.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              8.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              8.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              75.140625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              75.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              76.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.296875,
+              77.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              77.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.046875,
+              78.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              3.328125,
+              78.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.609375,
+              79.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              79.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              80.296875
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.640625,
+              80.390625
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              80.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.390625,
+              80.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              81.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.796875,
+              81.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.921875,
+              82.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              82.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.074468607891589,
+              -3.4738457773396014
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4626217695922423,
+              78.969140547906
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 5,
+      "top": -16.799999999999997,
+      "depth": -17.8,
+      "before": {
+        "cut_mm": 1404.4609544718103,
+        "lateral_cut_mm": 1404.4609544718103,
+        "entry_mm": 0.0,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 844.3858171210862,
+        "low_load_cut_fraction": 0.6012170110052243,
+        "wall_contour_mm": 0.0,
+        "link_mm": 1125.5084031198983,
+        "rapid_mm": 2265.1388170825326,
+        "pass_count": 231,
+        "short_passes": 213,
+        "short_runs_project": 213,
+        "short_run_s": 8.549368050663206,
+        "in_cut_reversals": 3,
+        "station_returns": 53,
+        "station_return_s": 4.3017117749431515,
+        "crossing_leads": 89,
+        "engaged_cut_mm": 642.1351719072527,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.08727272727272654,
+        "engagement_p50_deg": 36.5,
+        "engagement_p95_deg": 44.5,
+        "engagement_max_deg": 49.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.32983799323106,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.6513863184632706,
+        "under_load_s": 21.099648042029788,
+        "tight_radius_mm": 1.5,
+        "tight_turns": 6,
+        "lifts": 39,
+        "retract_groups": 39,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 2.0126953125,
+        "est_cycle_s": 103.12251065818415,
+        "cut_s": 31.30956088415302,
+        "link_s": 56.767582667874585,
+        "rapid_s": 15.045367106156547,
+        "air_cut_fraction": 0.5427888757870559,
+        "plan_wall_ms": 515.894583,
+        "plan_wall_ms_scope": "level",
+        "kernel_level_ms": 515.894583,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 1001.799412400785,
+        "lateral_cut_mm": 1001.799412400785,
+        "entry_mm": 17.872215200631818,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 130.50133983747608,
+        "low_load_cut_fraction": 0.22165195620063466,
+        "wall_contour_mm": 413.03249116798054,
+        "link_mm": 800.0195806559733,
+        "rapid_mm": 17.872215200631818,
+        "pass_count": 7,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 564.7892891985236,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 42.5,
+        "engagement_p95_deg": 43.0,
+        "engagement_max_deg": 43.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 12.040372513234008,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5751921603086952,
+        "under_load_s": 11.537043364294796,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.0,
+        "est_cycle_s": 36.85175589762785,
+        "cut_s": 20.426501930014968,
+        "link_s": 16.23619199258547,
+        "rapid_s": 0.1890619750274064,
+        "air_cut_fraction": 0.43622517421427887,
+        "plan_wall_ms": 31.048916,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 20.458499,
+          "engagement_control": 0.0,
+          "fields": 8.612335,
+          "links": 0.004124999999999999,
+          "tracing": 0.10133299999999999
+        },
+        "gaps": [],
+        "fallbacks": [],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 6,
+      "top": -16.799999999999997,
+      "depth": -19.8,
+      "before": {
+        "cut_mm": 922.0835927195646,
+        "lateral_cut_mm": 922.0835927195646,
+        "entry_mm": 0.0,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 244.86714941461864,
+        "low_load_cut_fraction": 0.26555851481145554,
+        "wall_contour_mm": 0.0,
+        "link_mm": 686.5446681400283,
+        "rapid_mm": 663.910100600913,
+        "pass_count": 217,
+        "short_passes": 205,
+        "short_runs_project": 205,
+        "short_run_s": 7.098284914357361,
+        "in_cut_reversals": 5,
+        "station_returns": 137,
+        "station_return_s": 7.803262315900709,
+        "crossing_leads": 10,
+        "engaged_cut_mm": 879.6327254408249,
+        "counter_flow_fraction": 0.00008280095266239815,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 33.0,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 47.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 18.988723297144894,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.4575615791633293,
+        "under_load_s": 11.965121456701262,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 2,
+        "lifts": 15,
+        "retract_groups": 15,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 18.9052734375,
+        "est_cycle_s": 57.65671976928874,
+        "cut_s": 22.09152317657622,
+        "link_s": 30.698674183126343,
+        "rapid_s": 4.8665224095861825,
+        "air_cut_fraction": 0.04603798138685023,
+        "plan_wall_ms": 329.735292,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 178.909083,
+        "kernel_level_ms": 329.735292,
+        "kernel_total_ms": 3277.2477910000002,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 1039.2020393578982,
+        "lateral_cut_mm": 1039.2020393578982,
+        "entry_mm": 59.800000000015096,
+        "entry_max_deg": 0.0,
+        "low_load_cut_mm": 107.95858863264509,
+        "low_load_cut_fraction": 0.17610018001922315,
+        "wall_contour_mm": 426.1499197015736,
+        "link_mm": 254.65146401751664,
+        "rapid_mm": 100.40937565509385,
+        "pass_count": 6,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 948.5039960392895,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 20.5,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 20.651474738443614,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5605147905864595,
+        "under_load_s": 11.69090102532693,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 1,
+        "retract_groups": 1,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "enclosed_reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.5361328125,
+        "est_cycle_s": 27.947808949627643,
+        "cut_s": 22.062318299099655,
+        "link_s": 5.093029280350333,
+        "rapid_s": 0.7924613701776542,
+        "air_cut_fraction": 0.0872766217574514,
+        "plan_wall_ms": 136.894625,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 124.95396000000001,
+          "engagement_control": 0.0,
+          "fields": 8.883957,
+          "links": 0.07849800000000003,
+          "tracing": 0.10662399999999998
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              115.171875,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.390625,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              115.640625,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              116.015625,
+              1.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              2.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              117.984375,
+              2.671875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.859375,
+              2.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              3.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              119.015625,
+              3.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.546875,
+              3.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              119.671875,
+              3.890625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              4.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              120.609375,
+              4.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              5.109375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              120.890625,
+              5.296875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              121.171875,
+              5.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.765625,
+              5.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              121.453125,
+              6.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              6.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              121.640625,
+              6.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.203125,
+              7.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              122.109375,
+              8.109375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              8.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              122.203125,
+              8.484375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              8.859375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              122.296875,
+              9.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              122.296875,
+              74.671875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0263671875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              75.140625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              75.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              122.109375,
+              75.890625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              76.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.296875,
+              77.203125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.390625,
+              77.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              121.453125,
+              77.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              121.171875,
+              78.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.046875,
+              78.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              120.890625,
+              78.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.234375,
+              78.890625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              120.609375,
+              79.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.609375,
+              79.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              3.703125,
+              79.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              120.140625,
+              79.640625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              119.671875,
+              80.109375
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              80.296875
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.640625,
+              80.390625
+            ],
+            "reason": "the checked passes did not sweep this reachable stock",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              119.015625,
+              80.671875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.109375,
+              80.765625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              5.390625,
+              80.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              117.984375,
+              81.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.609375,
+              81.609375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              6.796875,
+              81.703125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              7.921875,
+              82.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              116.015625,
+              82.078125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.296875,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              115.640625,
+              82.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              8.859375,
+              82.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              115.171875,
+              82.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              118.86609395150552,
+              87.4955080180709
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              127.47948953273908,
+              5.090901622687484
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              4.956029532166736,
+              -3.4288693791000706
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4173351128295764,
+              79.08852095462751
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    }
+  ],
+  "totals": {
+    "before": {
+      "cut_mm": 13251.26777006711,
+      "lateral_cut_mm": 13251.26777006711,
+      "entry_mm": 14.300000000007547,
+      "entry_max_deg": 0.0,
+      "low_load_cut_mm": 3610.1062394040655,
+      "low_load_cut_fraction": 0.27243478149002665,
+      "wall_contour_mm": 0.0,
+      "link_mm": 7750.825389810269,
+      "rapid_mm": 17583.311840901977,
+      "pass_count": 2600,
+      "short_passes": 2417,
+      "short_runs_project": 2399,
+      "short_run_s": 76.14765813365601,
+      "in_cut_reversals": 57,
+      "station_returns": 794,
+      "station_return_s": 56.726224264273625,
+      "crossing_leads": 1025,
+      "engaged_cut_mm": 10919.827681664261,
+      "counter_flow_fraction": 0.0004992435747919171,
+      "straddled_mm": 1.8152727272727112,
+      "engagement_p50_deg": 38.5,
+      "engagement_p95_deg": 44.5,
+      "engagement_max_deg": 49.5,
+      "aim_deg": 45.5729959991943,
+      "engagement_mae_deg": 12.808856802050741,
+      "over_110_aim_fraction": 0.0,
+      "over_125_aim_fraction": 0.0,
+      "under_half_aim_fraction": 0.34690958552594475,
+      "under_load_s": 122.57171947703654,
+      "tight_radius_mm": 13.5,
+      "tight_turns": 61,
+      "lifts": 424,
+      "retract_groups": 424,
+      "gouge_mm": 0.0,
+      "gouge_samples": 0,
+      "reachable_residue_mm2": 46.1953125,
+      "enclosed_reachable_residue_mm2": 0.0,
+      "total_residue_mm2": 1241.68359375,
+      "est_cycle_s": 827.9775699906112,
+      "cut_s": 301.4726738426839,
+      "link_s": 401.6356969332529,
+      "rapid_s": 124.86919921467434,
+      "air_cut_fraction": 0.17594090836118212,
+      "plan_wall_ms": 3277.2477910000002,
+      "plan_wall_ms_scope": "operation",
+      "kernel_total_ms": 3277.2477910000002,
+      "finish_stretch_mm": 0.0,
+      "finish_stretch_fraction": 0.0
+    },
+    "after": {
+      "cut_mm": 12100.23489338707,
+      "lateral_cut_mm": 12100.23489338707,
+      "entry_mm": 267.3777216050998,
+      "entry_max_deg": 0.0,
+      "low_load_cut_mm": 1660.6250382990952,
+      "low_load_cut_fraction": 0.17831354953202966,
+      "wall_contour_mm": 2787.2856382279456,
+      "link_mm": 7886.31552813058,
+      "rapid_mm": 733.2284252912034,
+      "pass_count": 104,
+      "short_passes": 0,
+      "short_runs_project": 0,
+      "short_run_s": 0.0,
+      "in_cut_reversals": 0,
+      "station_returns": 8,
+      "station_return_s": 13.148378944487515,
+      "crossing_leads": 0,
+      "engaged_cut_mm": 10100.3939456711,
+      "counter_flow_fraction": 0.0,
+      "straddled_mm": 0.0,
+      "engagement_p50_deg": 43.0,
+      "engagement_p95_deg": 46.0,
+      "engagement_max_deg": 50.0,
+      "aim_deg": 45.57299599919428,
+      "engagement_mae_deg": 11.966263936783694,
+      "over_110_aim_fraction": 0.0,
+      "over_125_aim_fraction": 0.0,
+      "under_half_aim_fraction": 0.4003786547834471,
+      "under_load_s": 97.29791470662965,
+      "tight_radius_mm": 0.0,
+      "tight_turns": 6,
+      "lifts": 11,
+      "retract_groups": 11,
+      "gouge_mm": 0.0,
+      "gouge_samples": 0,
+      "reachable_residue_mm2": 40.1572265625,
+      "enclosed_reachable_residue_mm2": 0.0,
+      "total_residue_mm2": 1182.48046875,
+      "est_cycle_s": 414.80343339217586,
+      "cut_s": 248.2373934095325,
+      "link_s": 160.17788742540242,
+      "rapid_s": 6.388152557241,
+      "air_cut_fraction": 0.16527290299203462,
+      "plan_wall_ms": 1387.8155829999998,
+      "plan_wall_ms_scope": "sum_of_levels",
+      "finish_stretch_mm": 0.0,
+      "finish_stretch_fraction": 0.0,
+      "spiral_revolutions": 5,
+      "reused_entry_chords": 0
+    }
+  },
+  "image_levels": [
+    3,
+    4
+  ]
+}

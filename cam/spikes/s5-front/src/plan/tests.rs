@@ -91,7 +91,7 @@ fn copies_enclosed_entry_with_the_original_incoming_kinds() {
 }
 
 #[test]
-fn rejects_a_ramp_that_slots_at_roughing_depth_without_stamping_the_entry() {
+fn rejects_a_planar_slot_mislabeled_as_ramp_after_a_plunge() {
     let mut level = enclosed_entry();
     level.before_path.push(PathPoint {
         x: 1.0,
@@ -104,37 +104,41 @@ fn rejects_a_ramp_that_slots_at_roughing_depth_without_stamping_the_entry() {
     assert!(planned.after_path.is_empty());
     assert!(planned.fallbacks.iter().any(|notice| {
         notice.kind == "enclosed_entry_blocked"
-            && notice.reason == "enclosed entry exceeds normal floor engagement ceiling"
+            && notice.reason == "planar entry motion has no source ramp descent"
     }));
 }
 
 #[test]
-fn retains_a_descending_helix_and_finishes_axially_before_the_planar_orbit() {
+fn reuses_floor_orbit_and_grows_ccw_without_adding_entry_to_lateral_load() {
     let mut level = enclosed_entry();
-    level.before_path.truncate(1);
-    for i in 0..=5 {
-        let angle = i as f64 * 0.3;
-        level.before_path.push(PathPoint {
-            x: angle.cos(),
-            y: angle.sin(),
-            z_chart_depth: level.depth + 0.02 * (5 - i) as f64,
-            kind: MoveKind::Ramp,
-        });
-    }
+    level.before_path = (0..=90)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / 45.0;
+            PathPoint {
+                x: 1.5 * angle.cos(),
+                y: 1.5 * angle.sin(),
+                z_chart_depth: -(i as f64 / 45.0).min(1.0),
+                kind: if i == 0 {
+                    MoveKind::Rapid
+                } else {
+                    MoveKind::Ramp
+                },
+            }
+        })
+        .collect();
     let planned = plan(&level).unwrap();
-    assert_eq!(planned.reused_entry_chords, 5);
-    let landing = planned
+    assert_eq!(planned.reused_entry_chords, 90);
+    assert!(planned.spiral_revolutions > 0);
+    let first_cut = planned
         .after_path
         .windows(2)
-        .find(|p| p[1].kind == MoveKind::Plunge && p[1].z_chart_depth == level.depth)
+        .find(|w| w[1].kind == MoveKind::Cut)
         .unwrap();
-    assert_eq!(landing[0].xy(), landing[1].xy());
-    assert!(
-        planned
-            .fallbacks
-            .iter()
-            .any(|notice| { notice.kind == "enclosed_entry_axial_finish" })
-    );
+    assert!(first_cut[1].y > first_cut[0].y);
+    let replay = eval::evaluate(&level, &planned.after_path).unwrap().metrics;
+    assert!(replay.entry_max_deg > 1.10 * replay.aim_deg);
+    assert!(replay.engagement_max_deg <= 1.10 * replay.aim_deg);
+    assert_eq!(replay.gouge_samples, 0);
 }
 
 #[test]

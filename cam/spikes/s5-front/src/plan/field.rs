@@ -34,6 +34,7 @@ pub(super) struct Field {
     protected: Polygon,
     stock: Polygon,
     open_edges: Vec<(Point, Point)>,
+    exterior_centres: Vec<bool>,
 }
 
 impl Field {
@@ -95,6 +96,7 @@ impl Field {
             protected,
             stock,
             open_edges,
+            exterior_centres: Vec::new(),
         };
         let grid = field.full_grid();
         let centres_inside = field.rasterize(&field.domain);
@@ -104,6 +106,31 @@ impl Field {
         field.original = (0..width * height)
             .map(|i| in_stock[i] && in_removable[i] && !in_protected[i])
             .collect();
+        // Centre corridors disconnected from an open boundary are enclosed.
+        // A narrow interior wall can require a tighter join than an open
+        // stock edge, even when both use the same cutter and engagement aim.
+        field.exterior_centres = vec![false; width * height];
+        let mut queue = std::collections::VecDeque::new();
+        for i in 0..width * height {
+            if centres_inside[i] && !in_stock[i] {
+                field.exterior_centres[i] = true;
+                queue.push_back(i);
+            }
+        }
+        while let Some(i) = queue.pop_front() {
+            let neighbors = [
+                (i % width > 0).then(|| i - 1),
+                (i % width + 1 < width).then(|| i + 1),
+                (i >= width).then(|| i - width),
+                (i + width < width * height).then(|| i + width),
+            ];
+            for j in neighbors.into_iter().flatten() {
+                if centres_inside[j] && !field.exterior_centres[j] {
+                    field.exterior_centres[j] = true;
+                    queue.push_back(j);
+                }
+            }
+        }
         field.remaining = field.original.clone();
         // Use the removable polygon as an upper bound. Dilate its boundary by
         // the cell circumradius to catch even sub-cell pieces of stock.
@@ -167,6 +194,10 @@ impl Field {
 
     pub(super) fn sample_clearance(&self, point: Point) -> f64 {
         self.sample(&self.clearance, point).unwrap_or(-self.band)
+    }
+
+    pub(super) fn enclosed_at(&self, point: Point) -> bool {
+        self.cell(point).is_some_and(|i| !self.exterior_centres[i])
     }
 
     pub(super) fn gradient(&self, [x, y]: Point) -> Point {

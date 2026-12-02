@@ -25,6 +25,9 @@ const REVERSAL_DOT: f64 = -0.848_048_096_156_426; // cos(148 degrees)
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub(crate) struct Metrics {
     pub cut_mm: f64,
+    pub lateral_cut_mm: f64,
+    pub entry_mm: f64,
+    pub entry_max_deg: f64,
     pub low_load_cut_mm: f64,
     pub low_load_cut_fraction: f64,
     pub wall_contour_mm: f64,
@@ -57,6 +60,7 @@ pub(crate) struct Metrics {
     pub gouge_mm: f64,
     pub gouge_samples: usize,
     pub reachable_residue_mm2: f64,
+    pub enclosed_reachable_residue_mm2: f64,
     pub total_residue_mm2: f64,
     pub est_cycle_s: f64,
     pub cut_s: f64,
@@ -72,6 +76,7 @@ pub(crate) struct Evaluation {
     pub reversals: Vec<Point>,
     pub station_return_points: Vec<Point>,
     pub lead_crossings: Vec<Point>,
+    pub reachable_residue_spans: Vec<[Point; 2]>,
     load: Load,
 }
 
@@ -137,7 +142,7 @@ impl Load {
     }
 
     fn finish(&self, metrics: &mut Metrics) {
-        let roughing_cut = metrics.cut_mm - metrics.wall_contour_mm;
+        let roughing_cut = metrics.lateral_cut_mm - metrics.wall_contour_mm;
         if roughing_cut > 0.0 {
             metrics.low_load_cut_fraction = metrics.low_load_cut_mm / roughing_cut;
         }
@@ -503,6 +508,13 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
     replay(level, path, None)
 }
 
+pub(crate) fn path_seconds(path: &[PathPoint]) -> f64 {
+    timed(path)
+        .iter()
+        .map(|motion| motion.duration(0.0, 1.0))
+        .sum()
+}
+
 pub(crate) fn evaluate_after(
     level: &Level,
     path: &[PathPoint],
@@ -511,7 +523,7 @@ pub(crate) fn evaluate_after(
 ) -> Result<(Evaluation, Verification), String> {
     let mut verifier = verify::Verifier::new(&level.section, finish);
     let evaluation = replay(level, path, Some(&mut verifier))?;
-    let checks = verifier.finish(finish_mm, evaluation.metrics.cut_mm);
+    let checks = verifier.finish(finish_mm, evaluation.metrics.lateral_cut_mm);
     Ok((evaluation, checks))
 }
 
@@ -554,6 +566,7 @@ fn replay(
         reversals: Vec::new(),
         station_return_points: Vec::new(),
         lead_crossings,
+        reachable_residue_spans: Vec::new(),
         load: Load::default(),
     };
     let mut reversal = Reversals::new(2.0 * radius);
@@ -605,6 +618,15 @@ fn replay(
         }
 
         let cutting_length = if is_cut { lateral } else { 0.0 };
+        let entry = motion.kind.is_entry();
+        if entry {
+            // Entry distance includes the descent. The angle can only be
+            // measured where the projected entry cuts the dumped plane.
+            result.metrics.entry_mm += motion.length();
+            reversal.break_run();
+        } else {
+            result.metrics.lateral_cut_mm += cutting_length;
+        }
         let cutting_time = if is_cut {
             motion.duration(start, end)
         } else if motion.kind == MoveKind::Plunge {
@@ -642,6 +664,8 @@ fn replay(
             }
             let gap_kind = if is_lift {
                 MoveKind::Retract
+            } else if entry {
+                motion.kind
             } else {
                 MoveKind::Link
             };
@@ -667,27 +691,34 @@ fn replay(
                     radius,
                     pitch,
                 );
-                let angle = result.load.observe(right, left, weight, aim);
-                if let Some(verifier) = verifier.as_deref_mut() {
-                    verifier.load(point, left, angle, aim, weight, finishing);
-                }
-                if left > 0 && right > 0 && left.abs_diff(right) <= 4 {
-                    result.metrics.straddled_mm += weight;
-                }
-                if angle < 0.5 * aim {
-                    result.metrics.under_load_s += motion.duration(previous_t, t);
-                }
-                if motion.kind != MoveKind::WallContour && angle < 0.25 * aim {
-                    result.metrics.low_load_cut_mm += weight;
-                }
+                let angle = if entry {
+                    let angle = engagement_degrees([right, left]);
+                    result.metrics.entry_max_deg = result.metrics.entry_max_deg.max(angle);
+                    angle
+                } else {
+                    let angle = result.load.observe(right, left, weight, aim);
+                    if let Some(verifier) = verifier.as_deref_mut() {
+                        verifier.load(point, left, angle, aim, weight, finishing);
+                    }
+                    if left > 0 && right > 0 && left.abs_diff(right) <= 4 {
+                        result.metrics.straddled_mm += weight;
+                    }
+                    if angle < 0.5 * aim {
+                        result.metrics.under_load_s += motion.duration(previous_t, t);
+                    }
+                    if motion.kind != MoveKind::WallContour && angle < 0.25 * aim {
+                        result.metrics.low_load_cut_mm += weight;
+                    }
+                    if reversal.cut(heading, weight) {
+                        result.reversals.push(point);
+                    }
+                    angle
+                };
                 run.removed += material.stamp(point, radius);
                 recent.stamp(point);
                 if overlaps_protected(&protected_edges, point, radius) {
                     result.metrics.gouge_mm += motion.length() * (t - previous_t);
                     result.metrics.gouge_samples += 1;
-                }
-                if reversal.cut(heading, weight) {
-                    result.reversals.push(point);
                 }
                 // Preserve each heading change, coalescing equal load
                 // colors within a single straight chord.
@@ -740,7 +771,7 @@ fn replay(
                     }
                 }
             }
-            let kind = if rapid(motion.kind) || motion.kind == MoveKind::Lead {
+            let kind = if rapid(motion.kind) || motion.kind == MoveKind::Lead || entry {
                 motion.kind
             } else if is_lift {
                 MoveKind::Retract
@@ -761,8 +792,26 @@ fn replay(
     result.metrics.total_residue_mm2 = material.count() as f64 * cell_area;
     material.subtract(&retained_buffer);
     let reachable = Mask::dilated(lattice, &section.centre_domain_polylines, radius);
-    result.metrics.reachable_residue_mm2 =
-        material.count_intersection(&reachable) as f64 * cell_area;
+    material.intersect(&reachable);
+    result.metrics.reachable_residue_mm2 = material.count() as f64 * cell_area;
+    result.reachable_residue_spans = material.horizontal_spans();
+    let holes: Vec<_> = section
+        .protected_polylines
+        .iter()
+        .filter(|ring| {
+            ring.iter()
+                .zip(ring.iter().cycle().skip(1))
+                .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                .sum::<f64>()
+                < 0.0
+        })
+        .cloned()
+        .collect();
+    if !holes.is_empty() {
+        let mut enclosed = Mask::region(lattice, &holes);
+        enclosed.intersect(&material);
+        result.metrics.enclosed_reachable_residue_mm2 = enclosed.count() as f64 * cell_area;
+    }
     result.load.finish(&mut result.metrics);
     Ok(result)
 }
@@ -774,6 +823,9 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
     for evaluation in evaluations {
         let m = evaluation.metrics;
         metrics.cut_mm += m.cut_mm;
+        metrics.lateral_cut_mm += m.lateral_cut_mm;
+        metrics.entry_mm += m.entry_mm;
+        metrics.entry_max_deg = metrics.entry_max_deg.max(m.entry_max_deg);
         metrics.low_load_cut_mm += m.low_load_cut_mm;
         metrics.wall_contour_mm += m.wall_contour_mm;
         metrics.link_mm += m.link_mm;
@@ -795,16 +847,17 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
         metrics.gouge_mm += m.gouge_mm;
         metrics.gouge_samples += m.gouge_samples;
         metrics.reachable_residue_mm2 += m.reachable_residue_mm2;
+        metrics.enclosed_reachable_residue_mm2 += m.enclosed_reachable_residue_mm2;
         metrics.total_residue_mm2 += m.total_residue_mm2;
         metrics.est_cycle_s += m.est_cycle_s;
         metrics.cut_s += m.cut_s;
         metrics.link_s += m.link_s;
         metrics.rapid_s += m.rapid_s;
-        weighted_aim += m.aim_deg * m.cut_mm;
+        weighted_aim += m.aim_deg * m.lateral_cut_mm;
         load.merge(&evaluation.load);
     }
-    if metrics.cut_mm > 0.0 {
-        metrics.aim_deg = weighted_aim / metrics.cut_mm;
+    if metrics.lateral_cut_mm > 0.0 {
+        metrics.aim_deg = weighted_aim / metrics.lateral_cut_mm;
     } else if !evaluations.is_empty() {
         metrics.aim_deg =
             evaluations.iter().map(|e| e.metrics.aim_deg).sum::<f64>() / evaluations.len() as f64;

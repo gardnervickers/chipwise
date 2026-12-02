@@ -26,28 +26,87 @@ impl Planner<'_> {
         let points: Vec<_> = (0..length).map(|i| c.points[(i + start) % n]).collect();
         let mut prefix = None;
         if c.closed
+            && self.reused_entry_chords == 0
             && let Some(blend) = self.blend(&points)
             && let Ok(mut trial) = self.try_chain(blend, Join::Continue, finishing, Shape::Closed)
             && trial.loaded >= LAP_LOADED_LENGTH * trial.length
         {
             if trial.blocked.is_none() {
                 trial.spiral = true;
+                trial.front = true;
                 return Ok(trial);
             }
             prefix = Some(trial);
         }
-        let direct = self.approach(
-            &points,
-            finishing,
-            if c.closed { Shape::Closed } else { Shape::Open },
-        );
-        match (prefix, direct) {
+        let shape = if c.closed { Shape::Closed } else { Shape::Open };
+        let mut direct = self.approach(&points, finishing, shape);
+        if direct
+            .as_ref()
+            .map_or(true, |trial| trial.blocked.is_some())
+            && let Some(other) = self.contour_approach(&points, finishing, shape)
+            && direct
+                .as_ref()
+                .map_or(true, |trial| other.work > trial.work)
+        {
+            direct = Ok(other);
+        }
+        let chosen = match (prefix, direct) {
             (Some(trial), Ok(other)) if other.blocked.is_some() && trial.work > other.work => {
                 Ok(trial)
             }
             (Some(trial), Err(_)) => Ok(trial),
             (_, direct) => direct,
+        };
+        chosen.map(|mut trial| {
+            trial.front = true;
+            trial
+        })
+    }
+
+    fn contour_approach(&self, points: &[Point], finishing: bool, shape: Shape) -> Option<Trial> {
+        let mut best: Option<Trial> = None;
+        let normal = left(unit(sub(points[1], points[0])));
+        for (shift, run_in) in [
+            (0.12, 1.6),
+            (0.19, 1.6),
+            (0.28, 2.0),
+            (0.40, 2.5),
+            (0.52, 2.5),
+        ] {
+            let mut run = 0.0;
+            let mut chain = Vec::with_capacity(points.len());
+            for (i, &point) in points.iter().enumerate() {
+                if i > 0 {
+                    run += distance(points[i - 1], point);
+                }
+                let t = (run / (run_in * self.radius)).min(1.0);
+                let smooth = 1.0 - t * t * (3.0 - 2.0 * t);
+                chain.push(add(point, scale(normal, shift * self.radius * smooth)));
+            }
+            let entry = chain[0];
+            let Some(mut join) = self.join(entry).or_else(|| {
+                (self.legal(entry, entry) && self.clear_between(entry, entry, self.radius))
+                    .then_some(Join::Lift(None))
+            }) else {
+                continue;
+            };
+            let heading = unit(sub(chain[1], chain[0]));
+            if matches!(join, Join::Down) && !self.forward_link(chain[0], chain[0], heading, &[]) {
+                join = Join::Lift(None);
+            }
+            if let Ok(trial) = self.try_chain(chain, join, finishing, shape) {
+                if trial.blocked.is_none() {
+                    return Some(trial);
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|earlier| earlier.work < trial.work)
+                {
+                    best = Some(trial);
+                }
+            }
         }
+        best
     }
 
     fn blend(&self, points: &[Point]) -> Option<Vec<Point>> {
@@ -245,6 +304,7 @@ impl Planner<'_> {
             wall_contour_start: None,
             shape,
             peak: 0.0,
+            front: false,
         };
         let prior = if matches!(join, Join::Continue) {
             self.path
@@ -265,7 +325,7 @@ impl Planner<'_> {
                 break;
             }
         }
-        if shape != Shape::Spiral
+        if !matches!(shape, Shape::Spiral | Shape::SlotEnd)
             && (trial.engaged
                 < if finishing {
                     self.material.pitch
@@ -299,8 +359,21 @@ impl Planner<'_> {
         }
         let n = trial.chain.len();
         if let Some(previous) = n.checked_sub(2).map(|i| trial.chain[i]).or(prior) {
-            let r_min = self.minimum_radius(a);
-            if signed_curvature(previous, a, b).abs() > 1.0 / r_min + 1e-6
+            let ordinary = self.minimum_radius(a);
+            let r_min = if matches!(trial.shape, Shape::Open | Shape::Closed)
+                && self.field.enclosed_at(a)
+            {
+                // At a clamped wall the central corridor sets the room
+                // available to turn. Preserve continuous forward tangents
+                // while admitting a corner that fits this corridor.
+                ordinary.min(
+                    (self.field.sample_clearance(a) + self.field.pitch).max(self.spacing * 1.4),
+                )
+            } else {
+                ordinary
+            };
+            if (trial.shape != Shape::Trochoid
+                && signed_curvature(previous, a, b).abs() > 1.0 / r_min + 1e-6)
                 || dot(unit(sub(a, previous)), unit(sub(b, a))) < 0.0
             {
                 return Err("minimum three-point cutting radius");
@@ -375,7 +448,12 @@ impl Planner<'_> {
     }
 
     pub(super) fn clear_between(&self, a: Point, b: Point, r: f64) -> bool {
-        self.field.stock_clear(a, b, r) || self.field.clear_link(a, b, r)
+        self.field.stock_clear(a, b, r)
+            || ([a, lerp(a, b, 0.5), b]
+                .into_iter()
+                .all(|p| self.field.sample_distance(p) >= r - 1.5 * self.field.pitch)
+                && (self.field.clear_link(a, b, r)
+                    || (self.field.legal(a, b) && self.material.clear_capsule(a, b, r))))
     }
 }
 

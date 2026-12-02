@@ -24,6 +24,10 @@ impl MoveKind {
     pub fn is_cut_pass(self) -> bool {
         matches!(self, Self::Cut | Self::WallContour)
     }
+
+    pub fn is_entry(self) -> bool {
+        matches!(self, Self::Plunge | Self::Ramp)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

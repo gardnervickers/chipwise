@@ -1,5 +1,178 @@
 # S5 front-following spike
 
+## Run 5
+
+The connected front follows the boundary of the cleared-side distance
+offset intersected with the legal centre domain. On an interior stretch
+the contour is at `R − a`. At a thin band the centre clearance field caps
+the advance at the wall. A rectangular ring still uses exact rounded
+envelopes for its loaded revolutions. When one straight loaded interval
+remains, the strip routine supplies its tangent approach and down-return.
+Multiple remaining intervals go through the distance tracer.
+
+The reused source descent includes its terminal floor sweep. That sweep
+establishes the helix disc or racetrack capsule on the dumped plane.
+From a circular seed the cutter widens counterclockwise, which puts
+remaining stock on its right. Trials use the same stepover choices at
+every level. A completed lap must carry at least half aim for 90% of its
+length. A blocked lap can contribute a verified partial arc before the
+wall-clamped fronts. The narrow racetrack already slots its ridge and
+the planner approaches its remaining side and end stock from that sweep.
+The centre-clearance ridge provides the start and orbit size for the
+trochoid fallback when a circular seed cannot complete an outward lap.
+
+The evaluator reports lateral engagement independently of the Ramp and
+Plunge entry motions. Entry length includes their 3D travel. Entry
+engagement measures their forward arc where they meet the dumped floor.
+The independent replay checks the legal centre and protected stock during
+entry and verifies climb and the engagement ceilings on lateral cuts.
+The planner uses junction-deviation estimates to choose between a swept
+contour link and a lift. Clearance checks use the planning raster and
+the finer stock replay. Rendered orange cells identify reachable residue.
+The legacy reversal measure includes smooth turns over 148° within one
+tool diameter, so it can flag a loaded tight wrap.
+
+Run from the workspace root with the existing section dumps.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+nix develop -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+nix develop -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run5
+"$s5" plan target/s5/bracket "$out/bracket"
+"$s5" plan target/s5/manifold "$out/manifold"
+"$s5" compare target/s5/bracket "$out/bracket"
+"$s5" compare target/s5/manifold "$out/manifold" --levels 5
+python3 "$out/report.py" "$out" bracket manifold
+```
+
+Bracket passed the gate. It has zero reversals and crossing lead chords,
+and every level holds or improves reachable residue. The estimated cycle
+fell from 828 to 415 s.
+
+Manifold reused all 16 source entries and completed 32 outward laps.
+The level 5 pocket dropped from about 1,673 mm² of run 4 reachable
+residue across the level to 275 mm² in run 5. The production path leaves
+155 mm² on that level, so the pocket target still fails. The largest
+remaining patches are above and below the boss. The narrow slot retains
+end crescents. A corner search ranked by the largest remaining patch
+reproduced the level 5 cut path and residue, so those search changes
+were discarded. The original reversal gauge still flags tightly curved
+starts and flank passes. The independent after replay found zero lateral
+climb, lateral engagement, gouge, or swept link margin violations on
+either sample. Clear links are checked on the sampled masks. Leading
+and single-chord clear spans can remain cut-tagged. Distinct passes can
+cross each other even when the lead and link crossings metric is zero.
+
+[Run 5 report](out/run5/report.md) includes the detailed metrics, planner
+paths, cut-centreline intersections, and gap reasons and locations.
+
+## Run 5 diagnosis of run 4
+
+I added read-only logging to a scratch copy of run 4 at `7f94cdb4`, built it
+in release, and replayed the existing Manifold dumps. The scratch replay
+reproduced all 12 paths, fallback notices, and gaps exactly. The rows below
+describe the original decisions. Locations are chart millimetres.
+
+### Enclosed entries
+
+In every case the first floor-active chord failed the normal lateral load
+check at 50.13°. The depth gate began the material sweep at floor +0.001 mm.
+The prior descent established the entry in 3D but had not cleared material
+at that cutting plane, so the first 0.019–0.022 mm of XY motion was an entry
+into floor stock. The subsequent constant-depth `Ramp` cleanup chords are
+part of the same entry and would establish the floor footprint. Run 4 stopped
+before those chords. All 16 sequences end at the requested depth within
+floating-point error. The two-sided load at first contact is real for that
+floor slice. It is an entry load and was checked using the lateral ceiling.
+The 0.09375 mm material pitch exceeds the length of that first interval, but
+neither the floor height nor raster spacing explains the discarded cleanup.
+
+The 12 helices have a 3.0 mm centre orbit and could sweep a 9.0 mm footprint
+radius at floor depth. The axial substitution reached the floor with a single
+6 mm tool disc, then `continue_entry` saw no planar heading and returned.
+Level 1 had sparse rest material around that disc, which reduced the first
+probe to 66.5°. The four racetrack ramps each have 16.105 mm long legs and a
+0.105 mm transverse centre offset. Their prior point was 0.729–0.807 mm above
+the floor and their straight legs failed the axial substitute's helical
+geometry test. Their complete cleanup would have swept a long capsule.
+
+| Level | First failed probe | Entry | Incoming chord | Prior Z above floor (mm) | Floor XY (mm) | Engagement (excess) | Left bins | Run 4 result |
+|---:|---|---|---:|---:|---:|---:|---:|---|
+| 0 | (37.356, 37.000) | Helix | 200/245 | 0.0230 | 0.0205 | 180.0° (+129.9°) | 180 | Axial seed |
+| 0 | (84.447, 28.948) | Racetrack ramp | 12/16 | 0.7617 | 0.0211 | 180.0° (+129.9°) | 180 | Rejected |
+| 1 | (37.356, 37.000) | Helix | 320/365 | 0.0225 | 0.0209 | 66.5° (+16.4°) | 21 | Axial seed |
+| 2 | (27.928, 28.965) | Helix | 360/405 | 0.0244 | 0.0193 | 180.0° (+129.9°) | 180 | Axial seed |
+| 2 | (62.080, 45.035) | Helix | 360/405 | 0.0244 | 0.0193 | 180.0° (+129.9°) | 180 | Axial seed |
+| 2 | (84.447, 28.947) | Racetrack ramp | 24/28 | 0.7286 | 0.0221 | 180.0° (+129.9°) | 180 | Rejected |
+| 3 | (27.928, 28.965) | Helix | 560/605 | 0.0232 | 0.0203 | 180.0° (+129.9°) | 180 | Axial seed |
+| 3 | (62.080, 45.035) | Helix | 560/605 | 0.0232 | 0.0203 | 180.0° (+129.9°) | 180 | Axial seed |
+| 3 | (84.447, 28.947) | Racetrack ramp | 32/36 | 0.8072 | 0.0200 | 180.0° (+129.9°) | 180 | Rejected |
+| 4 | (84.447, 28.947) | Racetrack ramp | 40/44 | 0.8047 | 0.0200 | 180.0° (+129.9°) | 180 | Rejected |
+| 5 | (27.926, 28.965) | Helix | 720/765 | 0.0239 | 0.0197 | 180.0° (+129.9°) | 180 | Axial seed |
+| 5 | (62.080, 45.035) | Helix | 720/765 | 0.0239 | 0.0197 | 180.0° (+129.9°) | 180 | Axial seed |
+| 6 | (27.924, 28.965) | Helix | 880/925 | 0.0243 | 0.0194 | 180.0° (+129.9°) | 180 | Axial seed |
+| 6 | (62.080, 45.035) | Helix | 880/925 | 0.0243 | 0.0194 | 180.0° (+129.9°) | 180 | Axial seed |
+| 7 | (27.925, 28.965) | Helix | 960/1005 | 0.0242 | 0.0195 | 180.0° (+129.9°) | 180 | Axial seed |
+| 7 | (62.081, 45.035) | Helix | 960/1005 | 0.0242 | 0.0195 | 180.0° (+129.9°) | 180 | Axial seed |
+
+### Trochoids
+
+Run 4 used each failed contour point as a search origin. It tried the front
+tangent and four chart-axis headings at four advances. The smallest orbit
+required 2.898 mm of sampled centre clearance including its 0.281 mm raster
+allowance. These checks stopped all 320 candidates before a load-checked
+trochoid cut.
+
+- **Pocket flank.** The broad-pocket attempt on level 0 originated next to
+  a wall while its rest-stock gradient was flat. Its four tangent proposals
+  had zero headings and its 16 axis proposals lacked first-section clearance.
+- **Narrow slot.** The slot's entire legal centre domain is 1.318 mm wide, with
+  only 0.659 mm ridge clearance even at its midpoint. The search also began
+  at the corner, away from the midpoint, and stamped no swept capsule because
+  the ramp had failed. Four proposals had zero headings and 16 failed first
+  ridge clearance on each attempt.
+- **Exterior bottom.** This is an exterior lip. A 2.401 mm sampled transverse
+  peak fits the exterior centre band but fails all 20 drifting-circle ridge
+  proposals. The thin open band can use its front or a wall approach.
+- **Exterior top.** Fifteen proposals fit but put every right-hand probe
+  outside the target stock cells. The 2.25 mm metric below is distance between
+  the nearest quantized right-hand probe and the nearest occupied target
+  cell centre. Four candidates failed second-section clearance by at least
+  0.160 mm, and one axis direction missed the 0.75 heading-dot limit by 0.0205
+  (1.74°). The ridge search fit loops to the centre domain without locating
+  the residual exterior stock.
+- **Pocket approach.** Seven proposals had legal loops with target on their
+  right, but their loop starts and every legal tangent lead still met stock
+  at a sampled distance of zero. Across those seven proposals, 49 tested
+  run-ups/lead variants were legal and zero were swept-clear at R + 0.05 mm.
+  Eight proposals lacked a first ridge, one crossed the domain on one chord,
+  and four had zero headings. The search attempted to enter stock directly
+  at the flank, while the incomplete helical seed was elsewhere.
+
+| Level | Attempt origin | First blocking check and margin | Local cause |
+|---:|---|---|---|
+| 0 | (63.627, 48.762) | First ridge 1.826 / 2.898 mm, short 1.072 mm | Pocket flank |
+| 0 | (90.097, 74.700) | Right-hand target check, all misses, best 2.250 mm | Exterior top |
+| 0 | (85.127, 28.600) | First ridge 0.137 / 2.898 mm, short 2.761 mm | Narrow slot at south end |
+| 1 | (89.788, 74.700) | Right-hand target check, all misses, best 2.250 mm | Exterior top |
+| 2 | (20.373, 40.597) | 0 / 6.050 mm stock clearance at best legal lead | Pocket approach |
+| 2 | (85.127, 28.600) | First ridge 0.137 / 2.898 mm, short 2.761 mm | Narrow slot at south end |
+| 2 | (90.187, -4.386) | First ridge 2.401 / 2.898 mm, short 0.497 mm | Exterior bottom |
+| 3 | (20.373, 40.595) | 0 / 6.050 mm stock clearance at best legal lead | Pocket approach |
+| 3 | (85.127, 28.600) | First ridge 0.137 / 2.898 mm, short 2.761 mm | Narrow slot at south end |
+| 3 | (90.187, -4.386) | First ridge 2.401 / 2.898 mm, short 0.497 mm | Exterior bottom |
+| 4 | (85.127, 45.627) | First ridge 0.086 / 2.898 mm, short 2.812 mm | Narrow slot at north end |
+| 5 | (20.373, 40.583) | 0 / 6.050 mm stock clearance at best legal lead | Pocket approach |
+| 5 | (90.187, -4.386) | First ridge 2.401 / 2.898 mm, short 0.497 mm | Exterior bottom |
+| 6 | (20.373, 40.577) | 0 / 6.050 mm stock clearance at best legal lead | Pocket approach |
+| 6 | (90.187, -4.386) | First ridge 2.401 / 2.898 mm, short 0.497 mm | Exterior bottom |
+| 7 | (20.373, 40.576) | 0 / 6.050 mm stock clearance at best legal lead | Pocket approach |
+
 ## Run 4
 
 Run from the workspace root. The Bracket dump from run 3 is reused. This run

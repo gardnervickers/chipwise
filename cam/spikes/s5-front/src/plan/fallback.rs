@@ -121,6 +121,7 @@ pub(super) fn trochoid(
     revolutions: usize,
     spacing: f64,
     max_vertices: usize,
+    side: f64,
 ) -> Option<Vec<Point>> {
     let heading = unit(heading);
     if heading == [0.0; 2] || !(pitch > 0.0 && spacing > 0.0) || !(1..=8).contains(&revolutions) {
@@ -155,7 +156,15 @@ pub(super) fn trochoid(
     if per_turn > max_vertices.saturating_sub(1) as f64 / revolutions as f64 {
         return None;
     }
-    let points = trochoid_points(start, axis, radius, advance, per_turn as usize, revolutions);
+    let points = trochoid_points(
+        start,
+        axis,
+        radius,
+        advance,
+        per_turn as usize,
+        revolutions,
+        side,
+    );
     legal(field, &points).then_some(points)
 }
 
@@ -183,19 +192,19 @@ fn trochoid_points(
     advance: f64,
     per_turn: usize,
     revolutions: usize,
+    side: f64,
 ) -> Vec<Point> {
     let normal = left(heading);
     (0..=per_turn * revolutions)
         .map(|i| {
             let phi = TAU * i as f64 / per_turn as f64;
             let (sine, cosine) = phi.sin_cos();
-            // Start on the left side of the ridge with the original heading.
-            // The circular part turns clockwise for every revolution.
+            // Start tangentially on the chosen side of the ridge.
             add(
                 at,
                 add(
                     scale(heading, advance * phi + radius * sine),
-                    scale(normal, radius * cosine),
+                    scale(normal, side * radius * cosine),
                 ),
             )
         })
@@ -261,7 +270,7 @@ mod tests {
 
     #[test]
     fn drifting_loops_turn_clockwise_without_losing_the_minimum_radius() {
-        let path = trochoid_points([0., 0.], [1., 0.], 3.5, 0.25, 48, 2);
+        let path = trochoid_points([0., 0.], [1., 0.], 3.5, 0.25, 48, 2, 1.0);
         for v in path.windows(3) {
             let curvature = signed_curvature(v[0], v[1], v[2]);
             assert!(curvature < 0.0 && curvature >= -1.0 / 3.0);

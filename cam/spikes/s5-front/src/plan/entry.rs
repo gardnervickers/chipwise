@@ -1,0 +1,468 @@
+//! Replay the source descent and use its floor footprint to start clearing.
+
+use std::f64::consts::TAU;
+
+use crate::section::{MoveKind, PathPoint, Point};
+
+use super::{
+    Block, EPS, Join, Notice, Planner, Shape, Trial, fallback,
+    geometry::{add, distance, dot, left, lerp, scale, sub, unit},
+    ring::LAP_LOADED_LENGTH,
+};
+
+const FLOOR_TOL: f64 = 1e-3;
+const MAX_ENTRY_LAPS: usize = 24;
+
+impl Planner<'_> {
+    pub(super) fn reuse_entries(&mut self) {
+        let before = &self.level.before_path;
+        let mut i = 1;
+        while i < before.len() {
+            if !matches!(before[i].kind, MoveKind::Ramp | MoveKind::Plunge) {
+                i += 1;
+                continue;
+            }
+            let first = i - 1;
+            while i < before.len() && matches!(before[i].kind, MoveKind::Ramp | MoveKind::Plunge) {
+                i += 1;
+            }
+            let entry = &before[first..i];
+            let start = entry[0];
+            if self.field.stock_clear(start.xy(), start.xy(), self.radius)
+                || self.field.near_open(start.xy(), self.radius)
+            {
+                continue;
+            }
+            let end = *entry.last().unwrap();
+            if end.z_chart_depth > self.level.depth + FLOOR_TOL {
+                self.fallbacks.push(Notice {
+                    kind: "enclosed_entry_above_level",
+                    location: end.xy(),
+                    reason: "production entry ends above this dumped level",
+                });
+                continue;
+            }
+            let sweeps = match self.entry_sweeps(entry) {
+                Ok(sweeps) => sweeps,
+                Err(block) => {
+                    self.stops.push(block);
+                    self.fallbacks.push(Notice {
+                        kind: "enclosed_entry_blocked",
+                        location: block.at,
+                        reason: block.reason,
+                    });
+                    continue;
+                }
+            };
+            self.travel_above(start.xy(), start.z_chart_depth);
+            self.path.extend_from_slice(&entry[1..]);
+            self.reused_entry_chords += entry.len() - 1;
+            for &[from, to] in &sweeps {
+                let n = (distance(from, to) / self.material.pitch).ceil() as usize;
+                self.material.stamp(from);
+                for i in 1..=n {
+                    self.material.stamp(lerp(from, to, i as f64 / n as f64));
+                }
+                self.field.stamp(from, to, self.radius);
+            }
+            self.field.update();
+            self.fallbacks.push(Notice {
+                kind: "enclosed_entry_reused",
+                location: end.xy(),
+                reason: "source descent and its floor footprint passed the geometry checks",
+            });
+            if let Some(seed) = floor_circle(&sweeps, self.material.pitch) {
+                let radius = distance(seed, end.xy());
+                let laps = self.spiral_revolutions;
+                self.grow_entry_spiral(seed);
+                if self.spiral_revolutions == laps
+                    && self.field.sample_clearance(seed) < radius + self.step
+                {
+                    self.slot_from_seed(seed);
+                }
+            } else if let Some(rail) = sweeps
+                .iter()
+                .copied()
+                .max_by(|a, b| distance(a[0], a[1]).total_cmp(&distance(b[0], b[1])))
+                .filter(|p| distance(p[0], p[1]) > 2.0 * self.radius)
+            {
+                self.widen_slot(rail);
+            }
+        }
+    }
+
+    fn entry_sweeps(&self, entry: &[PathPoint]) -> Result<Vec<[Point; 2]>, Block> {
+        let plane = self.level.depth + FLOOR_TOL;
+        let start = entry[0];
+        if start.z_chart_depth <= plane
+            && !self.clear_between(start.xy(), start.xy(), self.radius + super::LINK_MARGIN)
+        {
+            return Err(Block {
+                at: start.xy(),
+                reason: "enclosed entry starts at depth without swept clearance",
+            });
+        }
+        let mut sweeps = Vec::new();
+        let mut descending_ramp = false;
+        for pair in entry.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            if !self.legal(a.xy(), b.xy()) || b.z_chart_depth < self.level.depth - FLOOR_TOL {
+                return Err(Block {
+                    at: b.xy(),
+                    reason: "enclosed entry fails centre-domain, protected-stock or depth checks",
+                });
+            }
+            let lateral = distance(a.xy(), b.xy()) > EPS;
+            if lateral
+                && (b.kind != MoveKind::Ramp
+                    || (!descending_ramp && a.z_chart_depth <= plane && b.z_chart_depth <= plane))
+            {
+                return Err(Block {
+                    at: b.xy(),
+                    reason: "planar entry motion has no source ramp descent",
+                });
+            }
+            descending_ramp |= lateral && b.z_chart_depth < a.z_chart_depth - EPS;
+            if a.z_chart_depth > plane && b.z_chart_depth > plane {
+                continue;
+            }
+            let cross = || {
+                let t = (plane - a.z_chart_depth) / (b.z_chart_depth - a.z_chart_depth);
+                lerp(a.xy(), b.xy(), t.clamp(0.0, 1.0))
+            };
+            let from = if a.z_chart_depth > plane {
+                cross()
+            } else {
+                a.xy()
+            };
+            let to = if b.z_chart_depth > plane {
+                cross()
+            } else {
+                b.xy()
+            };
+            sweeps.push([from, to]);
+        }
+        Ok(sweeps)
+    }
+
+    /// A long, narrow source racetrack has already slotted the ridge.
+    /// Follow the two remaining fronts from that capsule towards the walls.
+    fn widen_slot(&mut self, section: [Point; 2]) {
+        let across = left(unit(sub(section[1], section[0])));
+        let middle = lerp(section[0], section[1], 0.5);
+        let limit = |planner: &Self, p: Point, d: Point, scale_mm: f64| {
+            let mut low = 0.0;
+            let mut high = scale_mm;
+            for _ in 0..12 {
+                let mid = (low + high) * 0.5;
+                let at = add(p, scale(d, mid));
+                if planner.legal(p, at) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            low
+        };
+        let a = limit(self, middle, across, self.radius);
+        let b = limit(self, middle, scale(across, -1.0), self.radius);
+        if a + b >= self.step || a.min(b) <= self.material.pitch {
+            return;
+        }
+        let ridge = scale(across, (a - b) * 0.5);
+        self.fallbacks.push(Notice {
+            kind: "racetrack_ridge_slotted",
+            location: add(middle, ridge),
+            reason: "the reused floor racetrack already sweeps the narrow centre ridge",
+        });
+        for i in 0..2 {
+            let from = add(section[i], ridge);
+            let stop = add(section[1 - i], ridge);
+            let heading = unit(sub(stop, from));
+            let outward = scale(left(heading), -1.0);
+            let Some(start) = [0.0, 0.05, 0.15, 0.3]
+                .into_iter()
+                .map(|f| add(from, scale(heading, self.radius * f)))
+                .find(|&p| self.legal(p, p) && self.clear_between(p, p, self.radius))
+            else {
+                continue;
+            };
+            // This is an axial arrival in the previously swept raceway.
+            // It needs a clear disc but does not traverse a lateral link.
+            let join = Join::Lift(None);
+            let length = distance(start, stop);
+            let n = (length / (self.spacing * 0.5)).ceil() as usize;
+            let extension = limit(self, stop, heading, self.radius);
+            let end = add(stop, scale(heading, (extension - 0.012).max(0.0)));
+            let points = (0..=n + 1)
+                .map(|j| {
+                    let p = if j <= n {
+                        lerp(start, stop, j as f64 / n as f64)
+                    } else {
+                        end
+                    };
+                    let t = (distance(p, start) / self.radius).min(1.0);
+                    let requested = ((a + b) * 0.5 - 0.012) * t * t * (3.0 - 2.0 * t);
+                    add(p, scale(outward, requested))
+                })
+                .collect();
+            if let Ok(trial) = self.try_chain(points, join, false, Shape::Open) {
+                self.fallbacks.push(Notice {
+                    kind: "slot_front",
+                    location: start,
+                    reason: "one-way wall approach from the source racetrack ridge",
+                });
+                self.commit(trial);
+            }
+        }
+        for i in 0..2 {
+            let end = add(section[i], ridge);
+            let outward = unit(sub(section[i], section[1 - i]));
+            let extension = limit(self, end, outward, self.radius);
+            if extension > self.material.pitch {
+                self.slot_end(end, outward, extension - 0.012, (a + b) * 0.5 - 0.012);
+            }
+        }
+    }
+
+    fn slot_end(&mut self, center: Point, outward: Point, axial: f64, half_width: f64) {
+        let heading = left(outward);
+        let query_radius = self.radius + 2.0 * axial + half_width;
+        for _ in 0..5 {
+            let occupied = self.material.residue_near(center, query_radius).count();
+            let mut best: Option<(Trial, usize)> = None;
+            for inset in [0.06, 0.18, 0.35, 0.60, 0.86, 1.15] {
+                for start_side in [-1.0, -0.7, -0.3, 0.0] {
+                    let start = add(
+                        add(center, scale(outward, -inset)),
+                        scale(heading, half_width * start_side),
+                    );
+                    if !self.legal(start, start) || !self.clear_between(start, start, self.radius) {
+                        continue;
+                    }
+                    for (reach, side) in [
+                        (0.98, 0.98),
+                        (0.7, 0.98),
+                        (0.45, 0.98),
+                        (0.98, 0.6),
+                        (0.98, 0.2),
+                    ] {
+                        let end = add(
+                            add(center, scale(outward, axial * reach)),
+                            scale(heading, half_width * side),
+                        );
+                        let length = distance(start, end);
+                        let n = (length / (self.spacing * 0.3)).ceil() as usize;
+                        let points = (0..=n)
+                            .map(|i| lerp(start, end, i as f64 / n as f64))
+                            .collect();
+                        if let Ok(trial) =
+                            self.try_chain(points, Join::Lift(None), false, Shape::SlotEnd)
+                            && trial.engaged > 2.0 * self.material.pitch
+                        {
+                            let swept = occupied.saturating_sub(
+                                trial.material.residue_near(center, query_radius).count(),
+                            );
+                            if swept > 0
+                                && best.as_ref().is_none_or(|(_, earlier)| *earlier < swept)
+                            {
+                                best = Some((trial, swept));
+                            }
+                        }
+                    }
+                }
+            }
+            let Some((trial, _)) = best else {
+                break;
+            };
+            self.fallbacks.push(Notice {
+                kind: "slot_end",
+                location: trial.chain[0],
+                reason: "short terminal front across the end of the cleared slot",
+            });
+            self.commit(trial);
+        }
+    }
+
+    /// Start a narrow-pocket trochoid in the swept seed. Rank headings
+    /// by centre clearance so drift follows the ridge, and size the loop
+    /// to fit the available transverse clearance.
+    fn slot_from_seed(&mut self, seed: Point) {
+        let available = self.field.sample_clearance(seed);
+        let mut headings: Vec<_> = (0..16)
+            .map(|i| {
+                let angle = TAU * i as f64 / 16.0;
+                let d = [angle.cos(), angle.sin()];
+                let along = add(seed, scale(d, self.step));
+                (d, self.field.sample_clearance(along))
+            })
+            .collect();
+        headings.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut best: Option<Trial> = None;
+        let mut reason = "no drifting orbit fits the centre-clearance ridge at the seed";
+        for (heading, _) in headings.into_iter().take(6) {
+            for fraction in [0.28, 0.17, 0.09] {
+                let drift = self.step * fraction;
+                let radius = available.min(self.minimum_radius(seed)) * 0.62;
+                if radius <= self.material.pitch * 2.0 {
+                    continue;
+                }
+                for side in [1.0, -1.0] {
+                    let Some(points) = fallback::trochoid(
+                        &self.field,
+                        seed,
+                        heading,
+                        radius,
+                        drift,
+                        2,
+                        self.spacing.min(radius * 0.22),
+                        super::MAX_VERTICES,
+                        side,
+                    ) else {
+                        continue;
+                    };
+                    match self.approach(&points, false, Shape::Trochoid) {
+                        Ok(trial) if trial.blocked.is_none() => {
+                            if best.as_ref().is_none_or(|old| old.work < trial.work) {
+                                best = Some(trial);
+                            }
+                        }
+                        Ok(trial) => {
+                            reason = trial.blocked.unwrap().reason;
+                        }
+                        Err(block) => reason = block.reason,
+                    }
+                }
+            }
+        }
+        if let Some(trial) = best {
+            self.fallbacks.push(Notice {
+                kind: "trochoid",
+                location: trial.chain[0],
+                reason: "seeded a narrow slot with verified drifting loops along the centre ridge",
+            });
+            self.commit(trial);
+        } else {
+            self.fallbacks.push(Notice {
+                kind: "trochoid_blocked",
+                location: seed,
+                reason,
+            });
+        }
+    }
+
+    fn grow_entry_spiral(&mut self, center: Point) {
+        let pitch_options = [1.0, 0.86, 0.72, 0.57, 0.43, 0.30];
+        for _ in 0..MAX_ENTRY_LAPS {
+            let start = self.current().unwrap();
+            let radial = sub(start, center);
+            let rho = distance(start, center);
+            let outward = unit(radial);
+            let tangent = left(outward);
+            // Counterclockwise viewed from +Z. The solid band beyond the
+            // cleared disc is on the right of the tangent.
+            let n = (TAU * (rho + self.step) / (0.65 * self.spacing)).ceil() as usize;
+            let mut stopped = None;
+            let mut chosen = None;
+            let mut partial: Option<Trial> = None;
+            for fraction in pitch_options {
+                let advance = self.step * fraction;
+                let points = (0..=n)
+                    .map(|i| {
+                        let t = i as f64 / n as f64;
+                        let angle = TAU * t;
+                        // Establish radial advance early, then hold a tangent
+                        // continuation once the lap has opened the band.
+                        let phase = (t / 0.36).min(1.0);
+                        let rise = phase * phase * (3.0 - 2.0 * phase);
+                        let direction =
+                            add(scale(outward, angle.cos()), scale(tangent, angle.sin()));
+                        add(center, scale(direction, rho + advance * rise))
+                    })
+                    .collect();
+                let Ok(mut trial) = self.try_chain(points, Join::Continue, false, Shape::Spiral)
+                else {
+                    continue;
+                };
+                if trial.blocked.is_none() && trial.loaded >= LAP_LOADED_LENGTH * trial.length {
+                    trial.spiral = true;
+                    chosen = Some(trial);
+                    break;
+                }
+                stopped = stopped.or(trial.blocked);
+                if trial.blocked.is_some()
+                    && trial.engaged > self.spacing * 4.0
+                    && partial
+                        .as_ref()
+                        .is_none_or(|earlier| earlier.work < trial.work)
+                {
+                    partial = Some(trial);
+                }
+            }
+            let Some(trial) = chosen else {
+                if let Some(trial) = partial {
+                    stopped = trial.blocked.or(stopped);
+                    self.fallbacks.push(Notice {
+                        kind: "entry_spiral_open_prefix",
+                        location: trial.chain[0],
+                        reason: "verified one-way arc preceding the wall-clamped fronts",
+                    });
+                    self.commit(trial);
+                }
+                self.fallbacks.push(Notice {
+                    kind: "entry_spiral_end",
+                    location: stopped.map_or(start, |block| block.at),
+                    reason: stopped
+                        .map_or("less than 90 percent of the lap carries half aim", |b| {
+                            b.reason
+                        }),
+                });
+                return;
+            };
+            self.commit_entry_lap(trial);
+        }
+    }
+
+    fn commit_entry_lap(&mut self, trial: Trial) {
+        self.fallbacks.push(Notice {
+            kind: "entry_spiral",
+            location: trial.chain[0],
+            reason: "counterclockwise outward wrap with at least 90 percent loaded length",
+        });
+        self.commit(trial);
+    }
+}
+
+/// Fit the cutter-centre orbit from source floor chords. Reject strokes and
+/// racetracks, and require an actual complete counterclockwise orbit.
+fn floor_circle(sweeps: &[[Point; 2]], pitch: f64) -> Option<Point> {
+    let n = sweeps.len().checked_sub(1)?;
+    if n < 12 {
+        return None;
+    }
+    let [a, b, c] = [sweeps[n][1], sweeps[2 * n / 3][1], sweeps[n / 3][1]];
+    let u = sub(b, a);
+    let v = sub(c, a);
+    let denominator = 2.0 * dot(left(u), v);
+    if denominator.abs() <= EPS {
+        return None;
+    }
+    let center = add(
+        a,
+        scale(
+            sub(scale(left(u), dot(v, v)), scale(left(v), dot(u, u))),
+            denominator.recip(),
+        ),
+    );
+    let rho = distance(center, a);
+    if rho < pitch || distance(sweeps[0][1], a) > 2.0 * pitch {
+        return None;
+    }
+    sweeps[1..]
+        .iter()
+        .all(|&[from, to]| {
+            (distance(center, to) - rho).abs() < pitch
+                && dot(left(sub(from, center)), sub(to, center)) > 0.0
+        })
+        .then_some(center)
+}

@@ -12,7 +12,7 @@ use crate::eval::{Evaluation, Metrics, Stroke as EvaluatedStroke};
 use crate::section::{Level, MoveKind, Point};
 
 const WIDTH: u32 = 1600;
-const TITLE_HEIGHT: f64 = 175.0;
+const TITLE_HEIGHT: f64 = 196.0;
 const MARGIN: f64 = 32.0;
 const TAG_INSET: f64 = 6.0;
 const TAG_ROW: f64 = 13.0;
@@ -23,7 +23,9 @@ const PANEL: Rgb = Rgb(242, 245, 249);
 const STOCK: Rgb = Rgb(70, 79, 88);
 const REMOVABLE: Rgb = Rgb(151, 163, 171);
 const PART: Rgb = Rgb(222, 227, 231);
+const RESIDUE: Rgb = Rgb(247, 212, 173);
 const RAPID: Rgb = Rgb(184, 194, 204);
+const ENTRY: Rgb = Rgb(109, 92, 143);
 const REVERSAL: Rgb = Rgb(196, 35, 47);
 const RETURN: Rgb = Rgb(221, 102, 17);
 const LEAD_CROSSING: Rgb = Rgb(209, 0, 180);
@@ -62,6 +64,15 @@ fn render_chart(
         Some(PART),
         None,
     );
+    let mut residue = DrawingPath::default();
+    for &[[left, bottom], [right, top]] in &evaluation.reachable_residue_spans {
+        residue.move_to(chart.screen([left, top]));
+        residue.line_to(chart.screen([right, top]));
+        residue.line_to(chart.screen([right, bottom]));
+        residue.line_to(chart.screen([left, bottom]));
+        residue.close();
+    }
+    canvas.path(residue, Some(RESIDUE), None);
     canvas.path(
         region_path(&section.stock_polylines, chart),
         None,
@@ -257,6 +268,9 @@ fn draw_strokes(canvas: &mut Canvas, chart: Chart, evaluation: &Evaluation, cutt
 }
 
 fn stroke_style(stroke: &EvaluatedStroke, aim: f64) -> LineStyle {
+    if stroke.kind.is_entry() {
+        return LineStyle::solid(ENTRY, 1.2);
+    }
     if let Some(angle) = stroke.engagement_deg {
         let ratio = if aim > 0.0 { angle / aim } else { 0.0 };
         return LineStyle::solid(engagement_color(ratio), 1.5);
@@ -428,23 +442,23 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
         INK,
     );
 
-    let columns = [
-        [
-            format!("CUT {:.1} MM", metrics.cut_mm),
+    let columns: [&[String]; 4] = [
+        &[
+            format!("LATERAL CUT {:.1} MM", metrics.lateral_cut_mm),
             format!("LINK {:.1} MM", metrics.link_mm),
             format!("RAPID {:.1} MM", metrics.rapid_mm),
             format!("EST CYCLE {:.2} S", metrics.est_cycle_s),
         ],
-        [
+        &[
             format!("PASSES {}", metrics.pass_count),
             format!("SHORT PASSES {}", metrics.short_passes),
             format!("REVERSALS {}", metrics.in_cut_reversals),
             format!("STATION RETURNS {}", metrics.station_returns),
         ],
-        [
+        &[
             format!("COUNTER-FLOW {:.1}%", 100.0 * metrics.counter_flow_fraction),
             format!(
-                "ENG P50/P95/MAX {:.0}/{:.0}/{:.0} DEG",
+                "LAT P50/95/MAX {:.1}/{:.1}/{:.1}",
                 metrics.engagement_p50_deg, metrics.engagement_p95_deg, metrics.engagement_max_deg,
             ),
             format!(
@@ -452,8 +466,12 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
                 100.0 * metrics.under_half_aim_fraction
             ),
             format!("TIGHT RADIUS {:.1} MM", metrics.tight_radius_mm),
+            format!(
+                "ENTRY {:.1} MM / {:.1} DEG MAX",
+                metrics.entry_mm, metrics.entry_max_deg
+            ),
         ],
-        [
+        &[
             format!("LIFTS {}", metrics.lifts),
             format!("REACHABLE RESIDUE {:.2} MM2", metrics.reachable_residue_mm2),
             format!("TOTAL RESIDUE {:.2} MM2", metrics.total_residue_mm2),
@@ -474,20 +492,24 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
         .enumerate()
     {
         let x = MARGIN + 170.0 * index as f64;
-        canvas.rectangle([x, 151.0], 22.0, 3.0, engagement_color(ratio));
-        canvas.label([x + 29.0, 149.0], label, 1, INK);
+        canvas.rectangle([x, 172.0], 22.0, 3.0, engagement_color(ratio));
+        canvas.label([x + 29.0, 170.0], label, 1, INK);
     }
-    canvas.ring([554.0, 152.0], 4.0, REVERSAL);
-    canvas.label([564.0, 149.0], "IN-CUT REVERSAL", 1, INK);
-    canvas.ring([699.0, 152.0], 4.0, RETURN);
-    canvas.label([709.0, 149.0], "STATION RETURN", 1, INK);
-    canvas.ring([844.0, 152.0], 4.0, LEAD_CROSSING);
+    canvas.ring([554.0, 173.0], 4.0, REVERSAL);
+    canvas.label([564.0, 170.0], "IN-CUT REVERSAL", 1, INK);
+    canvas.ring([699.0, 173.0], 4.0, RETURN);
+    canvas.label([709.0, 170.0], "STATION RETURN", 1, INK);
+    canvas.ring([844.0, 173.0], 4.0, LEAD_CROSSING);
     canvas.label(
-        [854.0, 149.0],
+        [854.0, 170.0],
         &format!("CROSSING LEAD CHORDS {}", metrics.crossing_leads),
         1,
         INK,
     );
+    canvas.rectangle([1054.0, 172.0], 22.0, 3.0, ENTRY);
+    canvas.label([1083.0, 170.0], "ENTRY", 1, INK);
+    canvas.rectangle([1140.0, 171.0], 22.0, 5.0, RESIDUE);
+    canvas.label([1169.0, 170.0], "REACHABLE RESIDUE", 1, INK);
 }
 
 #[derive(Clone, Copy, PartialEq)]

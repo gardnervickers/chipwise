@@ -128,6 +128,42 @@ fn low_load_distinguishes_wall_contour_and_clear_lead() {
 }
 
 #[test]
+fn entries_keep_their_travel_and_floor_load_outside_lateral_statistics() {
+    let level = level(rectangle([0.0, 8.0], [-2.0, 2.0]));
+    let path = [
+        point(0.0, 1.0, MoveKind::Rapid),
+        point(0.0, 0.0, MoveKind::Plunge),
+        // The dump uses Ramp for the floor orbit as well as the descent.
+        point(4.0, 0.0, MoveKind::Ramp),
+        point(4.0, 1.0, MoveKind::Retract),
+        point(-7.0, 1.0, MoveKind::Rapid),
+        point(-7.0, 0.0, MoveKind::Plunge),
+        point(-4.0, 0.0, MoveKind::Cut),
+    ];
+    let before = evaluate(&level, &path).unwrap();
+    let (after, checks) = evaluate_after(&level, &path, &[], 0.0).unwrap();
+    for m in [before.metrics, after.metrics] {
+        assert_eq!(m.entry_mm, 6.0);
+        assert!(m.entry_max_deg >= 176.0, "{m:?}");
+        assert_eq!(m.cut_mm, 7.0);
+        assert_eq!(m.lateral_cut_mm, 3.0);
+        assert_eq!(m.engagement_p50_deg, 0.0);
+        assert_eq!(m.engagement_p95_deg, 0.0);
+        assert_eq!(m.engagement_max_deg, 0.0);
+        assert_eq!(m.under_half_aim_fraction, 1.0);
+        assert_eq!(m.low_load_cut_mm, 3.0);
+        assert_eq!(m.low_load_cut_fraction, 1.0);
+        assert!((m.est_cycle_s - path_seconds(&path)).abs() < EPS);
+    }
+    assert_eq!(checks.over_normal_unrecorded_mm, 0.0);
+    assert_eq!(checks.non_climb_mm, 0.0);
+    let total = totals(&[before, after]);
+    assert_eq!(total.entry_mm, 12.0);
+    assert!(total.entry_max_deg >= 176.0);
+    assert_eq!(total.low_load_cut_fraction, 1.0);
+}
+
+#[test]
 fn independent_replay_flags_a_link_inside_the_clearance_margin() {
     let level = level(rectangle([-2.0, 2.0], [1.02, 1.04]));
     let path = [
@@ -138,6 +174,17 @@ fn independent_replay_flags_a_link_inside_the_clearance_margin() {
     assert_eq!(checks.uncleared_link_chords, 1);
     assert_eq!(checks.illegal_centre_chords, 0);
     assert_eq!(checks.protected_overlap_chords, 0);
+}
+
+#[test]
+fn enclosed_residue_uses_protected_holes_and_the_reachable_mask() {
+    let mut level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
+    let mut pocket = rectangle([1.0, 3.0], [-0.8, 0.8]);
+    pocket.reverse();
+    level.section.protected_polylines = vec![rectangle([-5.0, 5.0], [-1.9, 1.9]), pocket];
+    let m = evaluate(&level, &[]).unwrap().metrics;
+    assert!((2.8..3.2).contains(&m.enclosed_reachable_residue_mm2));
+    assert!(m.reachable_residue_mm2 > 20.0);
 }
 
 #[test]

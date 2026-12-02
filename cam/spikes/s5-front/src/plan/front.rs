@@ -31,7 +31,11 @@ impl Planner<'_> {
         } else if fraction == 0.0 {
             self.wall_contours()
         } else {
-            contour::trace(&self.field, iso)
+            let mut fronts = contour::trace_clamped(&self.field, iso, self.field.pitch * 0.42);
+            if fraction <= 0.25 {
+                fronts.extend(contour::trace(&self.field, iso));
+            }
+            fronts
         };
         let mut output = Vec::new();
         for raw in raw {
@@ -46,6 +50,7 @@ impl Planner<'_> {
                 if fraction > 0.25 {
                     self.adjust_width(&mut clean, component, radial);
                 }
+                self.clamp_to_wall(&mut clean, radial);
             }
             for contour in self.clip(clean, component) {
                 let contour = Rc::new(contour);
@@ -70,6 +75,7 @@ impl Planner<'_> {
                         }
                     }
                 }
+                let mut seams = Vec::new();
                 for start in starts {
                     let p = contour.points[start];
                     let travel = self.current().map_or(p[1].hypot(p[0]), |q| distance(q, p));
@@ -77,7 +83,7 @@ impl Planner<'_> {
                         travel < 0.8 * self.radius
                             && dot(h, unit(sub(contour.points[(start + 1) % n], p))) > 0.95
                     });
-                    output.push(Candidate {
+                    seams.push(Candidate {
                         contour: Rc::clone(&contour),
                         start,
                         score: travel
@@ -89,9 +95,12 @@ impl Planner<'_> {
                             },
                     });
                 }
+                seams.sort_by(|a, b| a.score.total_cmp(&b.score));
+                output.extend(seams.into_iter().enumerate());
             }
         }
-        output.sort_by(|a, b| a.score.total_cmp(&b.score));
+        output.sort_by(|(ai, a), (bi, b)| ai.cmp(bi).then(a.score.total_cmp(&b.score)));
+        let output = output.into_iter().map(|(_, candidate)| candidate).collect();
         output
     }
 
@@ -202,6 +211,12 @@ impl Planner<'_> {
             .max_engagement_rad
             .min(std::f64::consts::FRAC_PI_2);
         for (i, (&p, &normal)) in contour.points.iter().zip(&normals).enumerate() {
+            if self.field.sample_clearance(p) < (0.7 * self.field.pitch)
+                && self.field.sample_distance(p) > self.radius - radial
+            {
+                shifts.push(0.0);
+                continue;
+            }
             let k = signed_curvature(
                 contour.points[neighbor(i, -3)],
                 p,
@@ -249,6 +264,48 @@ impl Planner<'_> {
         contour.smooth(2);
     }
 
+    /// Move a nominal centre back towards the cleared side where the
+    /// requested step is wider than the remaining room to the wall.
+    fn clamp_to_wall(&self, contour: &mut Contour, radial: f64) {
+        let points = contour.points.clone();
+        let n = points.len();
+        for (i, point) in contour.points.iter_mut().enumerate() {
+            if self.legal(*point, *point) {
+                continue;
+            }
+            let prev = if i == 0 && !contour.closed {
+                0
+            } else {
+                (i + n - 1) % n
+            };
+            let next = if i + 1 == n && !contour.closed {
+                i
+            } else {
+                (i + 1) % n
+            };
+            let away = left(unit(sub(points[next], points[prev])));
+            let original = *point;
+            let mut hi = radial + self.field.pitch;
+            if !self.legal(
+                add(original, scale(away, hi)),
+                add(original, scale(away, hi)),
+            ) {
+                continue;
+            }
+            let mut lo = 0.0;
+            for _ in 0..12 {
+                let mid = (lo + hi) * 0.5;
+                let p = add(original, scale(away, mid));
+                if self.legal(p, p) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            *point = add(original, scale(away, hi + self.material.pitch * 0.15));
+        }
+    }
+
     fn clip(&self, contour: Contour, component: usize) -> Vec<Contour> {
         let n = contour.points.len();
         let piece_count = if contour.closed { n } else { n - 1 };
@@ -257,11 +314,17 @@ impl Planner<'_> {
             .map(|i| {
                 let a = contour.points[i];
                 let b = contour.points[(i + 1) % n];
-                self.legal(a, b) && self.target_on_right(a, b, component)
+                self.legal(a, b)
             })
             .collect();
         if good.iter().all(|&v| v) {
-            return vec![contour];
+            return if (0..piece_count).any(|i| {
+                self.target_on_right(contour.points[i], contour.points[(i + 1) % n], component)
+            }) {
+                vec![contour]
+            } else {
+                Vec::new()
+            };
         }
         let start = if contour.closed {
             (good.iter().position(|&v| !v).unwrap() + 1) % n
@@ -294,6 +357,12 @@ impl Planner<'_> {
                 closed: false,
             });
         }
+        output.retain(|piece| {
+            piece
+                .points
+                .windows(2)
+                .any(|w| self.target_on_right(w[0], w[1], component))
+        });
         output
     }
 

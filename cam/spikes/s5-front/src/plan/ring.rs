@@ -144,12 +144,16 @@ impl Planner<'_> {
             laps.iter_mut().for_each(|n| *n -= 1);
         }
 
-        let mut order = [0, 1, 2, 3];
-        order.sort_by_key(|&i| std::cmp::Reverse(laps[i]));
-        for i in order {
-            if laps[i] > 0 {
-                self.clear_side(i, blank, wall, laps[i], step[i]);
+        // One remaining loaded interval has a straight analytic front.
+        // Multiple intervals may connect around a corner, so let the
+        // distance tracer follow their shared front rather than batching
+        // the faces independently.
+        let mut active = (0..4).filter(|&i| laps[i] > 0);
+        if let Some(i) = active.next() {
+            if active.next().is_some() {
+                return false;
             }
+            self.clear_side(i, blank, wall, laps[i], step[i]);
         }
         if let Some(smoothing) = self.finish_exterior(seam, wall, radius) {
             self.finish_notch(seam, smoothing);

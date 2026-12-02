@@ -1,5 +1,6 @@
 //! Deterministic front following for independently dumped planar sections.
 mod contour;
+mod entry;
 mod fallback;
 mod field;
 mod front;
@@ -16,13 +17,13 @@ use std::{collections::HashMap, rc::Rc, time::Instant};
 use serde::Serialize;
 
 use crate::{
-    eval::{EngagementAngles, engagement_angles, engagement_degrees},
+    eval::{EngagementAngles, engagement_angles, path_seconds},
     section::{Level, MoveKind, Path, PathPoint, Point},
 };
 
 use contour::Contour;
 use field::Field;
-use geometry::{add, distance, lerp, segment_distance, sub, unit};
+use geometry::{add, distance, segment_distance, sub, unit};
 use material::Material;
 use profile::{Profile, Stage};
 
@@ -31,7 +32,6 @@ const MAX_PASSES: usize = 120;
 const MAX_VERTICES: usize = 3200;
 const MAX_STARTS: usize = 80;
 const EPS: f64 = 1e-8;
-const MAX_ENTRY_AXIAL_FINISH: f64 = 0.05;
 
 #[derive(Serialize)]
 pub(crate) struct Planned {
@@ -194,6 +194,7 @@ enum Shape {
     Closed,
     Trochoid,
     Spiral,
+    SlotEnd,
 }
 
 #[derive(Clone)]
@@ -215,6 +216,7 @@ struct Trial {
     wall_contour_start: Option<usize>,
     shape: Shape,
     peak: f64,
+    front: bool,
 }
 
 struct Candidate {
@@ -246,203 +248,6 @@ impl Planner<'_> {
                 && (last.z_chart_depth - a.z_chart_depth).abs() <= EPS))
             && distance(last.xy(), a.xy()) > EPS)
             .then_some(unit(sub(last.xy(), a.xy())))
-    }
-
-    fn reuse_entries(&mut self) {
-        let before = &self.level.before_path;
-        let mut i = 1;
-        while i < before.len() {
-            if !matches!(before[i].kind, MoveKind::Ramp | MoveKind::Plunge) {
-                i += 1;
-                continue;
-            }
-            let first = i - 1;
-            while i < before.len() && matches!(before[i].kind, MoveKind::Ramp | MoveKind::Plunge) {
-                i += 1;
-            }
-            let entry = &before[first..i];
-            let start = entry[0];
-            if self.field.stock_clear(start.xy(), start.xy(), self.radius)
-                || self.field.near_open(start.xy(), self.radius)
-            {
-                continue;
-            }
-            let end = entry.last().unwrap();
-            if end.z_chart_depth > self.level.depth + 1e-3 {
-                self.fallbacks.push(Notice {
-                    kind: "enclosed_entry_above_level",
-                    location: end.xy(),
-                    reason: "production entry ends above this dumped level",
-                });
-                continue;
-            }
-            let mut axial_finish = None;
-            let (material, sweeps) = match self.check_entry(entry) {
-                Ok(checked) => checked,
-                Err(block) => {
-                    self.stops.push(block);
-                    self.fallbacks.push(Notice {
-                        kind: "enclosed_entry_blocked",
-                        location: block.at,
-                        reason: block.reason,
-                    });
-                    let Some(replacement) = self.short_axial_entry(entry) else {
-                        continue;
-                    };
-                    let Ok(checked) = self.check_entry(&replacement) else {
-                        continue;
-                    };
-                    axial_finish = Some(replacement);
-                    checked
-                }
-            };
-            let descent = axial_finish.as_deref().unwrap_or(entry);
-            self.travel_above(start.xy(), start.z_chart_depth);
-            self.path.extend_from_slice(&descent[1..]);
-            self.reused_entry_chords += descent.len() - 1 - usize::from(axial_finish.is_some());
-            self.material = material;
-            for [from, to] in sweeps {
-                self.field.stamp(from, to, self.radius);
-            }
-            self.field.update();
-            let (kind, reason) = if axial_finish.is_some() {
-                (
-                    "enclosed_entry_axial_finish",
-                    "reused descent with a stationary finish of at most 0.05 mm",
-                )
-            } else {
-                (
-                    "enclosed_entry_reused",
-                    "production entry passed protected stock and floor engagement checks",
-                )
-            };
-            self.fallbacks.push(Notice {
-                kind,
-                location: descent.last().unwrap().xy(),
-                reason,
-            });
-            self.continue_entry();
-        }
-    }
-
-    fn short_axial_entry(&self, entry: &[PathPoint]) -> Option<Vec<PathPoint>> {
-        let first_active = entry
-            .iter()
-            .position(|p| p.z_chart_depth <= self.level.depth + 1e-3)?;
-        let helix = entry.get(first_active.checked_sub(5)?..first_active)?;
-        let from = *helix.last()?;
-        // Keep the source descent to the last point above the floor. A
-        // short stationary finish uses the same cutter footprint and
-        // avoids replaying a slotting orbit at target depth.
-        let turn = |p: &[PathPoint]| contour::signed_curvature(p[0].xy(), p[1].xy(), p[2].xy());
-        let direction = turn(helix).signum();
-        if entry[first_active].kind != MoveKind::Ramp
-            || from.z_chart_depth - self.level.depth > MAX_ENTRY_AXIAL_FINISH
-            || helix.iter().any(|p| p.kind != MoveKind::Ramp)
-            || !helix
-                .windows(2)
-                .all(|p| p[0].z_chart_depth > p[1].z_chart_depth + EPS)
-            || !helix.windows(3).all(|p| {
-                let curvature = direction * turn(p);
-                curvature.is_finite() && curvature > 1.0 / (8.0 * self.radius)
-            })
-        {
-            return None;
-        }
-        let mut descent = entry[..first_active].to_vec();
-        descent.push(PathPoint {
-            z_chart_depth: self.level.depth,
-            kind: MoveKind::Plunge,
-            ..from
-        });
-        Some(descent)
-    }
-
-    fn check_entry(&self, entry: &[PathPoint]) -> Result<(Material, Vec<[Point; 2]>), Block> {
-        let plane = self.level.depth + 1e-3;
-        let start = entry[0];
-        let at = start.xy();
-        if start.z_chart_depth <= plane && !self.clear_between(at, at, self.radius + LINK_MARGIN) {
-            return Err(Block {
-                at,
-                reason: "enclosed entry starts at depth without swept clearance",
-            });
-        }
-        let mut material = self.material.clone();
-        let mut sweeps = Vec::new();
-        // Production can tag a constant-depth cleanup orbit as Ramp.
-        // Those chords still cut the floor at the ordinary engagement limit.
-        for pair in entry.windows(2) {
-            let [a, b] = [pair[0], pair[1]];
-            if !self.legal(a.xy(), b.xy()) {
-                return Err(Block {
-                    at: b.xy(),
-                    reason: "enclosed entry fails centre-domain or protected stock checks",
-                });
-            }
-            if a.z_chart_depth > plane && b.z_chart_depth > plane {
-                continue;
-            }
-            let cross = || {
-                let t = (plane - a.z_chart_depth) / (b.z_chart_depth - a.z_chart_depth);
-                lerp(a.xy(), b.xy(), t.clamp(0.0, 1.0))
-            };
-            let from = if a.z_chart_depth > plane {
-                cross()
-            } else {
-                a.xy()
-            };
-            let to = if b.z_chart_depth > plane {
-                cross()
-            } else {
-                b.xy()
-            };
-            let length = distance(from, to);
-            if length <= EPS {
-                material.stamp(to);
-            } else {
-                if b.kind != MoveKind::Ramp {
-                    return Err(Block {
-                        at: to,
-                        reason: "enclosed entry has a lateral plunge",
-                    });
-                }
-                let heading = unit(sub(to, from));
-                let count = (length / material.pitch).ceil() as usize;
-                let points = (1..=count).map(|i| lerp(from, to, i as f64 / count as f64));
-                material.try_sweep(from, points, |stock, p| {
-                    let sides = self.probe(stock, p, heading, &[]);
-                    let reason = if engagement_degrees(sides) > self.aim * 1.10 {
-                        "enclosed entry exceeds normal floor engagement ceiling"
-                    } else if sides[1] > 0 {
-                        "enclosed entry intercepts floor material on the left"
-                    } else {
-                        return Ok(());
-                    };
-                    Err(Block { at: p, reason })
-                })?;
-            }
-            sweeps.push([from, to]);
-        }
-        Ok((material, sweeps))
-    }
-
-    fn continue_entry(&mut self) {
-        let Some(current) = self.current().filter(|_| self.heading().is_some()) else {
-            return;
-        };
-        if let Some((component, _)) = self
-            .field
-            .remaining
-            .iter()
-            .enumerate()
-            .filter(|&(_, &occupied)| occupied)
-            .map(|(i, _)| (self.labels[i], distance(current, self.field.index_point(i))))
-            .filter(|&(_, gap)| gap <= 2.0 * self.radius)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-        {
-            self.clear_component(component);
-        }
     }
 
     fn travel_above(&mut self, to: Point, z: f64) {
@@ -487,10 +292,11 @@ impl Planner<'_> {
             let mut small: Option<(Trial, &'static str, usize)> = None;
             let mut attempts = [
                 (1.0, ""),
-                (1.0, "open_edge_rail"),
                 (0.72, "smaller_stepover"),
                 (0.48, "smaller_stepover"),
                 (0.25, "smaller_stepover"),
+                (0.15, "smaller_stepover"),
+                (0.09, "smaller_stepover"),
                 (0.0, "wall_pass"),
             ];
             if finish_corner {
@@ -502,8 +308,8 @@ impl Planner<'_> {
                 for candidate in candidates.iter().take(MAX_STARTS) {
                     match self.try_candidate(candidate, false) {
                         Ok(trial) => {
-                            if trial.blocked.is_some() {
-                                last_failure = trial.blocked;
+                            if let Some(block) = trial.blocked {
+                                last_failure = Some(block);
                             }
                             if corner.is_none() && trial.corner.is_some() {
                                 corner = trial.corner;
@@ -548,9 +354,6 @@ impl Planner<'_> {
                     finish_corner = true;
                     continue;
                 }
-                selected = self
-                    .try_trochoid(component, last_failure)
-                    .map(|trial| (trial, "trochoid"));
             }
             if selected.is_none() {
                 selected = self
@@ -573,7 +376,6 @@ impl Planner<'_> {
                         "open_edge_rail" => "straight classified open edge supports a one-way pass",
                         "wall_pass" => "finishing rail on the legal side of the wall",
                         "finish_region" => "verified sweep completes the raster component",
-                        "trochoid" => "ordinary contour could not cut the remaining strip",
                         _ => "the wider contour could not make a sustained cut within the guards",
                     },
                 });
@@ -762,63 +564,6 @@ impl Planner<'_> {
         committed
     }
 
-    fn try_trochoid(&mut self, component: usize, failure: Option<Block>) -> Option<Trial> {
-        let at = failure?.at;
-        let tangent = contour::right_normal(at, add(at, self.field.gradient(at)));
-        // The stock distance is flat inside an uncut channel. Try the
-        // chart axes as additional ridge probes when the front tangent
-        // cannot identify a legal drifting circle.
-        let headings = [tangent, [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
-        let r = self.minimum_radius(at) * 1.01;
-        let mut reason = "no legal drifting-circle ridge along the failed cut";
-        // Try decreasing pitches and require the smallest permitted curvature
-        // and peak load over two complete clockwise revolutions.
-        for (heading, f) in headings
-            .into_iter()
-            .flat_map(|heading| [1.0, 0.72, 0.48, 0.25].map(|fraction| (heading, fraction)))
-        {
-            let Some(points) = fallback::trochoid(
-                &self.field,
-                at,
-                heading,
-                r,
-                self.step * f,
-                2,
-                self.spacing,
-                MAX_VERTICES,
-            ) else {
-                continue;
-            };
-            if !points
-                .windows(2)
-                .any(|w| self.target_on_right(w[0], w[1], component))
-            {
-                reason = "drifting circles did not meet the target on the right";
-                continue;
-            }
-            match self.approach(&points, false, Shape::Trochoid) {
-                Ok(trial) => {
-                    if let Some(block) = trial.blocked {
-                        reason = block.reason;
-                    } else if trial.peak > self.aim {
-                        reason = "drifting circles exceeded aim";
-                    } else if self.progress(&trial, component, 1) == 0 {
-                        reason = "drifting circles did not remove target stock";
-                    } else {
-                        return Some(trial);
-                    }
-                }
-                Err(block) => reason = block.reason,
-            }
-        }
-        self.fallbacks.push(Notice {
-            kind: "trochoid_blocked",
-            location: at,
-            reason,
-        });
-        None
-    }
-
     fn finish_budget(&self, trial: &Trial) -> bool {
         let length: f64 = trial.finish.iter().map(|stretch| stretch.length_mm).sum();
         self.finish_mm + length < 0.01 * (self.cut_mm + trial.length)
@@ -866,6 +611,69 @@ impl Planner<'_> {
             })
     }
 
+    /// Split only pre-cleared spans. Checking against the pre-pass stock
+    /// makes it impossible to classify a chord as clear because it cut itself.
+    fn contour_air(&self, trial: &Trial) -> Vec<(usize, usize, bool)> {
+        if !trial.front || trial.spiral || !trial.finish.is_empty() {
+            return Vec::new();
+        }
+        let points = &trial.chain;
+        let mut gaps = Vec::new();
+        let mut i = 0;
+        while i + 1 < points.len() {
+            let clear =
+                |i: usize| self.clear_between(points[i], points[i + 1], self.radius + LINK_MARGIN);
+            if !clear(i) {
+                i += 1;
+                continue;
+            }
+            let first = i;
+            i += 1;
+            while i + 1 < points.len() && clear(i) {
+                i += 1;
+            }
+            if first == 0 || i - first < 2 {
+                continue;
+            }
+            let down = i + 1 < points.len()
+                && points[first..=i]
+                    .windows(2)
+                    .all(|w| !self.crosses_link(w[0], w[1]))
+                && self.contour_link_cheaper(points, first, i);
+            gaps.push((first, i, down));
+        }
+        gaps
+    }
+
+    fn contour_link_cheaper(&self, points: &[Point], first: usize, last: usize) -> bool {
+        let depth = self.level.depth;
+        let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
+            x,
+            y,
+            z_chart_depth,
+            kind,
+        };
+        let mut down = vec![
+            at(points[first - 1], depth, MoveKind::Cut),
+            at(points[first], depth, MoveKind::Cut),
+        ];
+        let mut lift = down.clone();
+        down.extend(
+            points[first + 1..=last]
+                .iter()
+                .map(|&p| at(p, depth, MoveKind::Link)),
+        );
+        lift.extend([
+            at(points[first], self.safe_z, MoveKind::Retract),
+            at(points[last], self.safe_z, MoveKind::Rapid),
+            at(points[last], depth, MoveKind::Plunge),
+        ]);
+        let next = at(points[last + 1], depth, MoveKind::Cut);
+        down.push(next);
+        lift.push(next);
+        path_seconds(&down) <= path_seconds(&lift)
+    }
+
     fn commit(&mut self, trial: Trial) {
         let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
         let depth = self.level.depth;
@@ -890,20 +698,52 @@ impl Planner<'_> {
             self.emit(point, depth, MoveKind::Lead);
         }
         drop(links);
+        let air = self.contour_air(&trial);
         let _fields = profile.measure(Stage::Fields);
-        for (index, pair) in trial.chain.windows(2).enumerate() {
+        let mut gaps = air.into_iter().peekable();
+        let mut air_mm = 0.0;
+        let mut index = 0;
+        let chain = &trial.chain;
+        while index + 1 < chain.len() {
+            if let Some((first, last, down)) = gaps.next_if(|&(from, _, _)| from == index) {
+                air_mm += chain[first..=last]
+                    .windows(2)
+                    .map(|w| distance(w[0], w[1]))
+                    .sum::<f64>();
+                if down {
+                    for &point in &chain[first + 1..=last] {
+                        self.emit(point, depth, MoveKind::Link);
+                    }
+                    self.fallbacks.push(Notice {
+                        kind: "contour_air_link",
+                        location: chain[first],
+                        reason: "clear contour span was faster than a lift",
+                    });
+                } else if last + 1 < chain.len() {
+                    self.travel_above(chain[last], depth);
+                    self.fallbacks.push(Notice {
+                        kind: "contour_air_lift",
+                        location: chain[first],
+                        reason: "clear contour span ended this pass",
+                    });
+                }
+                index = last;
+                continue;
+            }
             let kind = if trial.wall_contour_start.is_some_and(|start| index >= start) {
                 MoveKind::WallContour
             } else {
                 MoveKind::Cut
             };
-            self.field.stamp(pair[0], pair[1], self.radius);
-            self.emit(pair[1], depth, kind);
+            self.field
+                .stamp(chain[index], chain[index + 1], self.radius);
+            self.emit(chain[index + 1], depth, kind);
+            index += 1;
         }
         self.field.update();
         self.material = trial.material;
         self.spiral_revolutions += usize::from(trial.spiral);
-        self.cut_mm += trial.length;
+        self.cut_mm += trial.length - air_mm;
         for stretch in trial.finish {
             self.finish_mm += stretch.length_mm;
             self.finish_stretches.push(stretch);

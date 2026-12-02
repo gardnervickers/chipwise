@@ -20,6 +20,21 @@ pub(super) fn trace(field: &Field, iso: f64) -> Vec<Contour> {
     })
 }
 
+/// The cleared side of a front is the intersection of the distance
+/// offset and the legal centre domain. At a wall the clearance field
+/// takes over, preserving the direction of the connected boundary.
+pub(super) fn trace_clamped(field: &Field, iso: f64, margin: f64) -> Vec<Contour> {
+    let values = field
+        .distance
+        .iter()
+        .zip(&field.clearance)
+        .map(|(&distance, &clearance)| distance.min(iso + clearance - margin))
+        .collect::<Vec<_>>();
+    marching_squares(field.width, field.height, &values, iso, |x, y| {
+        field.point(x, y)
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Edge {
     next: usize,

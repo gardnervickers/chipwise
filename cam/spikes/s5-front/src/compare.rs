@@ -116,8 +116,13 @@ struct Report {
     image_levels: Vec<usize>,
 }
 
-pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(input: &Path, out: &Path, requested: &[usize]) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
+    for &level in requested {
+        if !files.iter().any(|(index, _)| *index == level) {
+            return Err(format!("{}: no dump for requested level {level}", input.display()).into());
+        }
+    }
     let summary = input.join("summary.json");
     let sample = if summary.try_exists()? {
         read_json::<DumpSummary>(&summary)?.sample
@@ -182,7 +187,7 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
                     finish_stretch_mm: planned.finish_stretch_mm,
                     finish_stretch_fraction: fraction(
                         planned.finish_stretch_mm,
-                        after.metrics.cut_mm,
+                        after.metrics.lateral_cut_mm,
                     ),
                     spiral_revolutions: planned.spiral_revolutions,
                     reused_entry_chords: planned.reused_entry_chords,
@@ -209,7 +214,17 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             level.level,
         )
     });
-    let image_levels: Vec<_> = ranked.iter().take(2).map(|level| level.level).collect();
+    let mut image_levels: Vec<_> = ranked
+        .iter()
+        .map(|level| level.level)
+        .filter(|index| !requested.contains(index))
+        .take(2)
+        .collect();
+    for &level in requested {
+        if !image_levels.contains(&level) {
+            image_levels.push(level);
+        }
+    }
     for &level in &image_levels {
         let name = format!("level-{level}.png");
         render::side_by_side(
@@ -241,7 +256,7 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
                 .sum(),
             plan_wall_ms_scope: PlanTimeScope::SumOfLevels,
             finish_stretch_mm,
-            finish_stretch_fraction: fraction(finish_stretch_mm, after.cut_mm),
+            finish_stretch_fraction: fraction(finish_stretch_mm, after.lateral_cut_mm),
             spiral_revolutions: levels
                 .iter()
                 .map(|level| level.comparison.after.spiral_revolutions)
@@ -254,7 +269,7 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         },
     };
     let report = Report {
-        schema_version: 3,
+        schema_version: 4,
         sample,
         kernel_timing: kernel_timing.unwrap_or_default(),
         levels,
