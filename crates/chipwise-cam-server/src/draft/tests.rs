@@ -643,3 +643,16 @@ fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
         assert!(draft.prepare(&part).unwrap().operations.is_empty());
     }
 }
+
+#[test]
+fn authored_dwell_maps_to_native_dwell_seconds() {
+    let params = Map::new();
+    for kind in ["drilling", "spot", "counterbore"] {
+        assert_eq!(native_param(kind, "dwell"), Some("dwell_s"), "{kind}");
+        assert!(
+            !awaiting_param(kind, "dwell", &json!(0.5), &params),
+            "{kind}"
+        );
+    }
+    assert_eq!(native_param("facing", "dwell"), None);
+}

@@ -84,9 +84,7 @@ settings! {
 
     // Native-only scalar overrides can appear in the workbench's extra fields.
     SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
-    // Keep dwell_s in the engine catalog. The server validates dwell but has
-    // never mapped it to dwell_s, so nonzero authored dwell remains awaiting.
-    DWELL = ("dwell", "dwell_s", "Dwell", Seconds, NonNegative, Some(Number(0.0)), Essential, maps = false);
+    DWELL = ("dwell", "dwell_s", "Dwell", Seconds, NonNegative, Some(Number(0.0)), Essential);
     DEPTH_Z = ("depthZ", "depth_z_mm", "Depth Z", Mm, Signed, None, Standard);
     TAP_MODE = ("tapMode", "tap_mode", "Mode", None, Choice(&["rigid", "floating", "floating_holder", "threadMill", "manual"]), Some(Text("rigid")), Essential);
     TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
