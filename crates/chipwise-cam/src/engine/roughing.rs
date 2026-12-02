@@ -15,16 +15,18 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use crate::{
-    Operation, operation_settings,
+    Operation,
     operation_targets::{
         WORKBENCH_TARGETS,
         roughing::{extend_open_mouth, min_bore_diameter},
     },
 };
 
-use super::{
-    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, spec::settings,
+use super::spec::params::{
+    CHIP_CLEARANCE, CLEARANCE, CONTAINMENT, CUT_DIRECTION, ENGAGEMENT, FEED, FLOOR_Z, LEAVE_FLOORS,
+    LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER, STRATEGY,
 };
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 mod bores;
 
@@ -54,34 +56,35 @@ impl NextPlanner for Planner {
         let tool_id = tool["id"]
             .as_str()
             .ok_or_else(|| invalid("The roughing tool has no catalog ID.".into()))?;
-        let number = |key: &str| {
-            parameter(op, key)
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| invalid(format!("Roughing requires a finite {key}.")))
+        let number = |param: &Param<f64>| {
+            param
+                .decode(parameter(op, param))
+                .ok_or_else(|| invalid(format!("Roughing requires a finite {}.", param.key())))
         };
         if let Some(bore) = min_bore_diameter(input.geometry)
             && let Some(diameter) = tool["diameter"].as_f64()
-            && diameter + 2.0 * number("radial_allowance_mm")? >= bore
+            && diameter + 2.0 * number(&LEAVE_WALLS)? >= bore
         {
             return Err(invalid(format!(
                 "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
             )));
         }
-        let floor = number("floor_z_mm")?;
-        let feed = number("feed_mm_min")?;
-        let plunge = number("plunge_mm_min")?;
-        let rpm = number("spindle_rpm")?;
+        let floor = number(&FLOOR_Z)?;
+        let feed = number(&FEED)?;
+        let plunge = number(&PLUNGE)?;
+        let rpm = number(&SPINDLE_RPM)?;
         if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
             return Err(invalid(
                 "Roughing feeds and spindle speed must be positive.".into(),
             ));
         }
-        let engagement_pct = operation_settings::engagement_percent(
-            parameter(op, "max_engagement_pct").unwrap_or(&Value::Null),
-        )
-        .map_err(invalid)?;
-        let cut_direction = match parameter(op, "cut_direction").and_then(Value::as_str) {
+        let engagement_pct = ENGAGEMENT
+            .decode(parameter(op, &ENGAGEMENT))
+            .filter(|pct| *pct > 0.0 && *pct <= 100.0)
+            .ok_or_else(|| {
+                invalid("max engagement must be greater than zero and at most 100 percent".into())
+            })?;
+        let cut_direction = match CUT_DIRECTION.decode(parameter(op, &CUT_DIRECTION)) {
             Some("climb") => CutDirection::Climb,
             Some("conventional") => CutDirection::Conventional,
             _ => {
@@ -92,10 +95,10 @@ impl NextPlanner for Planner {
         };
         let params = RoughingParams {
             floor,
-            stepdown: number("stepdown_mm")?,
-            stepover: number("stepover_mm")?,
-            radial_allowance: number("radial_allowance_mm")?,
-            bottom_allowance: number("bottom_allowance_mm")?,
+            stepdown: number(&STEPDOWN)?,
+            stepover: number(&STEPOVER)?,
+            radial_allowance: number(&LEAVE_WALLS)?,
+            bottom_allowance: number(&LEAVE_FLOORS)?,
             // For a straight wall, radial width a is R * (1 - cos(theta)).
             // The catalog percentage is of diameter (2R).
             max_engagement: 2.0 * (engagement_pct / 100.0).sqrt().asin(),
@@ -123,7 +126,7 @@ impl NextPlanner for Planner {
         }
         if op
             .overrides
-            .get("containment")
+            .get(CONTAINMENT.key())
             .is_some_and(|value| !value.is_null())
         {
             return Err(invalid(
@@ -139,7 +142,7 @@ impl NextPlanner for Planner {
                 "Selected roughing floors require the setup work frame.".into(),
             ));
         }
-        let pocket = match parameter(op, "strategy").and_then(Value::as_str) {
+        let pocket = match STRATEGY.decode(parameter(op, &STRATEGY)) {
             Some("adaptive" | "automatic") => false,
             Some("offset" | "pocket") => true,
             _ => {
@@ -223,8 +226,7 @@ impl NextPlanner for Planner {
         };
         let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
         let mut options = link_options();
-        if let Some(clearance) = parameter(op, settings::CLEARANCE.native).filter(|v| !v.is_null())
-        {
+        if let Some(clearance) = parameter(op, &CLEARANCE).filter(|v| !v.is_null()) {
             let z = clearance
                 .as_f64()
                 .filter(|z| z.is_finite())
@@ -242,9 +244,9 @@ impl NextPlanner for Planner {
             // rebuilding stock after each batch of supplemental shelf cuts.
             options.stock_linking = StockLinking::Incoming;
         }
-        if let Some(value) = parameter(op, "chip_clearance") {
-            options.chip_clearance = value
-                .as_bool()
+        if let Some(value) = parameter(op, &CHIP_CLEARANCE) {
+            options.chip_clearance = CHIP_CLEARANCE
+                .decode(Some(value))
                 .ok_or_else(|| invalid("Roughing chip clearance must be true or false.".into()))?;
         }
         let mut planned = chain(
@@ -284,11 +286,11 @@ impl NextPlanner for Planner {
     }
 }
 
-fn parameter<'a>(operation: &'a Operation, key: &str) -> Option<&'a Value> {
-    operation.params[key]
-        .get("value")
-        .or_else(|| operation.overrides.get(key))
-        .or_else(|| operation.calculated.as_ref()?.get(key))
+fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+    param
+        .get_resolved(&operation.params)
+        .or_else(|| operation.overrides.get(param.key()))
+        .or_else(|| param.get(operation.calculated.as_ref()?))
 }
 
 #[cfg(test)]
@@ -300,7 +302,10 @@ mod parameter_tests {
 
     use crate::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 
-    use super::parameter;
+    use super::{
+        CUT_DIRECTION, ENGAGEMENT, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, SPINDLE_RPM, STEPDOWN,
+        STEPOVER, STRATEGY, parameter,
+    };
 
     #[test]
     fn pocket_alias_preserves_programmed_cutting_parameters() {
@@ -315,24 +320,25 @@ mod parameter_tests {
             .unwrap()
             .job;
         let setup = job.setups[0].id.clone();
-        let requested = [
-            ("floor_z_mm", json!(-6.0)),
-            ("stepdown_mm", json!(5.0)),
-            ("stepover_mm", json!(1.7)),
-            ("radial_allowance_mm", json!(0.42)),
-            ("bottom_allowance_mm", json!(0.16)),
-            ("max_engagement_pct", json!(16.0)),
-            ("cut_direction", json!("conventional")),
+        let requested_numbers = [
+            (&FLOOR_Z, json!(-6.0)),
+            (&STEPDOWN, json!(5.0)),
+            (&STEPOVER, json!(1.7)),
+            (&LEAVE_WALLS, json!(0.42)),
+            (&LEAVE_FLOORS, json!(0.16)),
+            (&ENGAGEMENT, json!(16.0)),
         ];
+        let cut_direction = json!("conventional");
         let pocket = job
             .add_operation(
                 "pocket",
                 &setup,
                 OperationTargets::default(),
                 None,
-                requested
+                requested_numbers
                     .iter()
-                    .map(|(key, value)| (key.to_string(), value.clone()))
+                    .map(|(param, value)| (param.key().to_string(), value.clone()))
+                    .chain([(CUT_DIRECTION.key().to_string(), cut_direction.clone())])
                     .collect(),
             )
             .unwrap();
@@ -346,14 +352,25 @@ mod parameter_tests {
             .find(|op| op.id == pocket)
             .unwrap();
         assert_eq!(operation.kind, "roughing");
-        assert_eq!(operation.params["strategy"]["value"], "pocket");
+        assert_eq!(
+            STRATEGY.decode(STRATEGY.get_resolved(&operation.params)),
+            Some("pocket")
+        );
         assert!(
-            parameter(operation, "spindle_rpm").is_some_and(serde_json::Value::is_number),
+            SPINDLE_RPM
+                .decode(parameter(operation, &SPINDLE_RPM))
+                .is_some(),
             "{:?}",
             operation.calculated
         );
-        for (key, expected) in requested {
-            assert_eq!(parameter(operation, key), Some(&expected), "{key}");
+        for (param, expected) in requested_numbers {
+            assert_eq!(
+                parameter(operation, param),
+                Some(&expected),
+                "{}",
+                param.key()
+            );
         }
+        assert_eq!(parameter(operation, &CUT_DIRECTION), Some(&cut_direction));
     }
 }

@@ -192,3 +192,7 @@ pub const REST_OVERLAP: Param<f64> = Param::new(&settings::REST_OVERLAP);
 pub const FINISH_STRATEGY: Param<str> = Param::new(&settings::FINISH_STRATEGY);
 pub const REST_SLOPE: Param<f64> = Param::new(&settings::REST_SLOPE);
 pub const OFFSET_PASSES: Param<usize> = Param::new(&settings::OFFSET_PASSES);
+
+pub const ENGAGEMENT: Param<f64> = Param::new(&settings::ENGAGEMENT);
+pub const STRATEGY: Param<str> = Param::new(&settings::STRATEGY);
+pub const STICKOUT: Param<f64> = Param::new(&settings::STICKOUT);

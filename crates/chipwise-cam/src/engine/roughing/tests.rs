@@ -642,7 +642,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         stock,
         target,
         MaterialSide::for_milling(
-            super::parameter(operation, "cut_direction").and_then(serde_json::Value::as_str)
+            super::CUT_DIRECTION.decode(super::parameter(operation, &super::CUT_DIRECTION))
                 != Some("conventional"),
             SpindleDirection::Cw,
         ),
