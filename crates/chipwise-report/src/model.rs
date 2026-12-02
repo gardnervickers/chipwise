@@ -12,7 +12,8 @@ use crate::format::{
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
-    self, Job, Note, Op, Origin, Param, PostResult, Problem, ReportInput, Setup, Stock, Tool,
+    self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
+    Stock, Tool,
 };
 
 mod program;
@@ -150,6 +151,8 @@ pub struct OpRow {
     pub z: Cell,
     pub lines: String,
     pub time: String,
+    #[serde(flatten)]
+    pub heights: OperationHeights,
     /// Physical rotary positions in degrees, keyed by joint letter.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rotary_index: BTreeMap<String, f64>,
@@ -968,6 +971,7 @@ fn op_row(
         z,
         lines: opt(lines, |(start, end)| format!("{start}–{end}")),
         time: opt(op_time(op), time),
+        heights: OperationHeights::default(),
         rotary_index: rotary_index.clone(),
         notes,
     }
@@ -1695,8 +1699,6 @@ fn setup_page(
     let mut all_timed = true;
     let mut ops = Vec::new();
     let mut disabled = Vec::new();
-    let mut clearance = None;
-    let mut retract = None;
     for (j, op) in setup.ops.iter().enumerate() {
         if !op.enabled {
             disabled.push(format!("{} {}", op_number(op, j), shown(op_name(op))));
@@ -1747,6 +1749,25 @@ fn setup_page(
             },
         );
         let mut row = op_row(input, setup, index, op, j, lines, z_cell);
+        if let Some(section) = section {
+            row.heights = section.heights;
+            let heights = join(
+                [
+                    (
+                        "Safe Z after tool change",
+                        row.heights.safe_z_after_tool_change_mm,
+                    ),
+                    ("Highest clearance Z", row.heights.clearance_z_mm),
+                    ("Highest retract Z", row.heights.retract_z_mm),
+                ]
+                .into_iter()
+                .filter_map(|(label, z)| z.map(|z| format!("{label} {z} mm"))),
+                " · ",
+            );
+            if !heights.is_empty() {
+                row.notes.insert(0, Tagged::new("Work Z", heights));
+            }
+        }
         if let Some(numbers) = section.and_then(|section| section.tool_numbers.as_ref()) {
             row.tool = numbers
                 .iter()
@@ -1797,11 +1818,6 @@ fn setup_page(
                 ),
             ));
         }
-        max(
-            &mut clearance,
-            op.params.number(P::Clearance).or(posted_z.clearance),
-        );
-        max(&mut retract, op.params.number(P::Retract));
         ops.push(row);
     }
     let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
@@ -1948,17 +1964,6 @@ fn setup_page(
             "",
         ),
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
-        Fact::new(
-            "Clearance",
-            join(
-                [
-                    clearance.map_or_else(String::new, |z| format!("Z {} mm", length(z))),
-                    retract.map_or_else(String::new, |z| format!("retract Z {} mm", length(z))),
-                ],
-                " · ",
-            ),
-            "",
-        ),
         Fact::new("Deepest cut", deepest, ""),
     ];
     if setup.fixture == "plate" {

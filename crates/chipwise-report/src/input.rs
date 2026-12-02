@@ -483,8 +483,6 @@ pub(crate) enum ProgramParam {
     ZBottom,
     Depth,
     Stickout,
-    Clearance,
-    Retract,
     Pattern,
     Strategy,
     Angle,
@@ -519,8 +517,6 @@ impl ProgramParam {
             Self::ZBottom => &["zBottom", "bottomZ", "zMin", "bottom"],
             Self::Depth => &["depth"],
             Self::Stickout => &["stickout"],
-            Self::Clearance => &["clearance", "clearanceHeight"],
-            Self::Retract => &["retract", "retractHeight"],
             Self::Pattern => &["pattern"],
             Self::Strategy => &["strategy"],
             Self::Angle => &["angle", "passAngle"],
@@ -735,6 +731,8 @@ pub struct Section {
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
     pub spindle_speeds_rpm: Option<Vec<f64>>,
+    /// Checked work-coordinate heights from the post for this operation.
+    pub heights: OperationHeights,
     pub path_control: Option<PathControl>,
 }
 
@@ -743,6 +741,17 @@ pub struct Section {
 pub struct PathControl {
     pub mode: String,
     pub tolerance_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct OperationHeights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_z_after_tool_change_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retract_z_mm: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]

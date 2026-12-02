@@ -154,11 +154,6 @@
           "detail": ""
         },
         {
-          "label": "Clearance",
-          "value": "Z 27.0 mm · retract Z 4.0 mm",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −25.3 mm (op 3, bore)",
           "detail": ""

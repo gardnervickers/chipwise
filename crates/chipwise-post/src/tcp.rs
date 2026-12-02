@@ -98,6 +98,17 @@ pub struct ToolChange {
     pub number: u32,
 }
 
+/// Work-coordinate heights used by a posted XYZ operation, in millimetres.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct OperationHeights {
+    /// Highest programmed Z for positioning at XY after M6.
+    pub safe_z_after_tool_change_mm: Option<f64>,
+    /// Highest Z held during a lateral rapid outside the M6 entry sequence.
+    pub clearance_z_mm: Option<f64>,
+    /// Highest operation-local withdrawal endpoint, including decoded cycle returns.
+    pub retract_z_mm: Option<f64>,
+}
+
 /// Association of an independently decoded motion with a lowered move.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct DecodedMove {
@@ -202,6 +213,8 @@ pub struct Posted {
     pub decoded_moves: Vec<DecodedMove>,
     /// Distinct spindle speeds during decoded feed motion, indexed by operation.
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
+    /// Programmed XYZ heights indexed by operation.
+    pub operation_heights: Vec<OperationHeights>,
     /// Path control used by each canonical operation.
     pub path_control: Vec<OperationPathControl>,
     /// Jerk-limited program estimate with the read-back path tolerances.
@@ -292,6 +305,7 @@ pub fn post(
     plan.posted.checks = readback.checks;
     plan.posted.decoded_moves = readback.mapping;
     plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
+    plan.posted.operation_heights = readback.operation_heights;
     let mut timing = vec![(0.0_f64, false); plan.moves.len()];
     for motion in &plan.posted.decoded_moves {
         let entry = &mut timing[motion.move_index];

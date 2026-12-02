@@ -157,11 +157,6 @@
           "detail": ""
         },
         {
-          "label": "Clearance",
-          "value": "Z 10.0 mm",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −35.219 mm (op 2, rough3d)",
           "detail": ""

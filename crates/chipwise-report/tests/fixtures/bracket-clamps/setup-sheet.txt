@@ -51,7 +51,6 @@ HOLDING AND ORIGIN
   Vise         -
   Clamps       C1 ctr(0,-42) 25x15 h20 mm | C2 ctr(0,42) 25x15 h20 mm
   Keep-outs    K1 datum pad X -60 to -40 Y 20-40 mm
-  Clearance    Z 27.0 mm | retract Z 4.0 mm
   Deepest cut  Z -25.3 mm (op 3, bore)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)

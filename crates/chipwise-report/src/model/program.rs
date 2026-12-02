@@ -6,10 +6,9 @@ use regex::Regex;
 pub(super) struct SectionZ {
     pub bottom: Option<f64>,
     pub bottom_decimals: usize,
-    pub clearance: Option<f64>,
 }
 
-pub(super) struct ProgramZ(Vec<Option<(f64, bool, usize)>>);
+pub(super) struct ProgramZ(Vec<Option<(f64, usize)>>);
 
 impl ProgramZ {
     pub(super) fn scan(text: &str) -> Self {
@@ -20,7 +19,6 @@ impl ProgramZ {
                 .unwrap()
         });
         let mut absolute = false;
-        let mut rapid = false;
         let mut motion = false;
         let mut mm_per_unit = 1.0;
         Self(
@@ -47,16 +45,9 @@ impl ProgramZ {
                                 91.0 => absolute = false,
                                 20.0 => mm_per_unit = 25.4,
                                 21.0 => mm_per_unit = 1.0,
-                                0.0 => {
-                                    rapid = true;
-                                    motion = true;
-                                }
-                                1.0 | 2.0 | 3.0 | 33.0 | 33.1 | 38.2 | 38.3 | 38.4 | 38.5
+                                0.0 | 1.0 | 2.0 | 3.0 | 33.0 | 33.1 | 38.2 | 38.3 | 38.4 | 38.5
                                 | 73.0 | 76.0 | 81.0 | 82.0 | 83.0 | 84.0 | 85.0 | 86.0 | 87.0
-                                | 88.0 | 89.0 => {
-                                    rapid = false;
-                                    motion = true;
-                                }
+                                | 88.0 | 89.0 => motion = true,
                                 80.0 => motion = false,
                                 // Home moves, offsets, and machine-coordinate positions
                                 // do not supply Z values in the setup work coordinates.
@@ -70,13 +61,9 @@ impl ProgramZ {
                     z.filter(|(v, _)| v.is_finite() && absolute && motion && !skip)
                         // Multiplying inch words by 25.4 can add one decimal place.
                         .map(|(z, decimals)| {
-                            (
-                                z * mm_per_unit,
-                                rapid,
-                                decimals + usize::from(mm_per_unit != 1.0),
-                            )
+                            (z * mm_per_unit, decimals + usize::from(mm_per_unit != 1.0))
                         })
-                        .filter(|(z, _, _)| z.is_finite())
+                        .filter(|(z, _)| z.is_finite())
                 })
                 .collect(),
         )
@@ -91,13 +78,10 @@ impl ProgramZ {
             return SectionZ::default();
         };
         let mut limits = SectionZ::default();
-        for &(z, rapid, decimals) in lines.iter().flatten() {
+        for &(z, decimals) in lines.iter().flatten() {
             if limits.bottom.is_none_or(|bottom| z < bottom) {
                 limits.bottom = Some(z);
                 limits.bottom_decimals = decimals;
-            }
-            if rapid {
-                super::max(&mut limits.clearance, Some(z));
             }
         }
         limits
@@ -122,7 +106,7 @@ mod tests {
         let section = program.section(2, 6);
         assert_eq!(section.bottom, Some(-6.35));
         assert_eq!(section.bottom_decimals, 3);
-        assert_eq!(section.clearance, Some(12.7));
+        assert_eq!(program.section(2, 2).bottom, Some(12.7));
         assert!(program.section(0, 6).bottom.is_none());
         assert!(program.section(3, 7).bottom.is_none());
     }
