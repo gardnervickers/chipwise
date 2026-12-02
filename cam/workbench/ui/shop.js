@@ -2,7 +2,7 @@
 // drawn from the manifest's description of it: where its records come from,
 // which fields to show in which groups, and how a record is chosen for the
 // job or edited.
-import { get, h, num, template } from '../format.js';
+import { get, h, num, sentence, template } from '../format.js';
 
 const n1 = (x) => num(x, 1);
 
@@ -121,7 +121,7 @@ export class Shop {
     for (const group of section.groups) {
       const fields = group.fields.filter((f) => editable || (record[f.key] != null && record[f.key] !== ''));
       if (!fields.length) continue;
-      out += `<div class="sec"><span class="label">${h(group.label)}</span><div class="fields">${fields.map((f) => field(section, f, record, editable)).join('')}</div></div>`;
+      out += `<div class="sec"><span class="label">${h(group.label)}</span><div class="fields">${fields.map((f) => field(section, f, record, editable, this.records(section))).join('')}</div></div>`;
     }
     if (section.rack) {
       const ops = this.usedBy(record);
@@ -134,13 +134,23 @@ export class Shop {
   }
 }
 
-function field(section, f, record, editable) {
+// Choices listed by the manifest, or {from:'records'}: the values the
+// section's records already carry.
+function choicesOf(f, records) {
+  if (Array.isArray(f.choices)) return f.choices;
+  if (f.choices?.from !== 'records') return [];
+  const seen = [...new Set(records.map((r) => r[f.key]).filter((v) => v != null && v !== ''))].sort();
+  return seen.map((value) => ({value, label:sentence(String(value))}));
+}
+
+function field(section, f, record, editable, records = []) {
   const id = `shop-${section.id}-${f.key}`;
   const value = record[f.key];
   const wide = f.wide ? ' wide' : '';
   if (f.type === 'choice') {
-    const known = (f.choices ?? []).some((c) => c.value === value);
-    const options = [...(known || value == null ? [] : [{value, label:value}]), ...(f.choices ?? [])];
+    const list = choicesOf(f, records);
+    const known = list.some((c) => c.value === value);
+    const options = [...(known || value == null ? [] : [{value, label:sentence(String(value))}]), ...list];
     return `<div class="fld${wide}"><label for="${id}">${h(f.label)}</label><select id="${id}" data-k="${h(f.key)}" ${editable ? '' : 'disabled'}>
       ${options.map((c) => `<option value="${h(c.value)}" ${c.value === value ? 'selected' : ''}>${h(c.label)}</option>`).join('')}</select></div>`;
   }

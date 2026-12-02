@@ -72,6 +72,10 @@ fn values(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+/// Kinds of the generic picks every part has: a single face, and one edge.
+pub(crate) const FACE: &str = "face";
+pub(crate) const EDGE: &str = "edge";
+
 pub(crate) fn feature_kind(family: &str) -> Option<&str> {
     Some(match family {
         // A pattern already contains individually counted holes.
@@ -290,7 +294,7 @@ pub(crate) fn features(
         }
         let name = face_name(face);
         result.push(json!({
-            "id":id, "kind":"face", "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
+            "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         }));
@@ -374,7 +378,7 @@ pub(crate) fn features(
             str::to_owned,
         );
         result.push(json!({
-            "id":edge_id(index), "kind":"edge", "name":name, "z":z, "size":length,
+            "id":edge_id(index), "kind":EDGE, "name":name, "z":z, "size":length,
             "dia":hole_edge_diameters[&native_id], "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(),
             "vertices":part.mesh["edge_vertices"][index],
             "points":polyline.into_iter().map(|p| frame.work(p)).collect::<Vec<_>>(),

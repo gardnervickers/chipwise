@@ -234,7 +234,7 @@ fn entity_kinds() -> Value {
             "label": "Machine",
             "summary": "{profile}",
             "fields": [
-                with(field("profile","Machine","choice","machine.profileId",settings("machine.profileId")),
+                with(field("machineProfile","Machine","choice","machine.profileId",settings("machine.profileId")),
                     json!({"library":"machines","scope":"job"})),
                 with(field("post","Post","choice","post",settings("post")), json!({"library":"posts","scope":"job"})),
                 with(field("coolant","Coolant","choice","coolant",settings("coolant")), json!({"scope":"job",
@@ -277,24 +277,29 @@ fn entity_kinds() -> Value {
     })
 }
 
-/// Labels and dimension templates for recognized features. `address` says how
-/// a toolpath targets one (by feature id, by its faces, or as an edge);
-/// `generic` kinds lose to a specific feature when both own the picked face.
+/// Labels and dimension templates for recognized features. A kind whose name
+/// a toolpath kind shares is named by its analysis family instead, mapped the
+/// same way the feature list maps it. `address` says how a toolpath targets one (by
+/// feature id, by its faces, or as an edge); `generic` kinds lose to a
+/// specific feature when both own the picked face.
 fn feature_kinds() -> Value {
-    let kind = |id: &str, label: &str, dimensions: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":"features","generic":false});
+    let kind = |name: &str, label: &str, dimensions: &str| {
+        let id = crate::geometry::feature_kind(name).unwrap_or(name);
+        json!({"id":id,"label":label,"dimensions":dimensions,"address":"features","generic":false})
+    };
     let generic = |id: &str, label: &str, dimensions: &str, address: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":address,"generic":true});
     json!([
         kind("hole", "Hole", "Ø{dia} · {depth} deep"),
-        kind("pocket", "Pocket", "{depth} deep"),
-        kind("slot", "Slot", "{size} wide · {depth} deep"),
-        kind("boss", "Boss", "{size}"),
+        kind("open_pockets", "Pocket", "{depth} deep"),
+        kind("slots", "Slot", "{size} wide · {depth} deep"),
+        kind("bosses", "Boss", "{size}"),
         kind("step_level", "Step", "floor at Z{z}"),
         kind("through_step", "Through step", "floor at Z{z}"),
         kind("riser", "Riser", "top at Z{z}"),
-        kind("chamfer", "Chamfer", "at Z{z}"),
+        kind("oriented_chamfers", "Chamfer", "at Z{z}"),
         kind("fillet", "Fillet", "at Z{z}"),
-        generic("face", "Face", "at Z{z}", "faces"),
-        generic("edge", "Edge", "", "edges"),
+        generic(crate::geometry::FACE, "Face", "at Z{z}", "faces"),
+        generic(crate::geometry::EDGE, "Edge", "", "edges"),
     ])
 }
 
@@ -305,17 +310,9 @@ fn feature_kinds() -> Value {
 fn shop_sections() -> Value {
     let f = |key: &str, label: &str, unit: &str| json!({"key":key,"label":label,"unit":unit,"type":"number"});
     let text = |key: &str, label: &str| json!({"key":key,"label":label,"unit":"","type":"text"});
-    let tool_types = choices(&[
-        ("end_mill", "End mill"),
-        ("bull_mill", "Bull nose mill"),
-        ("ball_mill", "Ball mill"),
-        ("face_mill", "Face mill"),
-        ("chamfer_mill", "Chamfer mill"),
-        ("drill", "Drill"),
-        ("spot_drill", "Spot drill"),
-        ("tap", "Tap"),
-        ("thread_mill", "Thread mill"),
-    ]);
+    // Tool types are the ones the job's tools already carry, so the list
+    // follows the catalog instead of a second copy here.
+    let tool_types = json!({"from": "records"});
     json!([
         {
             "id": "machines", "label": "Machines", "new": null,
