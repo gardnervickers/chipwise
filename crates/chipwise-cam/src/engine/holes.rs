@@ -28,6 +28,7 @@ use chipwise_ops_prismatic::holes::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::{Operation, fixtures::DrillBreakthrough, timing};
 
@@ -78,27 +79,30 @@ impl NextPlanner for Planner {
             ));
         }
         let selection = selection(operation).map_err(invalid)?;
-        let number = |key: &str| optional_number(operation, key).map_err(invalid);
-        let positive = |key| {
-            number(key)?
-                .filter(|value| *value > 0.0)
-                .ok_or_else(|| invalid(format!("Supply a positive {key} for hole making.")))
+        let number = |param: &Param<f64>| optional_number(operation, param).map_err(invalid);
+        let positive = |param: &Param<f64>| {
+            number(param)?.filter(|value| *value > 0.0).ok_or_else(|| {
+                invalid(format!(
+                    "Supply a positive {} for hole making.",
+                    param.key()
+                ))
+            })
         };
-        let rpm = positive("spindle_rpm")?.round();
+        let rpm = positive(&params::SPINDLE_RPM)?.round();
         if rpm <= 0.0 {
             return Err(invalid("Spindle speed rounds to zero RPM.".into()));
         }
-        let feed = positive("feed_mm_min")?;
-        let plunge = number("plunge_mm_min")?.unwrap_or(feed);
-        let dwell = number("dwell_s")?
-            .or(number("dwell")?)
+        let feed = positive(&params::FEED)?;
+        let plunge = number(&params::PLUNGE)?.unwrap_or(feed);
+        let dwell = number(&params::DWELL)?
+            .or(number(&params::LEGACY_DWELL)?)
             .filter(|seconds| *seconds != 0.0);
-        let peck = number("peck_mm")?.filter(|distance| *distance != 0.0);
-        let chip_break = number("chip_break_mm")?;
+        let peck = number(&params::PECK)?.filter(|distance| *distance != 0.0);
+        let chip_break = number(&params::CHIP_BREAK)?;
         let (peck, chip_break, dwell, bore_stop) =
             cycle_parameters(operation, kind, peck, chip_break, dwell).map_err(invalid)?;
-        let helix_pitch = number("helix_pitch_mm")?.or(number("stepdown_mm")?);
-        let clearance = number("clearance_z_mm")?;
+        let helix_pitch = number(&params::HELIX_PITCH)?.or(number(&params::STEPDOWN)?);
+        let clearance = number(&params::CLEARANCE)?;
         let point_angle = tool["point_angle"].as_f64().map(f64::to_radians);
         let stock_bottom = input.operation_setup["stock"]["min"][2]
             .as_f64()
@@ -107,10 +111,10 @@ impl NextPlanner for Planner {
         let features = hole_features(input.part);
         let mut candidates = Vec::new();
         let mut tap_pilot = None;
-        let breakthrough = number("breakthrough_mm")?.unwrap_or(1.0);
+        let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
         let axial_stock = axial_stock(operation).map_err(invalid)?;
-        let radial_stock = number("radial_allowance_mm")?
-            .or(number("stock_to_leave_mm")?)
+        let radial_stock = number(&params::LEAVE_WALLS)?
+            .or(number(&params::STOCK_TO_LEAVE)?)
             .unwrap_or(0.0);
         for group in regions(geometry) {
             let Some(centers) = group["centers"].as_array() else {
@@ -243,7 +247,7 @@ impl NextPlanner for Planner {
             kind,
             tool_diameter_mm: tool_diameter,
             point_angle_rad: point_angle,
-            spot_diameter_mm: number("spot_diameter_mm")?,
+            spot_diameter_mm: number(&params::SPOT_DIAMETER)?,
             peck_mm: peck,
             chip_break_mm: chip_break,
             dwell_s: dwell,
@@ -256,14 +260,14 @@ impl NextPlanner for Planner {
                 tool["pitch_mm"].as_f64()
             },
             tap_pilot_diameter_mm: tap_pilot,
-            tap_lead_mm: number("tap_lead_mm")?,
+            tap_lead_mm: number(&params::TAP_LEAD)?,
             thread_mill,
             helix_pitch_mm: helix_pitch,
-            bore_finish_allowance_mm: number("bore_finish_allowance_mm")?,
+            bore_finish_allowance_mm: number(&params::BORE_FINISH_ALLOWANCE)?,
             breakthrough_mm: breakthrough,
             axial_stock_mm: axial_stock,
             radial_stock_mm: radial_stock,
-            retract_mm: number("retract_mm")?.unwrap_or(retract),
+            retract_mm: number(&params::RETRACT_DISTANCE)?.unwrap_or(retract),
             initial_clearance_mm: clearance,
         };
         let stock_top = input.operation_setup["stock"]["max"][2]
@@ -376,7 +380,9 @@ impl NextPlanner for Planner {
             }
             if let Some(settings) = &mut thread_mill {
                 if selected.iter().any(|(_, left, _)| !left)
-                    || parameter(operation, "thread_hand").is_some_and(|value| value != "left")
+                    || parameter(operation, &params::THREAD_HAND).is_some_and(|value| {
+                        params::THREAD_HAND.decode(Some(value)) != Some("left")
+                    })
                 {
                     return Err(invalid(
                         "Select one thread hand per machining operation.".into(),
@@ -565,7 +571,7 @@ pub(crate) fn breakthroughs(
     let part_bottom = setup["part_bounds"]["min"][2].as_f64();
     let diameter = tool["diameter"].as_f64()?;
     let point_angle = tool["point_angle"].as_f64().map(f64::to_radians);
-    let breakthrough = optional_number(operation, "breakthrough_mm")
+    let breakthrough = optional_number(operation, &params::BREAKTHROUGH)
         .ok()?
         .unwrap_or(1.0);
     let axial_stock = axial_stock(operation).ok()?;
@@ -611,7 +617,7 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
     Ok(match operation.kind.as_str() {
         "spot" | "spot_drill" => HoleKind::SpotDrill,
         "tap" | "tapping"
-            if operation.overrides.get("tap_mode").and_then(Value::as_str)
+            if params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()))
                 == Some("threadMill") =>
         {
             HoleKind::ThreadMill
@@ -630,40 +636,45 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
     })
 }
 
-fn parameter<'a>(operation: &'a Operation, key: &str) -> Option<&'a Value> {
+fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
     operation
         .overrides
-        .get(key)
-        .or_else(|| operation.params[key].get("value"))
-        .or_else(|| operation.calculated.as_ref()?.get(key))
+        .get(param.key())
+        .or_else(|| param.get_resolved(&operation.params))
+        .or_else(|| param.get(operation.calculated.as_ref()?))
         .filter(|value| !value.is_null())
 }
 
-fn optional_number(operation: &Operation, key: &str) -> Result<Option<f64>, String> {
-    parameter(operation, key)
+fn optional_number(operation: &Operation, param: &Param<f64>) -> Result<Option<f64>, String> {
+    parameter(operation, param)
         .map(|value| {
-            value
-                .as_f64()
-                .filter(|number| number.is_finite())
-                .ok_or_else(|| format!("Supply a finite {key}."))
+            param
+                .decode(Some(value))
+                .ok_or_else(|| format!("Supply a finite {}.", param.key()))
         })
         .transpose()
 }
 
 fn thread_mill_parameters(operation: &Operation, tool: &Value) -> Result<ThreadMill, String> {
-    let passes = |key: &str, default| {
-        parameter(operation, key).map_or(Ok(default), |value| {
-            value
-                .as_u64()
-                .and_then(|count| usize::try_from(count).ok())
-                .ok_or_else(|| format!("Supply a whole number for {key}."))
+    let passes = |param: &Param<usize>, default| {
+        parameter(operation, param).map_or(Ok(default), |value| {
+            param
+                .decode(Some(value))
+                .ok_or_else(|| format!("Supply a whole number for {}.", param.key()))
         })
     };
-    let choice = |key: &str, default, alternate| match parameter(operation, key) {
-        None => Ok(false),
-        Some(value) if value == default => Ok(false),
-        Some(value) if value == alternate => Ok(true),
-        Some(_) => Err(format!("Supply {default} or {alternate} for {key}.")),
+    let choice = |param: &Param<str>, default, alternate| {
+        let Some(value) = parameter(operation, param) else {
+            return Ok(false);
+        };
+        match param.decode(Some(value)) {
+            Some(name) if name == default => Ok(false),
+            Some(name) if name == alternate => Ok(true),
+            _ => Err(format!(
+                "Supply {default} or {alternate} for {}.",
+                param.key()
+            )),
+        }
     };
     let form = match tool["thread_form"].as_str() {
         Some("single_point") => ThreadMillForm::SinglePoint,
@@ -673,10 +684,10 @@ fn thread_mill_parameters(operation: &Operation, tool: &Value) -> Result<ThreadM
         Some(_) => return Err("Choose a single_point or multi_form thread mill.".into()),
     };
     Ok(ThreadMill {
-        radial_passes: passes("radial_passes", 1)?,
-        spring_passes: passes("spring_passes", 0)?,
-        top_down: choice("thread_direction", "bottom_up", "top_down")?,
-        left_hand: choice("thread_hand", "right", "left")?,
+        radial_passes: passes(&params::RADIAL_PASSES, 1)?,
+        spring_passes: passes(&params::THREAD_SPRING_PASSES, 0)?,
+        top_down: choice(&params::THREAD_DIRECTION, "bottom_up", "top_down")?,
+        left_hand: choice(&params::THREAD_HAND, "right", "left")?,
         form,
     })
 }
@@ -688,12 +699,12 @@ fn cycle_parameters(
     chip_break: Option<f64>,
     dwell: Option<f64>,
 ) -> Result<(Option<f64>, Option<f64>, Option<f64>, bool), String> {
-    let cycle = parameter(operation, "cycle").unwrap_or(&Value::Null);
+    let cycle = parameter(operation, &params::CYCLE).unwrap_or(&Value::Null);
     let name = if cycle.is_null() {
         "auto".into()
     } else {
-        cycle
-            .as_str()
+        params::CYCLE
+            .decode(Some(cycle))
             .ok_or("Supply a cycle name such as G81 or G83.")?
             .to_ascii_lowercase()
     };
@@ -778,13 +789,13 @@ impl Dimensions {
         } else {
             top - floor.ok_or("Hole geometry needs a bottom level.")?
         };
-        let selected_floor = explicit_number(operation, "floor_z_mm")?;
+        let selected_floor = explicit_number(operation, &params::FLOOR_Z)?;
         let thread_pitch = group["pitch"].as_f64();
         let thread = if matches!(kind, HoleKind::Tapping | HoleKind::ThreadMill)
             && (group["thread_depth_mm"].is_number() || kind == HoleKind::ThreadMill)
         {
             let pitch_mm = thread_pitch.ok_or("Recognized thread geometry needs a pitch.")?;
-            if explicit_number(operation, "pitch_mm")?
+            if explicit_number(operation, &params::PITCH)?
                 .is_some_and(|requested| (requested - pitch_mm).abs() > 1e-6)
             {
                 return Err("The requested pitch differs from the recognized thread pitch.".into());
@@ -813,7 +824,7 @@ impl Dimensions {
             && selected_floor
                 .zip(floor)
                 .is_none_or(|(selected, exit)| selected <= exit);
-        let explicit_tip = explicit_number(operation, "depth_z_mm")?;
+        let explicit_tip = explicit_number(operation, &params::DEPTH_Z)?;
         let depth = selected_floor.map_or(depth, |floor| top - floor);
         let mut tip_depth = explicit_tip.map(|tip| top - tip);
         let tip_length = point_angle.map_or(0.0, |angle| tool_diameter / 2.0 / (angle / 2.0).tan());
@@ -894,29 +905,29 @@ impl Dimensions {
         Ok(self.compatible(kind, diameter, tolerance)
             || kind == HoleKind::Drilling
                 && self.diameter > diameter
-                && optional_number(operation, "pilot_diameter_mm")?
+                && optional_number(operation, &params::PILOT_DIAMETER)?
                     .is_some_and(|pilot| (pilot - diameter).abs() <= 1e-6))
     }
 }
 
-fn explicit_number(operation: &Operation, key: &str) -> Result<Option<f64>, String> {
-    if operation.overrides.contains_key(key) {
-        optional_number(operation, key)
+fn explicit_number(operation: &Operation, param: &Param<f64>) -> Result<Option<f64>, String> {
+    if operation.overrides.contains_key(param.key()) {
+        optional_number(operation, param)
     } else {
         Ok(None)
     }
 }
 
 fn axial_stock(operation: &Operation) -> Result<f64, String> {
-    Ok(optional_number(operation, "bottom_allowance_mm")?
-        .or(optional_number(operation, "stock_to_leave_mm")?)
+    Ok(optional_number(operation, &params::LEAVE_FLOORS)?
+        .or(optional_number(operation, &params::STOCK_TO_LEAVE)?)
         .unwrap_or(0.0))
 }
 
 fn selection(operation: &Operation) -> Result<Selection, String> {
     let mut select: Selection = operation
         .overrides
-        .get("selection")
+        .get(params::SELECTION.key())
         .map(|value| serde_json::from_value(value.clone()))
         .transpose()
         .map_err(|error| format!("Invalid hole selection: {error}"))?
