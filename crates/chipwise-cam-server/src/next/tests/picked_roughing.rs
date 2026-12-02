@@ -4,7 +4,7 @@ use chipwise_toolpath::{MoveKind, Span};
 
 use super::{
     BRACKET, Body, Duration, Request, ServiceExt, bottom_roughing::posted_replay, call, create_job,
-    request, timeout, to_bytes, upload,
+    request, submit_step, timeout, to_bytes, upload, wait_for_plan_with_deadline,
 };
 use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
@@ -127,6 +127,91 @@ async fn bracket_open_pocket_post_ops() {
 #[tokio::test]
 async fn manifold_bottom_pocket_post_ops() {
     check_pocket(&BOTTOM, false).await;
+}
+
+#[tokio::test]
+async fn manifold_smoke_wb1_recovery_reports_holder_contact_and_cuts_shallow_pocket() {
+    // Leila's v4 save, reduced to the facing and two roughing operations.
+    // The attempted pocket edit was rejected and did not alter the saved scope.
+    const RECOVERY: &str = "c6d83f9d-14d7-4d95-8c19-8f7ce25af024";
+    let draft: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/smoke-wb1-manifold-recovery.chipwise.json"
+    ))
+    .unwrap();
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let job = submit_step(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
+    let plan = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(300)).await;
+    let top = plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["id"] == DEEP.setup)
+        .unwrap();
+    let op = top["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == RECOVERY)
+        .unwrap();
+    assert_eq!(op["toolId"], "em6", "{op}");
+    assert_eq!(op["params"]["stickout"]["value"], 28.0, "{op}");
+    assert_eq!(op["status"], "refused", "{op}");
+    let refusal = &op["refusal"];
+    assert_eq!(refusal["code"], "tool_clearance", "{refusal}");
+    assert_eq!(refusal["component"], "holder", "{refusal}");
+    assert_eq!(
+        refusal["contactAt"],
+        json!({"frame":"setup", "xyz":[2.0, 2.0, -1.0]}),
+        "{refusal}"
+    );
+    assert!(
+        refusal["penetrationMm"].as_f64().unwrap() > 0.0,
+        "{refusal}"
+    );
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("limit this cut to shallower pockets"),
+        "{refusal}"
+    );
+    let (_, planned) = committed(&state, &job);
+    assert!(
+        planned
+            .programs
+            .iter()
+            .flat_map(|setup| &setup.toolpaths)
+            .all(|path| path.op.0 != RECOVERY)
+    );
+
+    let target = json!({"features":[CLOSED.feature]});
+    let edited = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{RECOVERY}"),
+        json!({"rev":plan["rev"], "targets":target}),
+        StatusCode::OK,
+    )
+    .await;
+    let op = &edited["op"];
+    assert_eq!(op["targets"], target, "{op}");
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["floorZ"]["value"], -16.0, "{op}");
+    assert_eq!(op["params"]["stickout"]["value"], 22.0, "{op}");
+    let (part, planned) = committed(&state, &job);
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == DEEP.setup)
+        .unwrap();
+    let index = program
+        .toolpaths
+        .iter()
+        .position(|path| path.op.0 == RECOVERY)
+        .unwrap();
+    let (_, replay) = posted_replay(&part, &planned, program, 0.25);
+    check_bore_replay(&replay.sweep, index, "Manifold shallow-pocket recovery");
 }
 
 #[tokio::test]
