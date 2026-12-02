@@ -1,3 +1,5 @@
+// The tap inspector can repurpose a legacy mode slot and retain saved milling
+// readouts as extras. Those choices depend on the operation's parameter records.
 const isMilling = (op) => op.params?.tapMode?.value === 'threadMill';
 const millingFields = ['threadDirection', 'threadHand', 'radialPasses', 'springPasses'];
 

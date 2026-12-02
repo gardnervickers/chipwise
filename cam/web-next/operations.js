@@ -1,6 +1,6 @@
 import { activeOp, allOps, blocksPosting, button, calculatedValue, check, choices, displayNumber, featureLabel, field, filters, fmt, h, hint, link, nameFor, note, opState, operationTool, problemList, quantity, refusalSetupPoint, section, selectionProblems, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
 
-import { isDedicatedExtra, operationKind, strategyHooks } from './strategies/index.js';
+import { isDedicatedExtra, matchesVisibility, operationKind, strategyHooks } from './strategies/index.js';
 import { axisPatch } from './axis-panel.js';
 import { geometryControls, geometryDraft, geometryPatch, geometryRows, geometrySummary } from './geometry-panels.js';
 import { wearControls, wearPatch, wearSummary } from './wear.js';
@@ -243,7 +243,7 @@ export function opPanel(s) {
     </div>`;
   const schema = catalog.schema.fields;
   const hooks = strategyHooks(catalog);
-  const definitions = hooks.field ? schema.map((f) => hooks.field(op,f,schema)).filter(Boolean) : schema;
+  const definitions = hooks.field ? schema.map((f) => hooks.field(op,f,schema,matchesVisibility)).filter(Boolean) : schema;
   const fields = Object.fromEntries(definitions.map((f) => [f.key,f]));
   const panel = Object.fromEntries(definitions.filter((f) => f.tier === 'panel').map((f) => [f.key,f]));
   const param = (f) => f.type === 'bool' ? booleanParameter(op,f) : parameter(op,f,hooks);

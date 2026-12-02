@@ -274,14 +274,39 @@ fn operation_schema(choice: &Value) -> Value {
             } else {
                 field.unit.as_str()
             };
-            json!({
+            let mut schema_field = json!({
                 "key":field.client, "native":native, "label":label, "unit":display_unit,
                 "type":input_type, "valueKind":value_kind, "choices":choices, "default":default,
                 "tier":tier, "editable":rows(editable).any(|key| key == field.client),
-            })
+                "family":field.family.as_str(),
+            });
+            if let Some(widget) = field.widget {
+                schema_field["widget"] = json!(widget.as_str());
+            }
+            if let Some(predicate) = strategy.visibility(field) {
+                schema_field["visibleWhen"] = schema_visibility(predicate);
+            }
+            schema_field
         })
         .collect::<Vec<_>>();
-    json!({"fields":fields,"capabilities":schema_capabilities(&strategy.capabilities)})
+    json!({
+        "fields":fields,
+        "capabilities":schema_capabilities(&strategy.capabilities),
+        "app_supported":schema_cells(strategy.app_supported),
+    })
+}
+
+fn schema_visibility(predicate: spec::VisibleWhen) -> Value {
+    use spec::VisibleWhen;
+
+    match predicate {
+        VisibleWhen::Equals { key, value } => json!({"key":key,"equals":value}),
+        VisibleWhen::In { key, values } => json!({"key":key,"in":values}),
+        VisibleWhen::Truthy { key } => json!({"key":key,"truthy":true}),
+        VisibleWhen::All(predicates) => {
+            json!({"all":predicates.iter().copied().map(schema_visibility).collect::<Vec<_>>()})
+        }
+    }
 }
 
 fn schema_value_kind(kind: spec::ValueKind) -> (&'static str, &'static str) {
@@ -309,8 +334,12 @@ fn schema_capabilities(capabilities: &spec::Capabilities) -> Value {
         "RestRough" => "rest-rough".to_owned(),
         _ => library.to_ascii_lowercase(),
     });
-    let supported = capabilities
-        .supported
+    let supported = schema_cells(capabilities.supported);
+    json!({"library":library,"supported":supported})
+}
+
+fn schema_cells(cells: &[(spec::ChartKind, spec::AxisMode, spec::Machine)]) -> Vec<Value> {
+    cells
         .iter()
         .map(|(chart, axis, machine)| {
             let chart = match chart {
@@ -329,8 +358,7 @@ fn schema_capabilities(capabilities: &spec::Capabilities) -> Value {
             };
             json!({"chart":chart,"axis":axis,"machine":machine})
         })
-        .collect::<Vec<_>>();
-    json!({"library":library,"supported":supported})
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
