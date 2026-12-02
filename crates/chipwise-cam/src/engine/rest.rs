@@ -317,3 +317,6 @@ fn rest_notes(notes: &[RestNote]) -> Value {
     }).collect();
     json!({"restNotes": notes})
 }
+
+#[cfg(test)]
+mod params_tests;
