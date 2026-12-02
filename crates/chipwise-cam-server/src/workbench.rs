@@ -22,6 +22,8 @@ use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 mod issues;
 #[path = "workbench/proposals.rs"]
 mod proposals;
+#[path = "workbench/shop.rs"]
+mod shop;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -29,6 +31,7 @@ pub(super) fn router() -> Router<Arc<App>> {
         .route("/api/jobs/{id}/proposals", post(proposals::proposals))
         .route("/api/jobs/{id}/commands", post(commands))
         .route("/api/jobs/{id}/issues", get(issues::issues))
+        .merge(shop::router())
         .route("/wb", get(|| async { Redirect::permanent("/wb/") }))
         .route("/wb/", get(|| async { asset("index.html") }))
         .route(
@@ -314,21 +317,32 @@ fn shop_sections() -> Value {
     // Tool types are the ones the job's tools already carry, so the list
     // follows the catalog instead of a second copy here.
     let tool_types = json!({"from": "records"});
+    let machine_fields: Vec<&str> = std::iter::once("name")
+        .chain(shop::MACHINE_OVERRIDES.iter().copied())
+        .collect();
     json!([
         {
             "id": "machines", "label": "Machines", "new": null,
-            "list": {"library": "machines"}, "title": "{name}",
+            "list": {"library": "machines", "store": "machines"}, "title": "{name}",
             "summary": "{travelX} × {travelY} × {travelZ} · {toolSlots} tools",
             "current": "machine.profileId",
-            "use": {"route": "settings", "path": "machine.profileId", "label": "Use for this job"},
+            // A saved machine is a library machine plus the overrides a job
+            // can carry; using it writes both into the job's machine settings.
+            "use": {"route": "settings", "path": "machine.profileId", "label": "Use for this job",
+                "base": "base", "overrides": {"path": "machine", "fields": shop::MACHINE_OVERRIDES}},
+            "store": {"route": "/api/shop/machines/{id}", "base": "base",
+                "fields": machine_fields,
+                "copy": "Save a copy you can edit", "delete": "Remove from the shop",
+                "mine": "Saved in your shop. Jobs using it get these spindle and feed limits."},
             "drawing": "machine",
             "note": "Jobs check travel, spindle and tool slots against this machine.",
             "groups": [
                 {"label": "Travel", "fields": [f("travelX","X","mm"), f("travelY","Y","mm"), f("travelZ","Z","mm")]},
-                {"label": "Spindle", "fields": [f("rpmMax","Max speed","rpm"), f("rpmMin","Min speed","rpm"), f("powerKw","Power","kW")]},
+                {"label": "Spindle", "fields": [f("rpmMax","Max speed","rpm"), f("rpmMin","Min speed","rpm"), f("powerKw","Power","kW"),
+                    json!({"key":"rigidTap","label":"Rigid tapping","unit":"","type":"bool"})]},
                 {"label": "Motion", "fields": [f("rapid","Rapid","mm/min"), f("maxFeed","Max cutting feed","mm/min")]},
                 {"label": "Tool change", "fields": [f("toolSlots","Slots",""), f("toolChangeSeconds","Change time","s")]},
-                {"label": "About", "fields": [with(text("description","Description"), json!({"wide":true}))]},
+                {"label": "About", "fields": [with(text("name","Name"), json!({"wide":true})), with(text("description","Description"), json!({"wide":true}))]},
             ],
         },
         {

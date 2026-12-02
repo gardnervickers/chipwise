@@ -48,10 +48,11 @@ pub(crate) fn collect(snapshot: &Value, verification: Option<&Value>) -> Vec<Val
         .flatten()
         .collect();
     let at = |problem: &Value| {
-        problem["xyz"]
-            .is_array()
-            .then(|| json!({"setup":problem["setup"], "xyz":problem["xyz"]}))
-            .unwrap_or(Value::Null)
+        if problem["xyz"].is_array() {
+            json!({"setup":problem["setup"], "xyz":problem["xyz"]})
+        } else {
+            Value::Null
+        }
     };
     for blocker in snapshot["readiness"]["blockers"]
         .as_array()

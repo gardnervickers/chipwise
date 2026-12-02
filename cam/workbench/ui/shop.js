@@ -7,13 +7,14 @@ import { get, h, num, sentence, template } from '../format.js';
 const n1 = (x) => num(x, 1);
 
 export class Shop {
-  constructor(el, {manifest, onUse, onSave, onCreate, onClose}) {
+  constructor(el, {manifest, onUse, onSave, onCreate, onClose, onStore, onCopy, onRemove}) {
     this.el = el;
     this.manifest = manifest;
     this.sections = manifest.data.shop ?? [];
     this.tab = this.sections.find((s) => s.rack)?.id ?? this.sections[0]?.id;
     this.sel = {};
     this.job = null;
+    this.store = {};
     el.addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -21,6 +22,8 @@ export class Shop {
       else if (b.dataset.pick != null) { this.sel[this.tab] = b.dataset.pick; this.render(); }
       else if (b.dataset.use != null) onUse(this.section, this.current());
       else if (b.dataset.create != null) onCreate(this.section, this.current());
+      else if (b.dataset.copy != null) onCopy?.(this.section, this.current());
+      else if (b.dataset.remove != null) onRemove?.(this.section, this.current());
       else if (b.id === 'shopx') onClose();
     });
     el.addEventListener('change', (e) => {
@@ -28,10 +31,16 @@ export class Shop {
       if (!key) return;
       const field = this.section.groups.flatMap((g) => g.fields).find((f) => f.key === key);
       const raw = e.target.value;
-      const value = field.type === 'number' ? (raw.trim() === '' ? null : Number(raw)) : raw;
+      const value = field.type === 'bool' ? e.target.checked : field.type === 'number' ? (raw.trim() === '' ? null : Number(raw)) : raw;
       if (field.type === 'number' && value != null && !(Number.isFinite(value) && value >= 0)) { this.render(); return; }
-      onSave(this.section, this.current(), {[key]:value});
+      const record = this.current();
+      (record?.mine && this.section.store ? onStore : onSave)?.(this.section, record, {[key]:value});
     });
+    el.addEventListener('focusout', () => setTimeout(() => {
+      if (!this.stale || this.el.contains(document.activeElement?.closest?.('[data-k]') ?? null)) return;
+      this.stale = false;
+      this.render();
+    }));
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
       if (e.key === 'Enter' && e.target.dataset.k) e.target.blur();
@@ -52,10 +61,17 @@ export class Shop {
   hide() { this.el.hidden = true; }
 
   // Records of a section, from a library or from the job.
+  // Records saved in the shop come first, then the library's.
   records(section = this.section) {
-    if (section.list?.library) return this.manifest.library(section.list.library);
+    const mine = section.list?.store ? this.store[section.list.store] ?? [] : [];
+    if (section.list?.library) return [...mine, ...this.manifest.library(section.list.library)];
     if (section.list?.job) return get(this.job, section.list.job) ?? [];
-    return [];
+    return mine;
+  }
+
+  setStore(store) {
+    this.store = store ?? {};
+    if (this.open) this.render();
   }
 
   current() {
@@ -67,10 +83,23 @@ export class Shop {
   // Which records this job uses: the chosen one, or tools its toolpaths pick.
   inJob(section) {
     if (!this.job) return [];
-    if (section.current) return [get(this.job.settings, section.current)].filter(Boolean);
+    if (section.current) return this.chosen(section);
     const used = new Set();
     for (const setup of this.job.setups) for (const op of setup.ops) if (op.enabled !== false && op.toolId) used.add(op.toolId);
     return this.records(section).filter((r) => used.has(r.id)).map((r) => r.id);
+  }
+
+  // The record this job uses. With overrides, a saved record matches when the
+  // job carries exactly its base and overrides; a library record when it
+  // carries none.
+  chosen(section) {
+    const id = get(this.job.settings, section.current);
+    const over = section.use?.overrides;
+    if (!over) return [id].filter(Boolean);
+    const carried = get(this.job.settings, over.path) ?? {};
+    const same = (r) => over.fields.every((f) => (r?.[f] ?? null) === (carried[f] ?? null));
+    if (over.fields.every((f) => carried[f] == null)) return [id].filter(Boolean);
+    return this.records(section).filter((r) => r.mine && r[section.use.base] === id && same(r)).map((r) => r.id).slice(0, 1);
   }
 
   usedBy(record) {
@@ -79,9 +108,12 @@ export class Shop {
     return out;
   }
 
+  // A field being typed in keeps its place; the job's news shows once it is left.
   update(job) {
     this.job = job;
-    if (this.open && !this.el.contains(document.activeElement?.closest?.('[data-k]') ?? null)) this.render();
+    if (!this.open) return;
+    if (this.el.contains(document.activeElement?.closest?.('[data-k]') ?? null)) this.stale = true;
+    else this.render();
   }
 
   render() {
@@ -100,7 +132,7 @@ export class Shop {
         ${section.new ? `<button class="snew" data-create>${h(section.new)}</button>` : ''}</div>`;
     } else {
       picker = `<div class="spane slist">${list.map((r) => `<button class="sitem" data-pick="${h(r.id)}" aria-pressed="${r === cur}">
-        <b>${h(label(r))}${badge(r)}</b><small>${h(template(section.summary, r))}</small></button>`).join('')}</div>`;
+        <b>${h(label(r))}${r.mine ? '<em class="mine">YOURS</em>' : ''}${badge(r)}</b><small>${h(template(section.summary, r))}</small></button>`).join('')}</div>`;
     }
     const drawing = cur ? draw(section.drawing, cur) : '';
     const detail = `<div class="spane sdet${drawing ? '' : ' plain'}">${drawing ? `<div class="draw">${drawing}</div>` : ''}
@@ -114,14 +146,21 @@ export class Shop {
   }
 
   form(section, record, inJob) {
+    const store = section.store;
     const editable = Boolean(section.write);
+    const canEdit = (f) => editable || Boolean(record.mine && store?.fields?.includes(f.key));
     let out = `<h2>${h(template(section.title, record) || record.name)}${inJob ? '<em class="injob">IN THIS JOB</em>' : ''}</h2>
       <div class="sub">${h(template(section.summary, record))}</div>`;
-    if (section.use && !inJob) out += `<div class="sec"><button class="btn primary" data-use style="align-self:flex-start">${h(section.use.label ?? 'Use for this job')}</button></div>`;
+    const acts = [];
+    if (section.use && !inJob) acts.push(`<button class="btn primary" data-use>${h(section.use.label ?? 'Use for this job')}</button>`);
+    if (store?.copy && !record.mine) acts.push(`<button class="btn" data-copy>${h(store.copy)}</button>`);
+    if (store?.delete && record.mine) acts.push(`<button class="btn danger" data-remove>${h(store.delete)}</button>`);
+    if (acts.length) out += `<div class="sec"><div class="acts">${acts.join('')}</div></div>`;
+    if (record.mine && store?.mine) out += `<div class="sec"><p class="snote">${h(store.mine)}</p></div>`;
     for (const group of section.groups) {
-      const fields = group.fields.filter((f) => editable || (record[f.key] != null && record[f.key] !== ''));
+      const fields = group.fields.filter((f) => canEdit(f) || (record[f.key] != null && record[f.key] !== ''));
       if (!fields.length) continue;
-      out += `<div class="sec"><span class="label">${h(group.label)}</span><div class="fields">${fields.map((f) => field(section, f, record, editable, this.records(section))).join('')}</div></div>`;
+      out += `<div class="sec"><span class="label">${h(group.label)}</span><div class="fields">${fields.map((f) => field(section, f, record, canEdit(f), this.records(section))).join('')}</div></div>`;
     }
     if (section.rack) {
       const ops = this.usedBy(record);
@@ -153,6 +192,9 @@ function field(section, f, record, editable, records = []) {
     const options = [...(known || value == null ? [] : [{value, label:sentence(String(value))}]), ...list];
     return `<div class="fld${wide}"><label for="${id}">${h(f.label)}</label><select id="${id}" data-k="${h(f.key)}" ${editable ? '' : 'disabled'}>
       ${options.map((c) => `<option value="${h(c.value)}" ${c.value === value ? 'selected' : ''}>${h(c.label)}</option>`).join('')}</select></div>`;
+  }
+  if (f.type === 'bool') {
+    return `<div class="fld${wide}"><label class="check"><input type="checkbox" id="${id}" data-k="${h(f.key)}" ${value ? 'checked' : ''} ${editable ? '' : 'disabled'}> ${h(f.label)}</label></div>`;
   }
   if (!editable) {
     const shown = f.type === 'number' ? `${num(value, 2)}${f.unit ? ` ${f.unit}` : ''}` : value;

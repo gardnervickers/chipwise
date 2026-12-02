@@ -153,3 +153,67 @@ async fn issues_list_the_job_in_one_place() {
         assert!(issue["text"].as_str().is_some_and(|t| !t.is_empty()));
     }
 }
+
+/// A machine saved in the shop is a library machine plus job overrides. Using
+/// it writes both into the job's machine settings; a library machine clears them.
+#[tokio::test]
+async fn saved_machines_carry_their_overrides_into_a_job() {
+    let library = get("/api/machines").await;
+    let base = library.as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let route = "/api/shop/machines/test-saved-mill";
+    let saved = json_request(
+        "PUT",
+        route,
+        json!({"name":"Slow spindle","base":base,"rpmMax":6000.0,"maxFeed":3000.0}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let mine = saved["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "test-saved-mill")
+        .expect("saved machine listed")
+        .clone();
+    assert_eq!(mine["mine"], true);
+    assert_eq!(mine["rpmMax"], 6000.0);
+    assert!(mine["travelX"].is_number(), "base fields fill in the rest");
+    json_request(
+        "PUT",
+        route,
+        json!({"name":"Slow spindle","base":base,"travelX":9000.0}),
+        None,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    let job = Job::cube().await;
+    job.plan(1).await;
+    let used = job
+        .settings(
+            json!({"machine":{"profileId":base,"rpmMax":6000.0,"maxFeed":3000.0,"powerKw":null,"rpmMin":null,"rigidTap":null}}),
+            1,
+        )
+        .await;
+    assert_eq!(used["settings"]["machine"]["rpmMax"], 6000.0);
+    let cleared = job
+        .settings(
+            json!({"machine":{"profileId":base,"rpmMax":null,"maxFeed":null,"powerKw":null,"rpmMin":null,"rigidTap":null}}),
+            rev(&used),
+        )
+        .await;
+    assert!(cleared["settings"]["machine"]["rpmMax"].is_null());
+
+    let after = json_request("DELETE", route, Value::Null, None, StatusCode::OK).await;
+    assert!(
+        after["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["id"] != "test-saved-mill")
+    );
+}

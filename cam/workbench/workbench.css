@@ -272,6 +272,7 @@ details>.fields,details>.stack{margin-top:10px}
 .sitem:hover{background:var(--glass-2)} .sitem[aria-pressed=true]{background:rgba(143,214,255,.12)}
 .sitem b{display:block;font-weight:600}.sitem small{display:block;color:var(--ink-2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .injob{font:600 10px var(--f-label);letter-spacing:.1em;font-style:normal;color:var(--cyan);margin-left:8px}
+.mine{font:600 10px var(--f-label);letter-spacing:.1em;font-style:normal;color:var(--amber-ink);margin-left:8px}
 .snew{margin:8px 4px 4px;padding:8px 12px;border-radius:10px;border:1px dashed var(--hair);color:var(--ink-2);text-align:left}
 .snew:hover{border-color:var(--cyan);color:var(--cyan)}
 .rack{display:flex;align-items:flex-start;gap:2px;padding:0 12px 6px;overflow-x:auto;position:relative}

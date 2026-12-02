@@ -54,6 +54,7 @@ async function boot() {
   try {
     S.manifest = await Manifest.load();
     shop = makeShop(S.manifest);
+    loadShop();
   } catch (error) {
     S.offline = error.message;
     renderStatus();
@@ -725,10 +726,23 @@ function makeShop(manifest) {
   return new Shop($('#shop'), {
     manifest,
     onClose: () => { shop.hide(); viewport.canvas.focus(); },
-    onUse: (section, record) => {
-      if (!S.job || !record) return;
-      const {route, path} = section.use;
-      if (route === 'settings') enqueue(section.use.label ?? 'Use for this job', (id) => api.settings(id, set({}, path, record.id)));
+    onUse: (section, record) => useRecord(section, record),
+    onStore: (section, record, patch) => {
+      const {store} = section;
+      const body = {[store.base]:record[store.base]};
+      for (const f of store.fields) body[f] = record[f] ?? null;
+      saveToShop(section, record.id, {...body, ...patch}, {reapply:shop.inJob(section).includes(record.id)});
+    },
+    onCopy: (section, record) => {
+      const id = `my-${record.id}-${Date.now().toString(36)}`;
+      saveToShop(section, id, {name:`${record.name} (mine)`, [section.store.base]:record.id}, {select:true});
+    },
+    onRemove: async (section, record) => {
+      try {
+        shop.setStore(await api.shopRemove(section.store.route.replace('{id}', encodeURIComponent(record.id))));
+        shop.sel[section.id] = record[section.store.base];
+        shop.render();
+      } catch (error) { toast(error.message); }
     },
     onSave: (section, record, patch) => {
       if (!S.job || !record || section.write?.route !== 'tool') return;
@@ -746,7 +760,32 @@ function makeShop(manifest) {
   });
 }
 
-$('#shopbtn').addEventListener('click', () => { closeMenu(); closeCard(); shop?.update(S.job); shop?.show(); });
+// Choosing a record for the job. A saved record with overrides writes its
+// base and every override; a library record clears the overrides.
+function useRecord(section, record) {
+  if (!S.job || !record) return;
+  const {route, path, overrides, base} = section.use;
+  if (route !== 'settings') return;
+  const patch = set({}, path, record.mine && base ? record[base] : record.id);
+  if (overrides) for (const f of overrides.fields) set(patch, `${overrides.path}.${f}`, record.mine ? record[f] ?? null : null);
+  enqueue(section.use.label ?? 'Use for this job', (id) => api.settings(id, patch));
+}
+
+async function saveToShop(section, id, body, {select, reapply} = {}) {
+  try {
+    const store = await api.shopSave(section.store.route.replace('{id}', encodeURIComponent(id)), body);
+    if (select) shop.sel[section.id] = id;
+    shop.setStore(store);
+    const record = shop.records(section).find((r) => r.id === id);
+    if (reapply && record) useRecord(section, record);
+  } catch (error) { toast(error.message); shop.render(); }
+}
+
+async function loadShop() {
+  try { shop?.setStore(await api.shop()); } catch { /* the shop store is optional */ }
+}
+
+$('#shopbtn').addEventListener('click', () => { closeMenu(); closeCard(); shop?.update(S.job); shop?.show(); loadShop(); });
 
 // ---------- menus ----------
 

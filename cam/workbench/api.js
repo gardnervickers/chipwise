@@ -104,6 +104,9 @@ export const api = {
   saveFile: (id) => request(job(id, '/file'), { format: 'text' }),
   restoreFile: (id, body) => request(job(id, '/file'), { method: 'PUT', body }),
   history: (id, action) => request(`/api/${action}`, { method: 'POST', body: { jobId: id } }),
+  shop: () => request('/api/shop'),
+  shopSave: (route, body) => request(route, { method: 'PUT', body }),
+  shopRemove: (route) => request(route, { method: 'DELETE' }),
   saveTool: (id, toolId, body) => request(job(id, `/tools/${encodeURIComponent(toolId)}`), { method: 'PUT', body }),
   library: (name) => request(`/api/${name}`),
   // Contracts served by the workbench adapters. Each returns 404 on a server
