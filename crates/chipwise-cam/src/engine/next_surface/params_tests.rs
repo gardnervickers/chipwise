@@ -1,0 +1,245 @@
+use serde_json::{Value, json};
+
+use crate::engine::{
+    next_floor::tests::{assert_parameter_errors, native_kind, plan_with_stub},
+    next_surface::FinishingPlanner,
+};
+
+const TOOL_DIAMETER: f64 = 3.0;
+
+fn baseline(library: &str) -> Value {
+    let kind = native_kind(library);
+    json!({
+        "kind": kind,
+        "calculated": {
+            "operation_kind": kind.strip_suffix("_finish").unwrap(),
+            "feed_mm_min": 100., "plunge_mm_min": 50., "spindle_rpm": 1000.,
+            "stepover_mm": 1., "stepdown_mm": 0.5
+        }
+    })
+}
+
+fn finishing_errors(library: &str, cases: &[(Value, &str)]) {
+    assert_parameter_errors(
+        &FinishingPlanner,
+        &Value::Null,
+        Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+        &baseline(library),
+        cases,
+    );
+}
+
+#[test]
+fn surface_shared_parameter_errors() {
+    let cases = [
+        (
+            json!({"calculated": {"operation_kind": "unknown", "feed_mm_min": 0}}),
+            "test-op: Select parallel, scallop or waterline finishing",
+        ),
+        (
+            json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
+            "test-op: feed_mm_min must be a number",
+        ),
+        (
+            json!({"overrides": {"feed_mm_min": null}}),
+            "test-op: feed_mm_min must be a number",
+        ),
+        (
+            json!({"calculated": {"feed_mm_min": "bad"}}),
+            "test-op: feed_mm_min must be positive",
+        ),
+        (
+            json!({"overrides": {"feed_mm_min": 0}}),
+            "test-op: feed_mm_min must be positive",
+        ),
+        (
+            json!({"overrides": {"plunge_mm_min": "bad"}}),
+            "test-op: plunge_mm_min must be a number",
+        ),
+        (
+            json!({"calculated": {"plunge_mm_min": "bad"}}),
+            "test-op: plunge_mm_min must be positive",
+        ),
+        (
+            json!({"calculated": {"plunge_mm_min": -1}}),
+            "test-op: plunge_mm_min must be positive",
+        ),
+        (
+            json!({"overrides": {"spindle_rpm": "bad"}}),
+            "test-op: spindle_rpm must be a number",
+        ),
+        (
+            json!({"calculated": {"spindle_rpm": "bad"}}),
+            "test-op: spindle_rpm must be positive",
+        ),
+        (
+            json!({"calculated": {"spindle_rpm": 0}}),
+            "test-op: spindle_rpm must be positive",
+        ),
+        (
+            json!({"overrides": {"stock_to_leave_mm": "bad"}}),
+            "test-op: stock_to_leave_mm must be a number",
+        ),
+        (
+            json!({"overrides": {"spline_stay_down": "bad"}}),
+            "test-op: Spline stay-down linking must be true or false.",
+        ),
+        (
+            json!({"overrides": {"floor_z_mm": "bad"}, "calculated": {
+                "params": {"floor_z_mm": {"value": -2}}
+            }}),
+            "test-op: floor_z_mm must be a number",
+        ),
+        (
+            json!({"overrides": {"boundary": {}, "containment": {}}}),
+            "test-op: Only one finishing boundary is supported.",
+        ),
+        (
+            json!({"overrides": {"boundary": {"mode": "center", "source": {
+                "kind": "rectangle", "minX": 2, "maxX": 1, "minY": 0, "maxY": 5
+            }}}}),
+            "test-op: Boundary rectangle needs ordered X and Y bounds.",
+        ),
+        (
+            json!({"overrides": {"containment": "bad"}}),
+            "test-op: Containment needs finite X and Y bounds in setup coordinates",
+        ),
+        (
+            json!({"overrides": {"avoid": [{"name": "fixture", "faces": ["bad"]}]}}),
+            "test-op: Avoid zone \"fixture\" has invalid face ID \"bad\".",
+        ),
+        (
+            json!({"overrides": {"height": "bad"}}),
+            "test-op: Supply one height object.",
+        ),
+        (
+            json!({"overrides": {"slope_from_deg": "bad", "slope_to_deg": -1}}),
+            "test-op: slope_from_deg must be in [0, 90] degrees",
+        ),
+        (
+            json!({"overrides": {"slope_to_deg": "bad"}}),
+            "test-op: slope_to_deg must be in [0, 90] degrees",
+        ),
+        (
+            json!({"overrides": {"slope_from_deg": 91}}),
+            "test-op: slope_from_deg must be in [0, 90] degrees",
+        ),
+        (
+            json!({"overrides": {"slope_to_deg": -1}}),
+            "test-op: slope_to_deg must be in [0, 90] degrees",
+        ),
+        (
+            json!({"overrides": {"slope_from_deg": 60, "slope_to_deg": 30}}),
+            "test-op: The minimum finishing slope exceeds the maximum",
+        ),
+    ];
+    for library in ["Parallel", "Waterline", "Scallop"] {
+        finishing_errors(library, &cases);
+    }
+}
+
+#[test]
+fn surface_parallel_parameter_errors() {
+    finishing_errors(
+        "Parallel",
+        &[
+            (
+                json!({"overrides": {"pass_angle_deg": "bad", "stepover_mm": 0}}),
+                "test-op: pass_angle_deg must be a number",
+            ),
+            (
+                json!({"overrides": {"stepover_mm": "bad"}}),
+                "test-op: stepover_mm must be a number",
+            ),
+            (
+                json!({"calculated": {"stepover_mm": -1}}),
+                "test-op: stepover_mm must be positive",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn surface_parallel_parameter_fallbacks() {
+    let mut operation = baseline("Parallel");
+    operation["calculated"]["params"] = json!({
+        "floor_z_mm": {"value": "bad"},
+        "cut_direction": {"value": "unknown"}
+    });
+    operation["overrides"] = json!({"linking": "unknown", "pattern": "unknown"});
+    let planned = plan_with_stub(
+        &FinishingPlanner,
+        &json!({"floor_z": -2.}),
+        Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+        &operation,
+        &|input, links| {
+            assert_eq!(input.depth, -2.0);
+            assert!(links.full_retract_between_pieces);
+            Ok(Default::default())
+        },
+    )
+    .unwrap();
+    assert_eq!(planned.spindle_rpm, Some(1000.));
+}
+
+#[test]
+fn surface_waterline_parameter_errors() {
+    finishing_errors(
+        "Waterline",
+        &[
+            (
+                json!({"overrides": {"stepdown_mm": "bad", "stepover_mm": "bad"}}),
+                "test-op: stepdown_mm must be a number",
+            ),
+            (
+                json!({"calculated": {"stepdown_mm": "bad"}}),
+                "test-op: stepdown_mm must be positive",
+            ),
+            (
+                json!({"overrides": {"stepdown_mm": 0}}),
+                "test-op: stepdown_mm must be positive",
+            ),
+            (
+                json!({"overrides": {"stepover_mm": "bad"}}),
+                "test-op: stepover_mm must be a number",
+            ),
+            (
+                json!({"overrides": {"stepover_mm": -1}}),
+                "test-op: stepover_mm must be positive",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn surface_scallop_parameter_errors() {
+    finishing_errors(
+        "Scallop",
+        &[
+            (
+                json!({"overrides": {"max_cusp_height_mm": "bad", "scallop_spiral": "bad"}}),
+                "test-op: max_cusp_height_mm must be a number",
+            ),
+            (
+                json!({"overrides": {"max_cusp_height_mm": 0}}),
+                "test-op: Enter a positive scallop cusp height in millimetres.",
+            ),
+            (
+                json!({"overrides": {"stepover_mm": "bad"}}),
+                "test-op: stepover_mm must be a number",
+            ),
+            (
+                json!({"calculated": {"stepover_mm": 0}}),
+                "test-op: stepover_mm must be positive",
+            ),
+            (
+                json!({"overrides": {"scallop_seeds": {}, "scallop_spiral": "bad"}}),
+                "test-op: Scallop needs setup-local XYZ seed points. invalid type: map, expected a sequence",
+            ),
+            (
+                json!({"overrides": {"scallop_spiral": "bad"}}),
+                "test-op: Scallop spiral must be true or false.",
+            ),
+        ],
+    );
+}

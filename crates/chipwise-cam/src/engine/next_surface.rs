@@ -835,3 +835,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod params_tests;
