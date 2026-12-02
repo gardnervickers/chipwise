@@ -7,7 +7,8 @@ use std::{
 
 use chipwise_cam::{Job, Part, analyse_step};
 use chipwise_cam_server::{
-    plan_for_part, post_for_part, read_job_file, router_with_event_log, write_atomic,
+    plan_for_part, post_for_part, read_job_file, router_with_event_log, write_aligned_parts,
+    write_atomic,
 };
 use clap::{Parser, Subcommand};
 
@@ -61,6 +62,17 @@ enum Action {
         job: Option<PathBuf>,
         /// Destination file for the plan JSON.
         #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Write a part STL and stock bounds in each setup's posted work frame.
+    AlignedPart {
+        /// Input part model in .step or .stp format.
+        step: PathBuf,
+        /// Job JSON file, including a saved workbench job.
+        #[arg(long, value_name = "JOB_JSON")]
+        job: PathBuf,
+        /// Destination directory for the setup STLs and alignment.json.
+        #[arg(long, value_name = "DIR")]
         out: PathBuf,
     },
     /// Export a checked file or one file per setup to a directory.
@@ -132,6 +144,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let (part, filename, job) = read_job(&step, job.as_deref())?;
             let planned = plan_for_part(&part, &filename, job)?;
             write_atomic(&out, &serde_json::to_vec_pretty(&planned)?)?;
+        }
+        Action::AlignedPart { step, job, out } => {
+            let (part, filename, job) = read_job(&step, Some(&job))?;
+            let planned = plan_for_part(&part, &filename, job)?;
+            write_aligned_parts(&part, &planned, &out)?;
         }
         Action::Post {
             step,

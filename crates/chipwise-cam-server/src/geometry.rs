@@ -794,25 +794,43 @@ pub(crate) fn reframe_problems(
     Ok(())
 }
 
-/// Build the signed-distance mesh in the same setup coordinates as /mesh.
-pub(crate) fn simulation_mesh(
+pub struct WorkFrameMesh {
+    pub vertices: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// Return the STEP mesh in the same setup coordinates as /mesh and simulation.
+pub fn work_frame_mesh(
     part: &Part,
     planned: &Planned,
     setup: &str,
-) -> Result<chipwise_sim::part::PartMesh, String> {
+) -> Result<WorkFrameMesh, String> {
     let frame = display_frame(planned, Some(setup))?;
     let vertices = part_positions(part)?
         .into_iter()
         .map(|point| frame.work(point))
         .collect();
     let indices = part_indices(part)?;
-    if !indices.len().is_multiple_of(3) {
+    let (triangles, remainder) = indices.as_chunks::<3>();
+    if !remainder.is_empty() {
         return Err("invalid STEP mesh indices".into());
     }
-    let triangles: Vec<_> = indices
-        .chunks_exact(3)
-        .map(|chunk| [chunk[0], chunk[1], chunk[2]])
-        .collect();
+    Ok(WorkFrameMesh {
+        vertices,
+        triangles: triangles.to_vec(),
+    })
+}
+
+/// Build the signed-distance mesh in the same setup coordinates as /mesh.
+pub(crate) fn simulation_mesh(
+    part: &Part,
+    planned: &Planned,
+    setup: &str,
+) -> Result<chipwise_sim::part::PartMesh, String> {
+    let WorkFrameMesh {
+        vertices,
+        triangles,
+    } = work_frame_mesh(part, planned, setup)?;
     let mut face_ids = vec![usize::MAX; triangles.len()];
     for (id, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
         face_ids

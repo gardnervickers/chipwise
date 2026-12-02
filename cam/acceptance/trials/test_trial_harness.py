@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 import new_round
 import score_trial
 
@@ -151,3 +153,92 @@ def test_program_header_gives_the_stock_box_in_work_coordinates(tmp_path):
     custom = tmp_path / "custom.ngc"
     custom.write_text("(PROGRAM Work zero at STEP model X0 Y0 Z0 mm)\n(PROGRAM Stock = 1.00 x 1.00 x 1.00 mm)\n")
     assert score_trial.header_stock(custom) is None
+
+
+def test_match_setup_uses_offset_and_stock_dimensions(tmp_path):
+    program = tmp_path / "final.ngc"
+    program.write_text(
+        "(PROGRAM Work offset = G59.2)\n"
+        "(PROGRAM Stock = 124.00 x 84.00 x 26.00 mm)\nG21\n"
+    )
+    match = {"id": "bottom", "workOffset": "G59.2", "stockSize": [123.99, 84.01, 26.004]}
+    wrong_offset = {**match, "id": "top", "workOffset": "G59"}
+    wrong_size = {**match, "stockSize": [124, 84, 26.0101]}
+    assert score_trial.match_setup(program, [wrong_offset, wrong_size, match]) == match
+    with pytest.raises(ValueError, match="No setup matches"):
+        score_trial.match_setup(program, [wrong_offset, wrong_size])
+    with pytest.raises(ValueError, match="Multiple setups match"):
+        score_trial.match_setup(program, [match, {**match, "id": "other"}])
+
+
+@pytest.mark.parametrize("outcome", ["aligned", "mismatch", "export-error"])
+def test_score_aligns_saved_job_before_simulation(tmp_path, monkeypatch, outcome):
+    trial = tmp_path / "bracket-trial"
+    trial.mkdir()
+    job = trial / "bracket.chipwise.json"
+    job.write_text("{}")
+    step = tmp_path / "parts/round-bracket.step"
+    new_round.write_json(tmp_path / "manifest.json", {"trials": [{
+        "id": trial.name, "part": "bracket", "part_file": "parts/round-bracket.step",
+        "challenge": "no-coolant", "part_spec": None,
+    }]})
+    program = trial / "posted.ngc"
+    program.write_text(
+        "(PROGRAM Work offset = G55)\n"
+        "(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n"
+    )
+    stock_min, stock_max = [-62, -42, -26], [62, 42, 1]
+    alignment = trial / "checks/aligned"
+    stl = alignment / "bottom.stl"
+    metrics = {"gougeMaxMm": 0.0, "leftoverMaxMm": 0.25, "leftoverInScopeMaxMm": 0.125}
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == sys.executable:
+            report = {"verdict": "PASS", "results": [{"stock_mm": [[0, 0, -27], [124, 84, 0]]}]}
+            return subprocess.CompletedProcess(command, 0, json.dumps(report))
+        if command[0] == "/custom/chipwise-cam":
+            assert command[1:] == ["aligned-part", str(step), "--job", str(job), "--out", str(alignment)]
+            if outcome == "export-error":
+                return subprocess.CompletedProcess(command, 1, "", "Job SHA-256 does not match the supplied STEP")
+            alignment.mkdir()
+            stl.touch()
+            new_round.write_json(alignment / "alignment.json", {"setups": [{
+                "id": "bottom", "workOffset": "G54" if outcome == "mismatch" else "G55",
+                "stockSize": [124, 84, 27], "stockMin": stock_min, "stockMax": stock_max,
+                "stl": stl.name,
+            }]})
+            return subprocess.CompletedProcess(command, 0, "", "")
+        assert outcome == "aligned", "Unaligned programs must never reach the simulator"
+        assert command == ["/stub/chipwise-gcode", "sim", str(program), "--machine", "generic-mill",
+                           "--stock", "-62,-42,-26:62,42,1", "--json", "--part", str(stl)]
+        json.dump({"summary": metrics}, kwargs["stdout"])
+        return subprocess.CompletedProcess(command, 0, stderr="")
+
+    monkeypatch.setattr(score_trial.subprocess, "run", run)
+    monkeypatch.setattr(score_trial.shutil, "which", lambda name: {
+        "chipwise-gcode": "/stub/chipwise-gcode", "/custom/chipwise-cam": "/custom/chipwise-cam",
+    }.get(name))
+    exit_code = score_trial.main([str(trial), "--machine", "generic-mill", "--cam", "/custom/chipwise-cam"])
+    report = load(trial / "checks/score.json")
+    entry = report["simulator"][program.name]
+    if outcome == "aligned":
+        assert (exit_code, report["status"], entry["status"]) == (0, "PASS", "PASS")
+        assert entry["setup_id"] == "bottom"
+        assert entry["scope"] == "stock and part"
+        assert {key: entry[key] for key in metrics} == metrics
+        assert len(calls) == 3
+    else:
+        assert (exit_code, report["status"], entry["status"]) == (2, "ERROR", "UNALIGNED")
+        assert ("No setup matches" if outcome == "mismatch" else "Job SHA-256") in entry["message"]
+        assert len(calls) == 2
+
+
+def test_job_selection_requires_explicit_path_for_multiple_saved_jobs(tmp_path):
+    job = tmp_path / "part.chipwise.json"
+    job.touch()
+    (tmp_path / "other.chipwise.json").touch()
+    with pytest.raises(ValueError, match="--job"):
+        score_trial.job_in(tmp_path, None)
+    assert score_trial.job_in(tmp_path, job) == job

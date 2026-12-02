@@ -1,13 +1,12 @@
 use chipwise_gcode::contract::{Finding, Limits, MachineConfig, Report, Severity, Tolerances};
 use chipwise_gcode::{check, compare, linuxcnc, verify};
+use chipwise_gcode_cli::simulate_program;
 use serde::de::DeserializeOwned;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-mod simulation;
 
 const USAGE: &str = "\
 Usage:
@@ -287,7 +286,7 @@ fn main() -> ExitCode {
 }
 
 fn run_simulation(args: &Args) -> ExitCode {
-    let result = simulation::run(
+    let result = simulate_program(
         &args.source,
         args.machine.as_deref().expect("simulation machine"),
         args.stock.as_deref().expect("simulation stock"),
