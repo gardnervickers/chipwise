@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
+mod aligned_part;
 mod api;
 mod draft;
 mod event_log;
@@ -31,7 +32,9 @@ mod sessions;
 mod setup_context;
 mod simulation;
 
+pub use aligned_part::write_aligned_parts;
 pub use api::{router, router_with_event_log};
+pub use geometry::{WorkFrameMesh, work_frame_mesh};
 
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 

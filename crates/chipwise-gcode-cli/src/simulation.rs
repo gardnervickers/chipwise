@@ -59,7 +59,8 @@ impl Input {
     }
 }
 
-pub(super) fn run(
+/// Replay a posted program and return the JSON report and whether it has errors.
+pub fn simulate_program(
     program: &Path,
     profile: &Path,
     stock: &Path,
@@ -247,7 +248,8 @@ pub(super) fn run(
 
 fn read_stock(stock: &Path) -> Result<Input, String> {
     if stock.is_file() {
-        return super::read_json(stock);
+        let input = fs::read(stock).map_err(|err| format!("{}: {err}", stock.display()))?;
+        return serde_json::from_slice(&input).map_err(|err| format!("{}: {err}", stock.display()));
     }
     let text = stock
         .to_str()

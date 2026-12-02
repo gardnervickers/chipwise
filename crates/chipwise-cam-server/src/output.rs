@@ -287,6 +287,17 @@ pub(crate) fn tcp_options(
     Ok(options)
 }
 
+pub(crate) fn post_work_offset(
+    planned: &Planned,
+    program: &SetupProgram,
+) -> Result<WorkOffset, String> {
+    planned
+        .effective_post_options
+        .work_offset
+        .or_else(|| serde_json::from_value::<WorkOffset>(json!(program.work_offset)).ok())
+        .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))
+}
+
 pub(crate) fn post_setup(
     part: &Part,
     planned: &Planned,
@@ -302,11 +313,7 @@ pub(crate) fn post_setup(
         options.path_mode = Some(chipwise_post::PathMode::Off);
     }
     let lowered = LoweredSetup::build_for_post(part, planned, program, &mut options)?;
-    let work_offset = planned
-        .effective_post_options
-        .work_offset
-        .or_else(|| serde_json::from_value::<WorkOffset>(json!(program.work_offset)).ok())
-        .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))?;
+    let work_offset = post_work_offset(planned, program)?;
     let names = program
         .toolpaths
         .iter()
