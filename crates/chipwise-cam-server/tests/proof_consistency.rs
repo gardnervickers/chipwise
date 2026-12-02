@@ -137,11 +137,6 @@ const KNOWN_GAPS: &[(Case, Check, &str)] = &[
         ReadyWithUnfinishedWork,
         READY_WITH_GAPS,
     ),
-    (
-        MoldAir,
-        SwitchedOffCount,
-        "The blocked sheet's capped check list omits the switched-off note.",
-    ),
     (MoldTabs, ExportReadiness, EXPORT_WITH_GAPS),
     (MoldTabs, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (MoldTabs, ReadyWithUnfinishedWork, READY_WITH_GAPS),
@@ -372,23 +367,37 @@ fn sheet_count(unfinished: Option<&str>, singular: &str, plural: &str) -> Option
 }
 
 fn blocked_material_summary(sheet: &Value) -> Option<&str> {
+    blocked_status_summary(sheet, "with material left")
+}
+
+/// A blocked sheet's status sentence that ends with `suffix`, such as
+/// "6 operations switched off".
+fn blocked_status_summary<'a>(sheet: &'a Value, suffix: &str) -> Option<&'a str> {
     rows(&sheet["status"]["sentences"]).find_map(|sentence| {
         let text = sentence.as_str()?.strip_suffix('.')?;
-        text.ends_with("with material left").then_some(text)
+        text.ends_with(suffix).then_some(text)
     })
 }
 
 fn sheet_switched_off(sheet: &Value, unfinished: Option<&str>) -> Option<usize> {
     let singular = "operation switched off";
     let plural = "operations switched off";
-    sheet_count(unfinished, singular, plural).or_else(|| {
-        // A blocked sheet can still print the grouped note. The check table
-        // can be capped, so a missing row does not establish a count of zero.
-        rows(&sheet["checks"]).find_map(|check| {
-            let (heading, _) = check["text"].as_str()?.split_once(':')?;
-            coverage_count(heading, singular, plural)
+    sheet_count(unfinished, singular, plural)
+        .or_else(|| {
+            sheet_count(
+                blocked_status_summary(sheet, "switched off"),
+                singular,
+                plural,
+            )
         })
-    })
+        .or_else(|| {
+            // A blocked sheet can still print the grouped note. The check table
+            // can be capped, so a missing row does not establish a count of zero.
+            rows(&sheet["checks"]).find_map(|check| {
+                let (heading, _) = check["text"].as_str()?.split_once(':')?;
+                coverage_count(heading, singular, plural)
+            })
+        })
 }
 
 fn compare_readiness<'a>(

@@ -178,17 +178,30 @@ pub(super) fn unfinished(job: &Job) -> Vec<String> {
     .collect()
 }
 
-pub(super) fn blocked_material_left(job: &Job) -> Option<String> {
-    let count = job.readiness.leftover_count.or_else(|| {
+/// Coverage counts a blocked sheet keeps beside its blockers: switched-off
+/// operations when coverage notes report them, and material left when the
+/// verification or a coverage note reports it.
+pub(super) fn blocked_coverage(job: &Job) -> Vec<String> {
+    let notes = |kind: &str| {
         coverage_notes(job)
-            .filter(|(note, _)| note.kind == "left")
+            .filter(|(note, _)| note.kind == kind)
             .map(|(_, count)| count)
             .reduce(|total, count| total + count)
-    })?;
-    Some(format!(
-        "{count} {} with material left.",
-        if count == 1 { "place" } else { "places" }
-    ))
+    };
+    let mut sentences = Vec::new();
+    if let Some(off) = notes("switchedOff") {
+        sentences.push(format!(
+            "{off} {} switched off.",
+            if off == 1 { "operation" } else { "operations" }
+        ));
+    }
+    if let Some(left) = job.readiness.leftover_count.or_else(|| notes("left")) {
+        sentences.push(format!(
+            "{left} {} with material left.",
+            if left == 1 { "place" } else { "places" }
+        ));
+    }
+    sentences
 }
 
 fn operation_summary(text: &str) -> Option<(usize, &str)> {
