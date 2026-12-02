@@ -208,6 +208,125 @@ def test_goal_mode_filters_unavailable_challenges_and_names_feature_gaps(tmp_pat
     assert not (tmp_path / "rounds/gap").exists()
 
 
+def make_reports(round_dir, reports):
+    trials = []
+    for index, (verdict, missing) in enumerate(reports, 1):
+        trial_id = f"trial-{index}"
+        trial = round_dir / trial_id
+        trial.mkdir()
+        trials.append({"id": trial_id, "part": trial_id, "challenge": "finish-ra", "persona": "rosa"})
+        (trial / "report.md").write_text(
+            f"# Report\n\n```text\nVERDICT: {verdict}\nMISSING FEATURES: {missing}\n"
+            "FALSE READY: no\nEVIDENCE: none\n```\n", encoding="utf-8"
+        )
+    manifest = {"round": round_dir.name, "mode": "goal", "trials": trials}
+    new_round.write_json(round_dir / "manifest.json", manifest)
+    new_round.write_summary(round_dir / "summary.md", manifest)
+
+
+@pytest.fixture
+def scored_round(tmp_path, feature_set_file):
+    round_dir = tmp_path / "round"
+    round_dir.mkdir()
+    new_round.write_json(round_dir / "feature-set.json", load(feature_set_file))
+    return round_dir
+
+
+PASS = ("PASS", "none")
+FAIL = ("FAIL", "none")
+BLOCKED = ("BLOCKED", "slot")
+
+
+@pytest.mark.parametrize(("reports", "totals", "required", "goal_met"), [
+    ([PASS] * 4, (4, 0, 0), 3, True),
+    ([PASS, PASS, PASS, BLOCKED], (3, 0, 1), 3, True),
+    ([PASS, PASS, PASS, ("BLOCKED", "facing, slot")], (3, 1, 0), 3, True),
+    ([PASS, PASS, FAIL, BLOCKED], (2, 1, 1), 3, False),
+    ([PASS, BLOCKED, BLOCKED, ("BLOCKED", "deburr")], (1, 0, 3), 1, True),
+    ([BLOCKED] * 4, (0, 0, 4), 0, False),
+])
+def test_score_round_verdicts_and_goal(scored_round, reports, totals, required, goal_met):
+    make_reports(scored_round, reports)
+    summary = scored_round / "summary.md"
+    with summary.open("a", encoding="utf-8") as stream:
+        stream.write("\nAn orchestrator note.\n")
+    for _ in range(2):
+        run = cli("score_round.py", scored_round)
+        assert run.returncode == 0, run.stderr
+
+    result = load(scored_round / "verdicts.json")
+    assert result["totals"] == dict(zip(("PASS", "FAIL", "BLOCKED"), totals, strict=True))
+    assert result["non_blocked"] == totals[0] + totals[1]
+    assert result["required_passes"] == required
+    assert result["goal_met"] is goal_met
+    reported_missing = {feature.strip() for _, missing in reports for feature in missing.split(",")}
+    assert result["missing_features"] == sorted(reported_missing - {"none"})
+    for (verdict, missing), trial in zip(reports, result["trials"], strict=True):
+        listed = ["facing"] if missing == "facing, slot" else []
+        assert trial["listed_missing_features"] == listed
+        assert trial["reported_verdict"] == verdict
+        assert trial["verdict"] == ("FAIL" if listed else verdict)
+
+    text = summary.read_text(encoding="utf-8")
+    assert text.count("| Trial | Challenge | Persona | Verdict | Missing features | False ready |") == 1
+    assert f"{totals[2]} BLOCKED" in text
+    assert f"{required} passes required" in text
+    assert "ceil(0.75" in text
+    assert "An orchestrator note." in text
+
+
+@pytest.mark.parametrize(("artifact", "status", "finding", "false_ready"), [
+    ("setup-sheet.html", "<b>READY <span>TO RUN</span></b>", "<p>Coverage is disabled.</p>", True),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "PART INCOMPLETE", True),
+    ("program.ngc", "(STATUS: VERIFIED)", "report:Coverage is incomplete.", True),
+    ("setup-sheet.txt", "STATUS: READY", "Readiness: 1 blocker", True),
+    ("setup-sheet.txt", "STATUS: POSTED - PART INCOMPLETE", "report:Coverage is disabled.", False),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "report:No disabled coverage.", False),
+    ("setup-sheet.txt", "Posted program verified against toolpaths", "PART INCOMPLETE", False),
+])
+def test_score_round_independently_checks_false_ready(scored_round, artifact, status, finding, false_ready):
+    make_reports(scored_round, [PASS] * 4)
+    trial = scored_round / "trial-1"
+    report = trial / "report.md"
+    if finding.startswith("report:"):
+        report.write_text(finding.removeprefix("report:") + "\n\n" + report.read_text(encoding="utf-8"),
+                          encoding="utf-8")
+        finding = ""
+    (trial / artifact).write_text(f"{status}\n{finding}\n", encoding="utf-8")
+    run = cli("score_round.py", scored_round)
+    assert run.returncode == 0, run.stderr
+    result = load(scored_round / "verdicts.json")
+    row = result["trials"][0]
+    assert row["reported_verdict"] == "PASS"
+    assert row["verdict"] == ("FAIL" if false_ready else "PASS")
+    assert row["false_ready"] is false_ready
+    assert (artifact in row["false_ready_evidence"]) is false_ready
+    assert result["false_ready_count"] == int(false_ready)
+    assert result["goal_met"] is not false_ready  # 3 of 4 passes is sufficient only with zero false ready.
+
+
+def test_reported_false_ready_overrides_blocked(scored_round):
+    make_reports(scored_round, [BLOCKED])
+    trial = scored_round / "trial-1"
+    (trial / "report.md").write_text(
+        "VERDICT: BLOCKED\nMISSING FEATURES: slot\nFALSE READY: yes\nEVIDENCE: screens/verification.png\n",
+        encoding="utf-8",
+    )
+    run = cli("score_round.py", scored_round)
+    assert run.returncode == 0, run.stderr
+    trial, = load(scored_round / "verdicts.json")["trials"]
+    assert trial["verdict"] == "FAIL"
+    assert trial["false_ready_evidence"] == ["screens/verification.png"]
+
+
+def test_score_round_rejects_unnamed_blockers(scored_round):
+    make_reports(scored_round, [("BLOCKED", "none")])
+    run = cli("score_round.py", scored_round)
+    assert run.returncode == 2
+    assert "BLOCKED requires at least one missing feature ID" in run.stderr
+    assert not (scored_round / "verdicts.json").exists()
+
+
 def test_score_records_missing_program_and_runs_checker_with_explicit_stock(tmp_path):
     trial = tmp_path / "bracket-rosa"
     trial.mkdir()
