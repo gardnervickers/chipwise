@@ -116,11 +116,8 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The top setup has facing, stock roughing, a floor finish, two spot
-        // groups, two hole groups, one thread mill and the outside profile.
-        // The bottom setup has facing, pocket roughing, a floor finish, one
-        // spot group and one hole group.
-        const EXPECTED_PATHS: usize = 14;
+        // The top-face flat finish now generates because facing leaves it stock.
+        const EXPECTED_PATHS: usize = 15;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -139,9 +136,14 @@ mod tests {
                 .map(|setup| setup.toolpaths.len())
                 .sum();
             assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
+            assert!(plan.job.operations.iter().any(|operation| {
+                operation.setup == "top"
+                    && operation.kind == "flat_finish"
+                    && operation.name.starts_with("Finish top face")
+                    && operation.status.as_deref() == Some("planned")
+            }));
             for (setup, kind) in [
                 ("top", "roughing"),
-                ("top", "flat_finish"),
                 ("top", "outside_profile"),
                 ("bottom", "facing"),
                 ("bottom", "roughing"),

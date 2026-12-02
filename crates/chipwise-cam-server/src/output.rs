@@ -174,6 +174,7 @@ pub fn post(
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
                     "setup":setup.setup, "program":format!("O{number}"),
                     "url":format!("{}/{name}", file_base.trim_end_matches('/')),
+                    "cycleTimeJerkS":posted.cycle_time_jerk_s,
                 }));
                 checks.push(json!({
                     "id":format!("{}-readback", setup.setup), "status":"pass", "setup":setup.setup,
@@ -255,6 +256,7 @@ fn post_sections(
                 "startLine":first.first, "endLine":last.last, "toolNumbers":[tool_number],
                 "spindleSpeedsRpm":posted.spindle_speeds_rpm[index],
                 "heights":posted.operation_heights[index],
+                "pathControl":posted.path_control[index],
             }))
         })
         .collect()
@@ -278,6 +280,10 @@ pub(crate) fn tcp_options(
         None => tcp::Options::default(),
     };
     options.air_via_m7 = saved.air_via_m7;
+    options.path_mode.get_or_insert(saved.path_mode);
+    options
+        .blend_tolerance_mm
+        .get_or_insert(saved.blend_tolerance);
     Ok(options)
 }
 
@@ -291,7 +297,11 @@ pub(crate) fn post_setup(
     labels: &DiagnosticLabels,
     override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
-    let lowered = LoweredSetup::build(part, planned, program, None)?;
+    let mut options = options.clone();
+    if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
+        options.path_mode = Some(chipwise_post::PathMode::Off);
+    }
+    let lowered = LoweredSetup::build_for_post(part, planned, program, &mut options)?;
     let work_offset = planned
         .effective_post_options
         .work_offset
@@ -320,7 +330,7 @@ pub(crate) fn post_setup(
         &lowered.lowering,
         chain::PostInput {
             dialect,
-            options,
+            options: &options,
             assignments: &lowered.assignments,
             operation_names: &names,
             work_offset,

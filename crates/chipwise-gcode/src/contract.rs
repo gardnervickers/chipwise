@@ -610,6 +610,21 @@ pub struct Event {
     pub naive_cam_tolerance_mm: Option<f64>,
 }
 
+impl Event {
+    /// Cartesian displacement allowance of the explicit path-control command.
+    /// Infinity denotes G64 without a usable P bound. Positive Q also spends
+    /// tolerance on replacing a run of near-collinear feed lines.
+    pub fn blend_deviation_mm(&self) -> f64 {
+        if self.kind != EventKind::PathControl || self.code.as_deref() != Some("G64") {
+            return 0.0;
+        }
+        match self.path_tolerance_mm {
+            Some(path) if path > 0.0 => path + self.naive_cam_tolerance_mm.unwrap_or(path),
+            _ => f64::INFINITY,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {

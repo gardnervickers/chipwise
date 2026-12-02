@@ -10,7 +10,10 @@ use chipwise_cam::{
     },
 };
 use chipwise_kinematics::lower::LowerControl;
-use chipwise_post::tcp::ToolAssignment;
+use chipwise_post::{
+    PathMode,
+    tcp::{self, ToolAssignment},
+};
 use chipwise_toolpath::{MachineEvent, Span};
 
 use crate::geometry;
@@ -28,6 +31,25 @@ impl LoweredSetup {
         planned: &Planned,
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
+    ) -> Result<Self, String> {
+        Self::build_inner(part, planned, program, canceled, None)
+    }
+
+    pub(crate) fn build_for_post(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        post: &mut tcp::Options,
+    ) -> Result<Self, String> {
+        Self::build_inner(part, planned, program, None, Some(post))
+    }
+
+    fn build_inner(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        canceled: Option<&AtomicBool>,
+        mut post: Option<&mut tcp::Options>,
     ) -> Result<Self, String> {
         if program.toolpaths.is_empty() {
             return Err(NO_TOOLPATHS.into());
@@ -48,6 +70,24 @@ impl LoweredSetup {
                 .iter()
                 .find(|operation| operation.id == path.op.0)
                 .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
+            if let Some(post) = post.as_deref_mut()
+                && matches!(
+                    operation.kind.as_str(),
+                    "thread"
+                        | "thread_mill"
+                        | "tap"
+                        | "tapping"
+                        | "probe"
+                        | "probing"
+                        | "holes"
+                        | "drilling"
+                        | "spot"
+                        | "counterbore"
+                        | "bore"
+                )
+            {
+                post.exact_operations.insert(operation.id.clone());
+            }
             let definition = tool_definition(&library, operation, id)?;
             let assembly = assembly_for_machine(&library, &definition, &env.machine)?;
             if let Some(previous) = assemblies.get(id)
@@ -142,6 +182,19 @@ impl LoweredSetup {
                 &program.incoming_stock,
             )
         }?;
+        if let Some(post) = post
+            && post.path_mode == Some(PathMode::Blend)
+            && env.machine.rotaries().is_empty()
+        {
+            chain::certify_blending(
+                &lowering,
+                &program.toolpaths,
+                scene,
+                &env.stock,
+                &tools,
+                post,
+            );
+        }
         Ok(Self {
             lowering,
             definitions,

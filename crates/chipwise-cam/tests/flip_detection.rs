@@ -1,6 +1,7 @@
 use chipwise_cam::{
     GeneratedSetup, Job, Planner, Setup, Stock, Workholding, analyse_step, engine::NextRegistry,
 };
+use serde_json::json;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const MOLD: &[u8] = include_bytes!("../../../cam/samples/mold.step");
@@ -270,8 +271,106 @@ fn bracket_flip_cannot_start_without_primary_cuts() {
                 blocker["kind"] == "missing_predecessor_stock"
                     && blocker["target"]
                         == serde_json::json!({"setup":"bottom","predecessor":"top"})
+                    && blocker["text"].as_str().is_some_and(|text| {
+                        text.contains(&format!(
+                            "face {}",
+                            planned.plan["setups"][1]["automatic_flip"]["seat_face"]
+                        )) && text.contains("checked stock replay")
+                    })
             }),
         "{}",
         planned.readiness
+    );
+}
+
+#[test]
+fn bracket_flip_accepts_the_final_cut_after_rough_facing() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let planned = planner.plan_preview(&part, Job::default()).unwrap();
+    let require_bottom = |planned: &chipwise_cam::Planned| {
+        let bottom = planned
+            .programs
+            .iter()
+            .find(|program| program.setup == "bottom")
+            .unwrap();
+        assert_eq!(bottom.work_offset, "G55");
+        assert!(bottom.toolpaths.len() >= 2, "{}", planned.readiness);
+    };
+    require_bottom(&planned);
+
+    let primary = &planned.plan["setups"][0]["operations"];
+    let geometry = primary.as_array().unwrap();
+    let facing = geometry.iter().find(|op| op["kind"] == "facing").unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let flat = geometry
+        .iter()
+        .find(|op| op["kind"] == "flat_finish" && op["top_face"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let seat_face = planned.plan["setups"][1]["automatic_flip"]["seat_face"].clone();
+    let mut job = planned.job;
+    job.prefs.keep_operation_order = true;
+    job.operations
+        .iter_mut()
+        .find(|op| op.id == flat)
+        .unwrap()
+        .enabled = false;
+    for op in &mut job.operations {
+        op.order = op.order.map(|order| order * 2);
+    }
+    let finish = job
+        .operations
+        .iter_mut()
+        .find(|op| op.id == facing)
+        .unwrap();
+    let mut rough = finish.clone();
+    rough.id = "ff268132-3f4c-45cb-9586-e156de1bd805".into();
+    rough.geometry = Some(json!({"template":finish.id}));
+    rough
+        .overrides
+        .insert("bottom_allowance_mm".into(), json!(0.2));
+    finish.order = finish.order.map(|order| order + 1);
+    finish.overrides.extend([
+        ("bottom_allowance_mm".into(), json!(0.0)),
+        ("surface_finish_ra".into(), json!(0.8)),
+        ("stepover_mm".into(), json!(0.5)),
+        ("pattern".into(), json!("parallel")),
+        ("linking".into(), json!("one-way")),
+        ("cut_direction".into(), json!("climb")),
+    ]);
+    let finish_id = finish.id.clone();
+    let rough_id = rough.id.clone();
+    job.operations.push(rough);
+    let mut blocked_job = job.clone();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let top_paths = &planned.programs[0].toolpaths;
+    assert_eq!(top_paths[0].op.0, rough_id);
+    assert_eq!(top_paths[1].op.0, finish_id);
+    require_bottom(&planned);
+
+    blocked_job
+        .operations
+        .iter_mut()
+        .find(|op| op.id == finish_id)
+        .unwrap()
+        .enabled = false;
+    let blocked = planner.plan_preview(&part, blocked_job).unwrap();
+    assert!(blocked.programs[1].toolpaths.is_empty());
+    let blocker = blocked.readiness["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "flip_workholding_refused")
+        .unwrap();
+    assert_eq!(blocker["target"]["faces"], json!([seat_face]));
+    assert!(
+        blocker["text"]
+            .as_str()
+            .unwrap()
+            .contains("seating cut at the modeled plane"),
+        "{blocker}"
     );
 }

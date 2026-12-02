@@ -710,6 +710,14 @@ pub struct Section {
     pub spindle_speeds_rpm: Option<Vec<f64>>,
     /// Checked work-coordinate heights from the post for this operation.
     pub heights: OperationHeights,
+    pub path_control: Option<PathControl>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathControl {
+    pub mode: String,
+    pub tolerance_mm: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, serde::Serialize)]

@@ -866,6 +866,14 @@ fn op_row(
         }
     }
     let section = op_section(input, setup, i, op);
+    if let Some(path) = section.and_then(|section| section.path_control.as_ref()) {
+        let detail = match (path.mode.as_str(), path.tolerance_mm) {
+            ("G64", Some(mm)) => format!("G64 P{mm} mm, Q0"),
+            ("G61" | "G61.1", _) => path.mode.clone(),
+            _ => "Off".into(),
+        };
+        notes.push(Tagged::new("Detail", format!("Path control {detail}")));
+    }
     let rpm =
         if let Some(speeds) = section.and_then(|section| section.spindle_speeds_rpm.as_deref()) {
             let mut rendered = Vec::new();

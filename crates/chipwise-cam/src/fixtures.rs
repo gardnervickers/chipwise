@@ -4,7 +4,7 @@ use chipwise_geom::{Point3, PointIn};
 use chipwise_stockview::{DexelStock, StockView};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -608,8 +608,102 @@ fn resolve_flip_vise(
 pub(crate) struct FlipSeatingRefusal {
     pub fixture: String,
     pub detail: String,
+    pub(crate) face: Option<u64>,
     pub grip_available_mm: Option<f64>,
     pub point_work_mm: Option<[f64; 3]>,
+}
+
+/// A replay probe has a grid margin. Also require a checked path programmed
+/// to each locator's nominal surface, so a finish skin inside that margin
+/// cannot serve as a datum. Any successful cut targeting the face can qualify.
+pub(crate) fn verify_flip_preparation(
+    setup: &Value,
+    predecessor: &Value,
+    cutting: &HashSet<String>,
+    tolerance: f64,
+) -> Result<(), FlipSeatingRefusal> {
+    let holding = &setup["automatic_flip"];
+    let operations = predecessor["operations"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let cutting_face = |face, required_z: f64, facing| {
+        operations.iter().any(|op| {
+            if !op["id"].as_str().is_some_and(|id| cutting.contains(id)) {
+                return false;
+            }
+            let allowance = op["params"]["bottom_allowance_mm"]["value"]
+                .as_f64()
+                .unwrap_or(0.0);
+            let resolved_floor = op["params"]["floor_z_mm"]["value"].as_f64();
+            let covers = |region: &Value| {
+                region["target_faces"]
+                    .as_array()
+                    .or_else(|| region["faces"].as_array())
+                    .is_some_and(|faces| faces.iter().any(|id| id.as_u64() == Some(face)))
+            };
+            let at_depth = |z: f64| z <= required_z + tolerance + 1e-9;
+            match op["kind"].as_str() {
+                Some("facing") if facing => covers(op) && resolved_floor.is_some_and(at_depth),
+                Some("flat_finish") if facing => {
+                    let regions = op["regions"]
+                        .as_array()
+                        .map_or(std::slice::from_ref(op), Vec::as_slice);
+                    regions.iter().any(|region| {
+                        let at_floor = |level: &Value, key| {
+                            covers(level)
+                                && level[key].as_f64().is_some_and(|z| at_depth(z + allowance))
+                        };
+                        if let Some(levels) = region["flat_levels"].as_array() {
+                            levels.iter().any(|level| at_floor(level, "z"))
+                        } else {
+                            at_floor(region, "floor_z")
+                        }
+                    })
+                }
+                Some("outside_profile" | "wall_finish") if !facing => {
+                    covers(op) && resolved_floor.is_some_and(|z| at_depth(z + allowance))
+                }
+                _ => false,
+            }
+        })
+    };
+    for required in operations.iter().filter(|op| op["user_authored"] != true) {
+        let Some(required_z) = required["flip_preparation_z"].as_f64() else {
+            continue;
+        };
+        let facing = required["kind"] == "facing";
+        let locators = if facing {
+            vec![(&holding["seat_face"], "Flip seating parallels")]
+        } else {
+            vec![
+                (&holding["jaw_faces"][0], "Flip fixed vise jaw"),
+                (&holding["jaw_faces"][1], "Flip moving vise jaw"),
+                (&holding["stop_face"], "Flip end stop"),
+            ]
+        };
+        for (face, fixture) in locators {
+            if let Some(face) = face.as_u64()
+                && !cutting_face(face, required_z, facing)
+            {
+                let condition = if facing {
+                    "a seating cut at the modeled plane"
+                } else {
+                    "a locating wall cut reaching the required grip depth"
+                };
+                let primary = predecessor["id"].as_str().unwrap_or("primary");
+                return Err(FlipSeatingRefusal {
+                    fixture: fixture.into(),
+                    detail: format!(
+                        "Face {face} needs {condition} at setup {primary} Z{required_z:.2} mm within {tolerance:.2} mm."
+                    ),
+                    face: Some(face),
+                    grip_available_mm: holding["grip_available_mm"].as_f64(),
+                    point_work_mm: None,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Confirm the primary replay produced material at the locator patches and
@@ -622,6 +716,7 @@ pub(crate) fn verify_flip_seating(
     let setup_error = |detail| FlipSeatingRefusal {
         fixture: "Flip vise".into(),
         detail,
+        face: None,
         grip_available_mm: None,
         point_work_mm: None,
     };
@@ -637,7 +732,7 @@ pub(crate) fn verify_flip_seating(
     let pitch = stock.spacing().into_iter().fold(0., f64::max);
     let margin = 2. * tolerance.max(pitch);
     let spacing = margin.max(0.5);
-    let check = |fixture: &str, points: Vec<[f64; 3]>, expected: bool| {
+    let check = |fixture: &str, face: u64, points: Vec<[f64; 3]>, expected: bool| {
         let model_points: Vec<_> = points
             .iter()
             .map(|&point| {
@@ -650,14 +745,19 @@ pub(crate) fn verify_flip_seating(
             let detail = match occupancy {
                 Ok(occupancy) if occupancy.inside == expected => continue,
                 Ok(_) if expected => {
-                    "Primary stock does not reach the machined locator patch.".into()
+                    format!("Face {face} has insufficient material for contact with the {fixture}.")
                 }
-                Ok(_) => "Primary stock interferes with the flip fixture.".into(),
-                Err(error) => format!("Could not query carried stock: {error}"),
+                Ok(_) => format!(
+                    "Face {face} needs clearance from the {fixture}. Carried stock intersects it."
+                ),
+                Err(error) => format!(
+                    "Could not check carried stock at face {face} against the {fixture}. {error}"
+                ),
             };
             return Err(FlipSeatingRefusal {
                 fixture: fixture.into(),
                 detail,
+                face: Some(face),
                 grip_available_mm: Some(holding.grip_available_mm),
                 point_work_mm: Some(point),
             });
@@ -666,9 +766,10 @@ pub(crate) fn verify_flip_seating(
     };
     let contact = holding.jaw_contact_bounds;
     let [fixed_seat, moving_seat] = holding.seat_bounds;
-    for (label, patch, axis, plane, inward) in [
+    for (label, face, patch, axis, plane, inward) in [
         (
             "Flip fixed vise jaw",
+            holding.jaw_faces[0],
             contact,
             across,
             contact.min[across],
@@ -676,6 +777,7 @@ pub(crate) fn verify_flip_seating(
         ),
         (
             "Flip moving vise jaw",
+            holding.jaw_faces[1],
             contact,
             across,
             contact.max[across],
@@ -683,6 +785,7 @@ pub(crate) fn verify_flip_seating(
         ),
         (
             "Flip fixed-side parallel",
+            holding.seat_face,
             fixed_seat,
             2,
             fixed_seat.max[2],
@@ -690,6 +793,7 @@ pub(crate) fn verify_flip_seating(
         ),
         (
             "Flip moving-side parallel",
+            holding.seat_face,
             moving_seat,
             2,
             moving_seat.max[2],
@@ -697,6 +801,7 @@ pub(crate) fn verify_flip_seating(
         ),
         (
             "Flip end stop",
+            holding.stop_face,
             holding.stop_bounds,
             along,
             holding.stop_bounds.max[along],
@@ -706,7 +811,15 @@ pub(crate) fn verify_flip_seating(
         let mut witness = patch;
         witness.min[axis] = plane + inward * margin;
         witness.max[axis] = witness.min[axis];
-        check(label, box_probes(witness, spacing), true)?;
+        check(label, face, box_probes(witness, spacing), true)?;
+        if axis == 2 {
+            // On the seating plane, sample just outside the allowed stock
+            // envelope as well. Stay beyond the axial half-cell uncertainty.
+            let outside = tolerance.max(pitch / 2.0) + 1e-9;
+            witness.min[axis] = plane - inward * outside;
+            witness.max[axis] = witness.min[axis];
+            check(label, face, box_probes(witness, spacing), false)?;
+        }
     }
     for fixture in setup["fixtures"].as_array().into_iter().flatten() {
         let bounds: Bounds = serde_json::from_value(fixture.clone())
@@ -718,7 +831,13 @@ pub(crate) fn verify_flip_seating(
             inside.max[axis] -= margin;
         }
         let label = fixture["label"].as_str().unwrap_or("Flip fixture");
-        check(label, box_probes(inside, spacing.max(1.0)), false)?;
+        let face = match fixture["id"].as_str() {
+            Some("flip-jaw-fixed") => holding.jaw_faces[0],
+            Some("flip-jaw-moving") => holding.jaw_faces[1],
+            Some("flip-stop") => holding.stop_face,
+            _ => holding.seat_face,
+        };
+        check(label, face, box_probes(inside, spacing.max(1.0)), false)?;
     }
     Ok(())
 }

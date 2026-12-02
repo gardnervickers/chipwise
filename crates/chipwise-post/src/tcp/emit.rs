@@ -26,12 +26,37 @@ use chipwise_toolpath::{
 use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
 use super::{
     AngularFeed, Checks, Descriptor, Dialect, Error, ErrorKind, Frame, Lines, MoveLines,
-    OperationHeights, Options, Orientation, Posted, Request, Switch, ToolAssignment, ToolChange,
-    abc, joints, xyz,
+    OperationHeights, OperationPathControl, Options, Orientation, Posted, Request, Switch,
+    ToolAssignment, ToolChange, abc, joints, xyz,
 };
+use crate::PathMode;
 use crate::numbers::NumberFormat;
 
 pub(super) const SYNC_PITCH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
+const PATH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
+
+/// Fixed-axis XYZ feed motion eligible for controller blending.
+pub fn blend_candidate(motion: &TcpMove) -> bool {
+    matches!(motion.motion, TcpMotion::Linear)
+        && motion.semantic == MoveKind::Cut
+        && matches!(motion.feed, Feed::PerMinute(_))
+        && motion.tag.as_ref().is_none_or(|tag| tag.wear.is_none())
+}
+
+/// Blend allowance after reserving the other stages and post rounding.
+/// Eligible lines have no post chord error. Round down on the NC word grid.
+pub fn blend_tolerance_mm(budget: ToleranceBudget, cap: f64) -> f64 {
+    let remaining = budget.share(ToleranceStage::Post) * 0.5;
+    let limit = cap.min(remaining).max(0.0);
+    let scale = 10_f64.powi(PATH_FORMAT.decimals as i32);
+    let ticks = (limit * scale).floor();
+    let value = ticks / scale;
+    if value <= limit {
+        value
+    } else {
+        (ticks - 1.0) / scale
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Rate {
@@ -66,6 +91,7 @@ pub(super) struct ModalEvent {
     pub direction: Option<DecodedDirection>,
     pub coolant: Option<Coolant>,
     pub register: Option<u32>,
+    pub path_mm: Option<f64>,
 }
 
 impl ModalEvent {
@@ -78,6 +104,7 @@ impl ModalEvent {
             direction: None,
             coolant: None,
             register: None,
+            path_mm: None,
         }
     }
 }
@@ -124,6 +151,8 @@ struct Writer<'a> {
     move_index: usize,
     at: Option<At<'a>>,
     native_splines: BTreeMap<(usize, u32, u32), &'a LoweredSpline>,
+    blend_mm: f64,
+    active_blend_mm: f64,
 }
 
 pub(super) fn error(
@@ -232,6 +261,18 @@ pub(super) fn emit<'a>(
         .lowering_options
         .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);
     let post_share = budget.share(ToleranceStage::Post);
+    let blend_cap = options.blend_tolerance_mm.unwrap_or(0.01);
+    if !(0.0 < blend_cap && blend_cap <= 1e6) {
+        return Err(invalid(
+            "Blend tolerance must be positive and at most 1000000 mm".into(),
+        ));
+    }
+    let blend_mm =
+        if options.path_mode == Some(PathMode::Blend) && dialect.id() == "linuxcnc-tcp" && !multi {
+            blend_tolerance_mm(budget, blend_cap)
+        } else {
+            0.0
+        };
     let linearization_mm = post_share * 0.5;
     let rounding_mm = post_share - linearization_mm;
     let lever = request.lowering_options.map_or(50.0, |o| {
@@ -327,6 +368,8 @@ pub(super) fn emit<'a>(
         move_index: 0,
         at: first.map(|(item, motion)| At { item, motion }),
         native_splines,
+        blend_mm,
+        active_blend_mm: 0.0,
         plan: Plan {
             frame,
             kin,
@@ -360,6 +403,8 @@ pub(super) fn emit<'a>(
                 decoded_moves: Vec::new(),
                 spindle_speeds_rpm: Vec::new(),
                 operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
+                path_control: Vec::new(),
+                cycle_time_jerk_s: None,
                 machine_config: config,
                 gauge_lengths,
                 wear_registers: Vec::new(),
@@ -597,20 +642,30 @@ impl<'a> Writer<'a> {
         let mut path_control = Vec::new();
         for block in self.desc.start {
             let line = self.block(block)?;
-            if !self.native_splines.is_empty() {
-                path_control.extend(
-                    block
-                        .split_ascii_whitespace()
-                        .filter(|word| matches!(*word, "G61" | "G61.1" | "G64"))
-                        .map(|word| ModalEvent::new(line, EventKind::PathControl, word)),
-                );
-            }
+            path_control.extend(
+                block
+                    .split_ascii_whitespace()
+                    .filter(|word| matches!(*word, "G61" | "G61.1" | "G64"))
+                    .map(|word| ModalEvent::new(line, EventKind::PathControl, word)),
+            );
         }
         if path_control.len() != 1 || path_control[0].code != "G61" {
             self.native_splines.clear();
-        } else {
-            self.plan.events.extend(path_control);
+            self.blend_mm = 0.0;
         }
+        let baseline = match path_control.last().map(|event| event.code.as_str()) {
+            Some("G61") => "G61",
+            Some("G61.1") => "G61.1",
+            _ => "off",
+        };
+        self.plan.posted.path_control = vec![
+            OperationPathControl {
+                mode: baseline,
+                tolerance_mm: None
+            };
+            self.request.lowered.ops.len()
+        ];
+        self.plan.events.extend(path_control);
         self.plan.work_offset_line = self.block(self.request.work_offset.code())?;
         let mut prior_op = None;
         let mut spindle = None;
@@ -632,6 +687,7 @@ impl<'a> Writer<'a> {
             if let Some((_, motion)) = here
                 && prior_op != Some(motion.op)
             {
+                self.set_blend(0.0)?;
                 let op = self
                     .request
                     .lowered
@@ -643,11 +699,54 @@ impl<'a> Writer<'a> {
                 prior_op = Some(motion.op);
             }
             let mut spline = None;
+            if !matches!(item, LoweredItem::Move(_)) {
+                self.set_blend(0.0)?;
+            }
             match item {
                 LoweredItem::Move(motion) => {
+                    let op = &self
+                        .request
+                        .lowered
+                        .ops
+                        .get(motion.op)
+                        .ok_or_else(|| self.bad("Unknown operation index"))?
+                        .0;
+                    let allowance = self
+                        .options
+                        .operation_blend_caps_mm
+                        .get(op)
+                        .copied()
+                        .unwrap_or(self.blend_mm)
+                        .min(self.blend_mm);
+                    // G64 controls the termination of the block it precedes.
+                    // Make the final cut of a run terminate in exact path so
+                    // LinuxCNC cannot blend that endpoint into the next move.
+                    let blend = if allowance > 0.0
+                        && !self.options.exact_operations.contains(op)
+                        && self.current_tool == Some(motion.tool)
+                        && self.wear_active.is_none()
+                        && self.blend_line(motion)?
+                        && let Some(LoweredItem::Move(next)) = self.request.lowered.items.get(i + 1)
+                        && next.op == motion.op
+                        && next.tool == motion.tool
+                        && next.from == motion.to
+                        && self.blend_line(next)?
+                    {
+                        allowance
+                    } else {
+                        0.0
+                    };
+                    self.set_blend(blend)?;
+                    let first_piece = self.plan.pieces.len();
                     spline = self.spline(i, motion)?;
                     if spline.is_none() {
                         self.motion(motion)?;
+                    }
+                    if self.active_blend_mm > 0.0 && self.plan.pieces.len() > first_piece {
+                        self.plan.posted.path_control[motion.op] = OperationPathControl {
+                            mode: "G64",
+                            tolerance_mm: Some(self.active_blend_mm),
+                        };
                     }
                 }
                 LoweredItem::Reposition(reposition) => {
@@ -687,11 +786,7 @@ impl<'a> Writer<'a> {
         if self.wear_active.is_some() {
             return Err(self.bad_wear("Cancel wear compensation with G40 before program end"));
         }
-        if self.plan.posted.checks.splines == 0 {
-            self.plan
-                .events
-                .retain(|event| event.kind != EventKind::PathControl);
-        }
+        self.set_blend(0.0)?;
         self.plan.posted.wear_registers.sort_unstable();
         self.plan.posted.wear_registers.dedup();
         let shutdown = self.block("M5 M9")?;
@@ -727,6 +822,40 @@ impl<'a> Writer<'a> {
             self.plan.posted.warnings.push("Absolute linear travel was checked only for tools with a gauge length and a measured carriage work offset.".into());
         }
         Ok(())
+    }
+
+    fn set_blend(&mut self, blend_mm: f64) -> Result<(), Error> {
+        if self.active_blend_mm == blend_mm {
+            return Ok(());
+        }
+        let (code, line) = if blend_mm > 0.0 {
+            let word = PATH_FORMAT.word('P', blend_mm).map_err(|e| self.bad(e))?;
+            ("G64", self.block(format!("G64 {word} Q0"))?)
+        } else {
+            ("G61", self.block("G61")?)
+        };
+        let mut event = ModalEvent::new(line, EventKind::PathControl, code);
+        event.path_mm = (blend_mm > 0.0).then_some(blend_mm);
+        self.plan.events.push(event);
+        self.active_blend_mm = blend_mm;
+        Ok(())
+    }
+
+    fn blend_line(&self, motion: &TcpMove) -> Result<bool, Error> {
+        if !blend_candidate(motion)
+            || self.native_splines.contains_key(&(
+                motion.op,
+                motion.source.span,
+                motion.source.index,
+            ))
+        {
+            return Ok(false);
+        }
+        let point = |joints| {
+            grid(self.linear, self.plan.frame.work_point(xyz(joints)))
+                .map_err(|message| self.bad(message))
+        };
+        Ok(point(motion.from)? != point(motion.to)?)
     }
 
     fn range(&self, first: usize) -> Option<Lines> {
@@ -937,6 +1066,7 @@ impl<'a> Writer<'a> {
                     .events
                     .push(ModalEvent::new(line, EventKind::ProgramStop, code));
             }
+            MachineEvent::Comment(text) => self.comment("PASS:", text)?,
         }
         Ok(())
     }

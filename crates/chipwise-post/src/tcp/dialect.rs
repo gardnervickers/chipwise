@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_gcode::contract::Plane;
 use chipwise_kinematics::MachineModel;
@@ -36,6 +36,18 @@ pub enum FeedLimit {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
+    /// Path control override. With no override the caller or dialect selects it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_mode: Option<crate::PathMode>,
+    /// Upper bound for the budgeted LinuxCNC G64 P value, in mm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend_tolerance_mm: Option<f64>,
+    /// Canonical operations requiring exact path, supplied by the CAM caller.
+    #[serde(skip)]
+    pub exact_operations: BTreeSet<String>,
+    /// Additional per-operation blend caps from the CAM tolerance stack.
+    #[serde(skip)]
+    pub operation_blend_caps_mm: BTreeMap<String, f64>,
     /// Orientation encoding, when supported by the dialect.
     pub orientation: Orientation,
     /// Joint velocity policy for TCP blocks.
@@ -205,6 +217,10 @@ fn schema(vector: bool, remap: bool) -> Value {
         }
     });
     if remap {
+        schema["properties"]["path_mode"] =
+            json!({"enum": ["blend", "exact", "off"], "default": "blend"});
+        schema["properties"]["blend_tolerance_mm"] =
+            json!({"type": "number", "exclusiveMinimum": 0, "maximum": 1000000, "default": 0.01});
         schema["properties"]["native_splines"] = json!({"type": "boolean", "default": false});
         for (key, code) in [("tcp_on_m", 428), ("tcp_off_m", 429)] {
             schema["properties"][key] =

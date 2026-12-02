@@ -157,6 +157,78 @@ fn levels_follow_the_committed_stock_to_the_allowance_floor() {
 }
 
 #[test]
+fn roughing_levels_survive_the_global_stock_triangle_budget() {
+    let max = Point3::new(60.0, 50.0, 4.0);
+    let analytic = AnalyticStock::new(box_stock(max), 0.1).unwrap();
+    let stock = DexelStock::from_analytic(
+        &analytic,
+        DexelSettings {
+            spacing: Some(0.1),
+            finish_tolerance: 0.1,
+        },
+    )
+    .unwrap();
+    let tool = tool();
+    let tool_id = ToolId("flat".into());
+    let cut = Toolpath {
+        op: OpId("diagonal-groove".into()),
+        tool: tool_id.clone(),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: Curve3::line(Point3::new(0.0, 0.0, 2.6), Point3::new(max.x, max.y, 2.6))
+                    .unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(500.0),
+                tag: Default::default(),
+            }],
+        }],
+        tolerance: Default::default(),
+    };
+    let mut tools = ToolTable::new();
+    tools.insert(tool_id, tool.clone());
+    let stock = stock
+        .commit(&cut, &tools, CommitOptions::default())
+        .unwrap();
+    let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::new(max.x, max.y, 0.3))
+        .unwrap()
+        .mesh;
+    let family = PlanarLevels { part: &part };
+    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
+    let op = OpId("roughing".into());
+    let cancellation = CancellationToken::default();
+    let mut ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+    let footprint = Region2::rectangle(Point2::new(10.0, 30.0), Point2::new(20.0, 40.0)).unwrap();
+    ctx.region = Some(&footprint);
+    let schedule = family.levels(&ctx, &PARAMS).unwrap();
+    assert!((schedule[0].top - max.z).abs() < 1e-6);
+    assert_eq!(
+        schedule.last().unwrap().depth,
+        PARAMS.floor + PARAMS.bottom_allowance
+    );
+    assert!(
+        schedule
+            .iter()
+            .all(|level| level.top - level.depth <= PARAMS.stepdown + 1e-12)
+    );
+    let section = family.section(&ctx, schedule[0], &PARAMS).unwrap();
+    assert!(section.removable.signed_clearance(Point2::new(15.0, 35.0)) > 0.0);
+
+    let fine = TOLERANCE.scaled_to(0.001).unwrap();
+    let too_fine = PatternCtx {
+        tolerance: &fine,
+        ..ctx
+    };
+    let failure = family.section(&too_fine, schedule[0], &PARAMS).unwrap_err();
+    assert_eq!(failure.kind, PlanErrorKind::StockSectionLimit);
+    assert_eq!(
+        failure.location,
+        Some(Point3::new(15.0, 35.0, schedule[0].depth))
+    );
+    assert!(failure.message.contains("Split the floor selection"));
+}
+
+#[test]
 fn a_shadow_protects_overhanging_geometry_in_a_tilted_chart() {
     let orient = DQuat::from_rotation_x(0.63) * DQuat::from_rotation_z(-0.41);
     let origin = Point3::new(7.0, -2.0, 3.0);

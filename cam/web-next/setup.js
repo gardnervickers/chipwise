@@ -135,6 +135,8 @@ export function setupPanel(s, stockPreview = s.job) {
   const size = stockSize(job);
   const stockBounds = stockModelBounds(job);
   const coolantStatus = settings.coolantStatus;
+  const unsupported = coolantStatus?.unsupported || {};
+  const coolantOptions = coolantModes.map(([id,name]) => unsupported[id] ? [id,`${name} · not supported`,true] : [id,name]);
   const overrides = allOps(job).reduce((count, op) => count + Object.values(op.params || {}).filter((p) => p?.source === 'override').length, 0);
   const changed = s.materialChange;
   const noTools = allOps(job).filter((op) => op.status === 'noTool');
@@ -155,7 +157,7 @@ export function setupPanel(s, stockPreview = s.job) {
     field('material-search','Find material',s.materialSearch,{ bind:'ui:materialSearch' }) +
     setting('material','Material',settings.material,{ options:materialGroups(s) }) +
     (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${changed.prior ? 'Recalculating operations…' : `${h(changed.opsRecalculated ?? 0)} operations recalculated.`}
-      ${changed.coolant ? `Recommended coolant: ${h(changed.coolant)}. ` : ''}
+      ${changed.coolant && !unsupported[changed.coolant] ? `Recommended coolant: ${h(coolantName(changed.coolant))}. ` : ''}
       ${changed.cycleTime ? `Cycle time ${time(changed.cycleTime.before)} → ${time(changed.cycleTime.after)}. ` : ''}
       ${link('Undo','undo')}</div>` : '') +
     (overrides ? `<p>${overrides} overrides kept. ${link('Reset them','reset-job')}</p>` : '') +
@@ -202,9 +204,10 @@ export function setupPanel(s, stockPreview = s.job) {
     hint('Origin referenced to stock unless Part top is selected.'));
   const coolant = setupSection('coolant','Coolant',
     coolantStatus?.source === 'auto' ? `Automatic · ${coolantName(coolantStatus.value)}` : coolantName(settings.coolant ?? 'auto'),
-    setting('coolant','Coolant',settings.coolant ?? 'auto',{options:coolantModes}) +
+    setting('coolant','Coolant',settings.coolant ?? 'auto',{options:coolantOptions}) +
     (coolantStatus?.source === 'auto'
       ? hint(coolantStatus.reason)
+      : unsupported[settings.coolant] ? note(`${unsupported[settings.coolant]}. Select a supported coolant mode.`,'warn')
       : hint('Coolant applies to all operations using the job setting.')));
   const preferences = setupSection('prefs','Machining preferences',
     `${prefs.maxEngagementPct ?? 50}% engagement${prefs.keepOperationOrder ? ' · User order' : ''}`,
