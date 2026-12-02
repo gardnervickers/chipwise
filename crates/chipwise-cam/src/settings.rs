@@ -91,14 +91,57 @@ pub(crate) fn coolant_setting(
     dialect: &dyn tcp::Dialect,
     options: &tcp::Options,
 ) -> CoolantSetting {
-    let recommended = match coolant_effect(&job.material, "carbide", CoolantMode::Flood).recommended
-    {
+    resolve_coolant(
+        &job.material,
+        &job.coolant,
+        job.post_options.coolant,
+        machine,
+        dialect,
+        options,
+    )
+}
+
+impl Job {
+    /// Resolve the workbench coolant setting without planning toolpaths.
+    pub fn workbench_coolant_status(
+        material: &str,
+        machine: &str,
+        post: &str,
+        coolant: &Coolant,
+        air_via_m7: bool,
+    ) -> Result<Value, String> {
+        let machine = crate::catalogs::machine_profile(machine)?;
+        let dialect = tcp::lookup(post).ok_or_else(|| format!("Unknown postprocessor {post}"))?;
+        let options = tcp::Options {
+            air_via_m7,
+            ..tcp::Options::default()
+        };
+        Ok(json!(resolve_coolant(
+            material,
+            coolant,
+            None,
+            machine,
+            dialect.as_ref(),
+            &options,
+        )))
+    }
+}
+
+fn resolve_coolant(
+    material: &str,
+    coolant: &Coolant,
+    post_override: Option<PostCoolant>,
+    machine: &chipwise_tools::Machine,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
+) -> CoolantSetting {
+    let recommended = match coolant_effect(material, "carbide", CoolantMode::Flood).recommended {
         CoolantMode::Flood => PostCoolant::Flood,
         CoolantMode::Mist => PostCoolant::Mist,
         CoolantMode::Air => PostCoolant::Air,
         CoolantMode::Off => PostCoolant::Off,
     };
-    let explicit = match job.coolant {
+    let explicit = match coolant {
         Coolant::Auto => None,
         Coolant::Off => Some(PostCoolant::Off),
         Coolant::Flood => Some(PostCoolant::Flood),
@@ -114,8 +157,8 @@ pub(crate) fn coolant_setting(
     .into_iter()
     .filter_map(|(id, mode)| Some((id, coolant_unavailable(mode, machine, dialect, options)?)))
     .collect();
-    if let Some(value) = job.post_options.coolant.or(explicit) {
-        let source = if job.post_options.coolant.is_some() {
+    if let Some(value) = post_override.or(explicit) {
+        let source = if post_override.is_some() {
             "override"
         } else {
             "job"
@@ -142,8 +185,7 @@ pub(crate) fn coolant_setting(
             .unwrap_or(PostCoolant::Off),
     };
     let mut reason = format!(
-        "The {} material profile recommends {}.",
-        job.material,
+        "The {material} material profile recommends {}.",
         coolant_name(toolpath_coolant(recommended))
     );
     if let Some(reason_unavailable) = unavailable {

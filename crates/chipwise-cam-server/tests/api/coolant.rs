@@ -1,3 +1,6 @@
+use axum::http::{Request, header};
+use tower::ServiceExt;
+
 use crate::common::*;
 
 #[tokio::test]
@@ -47,10 +50,26 @@ async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
 async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
-    let snapshot = job
-        .settings(json!({"material":"acetal"}), rev(&initial))
-        .await;
+    let patch = Request::builder()
+        .method("PATCH")
+        .uri(job.path("/settings"))
+        .header(header::HOST, "127.0.0.1:8737")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::IF_MATCH, rev(&initial).to_string())
+        .header("Prefer", "respond-async")
+        .body(Body::from(
+            json!({"material":"acetal","post":"linuxcnc"}).to_string(),
+        ))
+        .unwrap();
+    let response = app().clone().oneshot(patch).await.unwrap();
+    let update: Value =
+        serde_json::from_slice(&response_bytes(response, StatusCode::OK).await).unwrap();
+    assert_eq!(update["job"]["planning"], true);
+    assert_eq!(update["job"]["settings"]["coolant"], "auto");
+    let snapshot = job.plan(rev(&update)).await;
     let status = &snapshot["settings"]["coolantStatus"];
+    assert_eq!(update["job"]["settings"]["coolantStatus"], *status);
+    assert_eq!(status["source"], "auto");
     assert_eq!(status["value"], "off");
     assert_eq!(status["recommended"], "air");
     assert!(

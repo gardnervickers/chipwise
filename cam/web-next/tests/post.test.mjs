@@ -90,11 +90,12 @@ test('coolant the post cannot run is marked and never recommended', () => {
       setups:[{id:'setup-1',name:'Setup 1',ops:[]}]},
     materials, machines, tools, features:[], step:'setup', selected:{}, posts:[{id:'linuxcnc',name:'LinuxCNC'}],
     setupSections:new Set(['coolant','material']), materialSearch:'', toolSearch:'',
-    materialChange:{before:'Al 6061-T6',coolant:'air'},
+    materialChange:{before:'Al 6061-T6',prior:{}},
   };
   let html = setupPanel(state);
   assert.match(html,/<option value="air" disabled>Air blast \(M7\) · not supported</);
   assert.match(html,/<option value="mist">Mist \(M7\)</);
+  assert.match(html,/Recalculating operations…\s+Automatic coolant uses off\./);
   assert.doesNotMatch(html,/Recommended coolant/);
 
   state.job.settings.coolant = 'air';
@@ -107,6 +108,9 @@ test('coolant the post cannot run is marked and never recommended', () => {
   html = setupPanel(state);
   assert.match(html,/Recommended coolant: Air blast \(M7\)\./);
   assert.doesNotMatch(html,/not supported/);
+
+  delete state.job.settings.coolantStatus;
+  assert.doesNotMatch(setupPanel(state),/Recommended coolant/);
 });
 
 test('stock display and job review are independent of the focused operation', () => {
