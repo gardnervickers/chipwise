@@ -531,3 +531,7 @@ mod tests {
         assert!(height_range("parallel_finish", &selection["height"]).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/finish_class_capture.rs"]
+mod finish_class_capture;
