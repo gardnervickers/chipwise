@@ -1383,7 +1383,8 @@ fn slot_operation(feature: &Value, cx: &Context) -> Result<Option<(&'static str,
             json!({
                 "kind": "slot", "width": r(width), "length": r(hi - lo),
                 "a": [r(a[0]), r(a[1])], "b": [r(b[0]), r(b[1])],
-                "top_z": r(top), "floor_z": r(floor), "bottom": if gap.is_some() { "blind" } else { "through" },
+                "top_z": r(top), "rim_z": r(wall_top), "floor_z": r(floor),
+                "bottom": if gap.is_some() { "blind" } else { "through" },
                 "features": features,
             }),
         )));
