@@ -6,11 +6,12 @@ use std::{
 };
 
 use chipwise_cam::{
-    NO_TOOLPATHS, Operation, Part, Planned, cutting,
+    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, cutting,
     engine::NextRegistry,
     spec::{self, settings as fields},
 };
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -786,8 +787,26 @@ pub(crate) fn snapshot(
         "blendTolerance":post_options.blend_tolerance,
         "naiveCamTolerance":post_options.naive_cam_tolerance,
     });
+    let coolant = current
+        .and_then(|plan| plan.plan["job_settings"].get("coolant").cloned())
+        .or_else(|| {
+            let requested = match settings.get("coolant").filter(|value| !value.is_null()) {
+                Some(value) => Coolant::deserialize(value).ok()?,
+                None => Coolant::Auto,
+            };
+            Job::workbench_coolant_status(
+                settings["material"].as_str()?,
+                settings["machine"]["profileId"].as_str()?,
+                settings["post"].as_str()?,
+                &requested,
+                job.post_options.air_via_m7,
+            )
+            .ok()
+        });
+    if let Some(coolant) = coolant {
+        settings["coolantStatus"] = coolant;
+    }
     if !working && let Some(plan) = planned {
-        settings["coolantStatus"] = plan.plan["job_settings"]["coolant"].clone();
         settings["stockResult"] = plan.plan["stock_result"].clone();
     }
     let leftover_count = verification.map_or_else(

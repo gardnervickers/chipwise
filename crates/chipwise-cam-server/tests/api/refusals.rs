@@ -84,7 +84,7 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     assert_eq!(steep["params"]["slopeMax"]["value"], 90.);
     assert_eq!(steep["params"]["slopeMin"]["source"], "auto");
     let refusal = &entry["refusal"];
-    assert_eq!(refusal["code"], "entry_blocked");
+    assert_eq!(refusal["code"], "entry_blocked", "{entry}");
     assert_eq!(refusal["stage"], "Linking");
     assert!(
         refusal["detail"]

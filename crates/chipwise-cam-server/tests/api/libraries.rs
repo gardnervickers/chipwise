@@ -217,6 +217,7 @@ async fn libraries_assets_and_local_host_are_available() {
         "/app.js",
         "/api.js",
         "/views.js",
+        "/ready-claim.js",
         "/simulation.js",
         "/vendor/three.module.min.js",
         "/vendor/GLTFLoader.js",

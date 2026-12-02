@@ -406,6 +406,35 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
         .await;
     let snapshot = job.plan(rev(&reordered)).await;
     assert_eq!(snapshot["setups"][0]["ops"][0]["id"], order[0]);
+    // A relative move uses the server's current order.
+    let moved = job
+        .edit(
+            "POST",
+            "/ops/reorder",
+            json!({"setup": setup, "op": order[2], "by": -1}),
+            rev(&reordered),
+        )
+        .await;
+    let snapshot = job.plan(rev(&moved)).await;
+    let ids: Vec<_> = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].clone())
+        .collect();
+    let mut expected = order.clone();
+    expected.swap(1, 2);
+    assert_eq!(ids, expected);
+    let gone = json_request(
+        "POST",
+        &job.path("/ops/reorder"),
+        json!({"setup": setup, "op": "missing", "by": 1}),
+        Some(rev(&moved)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(gone.to_string().contains("no longer available"), "{gone}");
+    let reordered = moved;
     let saved = get(&job.path("/file")).await;
     let removed = job
         .edit(

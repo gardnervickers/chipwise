@@ -188,6 +188,9 @@ pub struct Avoid {
 pub enum AvoidGeometry {
     /// Keep cutting surfaces clear of the listed part faces.
     Faces(Vec<FaceId>),
+    /// Trim cutting passes to keep the cutter clear of these faces in three
+    /// dimensions. Links must clear the faces, even outside a cutting pass.
+    ProtectedFaces(Vec<FaceId>),
     /// Keep the entire tool assembly clear of this closed part-frame solid.
     Volume(TriMesh),
     /// Exclude the area of an offset chart-space loop from cutting passes.

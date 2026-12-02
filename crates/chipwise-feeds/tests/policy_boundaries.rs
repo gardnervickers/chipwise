@@ -35,6 +35,53 @@ fn face_defaults_refuse_invalid_explicit_bounds() {
     assert!(resolve_defaults(&p, &options).is_err());
 }
 #[test]
+fn spindle_cap_note_distinguishes_trimming_the_range_from_falling_below_it() {
+    let mut p = profiles();
+    p.machine.max_rpm = 36_000.0;
+    p.tool.diameter_mm = 5.2;
+    let source_range = Range::new(272.2, 544.4).unwrap();
+    p.tool.material_overrides.insert(
+        p.material.name.clone(),
+        ToolMaterialOverride {
+            surface_speed_m_min: Some(source_range),
+            ..Default::default()
+        },
+    );
+    let mut options = CalculationOptions {
+        rpm_cap: Some(24_000.0),
+        chipload: Some(Range::fixed(0.01)),
+        radial_chip_thinning: Some(false),
+        ..Default::default()
+    };
+
+    let within = calculate(&p, &options).unwrap();
+    let surface = within.request.constraints.surface_speed_m_min;
+    assert_eq!(surface.minimum, source_range.minimum);
+    assert!(surface.maximum < source_range.maximum);
+    assert_eq!(
+        within.request.constraints.chipload_mm,
+        options.chipload.unwrap()
+    );
+    assert_eq!(
+        within.warnings.first().unwrap(),
+        "Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 544.4 to 392.1 m/min."
+    );
+    assert!(within
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("below the chipload range minimum")));
+
+    options.rpm_cap = Some(12_000.0);
+    let below = calculate(&p, &options).unwrap();
+    let surface = below.request.constraints.surface_speed_m_min;
+    assert!(surface.is_fixed());
+    assert!(surface.maximum < source_range.minimum);
+    assert_eq!(
+        below.warnings.first().unwrap(),
+        "Spindle maximum 12000 rpm limits cutting speed to 196.0 m/min, below the profile minimum of 272.2 m/min."
+    );
+}
+#[test]
 fn calculate_requires_declared_engagement_bounds() {
     assert!(serde_json::from_value::<CalculationOptions>(json!({})).is_err());
     assert!(serde_json::from_value::<DefaultOptions>(json!({})).is_ok());

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { fillAddDialog, opPanel } from '../operations.js';
+import { readyClaim } from '../ready-claim.js';
 import { setupPanel } from '../setup.js';
 import { wearControls, wearPatch, wearSummary } from '../wear.js';
 import { makeOp, machines, materials, operationKinds, tools } from './fixtures.mjs';
@@ -62,7 +64,7 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   assert.equal(canDownload(state), false);
 });
 
-test('a ready job names the operations the planner switched off', () => {
+test('readiness details lists operations the planner switched off', () => {
   const ops = [{...makeOp(1,'contour'),status:'generated'},
     {...makeOp(2,'testUnknownOperation'),enabled:false,status:'disabled',switchedOff:'No strategy available yet.'},
     {...makeOp(3,'facing'),enabled:false,status:'disabled'}];
@@ -70,15 +72,110 @@ test('a ready job names the operations the planner switched off', () => {
     job:{rev:2,settings:{},file:{},setups:[{id:'top',ops}],
       readiness:{blockers:[],notes:[{kind:'switchedOff',text:'1 operation switched off',severity:'warning'}]}}};
   const [status,html] = readiness(state);
-  assert.equal(status,'ready');
+  assert.equal(status,'incomplete');
   assert.match(html,/Part incomplete · 1 operation switched off</);
   assert.doesNotMatch(html,/Ready to post/);
   const details = readinessDetails(state);
-  assert.match(details,/Part incomplete · Switched off <span>1<[\s\S]*No strategy available yet\.[\s\S]*Blockers <span>0</);
+  assert.match(details,/Switched off <span>1<[\s\S]*No strategy available yet\.[\s\S]*Blockers <span>0</);
   assert.match(details,/Notes and warnings <span>0</);
   ops[1].switchedOff = undefined;
-  assert.match(readiness(state)[1],/Ready to post · 1 operation verified</);
+  assert.match(readiness(state)[1],/Part incomplete · 1 operation switched off</);
+  state.job.readiness.notes = [];
+  assert.match(readiness(state)[1],/Ready to run</);
   assert.doesNotMatch(readinessDetails(state),/Switched off/);
+});
+
+function checkedJob(rev,{off = 0,notes = [],blockers = []} = {}) {
+  const ops = [makeOp(1), ...Array.from({length:off},(_,i) => ({
+    ...makeOp(i+2), enabled:false, switchedOff:'No strategy available.',
+  }))];
+  return {
+    step:'paths', selected:{}, verified:true, verification:{rev,current:true,problems:[]},
+    job:{jobId:'part',rev,planRevision:rev,file:{name:'part.step'},settings:{post:'linuxcnc'},
+      setups:[{id:'top',ops}],readiness:{blockers,notes}},
+    posts:[], postOptions:{options:{}}, postFiles:[{name:'part.ngc',textLines:['M2']}],
+    postResult:{rev,export:{eligible:true}},
+  };
+}
+
+const blocker = {kind:'limit',text:'Exceeded travel'};
+const failedPlan = checkedJob(3);
+failedPlan.verified = false;
+failedPlan.job.planRevision = null;
+for (const [name,s,state,label,detail] of [
+  ['bracket r57',checkedJob(57,{off:6,notes:[
+    {kind:'switchedOff',count:6,text:'6 operations switched off'},
+    {kind:'left',count:7,text:'7 residual regions up to 1.6 mm'},
+  ]}),'incomplete','Part incomplete · 6 operations switched off, 7 places with material left',
+    '6 operations switched off, 7 places with material left'],
+  ['challenge r49',checkedJob(49,{notes:[{kind:'left',target:{problem:1},text:'0.73 mm material-left patch'}]}),
+    'incomplete','Part incomplete · 1 place with material left','1 place with material left'],
+  ['bracket r54',checkedJob(54,{notes:[{kind:'left',text:'Material left'}],
+    blockers:[blocker,{kind:'fixture',text:'Clamp collision'},{...blocker,accepted:true}]}),
+    'blocked','Posting blocked · 2 blockers'],
+  ['pending edit with previous blockers',{...checkedJob(3,{blockers:[blocker]}),pending:true},
+    'checking','Re-checking…'],
+  ['previous verification revision',{...checkedJob(3),verification:{rev:2,current:true,problems:[]}},
+    'checking','Re-checking…'],
+  ['failed plan',failedPlan,'blocked','Posting blocked · 1 blocker','Planning failed'],
+  ['replanning after failure',{...failedPlan,planning:true},'checking','Re-checking…'],
+  ['blocked snapshot without rows',{...checkedJob(4),blocked:true},'blocked','Posting blocked · 1 blocker'],
+  ['post ineligible',{...checkedJob(4),postResult:{rev:4,export:{eligible:false,blockedReasons:['Failed export check']}}},
+    'blocked','Posting blocked · 1 blocker'],
+  ['previous post result ineligible',{...checkedJob(4),postResult:{rev:3,export:{eligible:false}}},
+    'ready','Ready to run'],
+  ['stock changed since acceptance',{...checkedJob(4,{blockers:[blocker]}),
+    verification:{rev:4,current:true,problems:[{id:1,kind:'left',stockReviewChanged:true}]}},
+    'blocked','Checked stock changed since acceptance · 1 blocker'],
+  ['current revision with only accepted blockers',checkedJob(5,{blockers:[{...blocker,accepted:true}]}),
+    'ready','Ready to run'],
+]) {
+  test(`readiness claim agrees across the header, details and post for ${name}`, () => {
+    const claim = readyClaim(s);
+    assert.equal(claim.state,state);
+    assert.equal(claim.label,label);
+    if (detail) assert.equal(claim.detail,detail);
+    const [stripState,header] = readiness(s);
+    assert.equal(stripState,state);
+    const details = readinessDetails(s);
+    const post = postPanel(s);
+    for (const html of [header,details,post]) {
+      const text = html.replace(/<[^>]*>/g,' ');
+      assert.ok(text.includes(label),text);
+      if (state !== 'ready') assert.doesNotMatch(text,/\b(?:ready|verified)\b/i);
+    }
+    if (state === 'incomplete') {
+      assert.match(details,/data-action="go-post"[^>]*>/);
+      assert.doesNotMatch(details,/data-action="go-post"[^>]*disabled/);
+      assert.match(post,/id="download"[^>]*>/);
+      assert.doesNotMatch(post,/id="download"[^>]*disabled/);
+    }
+  });
+}
+
+test('coverage counts match setup sheet rules for tags, targets and hand-finished chamfers', () => {
+  const {detail} = readyClaim(checkedJob(5,{off:1,notes:[
+    {kind:'vise',targets:[{op:'a'},{op:'b'}]},
+    {kind:'missing',targets:[],target:{feature:'pocket'}},
+    {kind:'missing',targets:[{feature:'fillet'},{feature:'slot'}]},
+    {kind:'missing',target:{feature:''}},
+    {kind:'chamfer',count:4,target:{feature:'edge'}},
+    {kind:'left',count:0}, ...['info','pass','fail'].map(status => ({kind:'left',status})),
+  ]}));
+  assert.equal(detail,'1 operation switched off, 2 operations stopped above the vise, 3 features without their own cut');
+});
+
+test('real-bracket readiness detail equals the setup sheet coverage summary', () => {
+  const fixture = file => JSON.parse(readFileSync(new URL(
+    `../../../crates/chipwise-report/tests/fixtures/real-bracket/${file}.json`,import.meta.url),'utf8'));
+  const job = fixture('job');
+  const sheet = fixture('setup-sheet');
+  assert.equal(sheet.status.label,'POSTED — PART INCOMPLETE');
+  const expected = /^The program leaves part of the job undone: ([^.]+)\./.exec(sheet.status.sentences[0]);
+  assert.ok(expected,sheet.status.sentences[0]);
+  const claim = readyClaim({...checkedJob(job.rev),job,verification:fixture('verify')});
+  assert.equal(claim.state,'incomplete');
+  assert.equal(claim.detail,expected[1]);
 });
 
 test('coolant the post cannot run is marked and never recommended', () => {
@@ -90,11 +187,12 @@ test('coolant the post cannot run is marked and never recommended', () => {
       setups:[{id:'setup-1',name:'Setup 1',ops:[]}]},
     materials, machines, tools, features:[], step:'setup', selected:{}, posts:[{id:'linuxcnc',name:'LinuxCNC'}],
     setupSections:new Set(['coolant','material']), materialSearch:'', toolSearch:'',
-    materialChange:{before:'Al 6061-T6',coolant:'air'},
+    materialChange:{before:'Al 6061-T6',prior:{}},
   };
   let html = setupPanel(state);
   assert.match(html,/<option value="air" disabled>Air blast \(M7\) · not supported</);
   assert.match(html,/<option value="mist">Mist \(M7\)</);
+  assert.match(html,/Recalculating operations…\s+Automatic coolant uses off\./);
   assert.doesNotMatch(html,/Recommended coolant/);
 
   state.job.settings.coolant = 'air';
@@ -107,6 +205,9 @@ test('coolant the post cannot run is marked and never recommended', () => {
   html = setupPanel(state);
   assert.match(html,/Recommended coolant: Air blast \(M7\)\./);
   assert.doesNotMatch(html,/not supported/);
+
+  delete state.job.settings.coolantStatus;
+  assert.doesNotMatch(setupPanel(state),/Recommended coolant/);
 });
 
 test('stock display and job review are independent of the focused operation', () => {
@@ -120,17 +221,17 @@ test('stock display and job review are independent of the focused operation', ()
   assert.match(controls,/id="view-display"[\s\S]*?data-action="verified-stock"/);
   assert.match(controls,/id="tolerance"[^>]*value="0.0001"/);
   assert.match(controls,/id="view-camera"[\s\S]*?data-action="sim-view"/);
-  assert.match(controls,/Verified stock colours/);
+  assert.match(controls,/Stock deviation colours/);
   const drawer = readinessDetails(state);
   assert.match(drawer,/Check the second setup/);
   assert.match(drawer,/data-action="verify"[^>]*>Run verification/);
   state.verified = false;
   state.job.verification = {error:'The check failed'};
-  assert.doesNotMatch(viewportControls(state),/Verified stock colours/);
+  assert.doesNotMatch(viewportControls(state),/Stock deviation colours/);
   assert.doesNotMatch(readinessDetails(state),/Check the second setup|data-action="verify"[^>]*disabled/);
   assert.match(readinessDetails(state),/The check failed/);
   assert.equal(readiness(state)[0],'blocked');
-  assert.match(readiness(state)[1],/Verification failed[\s\S]*Readiness details/);
+  assert.match(readiness(state)[1],/Posting blocked · 1 blocker[\s\S]*Readiness details/);
 });
 
 test('the focused timeline displays its band, relative marker and actual incoming stock', () => {

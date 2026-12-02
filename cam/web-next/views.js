@@ -1,7 +1,8 @@
 import { geometryPickMode } from './geometry-panels.js';
 import { isTargetPanel } from './target-panel.js';
 import { api } from './api.js';
-import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, stockGroupSummary, time, titleCase, treeTime } from './ui.js';
+import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, time, titleCase, treeTime } from './ui.js';
+import { readyClaim, readinessRows, switchedOffOps } from './ready-claim.js';
 import { playbackRange, scrubberEnd } from './simulation.js';
 import { pathColor } from './viewport.js';
 
@@ -35,40 +36,12 @@ export function topBar(s) {
     <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details></div>`;
 }
 
-function verificationStatus(s) {
-  if (!s.planning && !s.pending) {
-    if (s.job.verification?.error) return 'Verification failed';
-    if (s.job.planRevision === null) return 'Planning failed';
-  }
-  if (s.verifyPct === 100) return 'Loading verification results…';
-  if (s.verifyPct != null) return `Verifying toolpaths · ${s.verifyPct}%`;
-  return s.planning ? planningStatus(s) : 'Verifying toolpaths…';
-}
-
-function planningStatus({job,planProgress:progress}) {
-  if (progress?.rev !== job.rev) return job.outline ? 'Waiting to plan toolpaths…' : 'Planning toolpaths…';
-  if (progress.op == null) return 'Planning toolpaths…';
+function checkingProgress({job,planning,planProgress:progress,verifyPct}) {
+  if (!planning) return verifyPct == null ? '' : `<span>${h(verifyPct)}%</span>`;
+  if (progress?.rev !== job.rev || progress.op == null) return '';
   const name = allOps(job).find(({id}) => id === progress.op)?.name;
-  return `${progress.pass ? 'Replanning shared tools' : 'Planning'} ${Math.min(progress.done+1,progress.total)} of ${progress.total}${name ? ' · '+h(name) : ''}`;
-}
-
-function readinessRows(s, issues) {
-  const groups = new Map();
-  if (s.verified) for (const group of s.verification?.problemGroups || []) {
-    if (group.kind !== 'left') continue;
-    for (const {problem} of group.locations) groups.set(String(problem),group);
-  }
-  const seen = new Set();
-  return issues.flatMap((issue,index) => {
-    if (issue.accepted || issue.kind === 'switchedOff') return [];
-    const group = groups.get(String(issue.target?.problem));
-    if (group && seen.has(group.id)) return [];
-    if (group) seen.add(group.id);
-    const feature = group?.nearestFeature?.name;
-    const text = group?.locations[0]?.regionDescription ||
-      (feature && group.count > 1 ? `Material left near ${feature}` : issue.text || issue);
-    return [{issue,index,text,summary:group && stockGroupSummary(group)}];
-  });
+  const step = `${progress.pass ? 'Replanning shared tools' : 'Planning'} ${Math.min(progress.done+1,progress.total)} of ${progress.total}`;
+  return `<span>${h(step)}${name ? ' · '+h(name) : ''}</span><progress class="plan-progress" value="${h(progress.pct)}" max="100" aria-label="Planning progress"></progress>`;
 }
 
 export function readiness(s) {
@@ -77,31 +50,14 @@ export function readiness(s) {
   const unavailable = emptyProgramMessage(s.job);
   if (unavailable && !s.pending && !s.planning) return ['idle',
     `<span class="readiness-mark" aria-hidden="true"></span><span>${s.step === 'setup' ? h(unavailable) : 'Program empty'}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
-  const { blockers = [], notes = [] } = s.job.readiness || {};
-  const activeNotes = readinessRows(s,notes);
-  const warningCount = activeNotes.filter(({issue}) => issue.severity === 'warning').length;
-  const noteCount = activeNotes.length - warningCount;
-  const reviews = [warningCount && countLabel(warningCount,'warning'), noteCount && countLabel(noteCount,'note')].filter(Boolean).join(' and ');
-  const offCount = switchedOffOps(s.job).length;
-  const off = offCount && `${countLabel(offCount,'operation')} switched off`;
-  const working = s.pending || s.planning || !s.verified;
-  const failed = !s.pending && !s.planning && (s.job.verification?.error || s.job.planRevision === null);
-  const state = failed ? 'blocked' : working ? 'working' : s.blocked ? 'blocked' : 'ready';
-  const blockedLabel = s.verification?.problems?.some((issue) => issue.stockReviewChanged && !issue.accepted) ?
-    'Checked stock changed since acceptance' : 'Posting blocked';
-  const sentence = working ? verificationStatus(s) :
-    s.blocked ? `${blockedLabel} · ${countLabel(readinessRows(s,blockers).length,'blocker')}${reviews ? ' and '+reviews : ''}${off ? ' · '+off : ''}` :
-    `${off ? 'Part incomplete' : 'Ready to post'} · ${[off,reviews && `${reviews} to review`].filter(Boolean).join(' · ') ||
-      countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
-  const progress = s.planning && s.planProgress?.rev === s.job.rev && s.planProgress.op != null ?
-    `<progress class="plan-progress" value="${s.planProgress.pct}" max="100" aria-label="Planning progress"></progress>` : '';
-  return [state,`<span class="readiness-mark${off && state === 'ready' ? ' warn' : ''}" aria-hidden="true"></span><span>${sentence}</span>${progress}${button('Readiness details','readiness-details',{style:'text-action'})}`];
+  const claim = readyClaim(s);
+  const progress = claim.state === 'checking' ? checkingProgress(s) : '';
+  return [claim.state,`<span class="readiness-mark" aria-hidden="true"></span><span>${h(claim.label)}</span>${progress}${button('Readiness details','readiness-details',{style:'text-action'})}`];
 }
 
-// Suggested operations the planner switched off. Operations the user disabled are not listed.
-const switchedOffOps = (job) => allOps(job).filter((op) => op.enabled === false && op.switchedOff);
-
-export function readinessDetails(s) {
+export function readinessDetails(s, waitingForSnapshot = false) {
+  const claim = readyClaim(waitingForSnapshot ? {...s,pending:true} : s);
+  if (waitingForSnapshot || s.pending || s.planning) return `<p class="muted" role="status">${h(claim.label)}</p>`;
   const { blockers = [], notes = [] } = s.job.readiness || {};
   const list = (items, action) => items.map(({issue,index,text,summary}) => `<li><div>
     ${issue.safetyCritical ? '<strong>Safety-critical · </strong>' : issue.severity === 'warning' ? 'Warning · ' : ''}${h(text)}
@@ -112,19 +68,20 @@ export function readinessDetails(s) {
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
     ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
     </div></li>`).join('');
-  const off = s.pending || s.planning ? [] : switchedOffOps(s.job);
+  const off = switchedOffOps(s.job);
   const unavailable = emptyProgramMessage(s.job);
   const current = s.verified && s.verification?.rev === s.job.rev;
-  const status = unavailable || s.job.verification?.error || (current ? `Verified · revision ${s.job.rev}` : verificationStatus(s));
+  const status = unavailable || claim.label;
   const rows = (title, items, action) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`;
-  return `<div class="readiness-list">${off.length ? `<section aria-label="Switched-off operations"><h3>Part incomplete · Switched off <span>${off.length}</span></h3>
+  return `<div class="readiness-list">${off.length ? `<section aria-label="Switched-off operations"><h3>Switched off <span>${off.length}</span></h3>
       <p class="hint">These suggested operations are not in the program.</p>
       <ul>${off.map((op) => `<li><div>${h(op.name)}<small class="issue-summary">${h(op.switchedOff)}</small></div>
         <div class="actions">${button('Show','op',{value:op.id,name:`Show ${op.name}`})}</div></li>`).join('')}</ul></section>` : ''}
     ${rows('Blockers',readinessRows(s,blockers),'blocker')}
     ${rows('Notes and warnings',readinessRows(s,notes),'note')}
     <section aria-label="Verification problems"><h3>Problems</h3><p class="hint" role="status">${h(status)}</p>
+      ${claim.state === 'blocked' && claim.detail ? hint(claim.detail) : ''}
       ${current ? problemList(s,'readiness',simulationProblems(s)) : ''}
       ${button('Run verification','verify',{disabled:s.pending || s.planning || s.job.planRevision === null || Boolean(unavailable)})}</section>
     ${button('Review post','go-post',{disabled:s.pending || (!s.verified && !emptyProgramMessage(s.job))})}</div>`;
@@ -344,7 +301,7 @@ function deviationLegend(s) {
   if (s.colour !== 'Deviation' || !s.layers.Stock || !s.simResolution || !s.verified || s.pending || s.planning || s.verification?.rev !== s.job.rev) return '';
   // Collision cuts are only coloured when the simulation found one.
   const collided = simulationProblems(s).some((problem) => simulationProblemSetup(s,problem) === s.simSetup && collisionKinds.has(problem.kind));
-  return `<div id="deviation-legend" class="deviation-legend"><ul aria-label="Verified stock colours">${[
+  return `<div id="deviation-legend" class="deviation-legend"><ul aria-label="Stock deviation colours">${[
     ['#8995a5','Stock'], ['#4be37d','Model'], ['#ff6565','Gouge'],
     ...(collided ? [['#ebac51','Collision']] : []),
   ].map(([color,text]) => `<li><i class="sw" style="background:${color}"></i>${text}</li>`).join('')}</ul></div>`;
@@ -361,7 +318,7 @@ function stockDisplay(s) {
   return `<div class="stock-display">
     <span>Colour stock by</span>${segmented('Colour stock by',choices('Deviation','Operation','Plain'),s.colour,'colour')}
     ${field('tolerance','Tolerance ±',String(tolerance),{type:'number',unit:'mm',min:1e-7,max:1,bind:'settings:simulation.tolerance'})}
-    ${button('Show verified stock','verified-stock',{disabled:!s.timeline?.count || !s.simResolution || !s.verified || s.pending || s.planning})}
+    ${button('Show final stock','verified-stock',{disabled:!s.timeline?.count || !s.simResolution || !s.verified || s.pending || s.planning})}
     ${[['tool','Tool + holder'],['trail','Toolpath trail']].map(([key,label]) =>
       button(label,'sim-layer',{name:label,pressed:s.simulation[key],value:key,style:'menu-toggle'})).join('')}
     ${status || s.simFallback ? `<p id="simulation-status" class="hint" role="status">${h(status || s.simFallback)}
@@ -476,15 +433,15 @@ export function postPanel(s, previewOpen = false) {
   const result = s.postResult;
   const checks = result?.checks || [];
   const reasons = result?.export?.blockedReasons || [];
+  const claim = readyClaim(s);
   const ready = canDownload(s);
   const needsReview = Boolean(!unavailable && result?.export?.confirmationKey && s.verified && !s.pending && !s.offline);
   let message = '';
   if (s.offline) message = 'Server offline. Reconnect to check this program.';
   else if (s.pending || s.planning) message = 'Waiting for current program edits to finish planning.';
   else if (unavailable) message = unavailable;
-  else if (s.job.verification?.error || s.job.planRevision === null) message = verificationStatus(s);
-  else if (!s.verified) message = `Waiting for verification of revision ${s.job.rev}${s.verifyPct == null ? '.' : ` · ${s.verifyPct}%`}`;
-  else if (s.postError) message = s.postError;
+  else if (claim.state === 'checking') message = `Waiting for verification of revision ${s.job.rev}${s.verifyPct == null ? '.' : ` · ${s.verifyPct}%`}`;
+  else if (claim.state === 'blocked' && claim.detail) message = claim.detail;
   else if (!s.job.settings.post) message = 'Choose a postprocessor in Postprocessor & options.';
   else if (!result || s.postBusy) message = 'Generating G-code and checking the posted motions.';
   else if (needsReview) message = 'Review the remaining findings before downloading this program.';
@@ -493,7 +450,6 @@ export function postPanel(s, previewOpen = false) {
   const files = s.postFiles;
   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
-  const offCount = s.pending || s.planning ? 0 : switchedOffOps(s.job).length;
   const setupCount = s.job.setups.length;
   const programTools = result?.programTools;
   const wear = result?.rev === s.job.rev ? result?.cutterWear : null;
@@ -530,7 +486,7 @@ export function postPanel(s, previewOpen = false) {
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${wear?.registers?.length ? `<div class="export-wear"><strong>Wear registers · ${h(wear.registers.map((n) => `D${n}`).join(', '))}</strong>
         <p>Use a signed tool-table diameter correction within ±${h(wear.maxDiameterMm.toFixed(3))} mm. Enter 0.000 mm for nominal.</p></div>` : ''}
-      ${offCount ? `<div class="note warn export-wear"><strong>Part incomplete.</strong> ${h(countLabel(offCount,'operation'))} switched off and not in ${setupCount > 1 ? 'these programs' : 'this program'}. ${link('Readiness details','readiness-details')}</div>` : ''}
+      ${unavailable || s.offline ? '' : `<div class="${claim.state === 'incomplete' || claim.state === 'blocked' ? 'note warn export-wear' : 'hint'}"><strong>${h(claim.label)}</strong> ${claim.state === 'incomplete' ? link('Readiness details','readiness-details') : ''}</div>`}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{

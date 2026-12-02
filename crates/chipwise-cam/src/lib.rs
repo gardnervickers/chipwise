@@ -733,7 +733,7 @@ fn plan_with_assemblies(
                     let face = &setup["automatic_flip"]["seat_face"];
                     Some(json!({
                         "kind":"missing_predecessor_stock", "severity":"error",
-                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the parallels. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
+                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the supports. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
                         "target":{"setup":setup_id, "predecessor":predecessor},
                     }))
                 }
@@ -754,9 +754,8 @@ fn plan_with_assemblies(
         } else {
             None
         };
-        if let Some(bounds) = plan::stock_bounds(stock, setup, false) {
-            setup["incoming_stock"] = json!(bounds);
-        }
+        let mut entry_stock = plan::stock_bounds(stock, setup, false);
+        let mut capture_entry_stock = predecessor_setup.is_some();
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {
             tools: &tools,
@@ -1059,6 +1058,15 @@ fn plan_with_assemblies(
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
+                    // The first operation sees the carried material after the last
+                    // pending sweep and before this setup removes anything.
+                    if std::mem::take(&mut capture_entry_stock)
+                        && let Some(snapshot) = job_stock.query_view()
+                    {
+                        entry_stock = snapshot.material_extents().and_then(|(min, max)| {
+                            plan::stock_bounds(Bounds { min, max }, setup, false)
+                        });
+                    }
                     let (result, activity) = cache.operations.plan(
                         planner,
                         operation,
@@ -1292,6 +1300,7 @@ fn plan_with_assemblies(
                 planning,
             });
         }
+        setup["incoming_stock"] = json!(entry_stock);
         setup["operations"] = setup_operations;
         predecessor_setup = Some(setup);
         programs.push(SetupProgram {
@@ -1920,6 +1929,7 @@ fn normalize_operations(
             entries.push((operation, geometry));
         }
         entries.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        finish_selection::assign_flat_faces(&mut entries, &templates, job.finish_tolerance_mm);
         let mut ops = Vec::with_capacity(entries.len());
         for (operation, mut geometry) in entries {
             geometry["params"]["rigidTap"] = settings::rigid_tap_param(job.rigid_tapping());

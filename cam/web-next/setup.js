@@ -136,6 +136,8 @@ export function setupPanel(s, stockPreview = s.job) {
   const stockBounds = stockModelBounds(job);
   const coolantStatus = settings.coolantStatus;
   const unsupported = coolantStatus?.unsupported || {};
+  const recommendedCoolant = coolantStatus?.recommended;
+  const coolantFallback = coolantStatus?.source === 'auto' && recommendedCoolant !== coolantStatus.value;
   const coolantOptions = coolantModes.map(([id,name]) => unsupported[id] ? [id,`${name} · not supported`,true] : [id,name]);
   const overrides = allOps(job).reduce((count, op) => count + Object.values(op.params || {}).filter((p) => p?.source === 'override').length, 0);
   const changed = s.materialChange;
@@ -157,7 +159,7 @@ export function setupPanel(s, stockPreview = s.job) {
     field('material-search','Find material',s.materialSearch,{ bind:'ui:materialSearch' }) +
     setting('material','Material',settings.material,{ options:materialGroups(s) }) +
     (changed ? `<div class="note warn">Changed from ${h(changed.before)}. ${changed.prior ? 'Recalculating operations…' : `${h(changed.opsRecalculated ?? 0)} operations recalculated.`}
-      ${changed.coolant && !unsupported[changed.coolant] ? `Recommended coolant: ${h(coolantName(changed.coolant))}. ` : ''}
+      ${coolantFallback ? h(coolantStatus.reason) : recommendedCoolant && !unsupported[recommendedCoolant] ? `Recommended coolant: ${h(coolantName(recommendedCoolant))}. ` : ''}
       ${changed.cycleTime ? `Cycle time ${time(changed.cycleTime.before)} → ${time(changed.cycleTime.after)}. ` : ''}
       ${link('Undo','undo')}</div>` : '') +
     (overrides ? `<p>${overrides} overrides kept. ${link('Reset them','reset-job')}</p>` : '') +

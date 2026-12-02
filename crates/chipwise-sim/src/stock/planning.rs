@@ -467,6 +467,57 @@ impl PlanningStock {
         self.stock.summary.remaining_mm3
     }
 
+    /// Center of volume using the same three ray grids as the volume estimate.
+    pub fn center_of_volume(&self) -> Option<Point> {
+        let sim = &self.stock;
+        let grid = sim.grid;
+        let volume = self.remaining_mm3();
+        if volume <= 0.0 {
+            return None;
+        }
+        let mut moment = [0.0; 3];
+        for (axis, rays) in sim.rays.iter().enumerate() {
+            let (u, v) = axes(axis);
+            let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
+            for (index, ray) in rays.iter().enumerate() {
+                let mut location =
+                    ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
+                for interval in ray.intervals.iter().filter(|i| i.source == UNCUT) {
+                    let range = interval.range;
+                    location[axis] = range.low.midpoint(range.high);
+                    let weight = (range.high - range.low) * ray_area;
+                    for (moment, coordinate) in moment.iter_mut().zip(location) {
+                        *moment += weight * coordinate;
+                    }
+                }
+            }
+        }
+        Some(moment.map(|value| value / volume))
+    }
+
+    /// Bounds estimated from the surviving intervals along each dexel axis.
+    /// This queries the replay directly, without rasterizing a stock mesh.
+    pub fn material_extents(&self) -> Option<(Point, Point)> {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for (axis, rays) in self.stock.rays.iter().enumerate() {
+            for ray in rays {
+                for interval in ray
+                    .intervals
+                    .iter()
+                    .filter(|interval| interval.source == UNCUT)
+                {
+                    min[axis] = min[axis].min(interval.range.low);
+                    max[axis] = max[axis].max(interval.range.high);
+                }
+            }
+            if min[axis] > max[axis] {
+                return None;
+            }
+        }
+        Some((min, max))
+    }
+
     #[inline]
     pub fn contains(&self, point: Point, time: f64) -> bool {
         if time != f64::INFINITY {

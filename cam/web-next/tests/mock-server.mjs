@@ -648,6 +648,14 @@ export function mockServer() {
         const input = await body(req);
         if (key === 'reorder' && method === 'POST') {
           const setup = job.setups.find(({id}) => id === input.setup);
+          if (setup && input.op) {
+            const from = setup.ops.findIndex(({id}) => id === input.op);
+            if (from < 0) return fail(res,409,'That operation is no longer available in this setup.');
+            const [op] = setup.ops.splice(from,1);
+            setup.ops.splice(Math.max(0,Math.min(setup.ops.length,from+input.by)),0,op);
+            remember(record,'Reorder operations');
+            return send(res,{rev:changed(record)});
+          }
           if (!setup || input.order.length !== setup.ops.length || new Set(input.order).size !== setup.ops.length ||
             input.order.some((id) => !setup.ops.some((op) => op.id === id))) return fail(res,400,'Invalid operation order.');
           remember(record,'Reorder operations');
