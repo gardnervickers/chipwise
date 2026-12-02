@@ -10,7 +10,6 @@ use super::{
 use crate::chain::{PlanInput, plan_roughing};
 
 mod capabilities;
-mod client;
 pub mod settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +94,9 @@ pub struct Setting {
     pub label: &'static str,
     pub unit: Unit,
     pub kind: ValueKind,
+    /// Inspector options, independent of the accepted values in `kind`.
+    pub choices: &'static [SettingChoice],
+    pub compound: bool,
     /// Shared workbench default, where one is defined.
     pub default: Option<DefaultValue>,
     pub tier: Tier,
@@ -104,6 +106,18 @@ pub struct Setting {
     pub server_validates: bool,
     pub unit_display: UnitDisplay,
     pub choice_error: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SettingChoice {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+impl SettingChoice {
+    const fn new(value: &'static str, label: &'static str) -> Self {
+        Self { value, label }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +143,8 @@ pub struct ClientKind {
     pub id: &'static str,
     pub label: Option<&'static str>,
     pub choice: bool,
+    /// Inspector order when this choice differs from the strategy.
+    pub inspector_fields: Option<&'static [&'static Setting]>,
     /// Inspector overrides for this picker choice when it differs from the strategy.
     pub overrides: &'static [(&'static str, SettingOverride)],
 }
@@ -139,6 +155,7 @@ impl ClientKind {
             id,
             label: None,
             choice: false,
+            inspector_fields: None,
             overrides: &[],
         }
     }
@@ -146,21 +163,25 @@ impl ClientKind {
     const fn choice(
         id: &'static str,
         label: &'static str,
+        inspector_fields: &'static [&'static Setting],
         overrides: &'static [(&'static str, SettingOverride)],
     ) -> Self {
         Self {
             id,
             label: Some(label),
             choice: true,
+            inspector_fields: Some(inspector_fields),
             overrides,
         }
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct SettingOverride {
     pub label: Option<&'static str>,
     pub tier: Option<Tier>,
-    pub choices: Option<&'static [&'static str]>,
+    pub choices: Option<&'static [SettingChoice]>,
+    pub default: Option<DefaultValue>,
 }
 
 impl SettingOverride {
@@ -168,6 +189,7 @@ impl SettingOverride {
         label: None,
         tier: None,
         choices: None,
+        default: None,
     };
 }
 
@@ -222,6 +244,10 @@ pub struct StrategySpec {
     /// The first entry supplies the display id. Entries marked as choices
     /// supply the picker items.
     pub client_kinds: &'static [ClientKind],
+    /// Fixed slots for cutting data, heights and linking.
+    pub inspector_common: &'static [&'static Setting],
+    /// Ordered strategy slots followed by dedicated controls.
+    pub inspector_fields: &'static [&'static Setting],
     pub overrides: &'static [(&'static str, SettingOverride)],
     /// Older stored engine kinds that share this spec's client display id.
     pub native_display_aliases: &'static [&'static str],
@@ -247,6 +273,8 @@ impl StrategySpec {
             native_kind: ui_kinds[0].kind,
             ui_kinds,
             client_kinds: &[],
+            inspector_common: client::COMMON,
+            inspector_fields: &[],
             overrides: &[],
             native_display_aliases: &[],
             settings,
@@ -292,6 +320,8 @@ macro_rules! fields {
     };
 }
 
+mod client;
+
 macro_rules! ui_kinds {
     ($label:literal, $group:ident, $($kind:literal),+ $(,)?) => {
         &[$(UiKind { kind: $kind, label: $label, group: Group::$group }),+]
@@ -312,6 +342,7 @@ macro_rules! client_aliases {
 static SPECS: &[StrategySpec] = &[
     StrategySpec {
         client_kinds: client_aliases!("facing", "face"),
+        inspector_fields: client::FACING_FIELDS,
         overrides: client::FACING,
         coolant: CoolantLookup::OverridesFirst,
         ..StrategySpec::new(
@@ -339,11 +370,12 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: &[
-            ClientKind::choice("rough3d", "3D roughing", &[]),
-            ClientKind::choice("adaptive", "Adaptive pocket", client::ADAPTIVE_POCKET),
-            ClientKind::choice("pocket", "Pocket", client::ADAPTIVE_POCKET),
+            ClientKind::choice("rough3d", "3D roughing", client::ROUGHING_FIELDS, &[]),
+            ClientKind::choice("adaptive", "Adaptive pocket", client::POCKET_FIELDS, &[]),
+            ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
             ClientKind::alias("pocket_roughing"),
         ],
+        inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
         chain: Chain::Custom(plan_roughing),
         coolant: CoolantLookup::ParamsFirst,
@@ -371,6 +403,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("parallel", "finish_3d"),
+        inspector_fields: client::FINISH_3D_FIELDS,
         overrides: client::FINISH_3D,
         chain: Chain::Finishing,
         ..StrategySpec::new(
@@ -388,6 +421,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("waterline"),
+        inspector_fields: client::FINISH_3D_FIELDS,
         overrides: client::FINISH_3D,
         chain: Chain::Finishing,
         ..StrategySpec::new(
@@ -405,6 +439,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("swarf"),
+        inspector_fields: client::SWARF_FIELDS,
+        overrides: client::SWARF,
         ..StrategySpec::new(
             ui_kinds!("Swarf flank finishing", Finishing, "swarf_finish"),
             fields!(
@@ -429,6 +465,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("scallop"),
+        inspector_fields: client::FINISH_3D_FIELDS,
         overrides: client::FINISH_3D,
         chain: Chain::Finishing,
         ..StrategySpec::new(
@@ -446,6 +483,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("flatFinish", "floor_finish", "finish"),
+        inspector_fields: client::FLAT_FINISH_FIELDS,
         overrides: client::FLAT_FINISH,
         ..StrategySpec::new(
             ui_kinds!("Finish flat faces", Finishing, "flat_finish"),
@@ -473,6 +511,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("contour", "profile"),
+        inspector_common: client::PROFILE_COMMON,
+        inspector_fields: client::PROFILE_FIELDS,
         overrides: client::OUTSIDE_PROFILE,
         ..StrategySpec::new(
             ui_kinds!("Outside profile", Profile, "outside_profile"),
@@ -508,6 +548,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("spot", "spot_drill"),
+        inspector_fields: client::DRILL_FIELDS,
         overrides: client::SPOT,
         ..StrategySpec::hole(
             ui_kinds!("Spot drill", Holes, "spot", "spot_drill"),
@@ -520,6 +561,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("tap", "tapping"),
+        inspector_fields: client::TAP_FIELDS,
         overrides: client::TAP,
         ..StrategySpec::hole(
             ui_kinds!("Tap", Holes, "tap", "tapping"),
@@ -540,6 +582,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("drilling"),
+        inspector_fields: client::DRILLING_FIELDS,
+        overrides: client::DRILLING,
         ..StrategySpec::hole(
             ui_kinds!("Drill", Holes, "drilling"),
             fields!(COMMON_CUT, DRILL_CYCLE, &[&PILOT_DIAMETER], CLEARANCE_LAST),
@@ -547,6 +591,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("reaming"),
+        inspector_fields: client::REAMING_FIELDS,
+        overrides: client::REAMING,
         ..StrategySpec::hole(
             ui_kinds!("Ream", Holes, "reaming"),
             fields!(
@@ -559,9 +605,14 @@ static SPECS: &[StrategySpec] = &[
     StrategySpec {
         client_kinds: &[
             ClientKind::alias("holes"),
-            ClientKind::choice("drill", "Drill", client::DRILL),
-            ClientKind::choice("peck", "Peck drill", client::PECK),
-            ClientKind::choice("bore", "Helical bore", client::BORE),
+            ClientKind::choice("drill", "Drill", client::DRILL_FIELDS, client::DRILL),
+            ClientKind::choice(
+                "peck",
+                "Peck drill",
+                client::DRILL_FIELDS,
+                client::PECK_DRILL,
+            ),
+            ClientKind::choice("bore", "Helical bore", client::BORE_FIELDS, client::BORE),
         ],
         parameter_condition: &[
             (PECK.native, "drilling"),
@@ -576,6 +627,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("counterbore"),
+        inspector_fields: client::BORE_FIELDS,
         overrides: client::BORE,
         ..StrategySpec::hole(
             ui_kinds!("Counterbore", Holes, "counterbore"),
@@ -590,6 +642,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("slot"),
+        inspector_fields: client::SLOT_FIELDS,
         overrides: client::SLOT,
         chain: Chain::Custom(plan_roughing),
         seeds_rolling_stock: true,
@@ -615,7 +668,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("threadMill", "thread_mill"),
-        overrides: client::THREAD,
+        inspector_fields: client::THREAD_FIELDS,
+        overrides: client::THREAD_MILL,
         ..StrategySpec::hole(
             ui_kinds!("Thread mill", Holes, "thread", "thread_mill"),
             fields!(COMMON_CUT, TOOL_PLUNGE, THREAD_PASSES, CLEARANCE_LAST),
@@ -623,6 +677,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("wallFinish"),
+        inspector_fields: client::WALL_FINISH_FIELDS,
         overrides: client::WALL_FINISH,
         ..StrategySpec::new(
             ui_kinds!("Finish walls", Finishing, "wall_finish"),
@@ -646,6 +701,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("chamfer", "deburr"),
+        inspector_fields: client::CHAMFER_FIELDS,
         overrides: client::CHAMFER,
         chain: Chain::Custom(chamfer::checked_path),
         ..StrategySpec::new(
@@ -662,6 +718,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("rest", "rest_pocket"),
+        inspector_fields: client::REST_FIELDS,
         overrides: client::REST,
         native_display_aliases: &["rest_pocket"],
         chain: Chain::Finishing,
@@ -679,7 +736,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("restRough", "rest-rough"),
-        overrides: client::REST_ROUGH,
+        inspector_fields: client::REST_ROUGH_FIELDS,
+        overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
         seeds_rolling_stock: true,
         ..StrategySpec::new(
@@ -691,7 +749,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("pencil"),
-        overrides: client::PENCIL,
+        inspector_fields: client::PENCIL_FIELDS,
+        overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
         ..StrategySpec::new(
             ui_kinds!("Pencil finishing", Rest, "pencil"),

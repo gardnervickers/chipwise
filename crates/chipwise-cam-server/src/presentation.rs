@@ -87,7 +87,10 @@ pub fn libraries() -> &'static Value {
             })
             .collect::<Vec<_>>();
         let tools = tool_views(&catalog["tool_library"]["tools"]);
-        let operation_kinds = operation_kinds();
+        let mut operation_kinds = operation_kinds();
+        for choice in &mut operation_kinds {
+            choice["schema"] = operation_schema(choice);
+        }
         json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
             "operationKinds":operation_kinds})
     })
@@ -168,6 +171,165 @@ pub(crate) fn operation_kinds() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn operation_schema(choice: &Value) -> Value {
+    let id = choice["id"].as_str().expect("operation choice id");
+    let kind = choice["nativeKind"]
+        .as_str()
+        .expect("native operation kind");
+    let strategy = spec::spec_for_display(kind).expect("operation catalog spec");
+    let client = strategy.client_kinds.iter().find(|client| client.id == id);
+    let inspector_fields = client
+        .and_then(|client| client.inspector_fields)
+        .unwrap_or(strategy.inspector_fields);
+    let visible = strategy
+        .inspector_common
+        .iter()
+        .chain(inspector_fields)
+        .copied()
+        .collect::<Vec<_>>();
+    let hidden = strategy
+        .settings
+        .iter()
+        .copied()
+        .filter(|field| !visible.iter().any(|shown| shown.client == field.client));
+    let client_overrides = client.map_or(&[][..], |client| client.overrides);
+    let editable = &choice["editableParams"];
+    let fields = visible
+        .iter()
+        .copied()
+        .map(|field| (field, false))
+        .chain(hidden.map(|field| (field, true)))
+        .map(|(field, hidden)| {
+            let mut label = field.label;
+            let mut tier = field.tier;
+            let mut choices = field.choices;
+            let mut default = field.default;
+            // A field outside the fixed inspector rows stays hidden unless the
+            // spec names the tier the workbench renders it at.
+            let mut named_tier = None;
+            for (key, setting) in strategy.overrides.iter().chain(client_overrides) {
+                if *key == field.client {
+                    label = setting.label.unwrap_or(label);
+                    tier = setting.tier.unwrap_or(tier);
+                    named_tier = setting.tier.or(named_tier);
+                    choices = setting.choices.unwrap_or(choices);
+                    default = setting.default.or(default);
+                }
+            }
+            let (value_kind, input_type) = schema_value_kind(field.kind);
+            let is_choice = input_type == "choice" || !choices.is_empty();
+            let choices = is_choice.then(|| {
+                if hidden {
+                    return Vec::new();
+                }
+                choices
+                    .iter()
+                    .map(|choice| json!({"value":choice.value,"label":choice.label}))
+                    .collect::<Vec<_>>()
+            });
+            let input_type = if choices.is_some() {
+                "choice"
+            } else if field.compound {
+                "compound"
+            } else if field.client == fields::TOOL.client {
+                "panel"
+            } else {
+                input_type
+            };
+            // Tool selection and tabs map through dedicated edit paths. Some
+            // native values are already exposed under their native key.
+            let native = (field.maps
+                || field.client == fields::TOOL.client
+                || fields::HOLDING_TABS
+                    .iter()
+                    .any(|tab| tab.client == field.client)
+                || (field.client == field.native
+                    && strategy
+                        .settings
+                        .iter()
+                        .any(|setting| setting.client == field.client)))
+            .then_some(field.native);
+            let default = match default {
+                Some(spec::DefaultValue::Number(value)) => json!(value),
+                Some(spec::DefaultValue::Text(value)) => json!(value),
+                Some(spec::DefaultValue::Bool(value)) => json!(value),
+                None => Value::Null,
+            };
+            let tier = match if hidden {
+                named_tier.unwrap_or(spec::Tier::Hidden)
+            } else {
+                tier
+            } {
+                spec::Tier::Essential => "essential",
+                spec::Tier::Standard => "standard",
+                spec::Tier::Advanced => "advanced",
+                spec::Tier::Panel => "panel",
+                spec::Tier::Hidden => "hidden",
+            };
+            let display_unit = if hidden {
+                unit(field.client)
+            } else {
+                field.unit.as_str()
+            };
+            json!({
+                "key":field.client, "native":native, "label":label, "unit":display_unit,
+                "type":input_type, "valueKind":value_kind, "choices":choices, "default":default,
+                "tier":tier, "editable":rows(editable).any(|key| key == field.client),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"fields":fields,"capabilities":schema_capabilities(&strategy.capabilities)})
+}
+
+fn schema_value_kind(kind: spec::ValueKind) -> (&'static str, &'static str) {
+    use spec::ValueKind;
+
+    match kind {
+        ValueKind::Positive => ("Positive", "number"),
+        ValueKind::NonNegative => ("NonNegative", "number"),
+        ValueKind::Signed => ("Signed", "number"),
+        ValueKind::Whole { .. } => ("Whole", "number"),
+        ValueKind::Percent => ("Percent", "number"),
+        ValueKind::TabCount { .. } => ("TabCount", "number"),
+        ValueKind::Slope => ("Slope", "number"),
+        ValueKind::Choice(_) => ("Choice", "choice"),
+        ValueKind::Bool(_) => ("Bool", "bool"),
+        ValueKind::Text => ("Text", "text"),
+        ValueKind::Containment => ("Containment", "compound"),
+        ValueKind::ProfileStart => ("ProfileStart", "compound"),
+        ValueKind::TabPositions => ("TabPositions", "compound"),
+    }
+}
+
+fn schema_capabilities(capabilities: &spec::Capabilities) -> Value {
+    let library = capabilities.library.map(|library| match library {
+        "RestRough" => "rest-rough".to_owned(),
+        _ => library.to_ascii_lowercase(),
+    });
+    let supported = capabilities
+        .supported
+        .iter()
+        .map(|(chart, axis, machine)| {
+            let chart = match chart {
+                spec::ChartKind::Plane => "plane",
+                spec::ChartKind::Tilted => "tilted",
+                spec::ChartKind::Cylinder => "cylinder",
+            };
+            let axis = match axis {
+                spec::AxisMode::Fixed => "fixed",
+                spec::AxisMode::LeadLean => "lead-lean",
+            };
+            let machine = match machine {
+                spec::Machine::Xyz => "xyz",
+                spec::Machine::XyzaTable => "xyza-table",
+                spec::Machine::XyzacTableTable => "xyzac-table-table",
+            };
+            json!({"chart":chart,"axis":axis,"machine":machine})
+        })
+        .collect::<Vec<_>>();
+    json!({"library":library,"supported":supported})
 }
 
 #[allow(clippy::too_many_arguments)]

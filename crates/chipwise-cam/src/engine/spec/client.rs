@@ -1,6 +1,6 @@
-//! Static operation inspector overrides from `cam/web-next/operations.js`.
+//! Static operation inspector metadata from `cam/web-next/operations.js`.
 
-use super::{SettingOverride, Tier};
+use super::{DefaultValue, Setting, SettingOverride, Tier, join_settings, settings::*};
 
 const ESSENTIAL: SettingOverride = SettingOverride {
     tier: Some(Tier::Essential),
@@ -10,30 +10,234 @@ const STANDARD: SettingOverride = SettingOverride {
     tier: Some(Tier::Standard),
     ..SettingOverride::EMPTY
 };
-const ADVANCED: SettingOverride = SettingOverride {
-    tier: Some(Tier::Advanced),
+const PANEL: SettingOverride = SettingOverride {
+    tier: Some(Tier::Panel),
     ..SettingOverride::EMPTY
 };
 
-const fn choices(choices: &'static [&'static str]) -> SettingOverride {
-    SettingOverride {
-        choices: Some(choices),
-        ..SettingOverride::EMPTY
-    }
-}
+// Order the fixed inspector slots independently of the engine catalog.
+pub(super) const COMMON: &[&Setting] = &[
+    &SPINDLE_RPM,
+    &FEED,
+    &PLUNGE,
+    &STICKOUT,
+    &CLEARANCE,
+    &RETRACT,
+    &LEAD,
+    &COOLANT,
+];
+pub(super) const PROFILE_COMMON: &[&Setting] = &[
+    &SPINDLE_RPM,
+    &FEED,
+    &PLUNGE,
+    &STICKOUT,
+    &CLEARANCE,
+    &RETRACT,
+    &COOLANT,
+];
+pub(super) const FACING_FIELDS: &[&Setting] = &[
+    &STEPOVER_PCT,
+    &STEPOVER,
+    &STEPDOWN,
+    &TOTAL_DEPTH,
+    &LEAVE_FLOORS,
+    &FLOOR_Z,
+    &PATTERN,
+    &PASS_ANGLE,
+    &LINKING,
+    &CUT_DIRECTION,
+    &TOOL,
+];
+pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
+    &ENGAGEMENT,
+    &STEPDOWN,
+    &STEPOVER,
+    &CUT_DIRECTION,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &TOOL,
+];
+pub(super) const POCKET_FIELDS: &[&Setting] = &[
+    &ENGAGEMENT,
+    &STEPDOWN,
+    &CUT_DIRECTION,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &ENTRY,
+    &REST_FROM,
+    &TOOL,
+];
+pub(super) const SLOT_FIELDS: &[&Setting] = &[
+    &STEPDOWN,
+    &STEPOVER,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &FLOOR_Z,
+    &TOOL,
+];
+pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
+    &STEPOVER,
+    &STEPDOWN,
+    &FLOOR_Z,
+    &RA,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CUT_DIRECTION,
+    &TOOL,
+    &BOUNDARY,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
+pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
+    &RA,
+    &STEPOVER,
+    &STEPDOWN,
+    &PATTERN,
+    &PASS_ANGLE,
+    &LINKING,
+    &CUT_DIRECTION,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &TOOL,
+    &CONTAINMENT,
+];
+pub(super) const PROFILE_FIELDS: &[&Setting] = &[
+    &SIDE,
+    &CUT_DIRECTION,
+    &STEPDOWN,
+    &FINISH_PASSES,
+    &ROUGHING_STEPDOWN,
+    &ROUGHING_STEPOVER,
+    &ROUGHING_FEED,
+    &FINISH_STEPDOWN_MODE,
+    &FINISH_STEPDOWN,
+    &SPRING_PASSES,
+    &LEAVE,
+    &RA,
+    &FLOOR_Z,
+    &BREAKTHROUGH,
+    &COMPENSATION,
+    &LEAD_IN_TYPE,
+    &LEAD_IN_SIZE,
+    &LEAD_OUT_TYPE,
+    &LEAD_OUT_SIZE,
+    &START_POINT,
+    &TOOL,
+    &TABS,
+    &TAB_COUNT,
+    &TAB_WIDTH,
+    &TAB_HEIGHT,
+    &TAB_PLACEMENT,
+    &TAB_POSITIONS,
+];
+pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
+    &CUT_DIRECTION,
+    &STEPDOWN,
+    &RA,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &FLOOR_Z,
+    &SPRING_PASSES,
+    &TOOL,
+];
+pub(super) const DRILL_FIELDS: &[&Setting] = &[
+    &CYCLE,
+    &PECK,
+    &DWELL,
+    &DEPTH,
+    &BREAKTHROUGH,
+    &RETRACT_R,
+    &HOLE_ENTRY_Z,
+    &BORE_ENTRY_Z,
+    &MODEL_BORE_END_Z,
+    &MODEL_BORE_DEPTH,
+    &DRILL_TIP_Z,
+    &DRILL_DEPTH,
+    &FULL_DIAMETER_DEPTH,
+    &TOOL,
+];
+// Tap can switch to the thread-mill inspector without changing client kind.
+pub(super) const TAP_FIELDS: &[&Setting] = &[
+    &THREAD,
+    &TAP_MODE,
+    &PITCH,
+    &DEPTH,
+    &THREAD_DIRECTION,
+    &THREAD_HAND,
+    &RADIAL_PASSES,
+    &SPRING_PASSES,
+    &MODE,
+    &TOOL,
+];
+pub(super) const THREAD_FIELDS: &[&Setting] = &[
+    &THREAD,
+    &TAP_MODE,
+    &PITCH,
+    &DEPTH,
+    &THREAD_DIRECTION,
+    &THREAD_HAND,
+    &RADIAL_PASSES,
+    &SPRING_PASSES,
+    &TOOL,
+];
+pub(super) const BORE_FIELDS: &[&Setting] = &[
+    &DEPTH,
+    &STEPDOWN,
+    &STEPOVER,
+    &BORE_FINISH_ALLOWANCE,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &TOOL,
+];
+pub(super) const CHAMFER_FIELDS: &[&Setting] = &[
+    &CHAMFER_WIDTH,
+    &CHAMFER_ANGLE,
+    &TIP_OFFSET,
+    &CUT_DIRECTION,
+    &TOOL,
+];
 
-const LINKING: SettingOverride = choices(&["oneWay", "zigzag"]);
-const DRILL_CYCLE: SettingOverride = SettingOverride {
-    choices: Some(&["G81", "G83", "G73", "G82"]),
-    ..ESSENTIAL
-};
-const PROFILE_LEADS: &[&str] = &["line", "arc", "arc_with_line", "none"];
-const TAP_MODES: &[&str] = &["rigid", "floating", "threadMill", "manual"];
+const REST_INSPECTOR_FIELDS: &[&Setting] = &[
+    &REST_SOURCE,
+    &REFERENCE_DIAMETER,
+    &REFERENCE_CORNER_RADIUS,
+    &REFERENCE_ALLOWANCE,
+    &REST_TOLERANCE,
+    &MIN_REST_VOLUME,
+    &REST_OVERLAP,
+    &STOCK_TO_LEAVE,
+    &TOOL,
+    &FLOOR_Z,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
+pub(super) const REST_FIELDS: &[&Setting] = fields!(
+    &[
+        &STEPOVER,
+        &STEPDOWN,
+        &PASS_ANGLE,
+        &FINISH_STRATEGY,
+        &REST_SLOPE
+    ],
+    REST_INSPECTOR_FIELDS
+);
+pub(super) const REST_ROUGH_FIELDS: &[&Setting] =
+    fields!(&[&STEPDOWN, &STEPOVER], REST_INSPECTOR_FIELDS);
+pub(super) const PENCIL_FIELDS: &[&Setting] =
+    fields!(&[&STEPOVER, &OFFSET_PASSES], REST_INSPECTOR_FIELDS);
 
-// Essential tiers follow the inspector's preferred keys. The inspector ranks
-// available fields at runtime to fill its three primary rows.
+// These kinds use the inspector's known-fields fallback and native readouts.
+pub(super) const SWARF_FIELDS: &[&Setting] = &[&STEPDOWN, &CUT_DIRECTION, &LEAVE_WALLS, &TOOL];
+pub(super) const DRILLING_FIELDS: &[&Setting] = &[&CYCLE, &PECK, &DWELL, &TOOL];
+pub(super) const REAMING_FIELDS: &[&Setting] = &[&FLOOR_Z, &CYCLE, &DWELL, &TOOL];
+
+// Essential tiers follow the preferred keys. The inspector fills its three
+// primary rows at runtime based on the available parameters.
 pub(super) const FACING: &[(&str, SettingOverride)] = &[
-    ("totalDepth", ESSENTIAL),
     (
         "leaveFloors",
         SettingOverride {
@@ -42,94 +246,76 @@ pub(super) const FACING: &[(&str, SettingOverride)] = &[
         },
     ),
     ("stepoverPct", ESSENTIAL),
-    ("stepover", ESSENTIAL),
-    ("stepdown", ESSENTIAL),
-    (
-        "pattern",
-        SettingOverride {
-            choices: Some(&["parallel", "zigzag", "offset"]),
-            ..STANDARD
-        },
-    ),
-    ("linking", LINKING),
+    ("pattern", STANDARD),
     ("cutDirection", STANDARD),
 ];
 
 pub(super) const ROUGHING: &[(&str, SettingOverride)] = &[
     ("radialEngagementPct", ESSENTIAL),
-    ("stepdown", ESSENTIAL),
-    ("stepover", ESSENTIAL),
     ("cutDirection", STANDARD),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
-];
-
-pub(super) const ADAPTIVE_POCKET: &[(&str, SettingOverride)] = &[
-    ("radialEngagementPct", ESSENTIAL),
-    ("stepdown", ESSENTIAL),
-    ("cutDirection", STANDARD),
-    ("leaveWalls", STANDARD),
-    ("leaveFloors", STANDARD),
-    ("entry", choices(&["helix", "ramp", "plunge"])),
+    // Rendered outside the fixed inspector rows when the operation can edit it.
+    ("chipClearance", STANDARD),
 ];
 
 pub(super) const SLOT: &[(&str, SettingOverride)] = &[
-    ("stepdown", ESSENTIAL),
-    ("stepover", ESSENTIAL),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
+    ("chipClearance", STANDARD),
 ];
 
-pub(super) const REST_ROUGH: &[(&str, SettingOverride)] =
-    &[("stepdown", ESSENTIAL), ("stepover", ESSENTIAL)];
-
-pub(super) const REST: &[(&str, SettingOverride)] = &[
-    ("stepdown", ESSENTIAL),
-    ("stepover", ESSENTIAL),
+pub(super) const REST_LIMITS: &[(&str, SettingOverride)] = &[
+    ("floorZ", PANEL),
     (
-        "finishStrategy",
-        choices(&["automatic", "parallel", "waterline"]),
-    ),
-];
-
-// With roughing or slotting passes, the inspector dynamically prefers the
-// roughing limits and relabels stepdown and feed as finishing fields.
-pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
-    (
-        "side",
+        "slopeMin",
         SettingOverride {
-            choices: Some(&["outside", "inside", "on"]),
-            ..ESSENTIAL
+            label: Some("Minimum slope"),
+            default: Some(DefaultValue::Number(0.0)),
+            ..PANEL
         },
     ),
-    ("stepdown", ESSENTIAL),
+    (
+        "slopeMax",
+        SettingOverride {
+            label: Some("Maximum slope"),
+            default: Some(DefaultValue::Number(90.0)),
+            ..PANEL
+        },
+    ),
+];
+
+pub(super) const REST: &[(&str, SettingOverride)] = &[
+    REST_LIMITS[0],
+    REST_LIMITS[1],
+    REST_LIMITS[2],
+    (
+        "finishStrategy",
+        SettingOverride {
+            choices: Some(REST_PATTERNS),
+            ..SettingOverride::EMPTY
+        },
+    ),
+];
+
+// The catalog describes the roughing feed label and the baseline contour tiers.
+// Roughing and slotting readouts also change the stepdown label and primary keys.
+pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
+    (
+        "feed",
+        SettingOverride {
+            label: Some("Finish feed"),
+            ..SettingOverride::EMPTY
+        },
+    ),
     ("finishPasses", ESSENTIAL),
     ("roughingStepdown", STANDARD),
     ("roughingStepover", STANDARD),
     ("cutDirection", STANDARD),
     ("ra", STANDARD),
-    ("finishStepdownMode", choices(&["full", "value"])),
-    ("breakthrough", ADVANCED),
-    ("compensation", ADVANCED),
-    (
-        "leadInType",
-        SettingOverride {
-            choices: Some(PROFILE_LEADS),
-            ..ADVANCED
-        },
-    ),
-    ("leadInSize", ADVANCED),
-    (
-        "leadOutType",
-        SettingOverride {
-            choices: Some(PROFILE_LEADS),
-            ..ADVANCED
-        },
-    ),
-    ("leadOutSize", ADVANCED),
-    ("profileStart", ADVANCED),
-    // The inspector also offers `positions` when a saved edit uses it.
-    ("tabPlacement", choices(&["auto", "pick", "typed"])),
+    ("floorZ", PANEL),
+    ("breakthrough", PANEL),
+    ("compensation", PANEL),
 ];
 
 pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
@@ -140,8 +326,6 @@ pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
             ..ESSENTIAL
         },
     ),
-    ("stepdown", ESSENTIAL),
-    ("cutDirection", ESSENTIAL),
     (
         "leaveFloors",
         SettingOverride {
@@ -153,15 +337,15 @@ pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
 ];
 
 pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
-    ("ra", ESSENTIAL),
+    // Rendered for parallel or zig-zag fills with one-way linking.
+    ("boundaryCleanup", STANDARD),
     (
         "pattern",
         SettingOverride {
-            choices: Some(&["parallel", "zigzag", "offset", "offset-outside-in"]),
+            choices: Some(FLOOR_PATTERNS),
             ..ESSENTIAL
         },
     ),
-    ("stepover", ESSENTIAL),
     (
         "stepdown",
         SettingOverride {
@@ -169,96 +353,74 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    ("linking", LINKING),
     ("cutDirection", STANDARD),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
 ];
 
 pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
-    ("stepover", ESSENTIAL),
     (
         "floorZ",
         SettingOverride {
             label: Some("Finish depth limit Z"),
-            ..ESSENTIAL
+            ..PANEL
         },
     ),
+    ("slopeMin", PANEL),
+    ("slopeMax", PANEL),
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
 ];
 
-pub(super) const PENCIL: &[(&str, SettingOverride)] = &[("stepover", ESSENTIAL)];
-
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[
-    ("cycle", DRILL_CYCLE),
     ("depth", ESSENTIAL),
     ("drillDepth", ESSENTIAL),
     ("peck", STANDARD),
     ("dwell", STANDARD),
 ];
 
-pub(super) const PECK: &[(&str, SettingOverride)] = &[
-    ("cycle", DRILL_CYCLE),
-    ("peck", ESSENTIAL),
-    ("depth", ESSENTIAL),
-    ("dwell", STANDARD),
-];
+pub(super) const PECK_DRILL: &[(&str, SettingOverride)] =
+    &[("depth", ESSENTIAL), ("dwell", STANDARD)];
 
-pub(super) const SPOT: &[(&str, SettingOverride)] = &[
-    ("cycle", DRILL_CYCLE),
-    ("depth", ESSENTIAL),
-    ("dwell", ESSENTIAL),
-    ("peck", STANDARD),
-];
+pub(super) const SPOT: &[(&str, SettingOverride)] = &[("depth", ESSENTIAL), ("peck", STANDARD)];
 
-// The tap inspector hides `threadMill` when the current operation has no
-// thread-mill alternative and does not already use that mode.
+// The complete set covers the tap inspector when a thread-mill alternative exists.
 pub(super) const TAP: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),
-    (
-        "tapMode",
-        SettingOverride {
-            choices: Some(TAP_MODES),
-            ..ESSENTIAL
-        },
-    ),
-    (
-        "mode",
-        SettingOverride {
-            choices: Some(TAP_MODES),
-            ..ESSENTIAL
-        },
-    ),
     ("depth", ESSENTIAL),
     ("pitch", STANDARD),
 ];
 
-pub(super) const THREAD: &[(&str, SettingOverride)] = &[
+pub(super) const THREAD_MILL: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),
-    ("pitch", ESSENTIAL),
     ("depth", ESSENTIAL),
-    (
-        "tapMode",
-        SettingOverride {
-            choices: Some(TAP_MODES),
-            ..STANDARD
-        },
-    ),
+    ("tapMode", STANDARD),
 ];
 
 pub(super) const BORE: &[(&str, SettingOverride)] = &[
     ("depth", ESSENTIAL),
-    ("stepdown", ESSENTIAL),
-    ("stepover", ESSENTIAL),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
 ];
 
-pub(super) const CHAMFER: &[(&str, SettingOverride)] = &[
-    ("chamferWidth", ESSENTIAL),
-    ("angle", ESSENTIAL),
-    ("tipOffset", ESSENTIAL),
-    ("cutDirection", STANDARD),
+pub(super) const CHAMFER: &[(&str, SettingOverride)] =
+    &[("tipOffset", ESSENTIAL), ("cutDirection", STANDARD)];
+
+pub(super) const SWARF: &[(&str, SettingOverride)] =
+    &[("leaveWalls", STANDARD), ("cutDirection", STANDARD)];
+
+pub(super) const DRILLING: &[(&str, SettingOverride)] =
+    &[("cycle", STANDARD), ("peck", STANDARD), ("dwell", STANDARD)];
+
+pub(super) const REAMING: &[(&str, SettingOverride)] = &[
+    (
+        "floorZ",
+        SettingOverride {
+            label: Some("Finish depth limit Z"),
+            ..STANDARD
+        },
+    ),
+    ("cycle", STANDARD),
+    ("dwell", STANDARD),
 ];
