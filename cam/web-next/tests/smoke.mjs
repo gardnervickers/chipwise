@@ -119,6 +119,37 @@ async function summary() {
   await text.waitFor();
   return text.textContent();
 }
+// Moves name the operation and a step, so the server applies them to its current order.
+async function checkMoveOperation() {
+  const snapshot = async () => {
+    const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+    return (await page.request.get(new URL(`/api/jobs/${jobId}`,page.url()).href)).json();
+  };
+  const op = (await page.locator('.op[role=option][aria-selected=true]').getAttribute('id')).slice('tree-'.length);
+  const setupOf = (job) => job.setups.find((setup) => setup.ops.some(({id}) => id === op));
+  const order = async () => setupOf(await snapshot()).ops.map(({id}) => id);
+  const setup = setupOf(await snapshot()).id;
+  const before = await order();
+  const index = before.indexOf(op);
+  const by = index < before.length-1 ? 1 : -1;
+  const move = async (step) => {
+    await control('Operation actions').click();
+    const [request] = await Promise.all([
+      page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/ops/reorder')),
+      page.getByRole('dialog').getByRole('button',{name:step > 0 ? 'Move down' : 'Move up',exact:true}).click(),
+    ]);
+    await ready();
+    assert.deepEqual(request.postDataJSON(),{setup,op,by:step});
+  };
+  await move(by);
+  const after = await order();
+  assert.equal(after.indexOf(op),index+by);
+  assert.deepEqual([...after].sort(),[...before].sort());
+  await page.locator('#inspector').getByText(/^Moved /).waitFor();
+  await move(-by);
+  assert.deepEqual(await order(),before);
+}
+
 async function closeDialog() {
   await page.getByRole('dialog').press('Escape');
   await page.getByRole('dialog').waitFor({state:'hidden'});
@@ -244,6 +275,7 @@ async function run() {
   await control('Operation actions').click();
   await page.getByRole('dialog').getByRole('button',{name:'Duplicate'}).waitFor();
   await closeDialog();
+  await checkMoveOperation();
   const cuttingControls = await page.locator('.op-inspector input:visible, .op-inspector select:visible').count();
   assert.ok(cuttingControls >= 4 && cuttingControls <= 6,`expected 4–6 visible cutting controls, saw ${cuttingControls}`);
   if (native) {

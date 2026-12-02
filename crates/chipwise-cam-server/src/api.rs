@@ -235,6 +235,7 @@ async fn asset(uri: Uri) -> Response {
         "ui.js",
         "views.js",
         "operations.js",
+        "placement.js",
         "geometry-panels.js",
         "axis-panel.js",
         "surface-panels.js",

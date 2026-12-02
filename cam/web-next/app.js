@@ -7,6 +7,7 @@ import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choice
 import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
 import { bulkFeedsDialog, fillAddDialog, noStrategy, opPanel, operationGroups, panelFooter, panelPatch, selectionRows, setupForOp, startPanel } from './operations.js';
 import { axisResult, refreshAxis } from './axis-panel.js';
+import { insertAfter } from './placement.js';
 import { geometryPickMode, updateZone } from './geometry-panels.js';
 import { tangentFaces } from './selection-preview.js';
 import { featuresPanel, isTargetPanel, matchesFilter } from './target-panel.js';
@@ -797,7 +798,8 @@ function addOp(kind, setupId, selection = s.selected) {
     return;
   }
   closeDialog();
-  model.enqueue(`Add ${label}`,(id) => api.addOp(id,{kind,setup,targets}),{
+  const selected = s.op;
+  model.enqueue(`Add ${label}`,(id,job) => api.addOp(id,{kind,setup,targets,after:insertAfter(job,setup,kind,selected)}),{
     after:(result,job) => {
       if (!result?.op) return;
       s.op = result.op.id;
@@ -851,14 +853,18 @@ function openBulkFeeds(scope) {
 function moveSelected(delta) {
   const op = activeOp(s);
   if (!op) return;
-  model.enqueue(`Move op ${op.n}`,(id,job) => {
+  model.enqueue(`Move ${op.name}`,(id,job) => {
     const setup = setupForOp(job,op.id);
-    const order = setup.ops.map(({id}) => id);
-    const from = order.indexOf(op.id);
-    const to = Math.max(0,Math.min(order.length-1,from+delta));
-    if (from < 0 || from === to) return Promise.resolve({rev:job.rev, job});
-    [order[to],order[from]] = [order[from],order[to]];
-    return api.reorder(id,{setup:setup.id,order});
+    if (!setup) throw new Error(`${op.name} is no longer in this job.`);
+    // The server moves the operation within its current order, so a list drawn before the last plan cannot move another one.
+    return api.reorder(id,{setup:setup.id,op:op.id,by:delta});
+  },{
+    after:(result,job) => {
+      const ops = setupForOp(job,op.id)?.ops || [];
+      const index = ops.findIndex(({id}) => id === op.id);
+      if (index < 0 || s.op !== op.id) return;
+      s.opMessage = {id:op.id,text:`Moved ${op.name}. ${index > 0 ? `Now after op ${ops[index-1].n} ${ops[index-1].name}.` : 'Now first in this setup.'}`};
+    },
   });
 }
 
