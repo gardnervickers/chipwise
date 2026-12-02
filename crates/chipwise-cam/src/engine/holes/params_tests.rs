@@ -1,0 +1,439 @@
+use serde_json::{Value, json};
+
+use super::{NextPlanInput, NextPlanner, Planner};
+use crate::{
+    Bounds, Job, Operation, Part, Setup,
+    engine::{
+        ChainGeometry, JobInputs, OperationChain, environment, frame::OperationFrame, spec,
+        stock::JobStock,
+    },
+};
+
+pub(in crate::engine) fn assert_parameter_errors(
+    planner: &dyn NextPlanner,
+    geometry: &Value,
+    tool: Option<&Value>,
+    baseline: &Value,
+    cases: &[(Value, &str)],
+) {
+    let setup = Setup::default();
+    let job = Job {
+        rigid_tap: true,
+        ..Default::default()
+    };
+    let resolved_setup = json!({
+        "origin_model": [0., 0., 0.],
+        "rotation": [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        "stock": {"min": [0., 0., -10.], "max": [10., 10., 0.]}
+    });
+    let (frame, axis) = environment::operation_frame(&resolved_setup).unwrap();
+    let part = Part {
+        sha256: String::new(),
+        bbox: Bounds {
+            min: [0., 0., -10.],
+            max: [10., 10., 0.],
+        },
+        analysis: Value::Null,
+        mesh: Value::Null,
+    };
+    let machine = crate::cutting::machine_profile(&job.machine).unwrap();
+    let machine_definition = crate::catalogs::machine_profile(&job.machine).unwrap();
+    let chain_geometry = ChainGeometry::default();
+    let job_stock = JobStock::new(part.bbox, job.finish_tolerance_mm);
+    let inputs = JobInputs {
+        part: &part,
+        job: &job,
+        stock_bounds: part.bbox,
+        library: &Value::Null,
+        machine: &machine,
+        setup: &resolved_setup,
+        operation_setup: None,
+        index: None,
+        chain_geometry: &chain_geometry,
+        cache_scope: None,
+        production: true,
+        contact_backend: Default::default(),
+        cancellation: &Default::default(),
+    };
+
+    for (patch, expected) in cases {
+        let mut authored = baseline.clone();
+        for (source, fields) in patch.as_object().unwrap() {
+            for (key, value) in fields.as_object().unwrap() {
+                authored[source][key] = value.clone();
+            }
+        }
+        let operation = Operation {
+            id: "test-op".into(),
+            ..serde_json::from_value(authored).unwrap()
+        };
+        let operation_chain = OperationChain {
+            inputs,
+            operation: &operation,
+            job_stock: &job_stock,
+            seeds_rolling_stock: false,
+            stock: None,
+        };
+        let input = NextPlanInput {
+            job: &job,
+            operation: &operation,
+            geometry,
+            setup: &setup,
+            resolved_setup: &resolved_setup,
+            operation_setup: &resolved_setup,
+            frame: Ok(OperationFrame { frame, axis }),
+            part: &part,
+            chain_geometry: &chain_geometry,
+            stock: &job.stock,
+            stock_bounds: part.bbox,
+            tools: &[],
+            tool,
+            machine: &machine,
+            machine_definition,
+            chain: &operation_chain,
+            contact_backend: inputs.contact_backend,
+        };
+        let Err(error) = planner.plan(input, &|_, _| panic!("Unexpected chain call for {patch}"))
+        else {
+            panic!(
+                "Expected a parameter error for {} with {patch}",
+                operation.kind
+            );
+        };
+        assert_eq!(
+            error.to_string(),
+            *expected,
+            "{} with {patch}",
+            operation.kind
+        );
+    }
+}
+
+fn hole_errors(label: &str, tool_type: &str, cases: &[(Value, &str)]) {
+    let kind = spec::specs()
+        .iter()
+        .find(|spec| spec.ui_kinds[0].label == label)
+        .unwrap()
+        .native_kind;
+    assert_parameter_errors(
+        &Planner,
+        &json!({
+            "centers": [[2., 2.]], "diameter": 4., "top_z": 0., "bottom_z": -4.,
+            "start_diameter": 3., "thread_depth_mm": 3., "pitch": 1.
+        }),
+        Some(&json!({"id": "test-tool", "diameter": 3., "type": tool_type})),
+        &json!({
+            "kind": kind,
+            "calculated": {"feed_mm_min": 100., "spindle_rpm": 1000.}
+        }),
+        cases,
+    );
+}
+
+#[test]
+fn hole_parameter_errors() {
+    hole_errors(
+        "Drill",
+        "drill_tool",
+        &[
+            (
+                json!({"overrides": {"selection": {"avoid": "bad"}, "spindle_rpm": "bad"}}),
+                "test-op: Invalid hole selection: invalid type: string \"bad\", expected a sequence",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": "bad", "feed_mm_min": "bad"}}),
+                "test-op: Supply a finite spindle_rpm.",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": 0}}),
+                "test-op: Supply a positive spindle_rpm for hole making.",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": -1}}),
+                "test-op: Supply a positive spindle_rpm for hole making.",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": 0.4, "feed_mm_min": "bad"}}),
+                "test-op: Spindle speed rounds to zero RPM.",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": null}, "params": {"spindle_rpm": {"value": 600}}}),
+                "test-op: Supply a positive spindle_rpm for hole making.",
+            ),
+            (
+                json!({"params": {"feed_mm_min": {"value": "bad"}}}),
+                "test-op: Supply a finite feed_mm_min.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad"}, "params": {"feed_mm_min": {"value": 0}}}),
+                "test-op: Supply a finite feed_mm_min.",
+            ),
+            (
+                json!({"calculated": {"feed_mm_min": 0}}),
+                "test-op: Supply a positive feed_mm_min for hole making.",
+            ),
+            (
+                json!({"calculated": {"feed_mm_min": -1}}),
+                "test-op: Supply a positive feed_mm_min for hole making.",
+            ),
+            (
+                json!({"calculated": {"plunge_mm_min": "bad"}}),
+                "test-op: Supply a finite plunge_mm_min.",
+            ),
+            (
+                json!({"calculated": {"dwell_s": "bad"}}),
+                "test-op: Supply a finite dwell_s.",
+            ),
+            (
+                json!({"overrides": {"dwell_s": 1, "dwell": "bad"}}),
+                "test-op: Supply a finite dwell.",
+            ),
+            (
+                json!({"overrides": {"peck_mm": "bad"}}),
+                "test-op: Supply a finite peck_mm.",
+            ),
+            (
+                json!({"overrides": {"chip_break_mm": "bad", "cycle": "unknown"}}),
+                "test-op: Supply a finite chip_break_mm.",
+            ),
+            (
+                json!({"overrides": {"cycle": 42}}),
+                "test-op: Supply a cycle name such as G81 or G83.",
+            ),
+            (
+                json!({"overrides": {"cycle": "unknown"}}),
+                "test-op: Cycle \"unknown\" does not apply to drilling.",
+            ),
+            (
+                json!({"overrides": {"cycle": "g83", "peck_mm": 0}}),
+                "test-op: \"g83\" requires a peck distance.",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": "bad"}}),
+                "test-op: Supply a finite clearance_z_mm.",
+            ),
+            (
+                json!({"overrides": {"breakthrough_mm": "bad"}}),
+                "test-op: Supply a finite breakthrough_mm.",
+            ),
+            (
+                json!({"overrides": {"bottom_allowance_mm": "bad"}}),
+                "test-op: Supply a finite bottom_allowance_mm.",
+            ),
+            (
+                json!({"overrides": {"radial_allowance_mm": "bad"}}),
+                "test-op: Supply a finite radial_allowance_mm.",
+            ),
+            (
+                json!({"overrides": {"bottom_allowance_mm": 0, "stock_to_leave_mm": "bad", "radial_allowance_mm": "bad"}}),
+                "test-op: Supply a finite stock_to_leave_mm.",
+            ),
+            (
+                json!({"overrides": {"floor_z_mm": "bad", "depth_z_mm": "bad"}}),
+                "test-op: Supply a finite floor_z_mm.",
+            ),
+            (
+                json!({"overrides": {"depth_z_mm": "bad"}, "params": {"floor_z_mm": {"value": "bad"}}}),
+                "test-op: Supply a finite depth_z_mm.",
+            ),
+            (
+                json!({"overrides": {"pilot_diameter_mm": "bad"}}),
+                "test-op: Supply a finite pilot_diameter_mm.",
+            ),
+            (
+                json!({"overrides": {"retract_mm": "bad"}}),
+                "test-op: Supply a finite retract_mm.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn spot_parameter_errors() {
+    hole_errors(
+        "Spot drill",
+        "spot_tool",
+        &[
+            (
+                json!({"overrides": {"spot_diameter_mm": "bad"}}),
+                "test-op: Supply a finite spot_diameter_mm.",
+            ),
+            (
+                json!({"overrides": {"cycle": "G83", "peck_mm": 1}}),
+                "test-op: Cycle \"G83\" does not apply to spot.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn reaming_parameter_errors() {
+    hole_errors(
+        "Ream",
+        "reamer",
+        &[(
+            json!({"overrides": {"cycle": "G89", "dwell_s": 0}}),
+            "test-op: \"G89\" requires dwell seconds.",
+        )],
+    );
+}
+
+#[test]
+fn tapping_parameter_errors() {
+    let thread_mill = spec::settings::TAP_MODE
+        .choices
+        .iter()
+        .find(|choice| choice.label == "Thread mill")
+        .unwrap()
+        .value;
+    hole_errors(
+        "Tap",
+        "tap_tool",
+        &[
+            (
+                json!({"overrides": {"pitch_mm": "bad"}}),
+                "test-op: Supply a finite pitch_mm.",
+            ),
+            (
+                json!({"overrides": {"pitch_mm": 0}}),
+                "test-op: The requested pitch differs from the recognized thread pitch.",
+            ),
+            (
+                json!({"overrides": {"tap_lead_mm": "bad"}}),
+                "test-op: Supply a finite tap_lead_mm.",
+            ),
+            (
+                json!({"overrides": {"tap_mode": "unknown", "cycle": "G84", "radial_passes": "bad", "pitch_mm": "bad"}}),
+                "test-op: Supply a finite pitch_mm.",
+            ),
+            (
+                json!({"overrides": {"tap_mode": 42, "cycle": "G84", "radial_passes": "bad", "pitch_mm": "bad"}}),
+                "test-op: Supply a finite pitch_mm.",
+            ),
+            (
+                json!({"overrides": {"tap_mode": thread_mill, "cycle": "G84", "radial_passes": "bad", "pitch_mm": "bad"}}),
+                "test-op: Supply a whole number for radial_passes.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn thread_milling_parameter_errors() {
+    hole_errors(
+        "Thread mill",
+        "thread_mill_tool",
+        &[
+            (
+                json!({"overrides": {"radial_passes": "bad", "spring_passes": "bad", "spindle_rpm": "bad"}}),
+                "test-op: Supply a whole number for radial_passes.",
+            ),
+            (
+                json!({"overrides": {"radial_passes": 1.0}}),
+                "test-op: Supply a whole number for radial_passes.",
+            ),
+            (
+                json!({"overrides": {"radial_passes": -1}}),
+                "test-op: Supply a whole number for radial_passes.",
+            ),
+            (
+                json!({"overrides": {"spring_passes": "bad"}}),
+                "test-op: Supply a whole number for spring_passes.",
+            ),
+            (
+                json!({"overrides": {"spring_passes": -1}}),
+                "test-op: Supply a whole number for spring_passes.",
+            ),
+            (
+                json!({"params": {"thread_direction": {"value": "unknown"}}}),
+                "test-op: Supply bottom_up or top_down for thread_direction.",
+            ),
+            (
+                json!({"overrides": {"thread_hand": "unknown"}}),
+                "test-op: Supply right or left for thread_hand.",
+            ),
+            (
+                json!({"overrides": {"pitch_mm": "bad"}}),
+                "test-op: Supply a finite pitch_mm.",
+            ),
+            (
+                json!({"overrides": {"floor_z_mm": 0}}),
+                "test-op: The selected depth is outside the recognized thread length.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn counterbore_parameter_errors() {
+    hole_errors(
+        "Counterbore",
+        "counterbore_tool",
+        &[(
+            json!({"overrides": {"cycle": "G82", "dwell": 0}}),
+            "test-op: \"G82\" requires dwell seconds.",
+        )],
+    );
+}
+
+#[test]
+fn boring_parameter_errors() {
+    hole_errors(
+        "Helical bore",
+        "end_mill",
+        &[
+            (
+                json!({"overrides": {"helix_pitch_mm": "bad"}}),
+                "test-op: Supply a finite helix_pitch_mm.",
+            ),
+            (
+                json!({"overrides": {"helix_pitch_mm": 1}, "calculated": {"stepdown_mm": "bad"}}),
+                "test-op: Supply a finite stepdown_mm.",
+            ),
+            (
+                json!({"overrides": {"bore_finish_allowance_mm": "bad"}}),
+                "test-op: Supply a finite bore_finish_allowance_mm.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn inferred_hole_kind_parameter_errors() {
+    hole_errors(
+        "Drill or bore holes",
+        "drill_tool",
+        &[(
+            json!({"overrides": {"cycle": "G86"}}),
+            "test-op: Cycle \"G86\" does not apply to holes.",
+        )],
+    );
+    hole_errors(
+        "Drill or bore holes",
+        "end_mill",
+        &[(
+            json!({"overrides": {"cycle": "G81"}}),
+            "test-op: Cycle \"G81\" does not apply to holes.",
+        )],
+    );
+}
+
+#[test]
+fn hole_tool_note_errors() {
+    assert_parameter_errors(
+        &Planner,
+        &json!({"centers": [[2., 2.]]}),
+        None,
+        &json!({}),
+        &[
+            (
+                json!({"calculated": {"notes": [42]}}),
+                "test-op: Select a tool compatible with the hole geometry.",
+            ),
+            (
+                json!({"calculated": {"notes": ["No compatible cutter."]}}),
+                "test-op: No compatible cutter.",
+            ),
+        ],
+    );
+}

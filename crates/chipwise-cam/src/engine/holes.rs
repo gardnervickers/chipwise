@@ -965,3 +965,6 @@ fn overlaps_avoid_faces(selection: &Selection, feature: Option<&Value>) -> bool 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) mod params_tests;
