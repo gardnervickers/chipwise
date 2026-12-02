@@ -30,7 +30,8 @@ The script:
 - runs the full `scripts/check.sh` once (`CARGO_BUILD_JOBS=8` and `RUST_TEST_THREADS=8` unless set), with
   logs under `../integration-logs/`, then runs `scripts/timing.sh`, which
   enforces every per-strategy plan budget serially with
-  `CHIPWISE_ENFORCE_PLAN_BUDGET=1`. Branches checked elsewhere still run
+  `CHIPWISE_ENFORCE_PLAN_BUDGET=1` once the one-minute load average is below
+  `TIMING_MAX_LOAD` (12 by default; it waits up to `TIMING_MAX_WAIT`, 1800 s). Branches checked elsewhere still run
   `scripts/timing.sh` on this host before landing;
 - on red, splits the set in halves and retries on top of whatever has already
   passed, until each failing branch is isolated;
