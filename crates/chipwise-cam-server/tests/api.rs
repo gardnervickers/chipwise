@@ -1344,7 +1344,13 @@ async fn manual_setup_replaces_generated_flip_across_history_and_file_restore() 
 
 #[tokio::test]
 async fn manifold_bottom_pocket_targets() {
-    let job = Job::sample("manifold").await;
+    // This test replaces the bottom operation sequence several times. Give it
+    // its own STEP digest so those variants don't evict the default job's paths
+    // before the shared spot edit test measures their reuse.
+    let _sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
+    let mut step = MANIFOLD.to_vec();
+    step.extend_from_slice(b"\n\n");
+    let job = Job::upload_step("manifold.step", &step).await;
     let initial = job.plan(1).await;
     assert_eq!(initial["setups"].as_array().unwrap().len(), 2);
     assert_eq!(initial["setups"][0]["wcs"], "G54");
@@ -1851,7 +1857,10 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
         )
         .await;
     assert_eq!(edit["op"]["status"], "generated");
-    let paths = get(&job.path(&format!("/toolpaths?ops={}", finish["n"]))).await;
+    let revision = rev(&edit);
+    let updated = job.plan(revision).await;
+    let finish = op_by_id(&updated, id);
+    let paths = get(&job.path(&format!("/toolpaths?ops={}&rev={revision}", finish["n"]))).await;
     let path = &paths["ops"][0];
     assert_eq!(path["id"], id);
     let segments = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
