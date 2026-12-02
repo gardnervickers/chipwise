@@ -51,6 +51,32 @@ fn xyz_readback_requires_a_certificate_for_low_lateral_rapid() {
     assert_eq!(job.post("linuxcnc-tcp", &options).text, historical.text);
 }
 
+#[test]
+fn xyz_tool_change_entry_rounds_up_to_keep_fractional_clearance() {
+    let floor = 15.00004;
+    let mut job = Job::new(
+        "xyz",
+        vec![super::line(
+            [1.0, 2.0, floor, 0.0, 0.0, 0.0],
+            [1.0, 2.0, -1.0, 0.0, 0.0, 0.0],
+        )],
+    );
+    job.options.xyz_entry_clearance_z = Some(10.1);
+    job.options
+        .xyz_rapid_clearance_by_op
+        .insert("fixture-op".into(), floor);
+    let options = Options {
+        linear_decimals: Some(4),
+        ..Options::default()
+    };
+    let post = job.post("linuxcnc-tcp", &options);
+    assert_eq!(
+        post.operation_heights[0].safe_z_after_tool_change_mm,
+        Some(15.0001)
+    );
+    assert!(post.text.contains("G0 Z15.0001\nG0 X1 Y2\n"));
+}
+
 fn program() -> Job {
     let first = movement(
         TcpMotion::Linear,

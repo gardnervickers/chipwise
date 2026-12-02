@@ -90,30 +90,46 @@ fn smoke_roughing_clearance_posted_replay() {
             .iter()
             .filter(|segment| !segment.is_dwell());
         assert_eq!(motions.clone().count(), posted.program.decoded_moves.len());
-        for (attribution, segment) in posted.program.decoded_moves.iter().zip(motions) {
-            assert_eq!(attribution.line, segment.line);
-            if posted.program.move_lines[attribution.move_index].operation == roughing
-                && segment.is_rapid()
-                && segment.start_work[..2] != segment.end_work[..2]
-            {
-                assert!(
-                    segment.start_work[2].min(segment.end_work[2]) + 1e-8 >= floor,
-                    "{filename}: below-clearance roughing rapid on line {}",
-                    segment.line,
-                );
-                if floor == 15.0 {
-                    // Bracket setup 1 line 16422 lifted about 20 mm for
-                    // this 0.22 mm move. Keep the existing fed retrace.
-                    let matches_xy = |point: [f64; 3], [x, y]: [f64; 2]| {
-                        (point[0] - x).abs() < 1e-4 && (point[1] - y).abs() < 1e-4
-                    };
+        let roughing_moves = posted.program.decoded_moves.iter().zip(motions).filter_map(
+            |(attribution, segment)| {
+                assert_eq!(attribution.line, segment.line);
+                (posted.program.move_lines[attribution.move_index].operation == roughing)
+                    .then_some(segment)
+            },
+        );
+        for segment in roughing_moves
+            .clone()
+            .filter(|s| s.is_rapid() && s.start_work[..2] != s.end_work[..2])
+        {
+            assert!(
+                segment.start_work[2].min(segment.end_work[2]) + 1e-8 >= floor,
+                "{filename}: below-clearance roughing rapid on line {}",
+                segment.line,
+            );
+        }
+        if filename == "bracket.step" {
+            // Bracket setup 1 line 16422 lifted about 20 mm between these
+            // endpoints. The checked retrace now stays at cutting depth.
+            let depth = -19.8;
+            let at_depth = |z: f64| (z - depth).abs() < 1e-4;
+            let at_endpoint = |[x, y, z]: [f64; 3], [end_x, end_y]: [f64; 2]| {
+                at_depth(z) && (x - end_x).abs() < 1e-4 && (y - end_y).abs() < 1e-4
+            };
+            let mut retrace =
+                roughing_moves.skip_while(|s| !at_endpoint(s.start_work, [-4.365, 9.7804]));
+            assert!(
+                retrace.any(|segment| {
                     assert!(
-                        !(matches_xy(segment.start_work, [-4.365, 9.7804])
-                            && matches_xy(segment.end_work, [-4.3688, 9.9998])),
-                        "bracket short retrace was replaced with a rapid"
+                        segment.is_feed()
+                            && at_depth(segment.start_work[2])
+                            && at_depth(segment.end_work[2]),
+                        "bracket retrace left its cutting plane on line {}",
+                        segment.line,
                     );
-                }
-            }
+                    at_endpoint(segment.end_work, [-4.3688, 9.9998])
+                }),
+                "bracket retrace endpoints were not found"
+            );
         }
         let replay = posted.replay(&case, 0.35).unwrap();
         assert!(
