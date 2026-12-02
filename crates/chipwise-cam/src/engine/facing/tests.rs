@@ -515,3 +515,92 @@ fn manifold_bottom_facing_plans_after_the_top_contour() {
         );
     }
 }
+
+#[test]
+fn facing_parameter_errors() {
+    super::super::trace::params_tests::assert_param_errors(
+        &super::Planner,
+        &Value::Null,
+        &json!({
+            "params": {"floor_z_mm": {"value": -1.}},
+            "calculated": {
+                "floor_z_mm": -2., "feed_mm_min": 100., "plunge_mm_min": 50.,
+                "spindle_rpm": 1000., "pattern": "zigzag", "cut_direction": "climb",
+                "stepdown_mm": 1., "stepover_mm": 1., "pass_angle_deg": 0.
+            }
+        }),
+        &[
+            (
+                json!({"overrides": {"feed_mm_min": "bad"}}),
+                "test-op: Facing requires a finite feed_mm_min.",
+            ),
+            (
+                json!({"overrides": {"plunge_mm_min": "bad"}}),
+                "test-op: Facing requires a finite plunge_mm_min.",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": "bad"}}),
+                "test-op: Facing requires a finite spindle_rpm.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": 0.}}),
+                "test-op: Facing feeds and spindle speed must be positive.",
+            ),
+            (
+                json!({"overrides": {"plunge_mm_min": -1.}}),
+                "test-op: Facing feeds and spindle speed must be positive.",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": 0.}}),
+                "test-op: Facing feeds and spindle speed must be positive.",
+            ),
+            (
+                json!({
+                    "params": {"floor_z_mm": {"value": "bad"}},
+                    "calculated": {"floor_z_mm": "bad"}
+                }),
+                "test-op: Facing requires a finite floor_z_mm.",
+            ),
+            (
+                json!({"overrides": {"pattern": "bad"}}),
+                "test-op: Facing pattern must be zigzag or one-way.",
+            ),
+            (
+                json!({"overrides": {"linking": "bad"}}),
+                "test-op: Facing linking must be zigzag or one-way.",
+            ),
+            (
+                json!({"overrides": {"linking": null}}),
+                "test-op: Facing linking must be zigzag or one-way.",
+            ),
+            (
+                json!({"overrides": {"cut_direction": "bad"}}),
+                "test-op: Facing cut direction must be climb or conventional.",
+            ),
+            (
+                json!({"overrides": {"stepdown_mm": "bad"}}),
+                "test-op: Facing requires a finite stepdown_mm.",
+            ),
+            (
+                json!({"overrides": {"stepover_mm": "bad"}}),
+                "test-op: Facing requires a finite stepover_mm.",
+            ),
+            (
+                json!({"overrides": {"pass_angle_deg": "bad"}}),
+                "test-op: Facing requires a finite pass_angle_deg.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
+                "test-op: Facing requires a finite feed_mm_min.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": 0., "spindle_rpm": "bad"}}),
+                "test-op: Facing requires a finite spindle_rpm.",
+            ),
+            (
+                json!({"overrides": {"floor_z_mm": "bad", "pattern": "bad"}}),
+                "test-op: Facing pattern must be zigzag or one-way.",
+            ),
+        ],
+    );
+}
