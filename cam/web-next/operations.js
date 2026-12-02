@@ -53,7 +53,7 @@ const bore = [num('depth','Depth','mm'),stepdown,stepover,
 
 const strategies = {
   facing:[stepoverPct,stepover,stepdown,num('totalDepth','Total depth','mm'),num('leaveFloors','Top allowance','mm'),floorZ,pattern,passAngle,linking,direction],
-  adaptive:pocket, pocket, slot:pocket,
+  adaptive:pocket, pocket, slot:[stepdown,stepover,walls,floors,floorZ],
   rough3d:rough, restRough:[stepdown,stepover,...restFields],
   rest:[stepover,stepdown,passAngle,select('finishStrategy','Finishing pattern',options('automatic','parallel','waterline')),
     num('restSlope','Steep slope threshold','°'),...restFields],

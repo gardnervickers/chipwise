@@ -25,15 +25,14 @@ test('the inspector surfaces the planner’s regional fit and reach refusal', ()
 });
 
 test('an operation without a strategy is marked unavailable before it can be enabled', () => {
-  for (const kind of ['slot']) {
-    const op = {...makeOp(1,kind),kind,enabled:false,status:'disabled'};
-    const state = {...jobState(op),operationKinds:[
-      {id:'slot',available:false,reason:'No strategy available yet.'}]};
-    const panel = opPanel(state);
-    assert.match(panel,/op-status off">Unavailable/);
-    assert.match(panel,/No strategy available yet\. This operation cannot be enabled\./);
-    assert.doesNotMatch(panel,/Cutting parameters|Feeds &amp; speeds|data-bind/);
-  }
+  const kind = 'testUnknownOperation';
+  const op = {...makeOp(1,kind),enabled:false,status:'disabled'};
+  const state = {...jobState(op),operationKinds:[
+    {id:kind,available:false,reason:'No strategy available yet.'}]};
+  const panel = opPanel(state);
+  assert.match(panel,/op-status off">Unavailable/);
+  assert.match(panel,/No strategy available yet\. This operation cannot be enabled\./);
+  assert.doesNotMatch(panel,/Cutting parameters|Feeds &amp; speeds|data-bind/);
 });
 
 test('wall finishing shows the planned levels and stock limit', () => {

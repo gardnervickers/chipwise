@@ -25,7 +25,7 @@ use chipwise_geom::{Aabb3, Point2, Point3, Region2, Rigid, Unit3, tolerance::Tol
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
-use chipwise_toolpath::{MoveKind, OpId, ToolId};
+use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
@@ -363,6 +363,51 @@ fn parallel_finish_trims_a_clamp_and_reports_fixture_leftovers() {
 #[test]
 fn flat_finish_trims_a_clamp_and_reports_fixture_leftovers() {
     check_finishing_fixture_trim("flat_finish");
+}
+
+#[test]
+fn slot_strategy_trims_a_keepout_and_replays_the_named_leftover() {
+    let (part, mut planner, mut job, _) = bracket_operation("slot");
+    let mut id = None;
+    for op in &mut job.operations {
+        op.enabled = op.kind == "slot" && op.name == "Mill 6 mm slot";
+        if op.enabled {
+            id = Some(op.id.clone());
+        }
+    }
+    let id = id.unwrap();
+    let baseline = planner.plan_preview(&part, job.clone()).unwrap();
+    let registry = NextRegistry::production();
+    let floor = part.bbox.max[2] - 4.0;
+    let reaches_cap_at_floor = |path: &Toolpath| {
+        path.spans.iter().any(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
+                let end = motion.curve.end();
+                motion.kind == MoveKind::Cut && end.x >= 17.0 - 1e-6 && (end.z - floor).abs() < 1e-6
+            }),
+            _ => false,
+        })
+    };
+    assert!(reaches_cap_at_floor(
+        registry.plan_operation(&baseline, &id).unwrap()
+    ));
+
+    let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
+        .unwrap()
+        .origin_model;
+    let [x, y] = [17.0 - ox, 25.0 - oy];
+    let rim = part.bbox.max[2] - oz;
+    job.fixtures = serde_json::from_value(json!({"items":[{
+        "kind":"keepout", "id":"slot-end-keepout",
+        "min":[x + 1.0, y - 2.0, rim - 4.0],
+        "max":[x + 2.0, y + 2.0, rim + 0.5],
+    }]}))
+    .unwrap();
+    let trimmed = planner.plan_preview(&part, job).unwrap();
+    check_fixture_leftover(&part, &trimmed, &id, "slot-end-keepout", 0.5);
+    assert!(!reaches_cap_at_floor(
+        registry.plan_operation(&trimmed, &id).unwrap()
+    ));
 }
 
 fn check_finishing_fixture_trim(kind: &str) {
