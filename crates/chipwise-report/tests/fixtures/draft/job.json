@@ -12,7 +12,12 @@
     "origin": {"custom": [2, 4, 0], "reference": "stock"}
   },
   "fixtures": {"vise": {"axis": "Y", "jawWidth": 80, "gripDepth": 4}},
-  "readiness": {"state": "ready"},
+  "readiness": {
+    "state": "ready",
+    "coverage": {"switchedOff": 0, "materialLeft": 0, "viseStopped": 0, "featuresWithoutCut": 0},
+    "unfinished": [],
+    "blockedCoverage": []
+  },
   "setups": [
     {
       "id": "top", "name": "Top · vise", "side": "top", "parallels": true,

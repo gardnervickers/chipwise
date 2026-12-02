@@ -1,57 +1,20 @@
 {
   "job": {
     "readiness": {
-      "state": "ready",
-      "notes": [
-        {
-          "kind": "fillet",
-          "count": 4,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "freeform_surface",
-          "count": 1,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "left",
-          "count": 4
-        },
-        {
-          "kind": "riser",
-          "count": 1,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "step_level",
-          "count": 3,
-          "targets": [
-            {
-              "feature": 1
-            }
-          ]
-        },
-        {
-          "kind": "switchedOff",
-          "count": 6
-        }
+      "state": "incomplete",
+      "coverage": {
+        "switchedOff": 6,
+        "materialLeft": 4,
+        "viseStopped": 0,
+        "featuresWithoutCut": 9
+      },
+      "unfinished": [
+        "6 operations switched off",
+        "4 places with material left",
+        "9 features without their own cut"
       ],
       "blockers": [],
-      "blockerGroups": [],
-      "switchedOffCount": 6,
-      "leftoverCount": 4
+      "blockerGroups": []
     },
     "planFailed": false,
     "verification": {
@@ -65,7 +28,7 @@
     "stockReviewChanged": false
   },
   "post": {
-    "eligible": true,
+    "state": "incomplete",
     "blockedReasonCount": 0
   },
   "sheet": {

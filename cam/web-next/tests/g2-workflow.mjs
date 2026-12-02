@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { waitForSettledReadiness as settled } from './browser.mjs';
 
 const button = (page, name) => page.getByRole('button',{name,exact:true});
 const drawer = (page) => page.getByRole('dialog',{name:'Readiness details',exact:true});
-const settled = (page) => page.locator('#readiness:is([data-state=ready], [data-state=incomplete], [data-state=blocked])').waitFor();
 
 export async function checkReadinessDrawer(page) {
   const selected = page.locator('#tree [role=option][aria-selected=true]');
@@ -68,7 +68,7 @@ async function checkFixtureEdits(page) {
     const center = page.getByRole('spinbutton',{name:'C1 centre Y (mm)',exact:true});
     await center.waitFor();
     // Natively the new clamp sits on the profile, so planning refuses those paths until it moves clear.
-    await page.locator('#readiness:is([data-state=ready], [data-state=incomplete], [data-state=blocked], [data-state=idle])').waitFor({timeout:90_000});
+    await settled(page,{timeout:90_000});
     assert.equal(writes.length,1,'rapid repeated clicks must not queue another clamp');
     assert.equal(writes[0].items.length,1);
 

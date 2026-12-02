@@ -17,7 +17,9 @@ fn missing_timestamp_uses_the_local_minute() {
 
 fn ready() -> Value {
     json!({
-        "job": { "file": {"name":"work.step"}, "rev": 14, "readiness": { "state": "ready" } },
+        "job": { "file": {"name":"work.step"}, "rev": 14, "readiness": {
+            "state": "ready", "unfinished": []
+        } },
         "post": { "rev": 14, "export": { "eligible": true } }
     })
 }
@@ -189,7 +191,8 @@ fn uses_only_posted_t_words_for_each_setup_and_displays_missing_program_reason()
 fn blocked_sheet_shows_material_left_with_the_blocker() {
     let mut value = ready();
     value["job"]["readiness"] = json!({
-        "state":"blocked", "leftoverCount":0, "blockers":["Fix the clamp"],
+        "state":"blocked", "blockers":["Fix the clamp"],
+        "blockedCoverage":["0 places with material left."],
         "notes":[{"kind":"left","count":1,"text":"Left material on one feature"}],
     });
     let sheet = build(value.clone());
@@ -197,13 +200,13 @@ fn blocked_sheet_shows_material_left_with_the_blocker() {
         sheet.status.sentences,
         ["Fix the clamp.", "0 places with material left."]
     );
-    value["job"]["readiness"]["leftoverCount"] = json!(3);
+    value["job"]["readiness"]["blockedCoverage"] = json!(["3 places with material left."]);
     let sheet = build(value.clone());
     assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
     assert_eq!(sheet.status.sentences[1], "3 places with material left.");
     assert!(crate::render_html(&sheet).contains("3 places with material left."));
     assert!(crate::render_text(&sheet).contains("3 places with material left."));
-    value["job"]["readiness"]["leftoverCount"] = Value::Null;
+    value["job"]["readiness"]["blockedCoverage"] = json!(["1 place with material left."]);
     assert_eq!(
         build(value).status.sentences[1],
         "1 place with material left."
@@ -214,7 +217,8 @@ fn blocked_sheet_shows_material_left_with_the_blocker() {
 fn blocked_sheet_shows_switched_off_count_with_the_blocker() {
     let mut value = ready();
     value["job"]["readiness"] = json!({
-        "state":"blocked", "leftoverCount":0, "blockers":["Fix the clamp"],
+        "state":"blocked", "blockers":["Fix the clamp"],
+        "blockedCoverage":["6 operations switched off.", "0 places with material left."],
         "notes":[
             {"kind":"switchedOff","count":4,"text":"Finish floor switched off"},
             {"kind":"switchedOff","count":2,"text":"Finish wall switched off"},
@@ -232,8 +236,7 @@ fn blocked_sheet_shows_switched_off_count_with_the_blocker() {
     );
     assert!(crate::render_html(&sheet).contains("6 operations switched off."));
     assert!(crate::render_text(&sheet).contains("6 operations switched off."));
-    value["job"]["readiness"]["notes"] =
-        json!([{"kind":"switchedOff","count":1,"text":"Finish floor switched off"}]);
+    value["job"]["readiness"]["blockedCoverage"][0] = "1 operation switched off.".into();
     assert_eq!(
         build(value).status.sentences[1],
         "1 operation switched off."
@@ -394,9 +397,15 @@ fn status_gates_on_readiness_post_and_verification() {
     value["verify"] = json!({"rev":13, "current":true});
     assert_eq!(build(value.clone()).status.class, "bad");
     value["verify"] = Value::Null;
-    value["job"]["readiness"]["state"] = "working".into();
+    value["job"]["readiness"]["state"] = "".into();
     assert_eq!(build(value.clone()).status.class, "bad");
     value["job"]["readiness"]["state"] = "ready".into();
+    value["job"]["readiness"]["unfinished"] = Value::Null;
+    assert_eq!(
+        build(value.clone()).status.sentences,
+        ["The job has no machining coverage for this revision."]
+    );
+    value["job"]["readiness"]["unfinished"] = json!([]);
     value["post"]["rev"] = 15.into();
     assert_eq!(build(value.clone()).status.class, "bad");
     value["post"]["rev"] = 13.into();
@@ -407,6 +416,81 @@ fn status_gates_on_readiness_post_and_verification() {
     let model = build(value);
     assert_eq!(model.status.class, "bad");
     assert_eq!(model.status.sentences, ["Fix the feed."]);
+}
+
+#[test]
+fn pending_snapshots_keep_the_sheet_in_draft_even_with_a_same_revision_post() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state":"checking", "unfinished":["1 place with material left"]
+    });
+    value["job"]["setups"] = json!([{"id":"top"}]);
+    value["verify"] = json!({"rev":14,"current":true});
+    value["post"]["files"] = json!([{"setup":"top","name":"work.ngc","program":"O14"}]);
+    value["post"]["export"]["state"] = "ready".into();
+    for (planning, plan_revision, reason) in [
+        (true, Value::Null, "Planning is still pending."),
+        (false, json!(14), "Verification is still pending."),
+    ] {
+        value["job"]["planning"] = planning.into();
+        value["job"]["planRevision"] = plan_revision;
+        value["job"]["verification"] = json!({"current":false});
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "DRAFT — NOT POSTED");
+        assert_eq!(model.status.sentences, [reason]);
+        assert!(!model.status.runs());
+        assert_ne!(model.setups[0].file, "work.ngc");
+    }
+
+    value["job"]["verification"]["current"] = true.into();
+    assert_eq!(
+        build(value.clone()).status.sentences,
+        ["Verification is still pending."]
+    );
+    value["job"]["readiness"]["state"] = "incomplete".into();
+    value["post"]["export"]["state"] = "checking".into();
+    let model = build(value.clone());
+    assert_eq!(model.status.label, "DRAFT — NOT POSTED");
+    assert_eq!(model.status.sentences, ["Verification is still pending."]);
+    assert_ne!(model.setups[0].file, "work.ngc");
+
+    value["post"]["export"]["state"] = "incomplete".into();
+    assert_eq!(build(value).status.label, "POSTED — PART INCOMPLETE");
+}
+
+#[test]
+fn known_blockers_take_precedence_over_pending_checks() {
+    let mut value = ready();
+    value["job"]["verification"] = json!({"current":false});
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "blockers":[{"text":"Fix the feed"}], "unfinished":[]
+    });
+    for planning in [true, false] {
+        value["job"]["planning"] = planning.into();
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "NOT READY — DO NOT RUN");
+        assert_eq!(model.status.sentences, ["Fix the feed."]);
+    }
+}
+
+#[test]
+fn failed_planning_or_verification_keeps_the_sheet_blocked() {
+    let mut value = ready();
+    value["post"]["export"]["state"] = "ready".into();
+    value["job"]["planning"] = false.into();
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "unfinished":[], "blockers":["Check failed"]
+    });
+    for (plan_revision, verification) in [
+        (Value::Null, json!({"current":false})),
+        (json!(14), json!({"current":false,"error":"Check failed"})),
+    ] {
+        value["job"]["planRevision"] = plan_revision;
+        value["job"]["verification"] = verification;
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "NOT READY — DO NOT RUN");
+        assert_eq!(model.status.sentences, ["Check failed."]);
+    }
 }
 
 #[test]
@@ -441,41 +525,28 @@ fn status_lists_failed_checks_ineligible_export_and_error_problems() {
 }
 
 #[test]
-fn a_posted_program_that_leaves_work_undone_is_not_ready_to_run() {
+fn current_post_state_and_unfinished_phrases_determine_the_sheet_status() {
     let mut value = ready();
-    for note in [
-        json!({"kind":"chamfer", "text":"left sharp", "target":{"feature":"chamfers:1"}}),
-        json!({"kind":"operation", "text":"Long reach", "target":{"op":"o1"}}),
-    ] {
-        value["job"]["readiness"]["notes"] = json!([note]);
-        assert_eq!(build(value.clone()).status.label, "READY TO RUN");
-    }
-    for (note, reason) in [
-        (
-            json!({"kind":"switchedOff", "text":"2 operations switched off", "count":2}),
-            "2 operations switched off",
-        ),
-        (
-            json!({"kind":"left", "text":"Material left", "target":{"problem":1}}),
-            "1 place with material left",
-        ),
-        (
-            json!({"kind":"vise", "text":"depth limited by vise", "target":{"op":"o1"}}),
-            "1 operation stopped above the vise",
-        ),
-        (
-            json!({"kind":"pocket", "text":"Pocket 1", "target":{"feature":"pockets:1"}}),
-            "1 feature without its own cut",
-        ),
-    ] {
-        value["job"]["readiness"]["notes"] = json!([note]);
-        let model = build(value.clone());
-        assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
-        assert!(model.status.sentences[0].contains(reason), "{reason}");
-        assert!(model.footer.contains("PART INCOMPLETE"));
-        assert!(model.status.runs(), "the program itself can run");
-    }
-    value["job"]["readiness"]["state"] = "blocked".into();
+    value["post"]["export"]["state"] = "ready".into();
+    value["job"]["readiness"]["notes"] = json!([{"kind":"left","text":"Material left","count":99}]);
+    assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    value["post"]["export"]["state"] = "incomplete".into();
+    value["job"]["readiness"]["unfinished"] = json!([
+        "2 operations switched off",
+        "1 place with material left",
+        "1 operation stopped above the vise",
+        "1 feature without its own cut"
+    ]);
+    let model = build(value.clone());
+    assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
+    assert_eq!(
+        model.status.sentences[0],
+        "The program leaves part of the job undone: 2 operations switched off, 1 place with material left, 1 operation stopped above the vise, 1 feature without its own cut. Current posted program is eligible for export."
+    );
+    assert!(model.footer.contains("PART INCOMPLETE"));
+    assert!(model.status.runs(), "the program itself can run");
+    // A confirmed override can make the NC file downloadable while blocked.
+    value["post"]["export"]["state"] = "blocked".into();
     assert_eq!(build(value).status.class, "bad");
 }
 
@@ -701,8 +772,10 @@ fn single_program_is_shared_and_op_hints_are_derived() {
     let model = build(value);
     assert_eq!(model.programs, "O1234");
     assert_eq!(model.setups[1].file, "combined.ngc");
-    assert_eq!(model.setups[0].ops[0].hint,
-        "zigzag 45°, stay down, climb, 10 % engagement, Ra 1.6 µm, peck Q2 (G83), to grip limit, 4 tabs 3.0 × 1.0 mm");
+    assert_eq!(
+        model.setups[0].ops[0].hint,
+        "zigzag 45°, stay down, climb, 10 % engagement, Ra 1.6 µm, peck Q2 (G83), to grip limit, 4 tabs 3.0 × 1.0 mm"
+    );
 }
 
 #[test]

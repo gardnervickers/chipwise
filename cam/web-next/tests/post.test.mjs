@@ -29,14 +29,16 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
   const state = {
     job:{jobId:'sample',rev:1,programEmpty:true,programMessage,file:{name:'sample.step',size:[100,70,40]},
       settings:{material:materials[0].id,machine:{profileId:machines[0].id},post:'linuxcnc',prefs:{pocketRoughing:'adaptive'}},
-      setups:[{id:'setup-1',name:'Setup 1',ops:[op]}]},
+      setups:[{id:'setup-1',name:'Setup 1',ops:[op]}],
+      readiness:{state:'blocked',blockers:[{kind:'noToolpaths',text:programMessage,target:{}}]}},
     op:op.id, materials, machines, operationKinds, tools, features:[], step:'paths', selected:{},
     posts:[{id:'linuxcnc',name:'LinuxCNC',optionsSchema:{properties:{g28:{type:'boolean'}}}}],
     setupSections:new Set(), materialSearch:'', toolSearch:'',
     postFiles:[], postOptions:{options:{},programNumber:'O1001'},
   };
 
-  assert.equal(readiness(state)[0],'idle');
+  assert.equal(readiness(state)[0],'blocked');
+  assert.match(readiness(state)[1],/Posting blocked · 1 blocker/);
   assert.ok(tree(state).includes(programMessage));
   assert.match(tree(state),/\+ Add operation/);
   assert.match(fillAddDialog(state,'setup-1'),/data-action="new-op"\s+data-value="contour"[^>]*>Contour/);
@@ -70,7 +72,8 @@ test('readiness details lists operations the planner switched off', () => {
     {...makeOp(3,'facing'),enabled:false,status:'disabled'}];
   const state = {step:'paths',selected:{},verified:true,blocked:false,verification:{rev:2,problems:[]},
     job:{rev:2,settings:{},file:{},setups:[{id:'top',ops}],
-      readiness:{blockers:[],notes:[{kind:'switchedOff',text:'1 operation switched off',severity:'warning'}]}}};
+      readiness:{state:'incomplete',unfinished:['1 operation switched off'],blockers:[],
+        notes:[{kind:'switchedOff',text:'1 operation switched off',severity:'warning'}]}}};
   const [status,html] = readiness(state);
   assert.equal(status,'incomplete');
   assert.match(html,/Part incomplete · 1 operation switched off</);
@@ -79,52 +82,66 @@ test('readiness details lists operations the planner switched off', () => {
   assert.match(details,/Switched off <span>1<[\s\S]*No strategy available yet\.[\s\S]*Blockers <span>0</);
   assert.match(details,/Notes and warnings <span>0</);
   ops[1].switchedOff = undefined;
-  assert.match(readiness(state)[1],/Part incomplete · 1 operation switched off</);
   state.job.readiness.notes = [];
+  assert.match(readiness(state)[1],/Part incomplete · 1 operation switched off/);
+  state.job.readiness = {state:'ready',unfinished:[]};
   assert.match(readiness(state)[1],/Ready to run</);
   assert.doesNotMatch(readinessDetails(state),/Switched off/);
 });
 
-function checkedJob(rev,{off = 0,notes = [],blockers = []} = {}) {
-  const ops = [makeOp(1), ...Array.from({length:off},(_,i) => ({
-    ...makeOp(i+2), enabled:false, switchedOff:'No strategy available.',
-  }))];
+function checkedJob(rev,{state = 'ready',unfinished = [],notes = [],blockers = []} = {}) {
   return {
     step:'paths', selected:{}, verified:true, verification:{rev,current:true,problems:[]},
-    job:{jobId:'part',rev,planRevision:rev,file:{name:'part.step'},settings:{post:'linuxcnc'},
-      setups:[{id:'top',ops}],readiness:{blockers,notes}},
+    job:{jobId:'part',rev,planRevision:rev,planning:false,verification:{current:true},file:{name:'part.step'},settings:{post:'linuxcnc'},
+      setups:[{id:'top',ops:[makeOp(1)]}],readiness:{state,unfinished,blockers,notes}},
     posts:[], postOptions:{options:{}}, postFiles:[{name:'part.ngc',textLines:['M2']}],
-    postResult:{rev,export:{eligible:true}},
+    postResult:{rev,export:{state,eligible:state === 'ready' || state === 'incomplete'}},
   };
 }
 
 const blocker = {kind:'limit',text:'Exceeded travel'};
-const failedPlan = checkedJob(3);
+const failedPlan = checkedJob(3,{state:'blocked'});
 failedPlan.verified = false;
 failedPlan.job.planRevision = null;
+const planningSnapshot = checkedJob(4,{state:'checking'});
+Object.assign(planningSnapshot.job,{planning:true,planRevision:null});
+planningSnapshot.postResult.export = {state:'ready',eligible:true};
+const verifyingSnapshot = checkedJob(4,{state:'checking'});
+verifyingSnapshot.job.verification.current = false;
+verifyingSnapshot.postResult.export = {state:'ready',eligible:true,confirmationKey:'earlier-verification'};
+const checkingSnapshot = checkedJob(4,{state:'checking'});
+checkingSnapshot.postResult.export = {state:'ready',eligible:true};
+const knownBlocker = checkedJob(4,{state:'blocked',blockers:[blocker]});
+knownBlocker.job.verification.current = false;
 for (const [name,s,state,label,detail] of [
-  ['bracket r57',checkedJob(57,{off:6,notes:[
-    {kind:'switchedOff',count:6,text:'6 operations switched off'},
-    {kind:'left',count:7,text:'7 residual regions up to 1.6 mm'},
-  ]}),'incomplete','Part incomplete · 6 operations switched off, 7 places with material left',
+  ['bracket r57',checkedJob(57,{state:'incomplete',unfinished:['6 operations switched off','7 places with material left']}),
+    'incomplete','Part incomplete · 6 operations switched off, 7 places with material left',
     '6 operations switched off, 7 places with material left'],
-  ['challenge r49',checkedJob(49,{notes:[{kind:'left',target:{problem:1},text:'0.73 mm material-left patch'}]}),
+  ['challenge r49',checkedJob(49,{state:'incomplete',unfinished:['1 place with material left']}),
     'incomplete','Part incomplete · 1 place with material left','1 place with material left'],
-  ['bracket r54',checkedJob(54,{notes:[{kind:'left',text:'Material left'}],
+  ['bracket r54',checkedJob(54,{state:'blocked',unfinished:['1 place with material left'],
     blockers:[blocker,{kind:'fixture',text:'Clamp collision'},{...blocker,accepted:true}]}),
     'blocked','Posting blocked · 2 blockers'],
-  ['pending edit with previous blockers',{...checkedJob(3,{blockers:[blocker]}),pending:true},
+  ['pending edit with previous blockers',{...checkedJob(3,{state:'blocked',blockers:[blocker]}),pending:true},
     'checking','Re-checking…'],
   ['previous verification revision',{...checkedJob(3),verification:{rev:2,current:true,problems:[]}},
     'checking','Re-checking…'],
   ['failed plan',failedPlan,'blocked','Posting blocked · 1 blocker','Planning failed'],
   ['replanning after failure',{...failedPlan,planning:true},'checking','Re-checking…'],
-  ['blocked snapshot without rows',{...checkedJob(4),blocked:true},'blocked','Posting blocked · 1 blocker'],
-  ['post ineligible',{...checkedJob(4),postResult:{rev:4,export:{eligible:false,blockedReasons:['Failed export check']}}},
+  ['server planning over a stale verification',planningSnapshot,'checking','Re-checking…'],
+  ['server verifying again at the same revision',verifyingSnapshot,'checking','Re-checking…'],
+  ['server checking with current client verification',checkingSnapshot,'checking','Re-checking…'],
+  ['export checking',{...checkedJob(4),postResult:{rev:4,export:{state:'checking',eligible:true}}},'checking','Re-checking…'],
+  ['known blocker while verification is pending',knownBlocker,'blocked','Posting blocked · 1 blocker'],
+  ['known blocker while planning',{...knownBlocker,planning:true,job:{...knownBlocker.job,planning:true,planRevision:null}},'blocked','Posting blocked · 1 blocker'],
+  ['blocked snapshot without rows',{...checkedJob(4,{state:'blocked'}),postResult:null},'blocked','Posting blocked · 1 blocker'],
+  ['blocked post',{...checkedJob(4),postResult:{rev:4,export:{state:'blocked',eligible:false,blockedReasons:['Failed export check']}}},
     'blocked','Posting blocked · 1 blocker'],
-  ['previous post result ineligible',{...checkedJob(4),postResult:{rev:3,export:{eligible:false}}},
+  ['previous blocked post',{...checkedJob(4),postResult:{rev:3,export:{state:'blocked',eligible:false}}},
     'ready','Ready to run'],
-  ['stock changed since acceptance',{...checkedJob(4,{blockers:[blocker]}),
+  ['blocked post eligible by override',{...checkedJob(4),postResult:{rev:4,export:{state:'blocked',eligible:true}}},
+    'blocked','Posting blocked · 1 blocker'],
+  ['stock changed since acceptance',{...checkedJob(4,{state:'blocked',blockers:[blocker]}),
     verification:{rev:4,current:true,problems:[{id:1,kind:'left',stockReviewChanged:true}]}},
     'blocked','Checked stock changed since acceptance · 1 blocker'],
   ['current revision with only accepted blockers',checkedJob(5,{blockers:[{...blocker,accepted:true}]}),
@@ -150,18 +167,18 @@ for (const [name,s,state,label,detail] of [
       assert.match(post,/id="download"[^>]*>/);
       assert.doesNotMatch(post,/id="download"[^>]*disabled/);
     }
+    if (state === 'checking') {
+      assert.match(post,/id="download"[^>]*disabled/);
+      assert.doesNotMatch(post,/id="post-anyway"/);
+    }
+    if (name === 'blocked post eligible by override') assert.equal(canDownload(s),true);
   });
 }
 
-test('coverage counts match setup sheet rules for tags, targets and hand-finished chamfers', () => {
-  const {detail} = readyClaim(checkedJob(5,{off:1,notes:[
-    {kind:'vise',targets:[{op:'a'},{op:'b'}]},
-    {kind:'missing',targets:[],target:{feature:'pocket'}},
-    {kind:'missing',targets:[{feature:'fillet'},{feature:'slot'}]},
-    {kind:'missing',target:{feature:''}},
-    {kind:'chamfer',count:4,target:{feature:'edge'}},
-    {kind:'left',count:0}, ...['info','pass','fail'].map(status => ({kind:'left',status})),
-  ]}));
+test('coverage labels use the server phrases in order', () => {
+  const unfinished = ['1 operation switched off','2 operations stopped above the vise','3 features without their own cut'];
+  const {detail} = readyClaim(checkedJob(5,{state:'incomplete',unfinished,
+    notes:[{kind:'left',count:4}]}));
   assert.equal(detail,'1 operation switched off, 2 operations stopped above the vise, 3 features without their own cut');
 });
 
@@ -173,7 +190,7 @@ test('real-bracket readiness detail equals the setup sheet coverage summary', ()
   assert.equal(sheet.status.label,'POSTED — PART INCOMPLETE');
   const expected = /^The program leaves part of the job undone: ([^.]+)\./.exec(sheet.status.sentences[0]);
   assert.ok(expected,sheet.status.sentences[0]);
-  const claim = readyClaim({...checkedJob(job.rev),job,verification:fixture('verify')});
+  const claim = readyClaim({...checkedJob(job.rev),job,verification:fixture('verify'),postResult:fixture('post')});
   assert.equal(claim.state,'incomplete');
   assert.equal(claim.detail,expected[1]);
 });
@@ -214,7 +231,7 @@ test('stock display and job review are independent of the focused operation', ()
   const top = {id:'top',ops:[{id:'face',n:1}]};
   const bottom = {id:'bottom',ops:[{id:'drill',n:2}]};
   const state = {step:'paths',simSetup:'top',op:'face',selected:{},layers:{Stock:true},paths:[],
-    job:{rev:2,settings:{simulation:{tolerance:.0001}},file:{},setups:[top,bottom]},
+    job:{rev:2,settings:{simulation:{tolerance:.0001}},file:{},setups:[top,bottom],readiness:{state:'ready'}},
     simulation:{tool:true,trail:false,view:'part'},colour:'Deviation',simResolution:192,verified:true,
     verification:{rev:2,problems:[{id:5,setup:'bottom',op:'drill',text:'Check the second setup'}]}};
   const controls = viewportControls(state);
@@ -227,6 +244,7 @@ test('stock display and job review are independent of the focused operation', ()
   assert.match(drawer,/data-action="verify"[^>]*>Run verification/);
   state.verified = false;
   state.job.verification = {error:'The check failed'};
+  state.job.readiness = {state:'blocked',blockers:[{kind:'verification',text:'The check failed'}]};
   assert.doesNotMatch(viewportControls(state),/Stock deviation colours/);
   assert.doesNotMatch(readinessDetails(state),/Check the second setup|data-action="verify"[^>]*disabled/);
   assert.match(readinessDetails(state),/The check failed/);
@@ -385,7 +403,7 @@ test('every setup lists its work offset and its own program', () => {
     job:{jobId:'part',rev:1,file:{name:'part.step',size:[10,10,10]},settings:{post:'linuxcnc',wcs:'G54'},setups},
     posts:[{id:'linuxcnc',name:'LinuxCNC',ext:'.ngc'}],postOptions:{options:{},programNumber:'O1001'},ackChecks:new Set(),
     codeQuery:'',fileIndex:0,postFiles:[file(1,'top'),file(2,'bottom')],
-    postResult:{rev:1,checks:[],files:[],sections:[],export:{eligible:true}},
+    postResult:{rev:1,checks:[],files:[],sections:[],export:{state:'ready',eligible:true}},
   };
   const panel = postPanel(state);
   const rows = /<ul class="export-programs"[\s\S]*?<\/ul>/.exec(panel)[0].split('<li>').slice(1);
