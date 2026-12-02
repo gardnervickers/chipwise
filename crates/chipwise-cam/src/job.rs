@@ -1332,7 +1332,13 @@ impl CutContext<'_> {
             operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
         }
         if matches!(kind, "facing" | "flat") {
-            let pattern = if kind == "facing" {
+            // Recessed floors can need an in-floor ramp through the skin
+            // left by roughing. Top lands default to one-way cutting.
+            let automatic_zigzag = kind == "flat"
+                && target["top_face"] == false
+                && wanted["pattern"].is_null()
+                && wanted["linking"].is_null();
+            let pattern = if kind == "facing" || automatic_zigzag {
                 "zigzag"
             } else {
                 "parallel"
@@ -1362,10 +1368,7 @@ impl CutContext<'_> {
                     .unwrap_or(cutting::DEFAULT_FLOOR_SKIN_MM);
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
             }
-            let cleanup = target["prepares_wall_finish"] == true
-                && wanted["pattern"].is_null()
-                && wanted["linking"].is_null();
-            settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(cleanup));
+            settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(false));
         }
         if !matches!(
             kind,

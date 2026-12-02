@@ -313,15 +313,20 @@ pub(crate) fn geometry(
         && missing_edges.is_empty()
         && missing_features.is_empty();
     let mut matches = Vec::new();
-    for candidate in templates.iter().filter(|candidate| {
+    for candidate in templates {
         let candidate_kind = candidate["kind"].as_str().unwrap_or("");
-        (candidate_kind == source_kind
+        let contour_edges = candidate["contour_edge_ids"]
+            .as_array()
+            .filter(|_| source_kind == "outside_profile");
+        let matches_kind = candidate_kind == source_kind
             || matches!(
                 (source_kind, candidate_kind),
                 ("thread", "tap") | ("tap", "thread")
-            ))
-            && candidate.get("refusal").is_none()
-    }) {
+            )
+            || contour_edges.is_some() && candidate_kind == "wall_finish";
+        if !matches_kind || candidate.get("refusal").is_some() {
+            continue;
+        }
         let filter_matches = filter.is_some_and(|filter| {
             candidate["target_filter"]
                 .as_str()
@@ -332,7 +337,7 @@ pub(crate) fn geometry(
         });
         let mut exact = OperationTargets::default();
         let hole_faces = candidate["hole_faces"].as_object();
-        let face_ids = if matches!(source_kind, "facing" | "wall_finish") {
+        let face_ids = if matches!(source_kind, "facing" | "wall_finish" | "outside_profile") {
             candidate.get("target_faces").unwrap_or(&candidate["faces"])
         } else {
             &candidate["faces"]
@@ -356,7 +361,11 @@ pub(crate) fn geometry(
         }
         for (key, asked, missing, selected) in [
             (
-                "edge_ids",
+                if contour_edges.is_some() {
+                    "contour_edge_ids"
+                } else {
+                    "edge_ids"
+                },
                 &targets.edges,
                 &mut missing_edges,
                 &mut exact.edges,
@@ -385,6 +394,26 @@ pub(crate) fn geometry(
             && exact.edges.is_empty()
         {
             continue;
+        }
+        if let Some(edges) = contour_edges {
+            if filter.is_some_and(|filter| filter.contains("allOuterTopEdges")) {
+                exact.edges = edges
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if !exact.edges.is_empty() {
+                if exact.edges.len() != edges.len() {
+                    return Err("Select the complete outer edge loop for this contour.".into());
+                }
+                let ids = exact
+                    .edges
+                    .iter()
+                    .map(|id| format!("edge-{id}"))
+                    .collect::<Vec<_>>();
+                surface.part.edge_loop(&ids)?;
+            }
         }
         if filter_matches || no_targets {
             matches.push(candidate.clone());
@@ -752,7 +781,13 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
             result["target_faces"] = json!(targets.faces);
         } else if candidate
             .get("faces")
-            .or_else(|| (candidate["kind"] == "wall_finish").then(|| &candidate["target_faces"]))
+            .or_else(|| {
+                matches!(
+                    candidate["kind"].as_str(),
+                    Some("wall_finish" | "outside_profile")
+                )
+                .then(|| &candidate["target_faces"])
+            })
             .unwrap_or(&Value::Null)
             .as_array()
             .is_some_and(|faces| faces.len() != targets.faces.len())

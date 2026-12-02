@@ -153,7 +153,12 @@ fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup
             },
             boundary_cleanup,
         };
-        case.operations[1] = replan_with_options(&case, options).unwrap().0;
+        let error = replan_with_options(&case, options, false)
+            .expect_err("the enclosed coupon has no forward entry below the stock skin");
+        assert!(error.to_string().contains("No admissible entry"), "{error}");
+        // Use a stock slab below the cut to exercise the posted strokes
+        // and the optional cleanup with ideal cleared entry openings.
+        case.operations[1] = replan_with_options(&case, options, true).unwrap().0;
         let posted = post_case(
             &case,
             L4Options {
@@ -274,10 +279,15 @@ fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
             },
             boundary_cleanup: false,
         },
+        false,
     )
 }
 
-fn replan_with_options(case: &Case, options: FloorOptions) -> Result<(Operation, f64), Error> {
+fn replan_with_options(
+    case: &Case,
+    options: FloorOptions,
+    precleared: bool,
+) -> Result<(Operation, f64), Error> {
     let error = |err: &dyn std::fmt::Display| Error::Invalid(format!("{}: {err}", case.id));
     let finish = &case.operations[1];
     let tool = &finish.path.tool;
@@ -293,9 +303,17 @@ fn replan_with_options(case: &Case, options: FloorOptions) -> Result<(Operation,
     let budget = ToleranceBudget::finishing()
         .scaled_to(case.tolerance_mm)
         .unwrap();
-    let StockShape::Cylinder { start, end, radius } = case.stock else {
+    let StockShape::Cylinder {
+        start,
+        mut end,
+        radius,
+    } = case.stock
+    else {
         unreachable!("floor coupon uses a cylindrical blank")
     };
+    if precleared {
+        end[2] = -1.7;
+    }
     let stock = DexelStock::new(
         StockBlank::Cylinder {
             start: start.into(),
@@ -308,16 +326,20 @@ fn replan_with_options(case: &Case, options: FloorOptions) -> Result<(Operation,
         },
     )
     .map_err(|err| error(&err))?;
-    let stock = stock
-        .commit(
-            preparation,
-            &tools,
-            CommitOptions {
-                budget,
-                ..CommitOptions::default()
-            },
-        )
-        .map_err(|err| error(&err))?;
+    let stock = if precleared {
+        stock
+    } else {
+        stock
+            .commit(
+                preparation,
+                &tools,
+                CommitOptions {
+                    budget,
+                    ..CommitOptions::default()
+                },
+            )
+            .map_err(|err| error(&err))?
+    };
     if let Some(collision) = stock
         .last_commit()
         .and_then(|record| record.collisions.first())

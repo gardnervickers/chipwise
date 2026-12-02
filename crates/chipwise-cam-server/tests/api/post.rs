@@ -2,8 +2,12 @@ use std::{fs, process::Command};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chipwise_gcode::{
-    contract::{EventKind, MachineConfig},
+    contract::{EventKind, InterpretedProgram, MachineConfig, Plane, Segment},
     linuxcnc::interpret,
+};
+use chipwise_geom::{
+    Point2,
+    plane2d::{Containment, OffsetOptions, Region2, Seg2},
 };
 
 use crate::common::*;
@@ -575,6 +579,218 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
 }
 
 #[tokio::test]
+async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
+    let job = Job::sample("mold").await;
+    let plan = job.plan(1).await;
+    let top = &plan["setups"][0];
+    let operation = |name| {
+        top["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["name"] == name)
+            .unwrap()
+    };
+    let top_finish = operation("Finish top face Z-1");
+    let floor_finish = operation("Finish floor Z-13");
+    let cross_finish = operation("Cross finish surface");
+    assert_eq!(top_finish["status"], "generated", "{top_finish}");
+    assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
+    assert_eq!(cross_finish["status"], "generated", "{cross_finish}");
+    assert_eq!(top_finish["params"]["linking"]["value"], "oneWay");
+    assert_eq!(floor_finish["params"]["linking"]["value"], "zigzag");
+
+    let post_top = async |revision| {
+        let posted = json_request(
+            "POST",
+            &job.path("/post"),
+            json!({}),
+            Some(revision),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+        let url = posted["files"][0]["url"].as_str().unwrap();
+        let bytes = response_bytes(
+            request("GET", url, "", Body::empty(), None).await,
+            StatusCode::OK,
+        )
+        .await;
+        let program = interpret(
+            std::str::from_utf8(&bytes).unwrap(),
+            &MachineConfig::default(),
+        );
+        (posted, program)
+    };
+    let (posted, program) = post_top(rev(&plan)).await;
+    let feed_moves = |op: &Value| posted_feed_moves(&posted, &program, op["id"].as_str().unwrap());
+    const TOL: f64 = 0.005;
+    assert_posted_mold_floor(feed_moves(top_finish), -1.0, TOL, true);
+    assert_posted_mold_floor(feed_moves(floor_finish), -13.0, TOL, false);
+
+    let land = mold_top_land(top, TOL);
+    let mut cross_distance_below_land = 0.0;
+    for segment in feed_moves(cross_finish) {
+        let [x0, y0, z0] = segment.start_work;
+        let [x1, y1, z1] = segment.end_work;
+        if z0.max(z1) < -1.0 - TOL {
+            cross_distance_below_land += (x1 - x0).hypot(y1 - y0);
+        }
+        if z0.min(z1) > -1.0 + TOL || z0.max(z1) < -1.0 - TOL {
+            continue;
+        }
+        assert!(segment.spline.is_none(), "{segment:?}");
+        let start = Point2::new(x0, y0);
+        let end = Point2::new(x1, y1);
+        let (lo, hi) = if z0 == z1 {
+            (0.0, 1.0)
+        } else {
+            let a = (-1.0 - TOL - z0) / (z1 - z0);
+            let b = (-1.0 + TOL - z0) / (z1 - z0);
+            (a.min(b).max(0.0), a.max(b).min(1.0))
+        };
+        let crosses_land = |motion: Seg2| {
+            if motion.from().distance(motion.to()) < 1e-8 {
+                land.contains(motion.from(), 0.0) == Containment::Inside
+            } else {
+                !land.segment_intervals(motion).unwrap().is_empty()
+            }
+        };
+        let intersects = if let Some(arc) = &segment.arc {
+            assert_eq!(arc.plane, Plane::Xy, "{segment:?}");
+            let center = Point2::new(arc.center_work[0], arc.center_work[1]);
+            let point =
+                |t| center + (start - center).rotate(Point2::from_angle(arc.sweep_radians * t));
+            // Seg2 arcs represent at most one revolution. Split any
+            // multi-turn helix remaining inside the Z band before testing it.
+            let pieces = (arc.sweep_radians.abs() * (hi - lo) / std::f64::consts::PI)
+                .ceil()
+                .max(1.0) as u32;
+            let t = |index| lo + (hi - lo) * f64::from(index) / f64::from(pieces);
+            (0..pieces).any(|index| {
+                crosses_land(Seg2::Arc {
+                    from: point(t(index)),
+                    to: point(t(index + 1)),
+                    center,
+                    ccw: arc.sweep_radians > 0.0,
+                })
+            })
+        } else {
+            crosses_land(Seg2::Line {
+                from: start.lerp(end, lo),
+                to: start.lerp(end, hi),
+            })
+        };
+        assert!(!intersects, "{segment:?}");
+    }
+    assert!(
+        cross_distance_below_land > 100.0,
+        "{cross_distance_below_land} mm"
+    );
+
+    let id = floor_finish["id"].as_str().unwrap();
+    let update = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"linking":"oneWay"}}),
+            rev(&plan),
+        )
+        .await;
+    let explicit = job.plan(rev(&update)).await;
+    let floor = op_by_id(&explicit, id);
+    assert_params(floor, &json!({"linking":"oneWay"}));
+    if floor["status"] == "generated" {
+        let (posted, program) = post_top(rev(&explicit)).await;
+        assert_posted_mold_floor(posted_feed_moves(&posted, &program, id), -13.0, TOL, true);
+    } else {
+        assert!(
+            matches!(floor["status"].as_str(), Some("disabled" | "refused")),
+            "{floor}"
+        );
+        let reason = floor["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("Rough this area first") || reason.contains("One-way finishing needs"),
+            "{floor}"
+        );
+    }
+}
+
+fn posted_feed_moves<'a>(
+    posted: &Value,
+    program: &'a InterpretedProgram,
+    id: &str,
+) -> impl Iterator<Item = &'a Segment> + use<'a> {
+    let section = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == id)
+        .unwrap_or_else(|| panic!("Missing posted section for {id}"));
+    let start = section["startLine"].as_u64().unwrap() as usize;
+    let end = section["endLine"].as_u64().unwrap() as usize;
+    program
+        .segments
+        .iter()
+        .filter(move |segment| (start..=end).contains(&segment.line) && segment.is_feed())
+}
+
+fn assert_posted_mold_floor<'a>(
+    feeds: impl Iterator<Item = &'a Segment>,
+    depth: f64,
+    tolerance: f64,
+    one_way: bool,
+) {
+    let mut rows_at_depth = 0;
+    for segment in feeds {
+        let [x0, y0, z0] = segment.start_work;
+        let [x1, y1, z1] = segment.end_work;
+        let lateral = (x1 - x0).abs() > tolerance || (y1 - y0).abs() > tolerance;
+        if z0.min(z1) <= depth + 1.0 && (lateral || segment.arc.is_some()) {
+            if one_way {
+                assert!(
+                    x1 < x0
+                        && (y1 - y0).abs() < tolerance
+                        && segment.arc.is_none()
+                        && segment.spline.is_none(),
+                    "{segment:?}"
+                );
+            }
+            rows_at_depth +=
+                usize::from((z0 - depth).abs() < tolerance && (z1 - depth).abs() < tolerance);
+        }
+    }
+    assert!(rows_at_depth > 0, "No posted rows at Z{depth}");
+}
+
+fn mold_top_land(setup: &Value, tolerance: f64) -> Region2 {
+    let part =
+        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+    let origin: [f64; 3] = serde_json::from_value(setup["frame"]["originModel"].clone()).unwrap();
+    assert_eq!(
+        setup["frame"]["rotation"],
+        json!([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]])
+    );
+    let positions: Vec<f64> = serde_json::from_value(part.mesh["positions"].clone()).unwrap();
+    let indices: Vec<usize> = serde_json::from_value(part.mesh["indices"].clone()).unwrap();
+    let vertices = positions.as_chunks::<3>().0;
+    let triangles = indices.as_chunks::<3>().0.iter().filter_map(|indices| {
+        let points = indices.map(|index| vertices[index]);
+        points
+            .iter()
+            .all(|p| (p[2] - origin[2] + 1.0).abs() < tolerance)
+            .then(|| points.map(|p| Point2::new(p[0] - origin[0], p[1] - origin[1])))
+    });
+    let land = Region2::from_projected_triangles(triangles, tolerance)
+        .unwrap()
+        .offset(-tolerance, OffsetOptions::default())
+        .unwrap()
+        .region;
+    assert!(land.area() > 1000.0);
+    land
+}
+
+#[tokio::test]
 async fn mold_default_holding_tabs_post_and_retain_four_bridges() {
     let job = Job::sample("mold").await;
     let initial = job.plan(1).await;
@@ -759,6 +975,22 @@ async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
 async fn mold_cross_finish_displays_outside_entries_as_leads() {
     let job = Job::sample("mold").await;
     let initial = job.plan(1).await;
+    let mut saved = get(&job.path("/file")).await;
+    // Exercise the outside approach before the neighboring flats and their
+    // rest roughing clear the entry stock.
+    for floor in ops(&initial).filter(|op| op["kind"] == "flatFinish") {
+        let id = floor["id"].as_str().unwrap();
+        let operation = saved["engine"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        operation["enabled"] = json!(false);
+        saved["ops"][id]["enabledEdited"] = json!(true);
+    }
+    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
+    let initial = job.plan(rev(&restored)).await;
     let finish = ops(&initial)
         .find(|op| op["name"] == "Cross finish surface")
         .unwrap();
@@ -771,7 +1003,7 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
             rev(&initial),
         )
         .await;
-    assert_eq!(edit["op"]["status"], "generated");
+    assert_eq!(edit["op"]["status"], "generated", "{}", edit["op"]);
     let revision = rev(&edit);
     let updated = job.plan(revision).await;
     let finish = op_by_id(&updated, id);
@@ -782,6 +1014,7 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     let kinds = path["kinds"].as_array().unwrap();
     assert_eq!(segments.len(), kinds.len() * 24);
     let mut entries = 0;
+    let mut lead_ends = Vec::new();
     for (segment, kind) in segments.chunks_exact(24).zip(kinds) {
         let [x0, y0, _, x1, y1, _] = std::array::from_fn(|i| {
             f32::from_le_bytes(segment[4 * i..4 * i + 4].try_into().unwrap())
@@ -790,12 +1023,18 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
             assert_eq!(kind, "lead");
             entries += 1;
         }
+        if kind == "lead" && lead_ends.len() < 5 {
+            lead_ends.push(([x0, y0], [x1, y1]));
+        }
         if kind == "cut" {
             assert!([x0, x1].iter().all(|x| (5.0..=50.0).contains(x)));
             assert!([y0, y1].iter().all(|y| (5.0..=70.0).contains(y)));
         }
     }
-    assert!(entries > 0);
+    assert!(
+        entries > 0,
+        "expected an outside lead into Y70: {lead_ends:?}"
+    );
     assert!(kinds.iter().any(|kind| kind == "cut"));
 }
 

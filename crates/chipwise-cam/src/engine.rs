@@ -40,9 +40,13 @@ pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 mod rest;
 mod roughing;
+// The declarations share access to the engine's private planner adapters.
+pub mod spec;
 mod spindle;
 pub(crate) mod stock;
 mod trace;
+
+use spec::Chain;
 
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
@@ -245,6 +249,11 @@ pub type PlanChain<'a> =
 /// the app's chain. Ordering and other operations' output fields are managed
 /// by the app. A cache hit can skip invoking the strategy.
 pub trait NextPlanner: Send + Sync {
+    #[cfg(test)]
+    fn planner_type(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     fn plan(
         &self,
         input: NextPlanInput<'_>,
@@ -255,6 +264,7 @@ pub trait NextPlanner: Send + Sync {
 #[derive(Default)]
 pub struct NextRegistry {
     planners: BTreeMap<String, Box<dyn NextPlanner>>,
+    production: bool,
     pub(crate) revision: u64,
 }
 
@@ -268,29 +278,14 @@ pub trait OperationPathStore: Send + Sync {
 impl NextRegistry {
     pub fn production() -> &'static Self {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
-        REGISTRY.get_or_init(|| {
-            let mut registry = Self::default();
-            registry.register("edge_chamfer", chamfer::Planner);
-            registry.register("facing", facing::Planner);
-            registry.register("flat_finish", next_floor::Planner);
-            registry.register("outside_profile", contour::Planner);
-            registry.register("parallel_finish", next_surface::FinishingPlanner);
-            registry.register("roughing", roughing::Planner::default());
-            registry.register("scallop_finish", next_surface::FinishingPlanner);
-            registry.register("slot", next_slot::Planner);
-            registry.register("swarf_finish", next_swarf::Planner);
-            registry.register("wall_finish", next_wall::Planner);
-            registry.register("waterline_finish", next_surface::FinishingPlanner);
-            registry.register("rest_rough", rest::RestPlanner);
-            registry.register("rest", rest::RestPlanner);
-            registry.register("pencil", rest::RestPlanner);
-            for kind in holes::KINDS {
-                registry.register(kind, holes::Planner);
-            }
-            registry.register("trace", trace::Planner);
+        REGISTRY.get_or_init(|| Self {
+            planners: spec::specs()
+                .iter()
+                .map(|strategy| (strategy.native_kind.into(), (strategy.planner)()))
+                .collect(),
+            production: true,
             // The production registry is versioned by the server build.
-            registry.revision = 0;
-            registry
+            revision: 0,
         })
     }
 
@@ -302,11 +297,21 @@ impl NextRegistry {
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
-        self.planners.keys().map(String::as_str)
+        let mut kinds: Vec<_> = self.planners.keys().map(String::as_str).collect();
+        if self.production {
+            kinds.extend(
+                spec::specs()
+                    .iter()
+                    .flat_map(|strategy| strategy.ui_kinds[1..].iter().map(|ui| ui.kind)),
+            );
+            // The server exposes this order in its registry response.
+            kinds.sort_unstable();
+        }
+        kinds.into_iter()
     }
 
     pub fn supports(&self, kind: &str) -> bool {
-        self.planners.contains_key(kind)
+        self.find_planner(kind).is_some()
     }
 
     /// Retrieve one operation's canonical path from the published job plan.
@@ -342,10 +347,17 @@ impl NextRegistry {
     }
 
     pub(crate) fn planner(&self, kind: &str) -> Result<&dyn NextPlanner, NextPlanError> {
-        self.planners
-            .get(kind)
-            .map(Box::as_ref)
+        self.find_planner(kind)
             .ok_or_else(|| NextPlanError::UnsupportedKind { kind: kind.into() })
+    }
+
+    fn find_planner(&self, kind: &str) -> Option<&dyn NextPlanner> {
+        let key = if self.production {
+            spec::spec(kind)?.native_kind
+        } else {
+            kind
+        };
+        self.planners.get(key).map(Box::as_ref)
     }
 }
 
@@ -476,10 +488,14 @@ pub(crate) fn run(
     let machine_definition = crate::catalogs::machine_profile(&job.machine)
         .map_err(|message| input_error(operation, message))?;
     let stock_view = stock.query_view();
+    // A replacement planner for a built-in kind uses that kind's chain.
+    let strategy = spec::spec(&operation.kind);
+    let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let operation_chain = OperationChain {
         inputs,
         operation,
         job_stock: stock,
+        seeds_rolling_stock: strategy.is_some_and(|strategy| strategy.seeds_rolling_stock),
         stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
     };
     let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
@@ -517,28 +533,27 @@ pub(crate) fn run(
             if tests::stock_timing::measure_rest(operation) {
                 return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
             }
-            if operation.kind == "edge_chamfer" {
-                chamfer::checked_path(op, input, inputs.contact_backend)
-            } else if matches!(operation.kind.as_str(), "roughing" | "slot") {
-                chain::plan_roughing(op, input, inputs.contact_backend)
-            } else if crate::finish_selection::supports_kind(&operation.kind)
-                || crate::operation_targets::rest_kind(&operation.kind)
-            {
-                let (path, trimmed, fixture_leftovers) =
-                    chain::plan_finishing(op, input, inputs.contact_backend)?;
-                let mut planned = PlannedOperation::with_path(path, op.allowance);
-                planned.fixture_leftovers = fixture_leftovers;
-                planned.execution = Some(OperationExecution {
-                    readouts: serde_json::json!({ "trimmed": trimmed }),
-                    notes: Vec::new(),
-                });
-                Ok(planned)
-            } else {
-                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
-                Ok(PlannedOperation {
-                    fixture_leftovers: planned.fixture_leftovers,
-                    ..PlannedOperation::with_path(planned.path, op.allowance)
-                })
+            match dispatch {
+                Chain::Custom(plan) => plan(op, input, inputs.contact_backend),
+                Chain::Finishing => {
+                    let (path, trimmed, fixture_leftovers) =
+                        chain::plan_finishing(op, input, inputs.contact_backend)?;
+                    let mut planned = PlannedOperation::with_path(path, op.allowance);
+                    planned.fixture_leftovers = fixture_leftovers;
+                    planned.execution = Some(OperationExecution {
+                        readouts: serde_json::json!({ "trimmed": trimmed }),
+                        notes: Vec::new(),
+                    });
+                    Ok(planned)
+                }
+                Chain::Standard => {
+                    let planned =
+                        chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
+                    Ok(PlannedOperation {
+                        fixture_leftovers: planned.fixture_leftovers,
+                        ..PlannedOperation::with_path(planned.path, op.allowance)
+                    })
+                }
             }
         })
     })?;
@@ -550,6 +565,7 @@ struct OperationChain<'a> {
     inputs: JobInputs<'a>,
     operation: &'a Operation,
     job_stock: &'a JobStock,
+    seeds_rolling_stock: bool,
     stock: Option<&'a dyn StockView>,
 }
 
@@ -590,7 +606,7 @@ impl OperationChain<'_> {
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
-            None if matches!(operation.kind.as_str(), "rest_rough" | "slot")
+            None if self.seeds_rolling_stock
                 && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
             {
                 rolling_blank = self

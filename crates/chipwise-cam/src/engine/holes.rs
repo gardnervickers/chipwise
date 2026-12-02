@@ -31,21 +31,6 @@ use serde_json::{Value, json};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::{Operation, fixtures::DrillBreakthrough, timing};
 
-/// Hole-cycle kinds served by this planner.
-pub(super) const KINDS: [&str; 11] = [
-    "spot_drill",
-    "drilling",
-    "reaming",
-    "tapping",
-    "thread_mill",
-    "thread",
-    "counterbore",
-    "bore",
-    "spot",
-    "holes",
-    "tap",
-];
-
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {

@@ -131,7 +131,7 @@ impl WallFinish {
         self.report.get()
     }
 
-    /// Use checked tangent approaches from air and replay between wall passes.
+    /// Use checked tangent approaches from air and immutable incoming stock.
     pub fn link_options(&self) -> LinkOptions {
         let arc = LeadStyle::TangentArc {
             radius: self.options.lead_radius_mm,
@@ -147,7 +147,7 @@ impl WallFinish {
             lead_out: vec![arc, line],
             lead_side: self.options.direction.clear_side(),
             require_lateral_leads: true,
-            stock_linking: StockLinking::Rolling,
+            stock_linking: StockLinking::Incoming,
             local_stock_clearance: true,
             finish_stock: Some(FinishStockLimits {
                 // Only the operation tolerance is available for axial stock.

@@ -258,11 +258,9 @@ impl NextPlanner for Planner {
             clearance_margin,
             parameters: Default::default(),
         };
-        let mut incoming = links.clone();
-        incoming.stock_linking = StockLinking::Incoming;
         let retry_pattern;
         let mut used_pattern = &pattern;
-        let plan = match chain(&job, incoming) {
+        let plan = match chain(&job, links.clone()) {
             Err(NextPlanError::Pipeline { source, .. })
                 if source.kind == PlanErrorKind::ExcessFinishStock =>
             {
@@ -273,6 +271,7 @@ impl NextPlanner for Planner {
                     .with_mesh_reserve(reserve)
                     .with_radial_step_limit(max_radial * 0.5);
                 used_pattern = &retry_pattern;
+                links.stock_linking = StockLinking::Rolling;
                 chain(
                     &OpInput {
                         pattern: used_pattern,

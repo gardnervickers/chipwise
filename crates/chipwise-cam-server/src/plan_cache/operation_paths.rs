@@ -137,6 +137,15 @@ mod tests {
                 .map(|setup| setup.toolpaths.len())
                 .sum();
             assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
+            let floor = plan
+                .operation_outcomes
+                .iter()
+                .find(|outcome| {
+                    outcome["setup"] == "bottom" && outcome["name"] == "Finish floor Z-9"
+                })
+                .expect("bottom floor finish");
+            assert_eq!(floor["status"], "planned", "{floor:?}");
+            assert!(floor["diagnostic"].is_null(), "{floor:?}");
             assert!(plan.job.operations.iter().any(|operation| {
                 operation.setup == "top"
                     && operation.kind == "flat_finish"

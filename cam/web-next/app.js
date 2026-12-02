@@ -492,9 +492,8 @@ function settings(path,value) {
   },{
     after:(result) => {
       if (path === 'material') {
-        const entry = s.materials.find((material) => material.id === value);
         // Without a plan in the response the change is counted when it arrives.
-        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:entry?.recommendedCoolant };
+        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before) };
       }
       if (path === 'post') {
         s.postOptions.options = {};
@@ -614,7 +613,7 @@ function cornerDialog() {
 }
 
 function targetTemplate(session) {
-  return featuresPanel(s,session.draft,session.filter,session.query) +
+  return featuresPanel(s,session.draft,session.filter,session.query,session.add?.kind) +
     `<p>${button('Pick in 3D…','targets-in-view',{disabled:!viewport.renderer})}</p>`;
 }
 

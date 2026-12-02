@@ -178,6 +178,11 @@ pub enum EntryStyle {
         /// Maximum descent angle.
         ramp_angle: f64,
     },
+    /// Descend along the forward tangent on a runway before the start of the pass.
+    RampBeforePass {
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
     /// Ramp back and forth over the first segment.
     RampZigzag {
         /// Maximum descent angle.
@@ -272,6 +277,13 @@ pub struct LinkOptions {
     /// direct links, stay-down links and local lifts. Default is false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full_retract_between_pieces: bool,
+    /// Skip the automatic back-and-forth ramp on a fixture-trimmed path.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disable_fixture_ramps: bool,
+    /// Omit a piece with no certified entry. All pieces must use incoming
+    /// stock, so a later piece cannot depend on material the omission leaves.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_partial_coverage: bool,
     /// Clearance surface selection. Default is automatic.
     pub clearance: ClearanceChoice,
     /// Minimum gap from the support envelope in mm. Default is 2.
@@ -330,6 +342,8 @@ impl Default for LinkOptions {
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
             full_retract_between_pieces: false,
+            disable_fixture_ramps: false,
+            allow_partial_coverage: false,
             clearance: ClearanceChoice::Auto,
             safe_distance: 2.0,
             retract_distance: 3.0,
@@ -356,6 +370,7 @@ impl LinkOptions {
         ]
         .into_iter()
         .all(nonnegative)
+            && (!self.allow_partial_coverage || self.stock_linking == StockLinking::Incoming)
             && (!self.finish_wall_stock || self.finish_stock.is_some())
             && (!self.require_lateral_leads
                 || [&self.lead_in, &self.lead_out].into_iter().all(|styles| {
@@ -398,6 +413,7 @@ impl LinkOptions {
                     ramp_angle,
                 } => positive(*radius_fraction) && angle(*ramp_angle),
                 EntryStyle::RampAlongPass { ramp_angle }
+                | EntryStyle::RampBeforePass { ramp_angle }
                 | EntryStyle::RampZigzag { ramp_angle }
                 | EntryStyle::RampFollowingPass { ramp_angle } => angle(*ramp_angle),
                 EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
