@@ -1,0 +1,24 @@
+{
+  "cycle_split": {
+    "cutting_s": 718.4691054527445,
+    "fed_links_s": 478.3220890405273,
+    "rapid_s": 144.29490318426332,
+    "entry_s": 1.2133448263155373,
+    "other_s": 2.55351295663786e-14
+  },
+  "cutting_quality": {
+    "cut_distance_mm": 13251.270903408542,
+    "cut_time_s": 716.805090126072,
+    "air_cut_distance_mm": 677.4718013253981,
+    "air_cut_time_s": 49.5988877748949,
+    "engaged_cut_moves": 12134,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 194.67174495854732,
+    "substantially_balanced_engagement_mm": 1.9476829595445362,
+    "engaged_link_moves": 0,
+    "engaged_link_mm": 0.0,
+    "engaged_link_location": null,
+    "wrong_direction_location": null
+  }
+}

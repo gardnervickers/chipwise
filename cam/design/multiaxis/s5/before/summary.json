@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "sample": "bracket",
+  "operation": "top-roughing-94b94e787248beee",
+  "tool": "em12",
+  "tool_radius": 6.0,
+  "stepover": 1.799996356485262,
+  "max_engagement_rad": 0.7953988301841436,
+  "plan_wall_ms": 3792.818542,
+  "orientation": "ccw_outer_cw_holes",
+  "chord_error_mm": 0.01,
+  "coordinates": "right-handed chart millimetres, signed Z",
+  "path_kind": "incoming chord; first point is an anchor",
+  "levels": [
+    {
+      "level": 0,
+      "file": "level-0.json",
+      "top": 0.0,
+      "depth": -4.199999999999999,
+      "section_source": "base",
+      "section_wall_ms": 45.698833,
+      "path_points": 3602
+    },
+    {
+      "level": 1,
+      "file": "level-1.json",
+      "top": -4.199999999999999,
+      "depth": -8.399999999999999,
+      "section_source": "base",
+      "section_wall_ms": 23.372667,
+      "path_points": 3757
+    },
+    {
+      "level": 2,
+      "file": "level-2.json",
+      "top": -8.399999999999999,
+      "depth": -10.8,
+      "section_source": "floor",
+      "section_wall_ms": null,
+      "path_points": 3956
+    },
+    {
+      "level": 3,
+      "file": "level-3.json",
+      "top": -8.399999999999999,
+      "depth": -12.599999999999998,
+      "section_source": "base",
+      "section_wall_ms": 123.201917,
+      "path_points": 2297
+    },
+    {
+      "level": 4,
+      "file": "level-4.json",
+      "top": -12.599999999999998,
+      "depth": -16.799999999999997,
+      "section_source": "base",
+      "section_wall_ms": 97.46983300000001,
+      "path_points": 2734
+    },
+    {
+      "level": 5,
+      "file": "level-5.json",
+      "top": -16.799999999999997,
+      "depth": -17.8,
+      "section_source": "floor",
+      "section_wall_ms": null,
+      "path_points": 2087
+    },
+    {
+      "level": 6,
+      "file": "level-6.json",
+      "top": -16.799999999999997,
+      "depth": -19.8,
+      "section_source": "base",
+      "section_wall_ms": 195.471084,
+      "path_points": 1486
+    }
+  ]
+}

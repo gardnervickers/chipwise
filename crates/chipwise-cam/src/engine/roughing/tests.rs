@@ -32,6 +32,7 @@ use crate::{
 mod bore_stock;
 mod efficiency;
 mod oracles;
+mod section_dump;
 
 const REPLAY_SPACING: f64 = 0.25;
 
