@@ -93,7 +93,7 @@ fn default_sample_workholding_adequacy() {
                 ("cogMarginMm", 2.74, 0.05),
                 ("overhangMm", 65.00, 0.1),
                 ("axialOverhangMm", 65.00, 0.1),
-                ("safetyFactor", 1.78, 0.02),
+                ("safetyFactor", 2.88, 0.03),
             ] {
                 assert!(
                     (flip[key].as_f64().unwrap() - expected).abs() < tolerance,
@@ -101,6 +101,55 @@ fn default_sample_workholding_adequacy() {
                 );
             }
             assert_eq!(flip["heaviestOperation"]["name"], "Mill outside profile");
+        }
+    }
+}
+
+#[test]
+fn default_cube_workholding_across_material_catalog() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let catalog = chipwise_cam::cutting::catalog();
+    for material in catalog["materials"].as_array().unwrap() {
+        let name = material["name"].as_str().unwrap();
+        let job = Job {
+            material: name.into(),
+            ..Job::default()
+        };
+        let planned = plan(&part, job).unwrap();
+        let adequacy = &planned.plan["setups"][0]["workholding_adequacy"];
+        eprintln!(
+            "Cube {name} {adequacy} export={:?}",
+            planned.export.blocking_reasons
+        );
+        assert!(
+            planned.export.eligible,
+            "{name}: {:?}",
+            planned.export.blocking_reasons
+        );
+        assert_ne!(adequacy["classification"], "REFUSE", "{name}: {adequacy}");
+        if name == "acetal" {
+            assert_eq!(adequacy["classification"], "OK", "{adequacy}");
+            let rough = planned
+                .job
+                .operations
+                .iter()
+                .find(|op| op.kind == "roughing")
+                .unwrap();
+            assert_eq!(rough.status.as_deref(), Some("planned"));
+            assert!(
+                rough.readouts.get("peakPowerKw").is_none(),
+                "{}",
+                rough.readouts
+            );
+            let load = &rough.readouts["cuttingLoad"];
+            assert!(
+                load["radialEngagementMm"].as_f64().unwrap()
+                    <= 0.15 * load["effectiveDiameterMm"].as_f64().unwrap() + 1e-6,
+                "{load}"
+            );
         }
     }
 }

@@ -489,6 +489,7 @@ fn readouts(result: &CutResult, machine: &MachineProfile) -> Value {
         "cuttingLoad":{
             "torqueNm":result.torque_nm, "peakResultantN":result.peak_cutting_force_n,
             "thrustN":result.thrust_force_n, "axialEngagementMm":result.doc_mm,
+            "radialEngagementMm":result.woc_mm,
             "effectiveDiameterMm":result.effective_diameter_mm,
         },
     })

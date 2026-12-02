@@ -28,6 +28,7 @@ pub(crate) fn carried_center(setup: &Value, stock: &DexelStock) -> Option<[f64; 
 struct Material {
     friction: f64,
     bearing_mpa: f64,
+    provisional_capacity: bool,
     peak_reserve: f64,
     axial_ratio: f64,
 }
@@ -35,8 +36,8 @@ struct Material {
 impl Material {
     fn for_stock(name: &str) -> Self {
         let (friction, bearing_mpa, peak_reserve, axial_ratio) = match name {
-            "acetal" => (0.12, 12., 1.25, 0.40),
-            "machinable_wax" => (0.10, 2., 1.25, 0.40),
+            "acetal" => (0.20, 30., 1.25, 0.40),
+            "machinable_wax" => (0.10, 4., 1.25, 0.40),
             "aluminum" | "aluminum_cast_high_silicon" => (0.18, 85., 1.20, 0.45),
             "brass" => (0.16, 75., 1.25, 0.45),
             _ => (0.15, 100., 1.35, 0.50),
@@ -44,6 +45,7 @@ impl Material {
         Self {
             friction,
             bearing_mpa,
+            provisional_capacity: name == "machinable_wax",
             peak_reserve,
             axial_ratio,
         }
@@ -63,7 +65,7 @@ struct Holding {
     // use the transverse jaw separation for the yaw couple.
     grip_mm: Option<f64>,
     contact_area_mm2: f64,
-    vise: bool,
+    jaw_reaction_z: Option<f64>,
 }
 
 impl Holding {
@@ -102,7 +104,9 @@ impl Holding {
             contacts,
             grip_mm: Some(grip),
             contact_area_mm2: 2. * area,
-            vise: true,
+            jaw_reaction_z: Some(
+                flip.map_or(footprint.min[2] + grip / 2., |patch| midpoint(patch).z),
+            ),
         })
     }
 
@@ -130,7 +134,7 @@ impl Holding {
             contacts,
             grip_mm: None,
             contact_area_mm2,
-            vise: false,
+            jaw_reaction_z: None,
         })
     }
 
@@ -175,7 +179,7 @@ impl Holding {
             .iter()
             .map(|contact| {
                 let lever = edge.margin(contact.xy);
-                if self.vise {
+                if self.jaw_reaction_z.is_some() {
                     friction * contact.normal_n * lever.abs()
                 } else {
                     contact.normal_n * lever.max(0.)
@@ -442,6 +446,7 @@ pub(crate) struct OperationLoad {
     tangential_n: f64,
     axial_n: f64,
     lateral_n: f64,
+    pull_out_n: f64,
     clamp_normal_n: Option<f64>,
     grip_mm: Option<f64>,
     holding_contact_mm2: Option<f64>,
@@ -533,6 +538,7 @@ impl Force {
 struct Demand {
     slide: f64,
     lift: f64,
+    jaw_traction: f64,
     tipping: Vec<f64>,
     yaw: f64,
     overhang: f64,
@@ -546,7 +552,7 @@ impl Demand {
     fn observe(
         &mut self,
         footprint: Aabb2,
-        height: f64,
+        cut_z: f64,
         tilt: f64,
         mode: CutMode,
         force: Option<&Force>,
@@ -559,23 +565,27 @@ impl Demand {
         // This is the largest possible support-frame component of each force
         // with unknown cutter engagement azimuth.
         let lateral = force.map_or(0., |f| f.lateral + f.axial * tilt_sine);
-        let downward = force.map_or(0., |f| {
-            (f.axial
-                * if matches!(mode, CutMode::Facing | CutMode::Cycle) {
-                    tilt.max(0.)
-                } else {
-                    tilt.abs()
-                })
-                + f.lateral * tilt_sine
+        // Positive vertical force presses into the seat. Flute pull on a side
+        // cut and a tap reversal may change the sign of the axial component.
+        let [min_down, max_down] = force.map_or([0., 0.], |f| {
+            let lateral_vertical = f.lateral * tilt_sine;
+            if matches!(mode, CutMode::Milling | CutMode::Tap) {
+                let magnitude = f.axial * tilt.abs() + lateral_vertical;
+                [-magnitude, magnitude]
+            } else {
+                let thrust = f.axial * tilt;
+                [thrust - lateral_vertical, thrust + lateral_vertical]
+            }
         });
-        let lift = force.map_or(0., |f| match mode {
-            CutMode::Facing | CutMode::Cycle => f.axial * (-tilt).max(0.) + f.lateral * tilt_sine,
-            _ => f.axial * tilt.abs() + f.lateral * tilt_sine,
-        });
+        let lift = (-min_down).max(0.);
         self.slide = self.slide.max(lateral);
         self.lift = self.lift.max(lift);
+        self.jaw_traction = self.jaw_traction.max(lateral.hypot(lift));
         let axial = !matches!(mode, CutMode::Milling);
-        let height = force.map_or(height, |f| height + f.height_bias);
+        let reaction_z = holding
+            .and_then(|holding| holding.jaw_reaction_z)
+            .unwrap_or(seat.z);
+        let height = (cut_z - reaction_z).abs();
         let center = holding.map(Holding::center);
         for point in corners(footprint) {
             let overhang = seat.overhang(point);
@@ -584,18 +594,16 @@ impl Demand {
                 self.axial_overhang = self.axial_overhang.max(overhang);
             }
             for (load, edge) in self.tipping.iter_mut().zip(&seat.edges) {
-                let axial_moment = -downward * edge.margin(point);
-                let axial_moment = if axial_moment < 0. {
-                    lift * edge.margin(point)
-                } else {
-                    axial_moment
-                };
+                let margin = edge.margin(point);
+                let axial_moment = (-min_down * margin).max(-max_down * margin);
                 *load = load.max(lateral * height + axial_moment);
             }
-            if let (Some(center), Some(f)) = (center, force) {
-                self.yaw = self
-                    .yaw
-                    .max(lateral * center.distance(point) + f.torque_nmm * tilt.abs());
+            if !mode.is_cycle()
+                && let Some(center) = center
+            {
+                // This point already includes the cutter radius. Applying the
+                // tangential force here includes its local spindle moment.
+                self.yaw = self.yaw.max(lateral * center.distance(point));
             }
         }
         if let Some(force) = force {
@@ -608,7 +616,7 @@ impl Demand {
             });
             governing_force.tangential = governing_force.tangential.max(force.tangential);
             governing_force.lateral = governing_force.lateral.max(lateral);
-            governing_force.axial = governing_force.axial.max(downward.max(lift));
+            governing_force.axial = governing_force.axial.max(max_down.max(lift));
         }
     }
 
@@ -636,23 +644,18 @@ impl Demand {
             .zip(slide.zip(yaw))
             .map(|(holding, (slide, yaw))| {
                 let tip = tipping.map_or(0., |(_, _, usage)| usage);
-                let in_plane = utilization(self.slide, slide) + utilization(self.yaw, yaw);
-                let lift_capacity = if holding.vise {
-                    slide
+                let translation = if holding.jaw_reaction_z.is_some() {
+                    utilization(self.jaw_traction, slide)
                 } else {
-                    holding.normal_n()
+                    // Upward force unloads the plate. Downward thrust is
+                    // carried by the supports and gets no friction credit here.
+                    let normal = holding.normal_n();
+                    utilization(self.slide, friction * (normal - self.lift).max(0.))
+                        .max(utilization(self.lift, normal))
                 };
-                // Slide and yaw can load the same horizontal traction. Vise
-                // lift and tipping use its orthogonal (vertical) component.
-                // Take the greater vertical demand because the tipping
-                // moment already includes the off-center lift force.
-                let out_of_plane = tip.max(utilization(self.lift, lift_capacity));
-                let usage = if holding.vise {
-                    in_plane.hypot(out_of_plane)
-                } else {
-                    in_plane + out_of_plane
-                };
-                1. / usage
+                // These are independent limit cases. Their peak demands may
+                // come from different locations or cutting force directions.
+                1. / translation.max(tip).max(utilization(self.yaw, yaw))
             })
             .filter(|v| v.is_finite());
         Some(OperationLoad {
@@ -661,6 +664,7 @@ impl Demand {
             tangential_n: force.tangential,
             axial_n: force.axial,
             lateral_n: force.lateral,
+            pull_out_n: self.lift,
             clamp_normal_n: holding.map(Holding::normal_n),
             grip_mm: holding.and_then(|holding| holding.grip_mm),
             holding_contact_mm2: holding.map(|holding| holding.contact_area_mm2),
@@ -738,8 +742,28 @@ impl Paths<'_> {
             }
             .expanded(inflation);
             if let Some(xy) = intersection(xy, stock_xy) {
-                let height = (work.max.z.min(self.stock.max[2]) - self.seat.z).max(0.);
-                demand.observe(xy, height, axial, mode, force, self.seat, holding);
+                let height_bias = force.map_or(0., |f| f.height_bias);
+                let cut_z = (work.max.z + height_bias).clamp(self.stock.min[2], self.stock.max[2]);
+                demand.observe(xy, cut_z, axial, mode, force, self.seat, holding);
+                if mode.is_cycle()
+                    && let (Some(holding), Some(force)) = (holding, force)
+                {
+                    // Opposed edges transmit a couple even at zero offset.
+                    // The lateral imbalance acts at the hole axis.
+                    let center = holding.center();
+                    let spindle_xy = Aabb2 {
+                        min: work.min.truncate(),
+                        max: work.max.truncate(),
+                    };
+                    let lever = corners(spindle_xy)
+                        .into_iter()
+                        .map(|p| center.distance(p))
+                        .fold(0., f64::max);
+                    let lateral = force.lateral + force.axial * (1. - axial * axial).max(0.).sqrt();
+                    demand.yaw = demand
+                        .yaw
+                        .max(lateral * lever + force.torque_nmm * axial.abs());
+                }
             }
         };
         let mode = |kind| match kind {
@@ -925,15 +949,22 @@ pub(crate) fn assess(
     if missing_load {
         reasons.push("Cutting load is unavailable for one or more operations.".into());
     }
-    let classification = if cog_margin.is_some_and(|margin| margin < 0.)
-        || safety_factor.is_some_and(|factor| factor < 1.)
-    {
-        Classification::Refuse
-    } else if !reasons.is_empty() || safety_factor.is_none() {
-        Classification::Warn
-    } else {
-        Classification::Ok
-    };
+    let overload = safety_factor.is_some_and(|factor| factor < 1.);
+    let zero_contact = heaviest
+        .as_ref()
+        .is_some_and(|load| load.holding_contact_mm2 == Some(0.));
+    let provisional_overload = overload && material.provisional_capacity && !zero_contact;
+    if provisional_overload {
+        reasons.push("The generic wax profile lacks a measured jaw friction and pressure limit. Verify holding capacity for the selected wax blend.".into());
+    }
+    let classification =
+        if cog_margin.is_some_and(|margin| margin < 0.) || (overload && !provisional_overload) {
+            Classification::Refuse
+        } else if !reasons.is_empty() || safety_factor.is_none() {
+            Classification::Warn
+        } else {
+            Classification::Ok
+        };
     let mut summary = format!(
         "Support {support_percent:.2}% ({:.1}/{:.1} mm^2, {}).",
         seat.contact_area_mm2, seat.footprint_mm2, seat.source,
@@ -1044,7 +1075,7 @@ mod tests {
                     local_yaw_arm_mm: 0.,
                 })
                 .to_vec(),
-            vise: true,
+            jaw_reaction_z: Some(3.),
             grip_mm: Some(5.),
             contact_area_mm2: 200.,
         };
@@ -1057,7 +1088,7 @@ mod tests {
             tangential: 100.,
             lateral: 100.,
             axial: 100.,
-            torque_nmm: 0.,
+            torque_nmm: 500.,
             height_bias: 0.,
         };
         let mut demand = Demand {
@@ -1069,7 +1100,7 @@ mod tests {
                 min: Point2::new(15., 0.),
                 max: Point2::new(15., 0.),
             },
-            10.,
+            13.,
             1.,
             CutMode::Facing,
             Some(&force),
@@ -1077,15 +1108,37 @@ mod tests {
             Some(&holding),
         );
         // 100 N × 10 mm lateral height plus 100 N × 5 mm overhang.
-        // Slide uses 1/4 of friction and yaw another 3/8 along the same
-        // direction. Tipping uses 3/8 in the orthogonal direction.
+        // Slide uses 1/4 of friction. The yaw and tip cases each use 3/8.
         let load = demand
             .rate(&Operation::default(), &seat, Some(&holding), 0.2)
             .unwrap();
         close(load.seat_moment_nm.unwrap(), 1.5);
         close(load.seat_moment_capacity_nm.unwrap(), 4.);
         close(load.yaw_moment_nm.unwrap(), 1.5);
-        close(load.safety_factor.unwrap(), 1. / 0.625_f64.hypot(0.375));
+        close(load.safety_factor.unwrap(), 8. / 3.);
+        close(load.pull_out_n, 0.);
+
+        let mut centered = Demand {
+            tipping: vec![0.; 4],
+            ..Demand::default()
+        };
+        centered.observe(
+            Aabb2::from_points([Point2::ZERO]),
+            13.,
+            1.,
+            CutMode::Entry,
+            Some(&force),
+            &seat,
+            Some(&holding),
+        );
+        let load = centered
+            .rate(&Operation::default(), &seat, Some(&holding), 0.2)
+            .unwrap();
+        // 100 N downward at X0 Y0 stabilizes each edge by 1000 N mm.
+        // The separate lateral slip check still sees 100 N.
+        close(load.seat_moment_nm.unwrap(), 0.);
+        close(load.pull_out_n, 0.);
+        close(load.safety_factor.unwrap(), 4.);
     }
 
     #[test]
