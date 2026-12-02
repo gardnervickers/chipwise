@@ -1,0 +1,258 @@
+{
+  "state": {
+    "job": {
+      "rev": 2,
+      "planRevision": 2,
+      "setups": [
+        {
+          "ops": [
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 1.81 mm above the floor at setup X109.70, Y2.03, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 10.15 mm above the floor at setup X15.25, Y42.00, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify that incoming stock stays within the 0.30 mm finishing depth limit along this cut. Check at setup X118.80, Y3.60, Z-18.00 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X98.30, Y82.00, Z-10.95 mm."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X118.30, Y82.00, Z-17.95 mm."
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "No strategy available yet."
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "The edge portion has no certified air entry."
+            }
+          ]
+        },
+        {
+          "ops": [
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Prepare the wall and top at this edge before chamfering."
+            }
+          ]
+        }
+      ],
+      "readiness": {
+        "state": "blocked",
+        "blockers": [
+          {
+            "kind": "operation",
+            "text": "Face stock (Plan): Face stock (Pattern) at [-62, -42, 25.99999] mm — No stock remains above the facing floor within tolerance.",
+            "target": {}
+          },
+          {
+            "kind": "operation",
+            "text": "Finish top face Z-1 (Link): Incoming stock stands 1.00 mm above the floor at setup X48.14, Y6.00, Z-1.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation.",
+            "target": {}
+          },
+          {
+            "kind": "flip_workholding_refused",
+            "text": "Setup bottom: Face 11 needs a seating cut at the modeled plane at setup top Z-1.00 mm within 0.10 mm. Restore the primary locating cuts or use a soft-jaw nest or a screwed plate.",
+            "target": {}
+          }
+        ],
+        "notes": [
+          {
+            "kind": "chamfer",
+            "count": 6,
+            "target": {
+              "feature": "chamfers:9"
+            },
+            "targets": [
+              {
+                "feature": "chamfers:9"
+              },
+              {
+                "feature": "chamfers:23"
+              },
+              {
+                "feature": "chamfers:2"
+              },
+              {
+                "feature": "chamfers:7"
+              },
+              {
+                "feature": "chamfers:24"
+              },
+              {
+                "feature": "chamfers:29"
+              }
+            ]
+          },
+          {
+            "kind": "pocket",
+            "count": 2,
+            "target": {
+              "feature": "pockets:30.31.32.33.34"
+            },
+            "targets": [
+              {
+                "feature": "pockets:30.31.32.33.34"
+              },
+              {
+                "feature": "pockets:4.8"
+              }
+            ]
+          },
+          {
+            "kind": "riser",
+            "count": 1,
+            "target": {
+              "feature": "risers:26"
+            },
+            "targets": [
+              {
+                "feature": "risers:26"
+              }
+            ]
+          },
+          {
+            "kind": "step_level",
+            "count": 3,
+            "target": {
+              "feature": "step_levels:22"
+            },
+            "targets": [
+              {
+                "feature": "step_levels:22"
+              },
+              {
+                "feature": "step_levels:25"
+              },
+              {
+                "feature": "step_levels:27"
+              }
+            ]
+          },
+          {
+            "kind": "switchedOff",
+            "count": 8,
+            "target": {},
+            "targets": [
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {}
+            ]
+          },
+          {
+            "kind": "through_step",
+            "count": 2,
+            "target": {
+              "feature": "through_steps:27.28"
+            },
+            "targets": [
+              {
+                "feature": "through_steps:27.28"
+              },
+              {
+                "feature": "through_steps:25.26"
+              }
+            ]
+          }
+        ]
+      },
+      "verification": {
+        "error": null,
+        "current": true
+      }
+    },
+    "verification": {
+      "rev": 2,
+      "current": true,
+      "problems": [
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
+        }
+      ],
+      "problemGroups": []
+    },
+    "verified": true,
+    "blocked": true,
+    "postResult": {
+      "rev": 2,
+      "export": {
+        "eligible": false,
+        "blockedReasons": [
+          "Face stock (Plan): Face stock (Pattern) at [-62, -42, 25.99999] mm — No stock remains above the facing floor within tolerance.",
+          "Face stock: Face stock (Plan): Face stock (Pattern) at [-62, -42, 25.99999] mm — No stock remains above the facing floor within tolerance.",
+          "Finish top face Z-1 (Link): Incoming stock stands 1.00 mm above the floor at setup X48.14, Y6.00, Z-1.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation.",
+          "Finish top face Z-1: Finish top face Z-1 (Link): Incoming stock stands 1.00 mm above the floor at setup X48.14, Y6.00, Z-1.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation.",
+          "Setup bottom: Face 11 needs a seating cut at the modeled plane at setup top Z-1.00 mm within 0.10 mm. Restore the primary locating cuts or use a soft-jaw nest or a screwed plate."
+        ]
+      }
+    }
+  },
+  "sheet": {
+    "statusLabel": "NOT READY — DO NOT RUN",
+    "unfinished": ""
+  }
+}
