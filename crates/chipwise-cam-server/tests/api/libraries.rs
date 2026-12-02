@@ -27,6 +27,23 @@ async fn operation_kind_schemas_match_the_golden() {
 }
 
 #[tokio::test]
+async fn operation_kinds_match_the_workbench_fixture() {
+    let response = get("/api/operation-kinds").await;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../cam/web-next/tests/fixtures/operation-kinds.json");
+    let actual = serde_json::to_string_pretty(&response).unwrap() + "\n";
+    if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
+        std::fs::write(&path, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        actual == expected,
+        "operation kinds changed; diff against {}",
+        path.display()
+    );
+}
+
+#[tokio::test]
 async fn barrel_catalog_edits_derive_taper_diameter() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;

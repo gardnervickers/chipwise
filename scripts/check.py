@@ -69,6 +69,13 @@ def dashboard_command():
     return ("node", "--test", *dashboards)
 
 
+def workbench_command():
+    tests = sorted(str(path.relative_to(ROOT)) for path in ROOT.glob("cam/web-next/tests/*.test.mjs"))
+    if not tests:
+        raise SystemExit("No Workbench unit tests were found")
+    return ("node", "--test", *tests)
+
+
 FETCH = ("python", "cam/scripts/fetch_camlib.py")
 FEEDS_BIN = ("cargo", "build", "--locked", "--release", "-p", FEEDS,
              "--bin", "chipwise-feeds-native")
@@ -94,6 +101,7 @@ def full_plan():
         Step("Rust tests", (*RUST_TEST, "--workspace")),
         Step("Python tests", PYTEST),
         Step("Fusion dashboard tests", dashboard_command()),
+        Step("Workbench unit tests", workbench_command()),
         Step("Check frozen feeds fixtures", FEEDS_FIXTURES),
         Step("Build Python distributions", BUILD_DISTRIBUTIONS),
         Step("Check Python distributions", check_distributions),
@@ -272,6 +280,8 @@ def fast_plan(changes, metadata, all_checks=False):
         plan.append(Step("Python tests", PYTEST, "Python tests or their inputs changed"))
     if dashboards:
         plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed"))
+    if all_checks or any(path.startswith("cam/web-next/") for path in changes):
+        plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs"))
     if fixtures:
         plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed"))
     if dist:

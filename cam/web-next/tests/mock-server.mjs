@@ -10,7 +10,8 @@ const root = fileURLToPath(new URL('../',import.meta.url));
 const contentTypes = {
   '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css', '.json':'application/json',
 };
-const libraries = { materials,machines,tools,posts };
+const operationKinds = JSON.parse(await readFile(new URL('./fixtures/operation-kinds.json',import.meta.url),'utf8'));
+const libraries = { materials,machines,tools,posts,'operation-kinds':operationKinds };
 const send = (res, value, status = 200, type = 'application/json') => {
   res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store'});
   res.end(type === 'application/json' ? JSON.stringify(value) : value);
