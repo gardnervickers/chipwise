@@ -117,6 +117,14 @@ export class Inspector {
     }
     const cuts = cutChips(manifest, features, op);
     if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
+    else if (features && !Object.values(op.targets ?? {}).some((v) => Array.isArray(v) ? v.length : v)) {
+      // Nothing picked: say whether the kind needs picks, from its spec targets.
+      const t = kind?.schema?.targets;
+      const needs = t && (t.minCount > 0 || t.picksTargetFaces);
+      out += `<div class="sec"><span class="label">Cuts</span><p class="note${needs ? ' warn' : ''}">${needs
+        ? `Pick what it should cut: click ${t.faces?.length ? 'faces' : t.edges?.length ? 'edges' : 'features'} on the part, then choose “Add to ${h(op.name)}”.`
+        : 'Whatever the plan needs. To aim it, click a feature on the part and choose “Add to this toolpath”.'}</p></div>`;
+    }
     const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
@@ -153,7 +161,8 @@ export class Inspector {
       const raw = get(entity.record, f.read);
       const state = stateOf(raw);
       const source = f.source ? get(entity.record, f.source) : state.source;
-      return [f.key, {...state, source:source === 'auto' ? 'calc' : source}];
+      const unsupported = f.unsupported ? get(entity.record, f.unsupported) : undefined;
+      return [f.key, {...state, source:source === 'auto' ? 'calc' : source, unsupported}];
     }));
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup'};
     const essential = fields.filter((f) => f.tier !== 'standard' && (f.editable || values[f.key].value != null));

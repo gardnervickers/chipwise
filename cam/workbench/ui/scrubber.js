@@ -21,11 +21,15 @@ export class Scrubber {
     const stop = () => { dragging = false; };
     this.track.addEventListener('pointerup', stop);
     this.track.addEventListener('pointercancel', stop);
+    // Slider keys: arrows step, Page keys jump a tenth, Home and End go to the ends.
     this.track.addEventListener('keydown', (e) => {
-      const s = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      if (!s || !this.timeline) return;
+      if (!this.timeline) return;
+      const total = this.timeline.total, step = Math.max(1, total/200), page = Math.max(step, total/10);
+      const to = {ArrowRight:this.t+step, ArrowUp:this.t+step, ArrowLeft:this.t-step, ArrowDown:this.t-step,
+        PageUp:this.t+page, PageDown:this.t-page, Home:0, End:total}[e.key];
+      if (to === undefined) return;
       e.preventDefault();
-      onSeek(Math.max(0, Math.min(this.timeline.total, this.t + s*Math.max(1, this.timeline.total/200))), true);
+      onSeek(Math.max(0, Math.min(total, to)), true);
     });
   }
 

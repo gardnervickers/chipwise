@@ -90,6 +90,45 @@ pub(crate) fn collect(snapshot: &Value, verification: Option<&Value>) -> Vec<Val
             }));
         }
     }
+    // What the program leaves undone (material left, switched-off or missing
+    // toolpaths): the same lines the setup sheet reports as incomplete.
+    for (index, text) in snapshot["readiness"]["unfinished"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        out.push(json!({
+            "id": format!("unfinished:{index}"),
+            "severity": "warn",
+            "source": "coverage",
+            "text": text,
+            "target": Value::Null,
+            "at": Value::Null,
+            "acceptable": false,
+        }));
+    }
+    for note in snapshot["readiness"]["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let problem = note["target"]["problem"].as_u64();
+        if problem.is_some_and(|pid| problems.iter().any(|p| p["id"].as_u64() == Some(pid))) {
+            continue;
+        }
+        out.push(json!({
+            "id": format!("note:{}", out.len()),
+            "severity": "info",
+            "source": "plan",
+            "kind": note["kind"],
+            "text": note["text"],
+            "target": note["target"],
+            "at": Value::Null,
+            "acceptable": false,
+        }));
+    }
     for problem in problems {
         let Some(pid) = problem["id"].as_u64() else {
             continue;
@@ -145,5 +184,21 @@ mod tests {
         assert_eq!(issues[2]["acceptable"], false);
         assert_eq!(issues[3]["acceptable"], true);
         assert_eq!(issues[3]["at"]["xyz"], json!([1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn lists_what_the_program_leaves_undone() {
+        let snapshot = json!({
+            "readiness": {"state":"incomplete","blockers":[],
+                "unfinished":["2 features have no toolpath"],
+                "notes":[{"kind":"left","text":"Stock left on a wall","target":{"op":"a"}},
+                         {"kind":"left","text":"Listed below","target":{"problem":4}}]},
+            "setups": [],
+        });
+        let verification = json!({"problems":[{"id":4,"severity":"warning","kind":"left","text":"Left","setup":"top"}]});
+        let issues = collect(&snapshot, Some(&verification));
+        let ids: Vec<_> = issues.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["unfinished:0", "problem:4", "note:1"]);
+        assert_eq!(issues[0]["severity"], "warn");
     }
 }

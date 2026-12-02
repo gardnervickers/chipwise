@@ -169,6 +169,22 @@ export class Viewport extends EventTarget {
 
   dirty() { this.need = true; }
 
+  // Slow frames (software rendering, a weak GPU, a big stock volume) drop the
+  // pixel ratio so the view stays responsive; quick ones earn it back.
+  adaptQuality(ms) {
+    const best = Math.min(2,devicePixelRatio), now = this.renderer.getPixelRatio();
+    this.slow = ms > 120 ? (this.slow ?? 0)+1 : 0;
+    this.quick = ms < 12 ? (this.quick ?? 0)+1 : 0;
+    let next = now;
+    if (this.slow >= 2 && now > .5) next = Math.max(.5,now*.7);
+    else if (this.quick >= 90 && now < best) next = Math.min(best,now/.7);
+    if (next === now) return;
+    this.slow = this.quick = 0;
+    this.renderer.setPixelRatio(next);
+    this.resize();
+    this.need = true;
+  }
+
   get canRenderVolume() { return this.renderer.capabilities.isWebGL2; }
 
   resize() {
@@ -730,7 +746,9 @@ export class Viewport extends EventTarget {
     if (this.need) {
       this.need = false;
       this.applyCamera();
+      const started = performance.now();
       this.renderer.render(this.scene,this.camera);
+      this.adaptQuality(performance.now()-started);
       this.dispatchEvent(new CustomEvent('render'));
     }
     requestAnimationFrame((t) => this.frame(t));

@@ -12,7 +12,7 @@ import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { Scrubber } from './ui/scrubber.js';
 import { Card, OPTION_ICON, optionButton } from './ui/card.js';
-import { issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
+import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
@@ -35,7 +35,7 @@ const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
 const card = new Card($('#card'), viewport, {onPick:cardPick});
-setSheetUrl((job) => api.sheetUrl(job.jobId, 'html'));
+setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
 
 // ---------- toast ----------
 
@@ -809,12 +809,25 @@ function openMenu(name) {
   $('#menu').hidden = false;
   renderMenu();
 }
+// Starts downloads from links that live outside the menu, so the menu stays open.
+function download(files) {
+  files.forEach((f, i) => setTimeout(() => {
+    const a = document.createElement('a');
+    a.href = f.url;
+    a.download = f.name;
+    a.hidden = true;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }, i*250));
+}
+
 function closeMenu() { $('#menu').hidden = true; S.menu = null; }
 
 function renderMenu() {
   if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post});
   if (S.menu === 'issues') {
-    $('#menu').innerHTML = issuesMenu(S.issues ?? {loading:true});
+    $('#menu').innerHTML = issuesMenu({...S.issues ?? {loading:true}, state:S.job?.readiness?.state});
     if (S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
   }
 }
@@ -845,17 +858,17 @@ $('#menu').addEventListener('click', async (e) => {
       const result = await api.post(job.jobId, {programNumber:'O1001', fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
         split:'perSetup', post:job.settings.post, options:defaults});
       S.post = {result};
+      if (result?.export?.eligible !== false) { download(downloads(job, result)); result.downloaded = true; }
     } catch (error) {
       S.post = {error:error.message};
     }
     renderMenu();
   } else if (b.dataset.menu === 'save') {
     const text = await api.saveFile(S.jobId);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
-    a.download = `${S.job.file.name.replace(/\.(step|stp)$/i, '')}.chipwise.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
+    download([{name:`${S.job.file.name.replace(/\.(step|stp)$/i, '')}.chipwise.json`, url:href}]);
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    toast('Job saved to your downloads.');
   }
 });
 
