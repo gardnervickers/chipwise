@@ -2282,7 +2282,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         "slot" => &[
             "a", "b", "width", "top_z", "rim_z", "floor_z", "bottom", "ends",
         ],
-        "rest" | "rest_rough" | "pencil" => &["floor_z"],
+        kind if operation_targets::rest_kind(kind) => &["floor_z"],
         "swarf_finish" => &["lower_guide", "upper_guide"],
         "roughing" | "parallel_finish" => {
             geometry = roughing
