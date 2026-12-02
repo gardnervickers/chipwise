@@ -8,9 +8,9 @@
 //! shared Selection API.
 
 use chipwise_camcore::{
-    link::{EntryStyle, OrderingMode, StockLinking},
+    link::EntryStyle,
     pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection, Stage},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
     Point2, Vec3,
@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+
+mod stock_links;
 
 pub(super) struct Planner;
 
@@ -344,28 +346,14 @@ impl NextPlanner for Planner {
             clearance_margin: links.safe_distance,
             parameters: Default::default(),
         };
-        let mut planned = if from_stock.is_some() {
-            // Generated rough paths enter from proven air or start with a ramp
-            // on their own ring. An independent tangent entry can open a new slot.
-            links.ordering = OrderingMode::AsPrepared;
-            // Check prepared exterior links against the larger incoming
-            // snapshot first. If a link needs material removed by an earlier
-            // pass, retry with rolling stock as the clearance source.
-            let mut incoming = links.clone();
-            incoming.stock_linking = StockLinking::Incoming;
-            incoming.local_stock_clearance = true;
-            match chain(&op, incoming) {
-                Err(NextPlanError::Pipeline { source, .. }) if source.stage == Stage::Linking => {
-                    chain(&op, links)
-                }
-                result => result,
-            }
+        let (mut planned, stock_report) = if let Some(from_stock) = &from_stock {
+            let (planned, report) = stock_links::plan(chain, op, links, from_stock)?;
+            (planned, Some(report))
         } else {
-            chain(&op, links)
-        }?;
+            (chain(&op, links)?, None)
+        };
         let mut spindle = rpm;
-        if let Some(stock_pattern) = from_stock {
-            let report = stock_pattern.report();
+        if let Some(report) = stock_report {
             let mut readouts = json!({
                 "finishing": {
                     "stepdownMm": report.finish_stepdown,
