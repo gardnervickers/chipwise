@@ -32,3 +32,12 @@ export function kindHooks(kind) {
 export function strategyHooks(entry) {
   return hooks.get(entry?.id) ?? {};
 }
+
+export function matchesVisibility(predicate, valueFor) {
+  if (!predicate) return true;
+  if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor));
+  const value = valueFor(predicate.key);
+  if ('equals' in predicate) return value === predicate.equals;
+  if ('in' in predicate) return predicate.in.includes(value);
+  return predicate.truthy === true && Boolean(value);
+}
