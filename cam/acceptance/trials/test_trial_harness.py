@@ -1,7 +1,12 @@
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import subprocess
 import sys
+from threading import Thread
+
+import pytest
 
 import new_round
 import score_trial
@@ -18,9 +23,118 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_seeded_bracket_only_round_preserves_step_and_does_not_overwrite(tmp_path):
+@pytest.fixture
+def feature_set_file(tmp_path):
+    path = tmp_path / "captured.json"
+    new_round.write_json(path, {
+        "version": 1,
+        "server_url": "http://127.0.0.1:8793/",
+        "server_commit": "served-commit",
+        "fetched_utc": "2026-12-01T22:00:00+00:00",
+        "operations": [{"id": "facing", "label": "Face stock"}],
+        "materials": [{"id": "acetal", "label": "Acetal / Delrin"}],
+        "machines": [{"id": "generic-mill", "label": "Generic LinuxCNC mill"}],
+        "axis_modes": [{"id": "3-axis", "label": "3-axis"}],
+        "posts": [{"id": "linuxcnc", "label": "LinuxCNC"}],
+    })
+    return path
+
+
+@pytest.fixture
+def workbench():
+    responses = {
+        "/api/next/kinds": ["roughing", "drilling", "facing"],
+        "/api/operation-kinds": [
+            {"id": "adaptive", "nativeKind": "roughing", "name": "Adaptive pocket"},
+            {"id": "rough3d", "nativeKind": "roughing", "name": "3D roughing"},
+            {"id": "facing", "name": "Face stock"},
+            {"id": "unbuilt", "name": "Unbuilt operation"},
+        ],
+        "/api/materials": [{"id": "acetal", "name": "Acetal / Delrin"}],
+        "/api/machines": [
+            {"id": "mill", "name": "Mill"},
+            {"id": "table", "name": "Rotary table", "rotaryAxes": ["A"]},
+            {"id": "trunnion", "name": "Trunnion", "rotaryAxes": ["A", "C"]},
+        ],
+        "/api/posts": [{"id": "linuxcnc", "name": "LinuxCNC"}],
+    }
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path not in responses:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(responses[self.path]).encode())
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/", responses, requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_round_captures_served_registry_and_catalogs(tmp_path, workbench):
+    url, responses, requests = workbench
+    before = datetime.now(timezone.utc).replace(microsecond=0)
+    run = cli("new_round.py", "live", "--part", "bracket", "--output-root", tmp_path,
+              "--server-url", url, "--server-commit", "fake-server-commit")
+    assert run.returncode == 0, run.stderr
+    assert requests == list(responses)
+    round_dir = Path(run.stdout.strip())
+    snapshot = load(round_dir / "feature-set.json")
+    assert snapshot["server_commit"] == "fake-server-commit"
+    assert snapshot["server_url"] == url
+    assert before <= datetime.fromisoformat(snapshot["fetched_utc"]) <= datetime.now(timezone.utc)
+    assert snapshot["operations"] == [
+        {"id": "drilling", "label": "drilling"},
+        {"id": "facing", "label": "Face stock"},
+        {"id": "roughing", "label": "3D roughing / Adaptive pocket"},
+    ]
+    assert snapshot["materials"] == [{"id": "acetal", "label": "Acetal / Delrin"}]
+    assert snapshot["posts"] == [{"id": "linuxcnc", "label": "LinuxCNC"}]
+    assert {row["id"] for row in snapshot["axis_modes"]} == {"3-axis", "3+1-indexed", "3+2-indexed"}
+    assert {row["id"] for row in snapshot["machines"]} == {"mill", "table", "trunnion"}
+    feature_md = (round_dir / "feature-set.md").read_text(encoding="utf-8")
+    assert "fake-server-commit" in feature_md
+    assert "`roughing` (3D roughing / Adaptive pocket)" in feature_md
+    assert "Unbuilt operation" not in feature_md
+
+    responses["/api/machines"][-1]["axisModes"] = ["5-axis-continuous"]
+    continuous = new_round.capture_feature_set(url, "fake-server-commit")
+    assert {"id": "5-axis-continuous", "label": "5-axis continuous"} in continuous["axis_modes"]
+
+
+def test_round_requires_a_server_or_a_feature_set(tmp_path, workbench):
+    url, responses, _ = workbench
+    del responses["/api/next/kinds"]
+    run = cli("new_round.py", "no-capture", "--part", "bracket", "--output-root", tmp_path,
+              "--server-url", url, "--server-commit", "served-commit")
+    assert run.returncode == 1
+    assert "/api/next/kinds" in run.stderr
+    assert "--feature-set FILE" in run.stderr
+    assert not (tmp_path / "rounds/no-capture").exists()
+
+
+def test_live_capture_requires_server_commit(tmp_path):
+    run = cli("new_round.py", "no-commit", "--part", "bracket", "--output-root", tmp_path)
+    assert run.returncode == 1
+    assert "Supply --server-commit for live capture or --feature-set FILE" in run.stderr
+
+
+def test_seeded_bracket_only_round_preserves_step_and_does_not_overwrite(tmp_path, feature_set_file):
     arguments = ["--part", "bracket", "--seed", "42", "--output-root", tmp_path,
-                 "--server-commit", "served-commit"]
+                 "--feature-set", feature_set_file]
     assignments = []
     for name in ("dry-a", "dry-b"):
         run = cli("new_round.py", name, *arguments)
@@ -29,6 +143,8 @@ def test_seeded_bracket_only_round_preserves_step_and_does_not_overwrite(tmp_pat
         manifest = load(round_dir / "manifest.json")
         assert manifest["server_commit"] == "served-commit"
         assert manifest["seed"] == 42
+        assert manifest["mode"] == "smoke"
+        assert load(round_dir / "feature-set.json") == load(feature_set_file)
         assert Path(manifest["server_event_dir"]) == tmp_path / "server" / name / "jobs"
         trial, = manifest["trials"]
         assignments.append(trial)
@@ -36,6 +152,10 @@ def test_seeded_bracket_only_round_preserves_step_and_does_not_overwrite(tmp_pat
         assert part.read_bytes() == (new_round.SAMPLES / "bracket.step").read_bytes()
         brief = (round_dir / trial["id"] / "brief.md").read_text(encoding="utf-8")
         assert str(part) in brief
+        assert "`facing` (Face stock)" in brief
+        assert "`acetal` (Acetal / Delrin)" in brief
+        assert "Judge the posted job for unsafe or contradictory output" in brief
+        assert "VERDICT: PASS|FAIL|BLOCKED\nMISSING FEATURES: <ids or none>\nFALSE READY: yes|no\n" in brief
         assert "${" not in brief
         assert (round_dir / trial["id"] / "screens").is_dir()
         assert not (round_dir / trial["id"] / "log.md").exists()
@@ -59,6 +179,33 @@ def test_challenges_match_part_geometry():
         eligible = new_round.eligible_challenges(catalog, "challenge", spec)
         assert any(c["id"] == "tabs" for c in eligible) == (kind == "plate")
         assert all(c["id"] != "chamfers" for c in eligible)
+
+
+def test_goal_mode_filters_unavailable_challenges_and_names_feature_gaps(tmp_path, feature_set_file):
+    arguments = ["--part", "bracket", "--seed", "42", "--feature-set", feature_set_file,
+                 "--output-root", tmp_path]
+    catalog = {row["id"]: set(row["required_features"])
+               for row in new_round.read_json(HERE.parent / "challenges.json")}
+    features = load(feature_set_file)
+    supported = new_round.feature_ids(features)
+
+    smoke = cli("new_round.py", "smoke", "--mode", "smoke", *arguments)
+    goal = cli("new_round.py", "goal", "--mode", "goal", *arguments)
+    assert smoke.returncode == goal.returncode == 0, (smoke.stderr, goal.stderr)
+    smoke_trial, = load(Path(smoke.stdout.strip()) / "manifest.json")["trials"]
+    goal_manifest = load(Path(goal.stdout.strip()) / "manifest.json")
+    goal_trial, = goal_manifest["trials"]
+    assert goal_manifest["mode"] == "goal"
+    assert catalog[smoke_trial["challenge"]] - supported
+    assert catalog[goal_trial["challenge"]] <= supported
+
+    features["axis_modes"] = []
+    new_round.write_json(feature_set_file, features)
+    blocked = cli("new_round.py", "gap", "--mode", "goal", *arguments)
+    assert blocked.returncode == 1
+    assert "No eligible goal challenge for bracket" in blocked.stderr
+    assert "finish-pattern needs 3-axis, flat_finish" in blocked.stderr
+    assert not (tmp_path / "rounds/gap").exists()
 
 
 def test_score_records_missing_program_and_runs_checker_with_explicit_stock(tmp_path):
@@ -89,10 +236,10 @@ def test_score_records_missing_program_and_runs_checker_with_explicit_stock(tmp_
     assert checked["stock_mm"] == [[-60, -40, -27], [60, 40, 0]]
 
 
-def test_score_captures_and_summarizes_round_events_without_a_program(tmp_path):
+def test_score_captures_and_summarizes_round_events_without_a_program(tmp_path, feature_set_file):
     source = tmp_path / "server-events"
     run = cli("new_round.py", "events", "--part", "bracket", "--seed", "42",
-              "--output-root", tmp_path, "--server-event-dir", source)
+              "--output-root", tmp_path, "--feature-set", feature_set_file, "--server-event-dir", source)
     assert run.returncode == 0, run.stderr
     round_dir = Path(run.stdout.strip())
     trial = round_dir / load(round_dir / "manifest.json")["trials"][0]["id"]
