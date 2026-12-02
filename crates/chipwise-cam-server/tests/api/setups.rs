@@ -5,7 +5,7 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
     let job = Job::sample("bracket").await;
     let (_, sheet) = assert_default_flip(&job, "Bracket").await;
     let flip = &sheet["setups"][1];
-    let datums = ["X0 end stop", "Y0 fixed jaw", "Z0 top of parallels"];
+    let datums = ["X0 end stop", "Y0 fixed jaw", "Z0 top of supports"];
     assert_eq!(flip["origin"], datums.join("\n"));
     let touch_off = flip["hold"]
         .as_array()
@@ -16,7 +16,7 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
     assert_eq!(
         touch_off["value"],
         "X0 = the part-facing side of the end stop, Y0 = the fixed jaw's contact plane, \
-         Z0 = the common top of the seating parallels"
+         Z0 = the common top of the seating supports"
     );
 
     let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
