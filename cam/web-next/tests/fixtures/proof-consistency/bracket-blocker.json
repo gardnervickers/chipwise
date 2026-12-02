@@ -253,6 +253,6 @@
   },
   "sheet": {
     "statusLabel": "NOT READY — DO NOT RUN",
-    "unfinished": ""
+    "unfinished": "0 places with material left"
   }
 }

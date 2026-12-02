@@ -31,13 +31,14 @@ fn manifold() -> Value {
 
 #[test]
 fn real_operation_fields_fill_the_cutting_and_tool_rows() {
-    let sheet = build(json!({"job":{"setups":[{"ops":[{
-        "toolId":"endmill", "toolNumber":24, "toolDescription":"10 mm flat end mill",
+    let sheet = build(json!({"job":{"rev":1,"setups":[{"id":"top","ops":[{
+        "id":"cut", "toolId":"endmill", "toolNumber":24, "toolDescription":"10 mm flat end mill",
         "params":{
             "stepdown":{"value":1.2}, "stepover":0.6, "leaveFloors":0.2,
             "leaveWalls":0.3, "strategy":"adaptive", "plunge":321, "stickout":29
         }
-    }]}]}}));
+    }]}]}, "post":{"rev":1,"files":[{"name":"part.ngc","setup":"top"}],
+        "sections":[{"op":"cut","setup":"top","toolNumbers":[24]}]}}));
     let row = &sheet.setups[0].ops[0];
     assert_eq!(row.ap.text, "1.2");
     assert_eq!(row.ae.text, "0.6");
@@ -88,7 +89,7 @@ fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
 fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let mut value = ready();
     value["job"]["setups"] = json!([
-        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12,"clearance":99,"retract":98}}, {"id":"finish","params":{"zMin":-2}}]},
+        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12,"clearance":99,"retract":{"value":98,"source":"override"}}}, {"id":"finish","params":{"zMin":-2}}]},
         {"id":"bottom","ops":[{"id":"rough"}]}
     ]);
     value["post"]["files"] = json!([
@@ -118,13 +119,19 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let heights = sheet.setups[0].ops[0].heights;
     assert_eq!(heights.safe_z_after_tool_change_mm, Some(25.25));
     assert_eq!(heights.clearance_z_mm, Some(7.0));
-    assert_eq!(heights.retract_z_mm, Some(3.1279));
+    assert_eq!(heights.retract_z_mm, Some(25.25));
+    assert_eq!(sheet.setups[0].approach_z_mm, Some(25.25));
+    assert_eq!(sheet.setups[1].approach_z_mm, None);
+    assert!(sheet.setups[0].ops[0].notes.iter().any(|note| {
+        note.tag == "Override" && note.text.starts_with("planned retract set to 98")
+    }));
     let html = crate::render_html(&sheet);
     let text = crate::render_text(&sheet);
     for expected in [
         "Safe Z after tool change 25.25 mm",
         "Highest clearance Z 7 mm",
-        "Highest retract Z 3.1279 mm",
+        "Highest retract Z 25.25 mm",
+        "First positioning traverse after the tool change.",
     ] {
         assert!(html.contains(expected));
         assert!(text.contains(expected));
@@ -135,6 +142,71 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     assert_eq!(draft.setups[0].ops[0].z.text, MISSING);
     assert_eq!(draft.setups[0].ops[1].z.text, "−2.0");
     assert_eq!(draft.setups[0].ops[0].heights.clearance_z_mm, None);
+}
+
+#[test]
+fn uses_only_posted_t_words_for_each_setup_and_displays_missing_program_reason() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([
+        {"id":"top","ops":[{"id":"rough","toolNumber":99}]},
+        {"id":"bottom","ops":[{"id":"finish","toolNumber":8}]},
+        {"id":"side","ops":[{"id":"drill","toolNumber":90}]},
+    ]);
+    value["post"]["files"] = json!([
+        {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"},
+    ]);
+    value["post"]["checks"] = json!([
+        {"setup":"side","status":"fail","text":"The side clamp blocks the drill"},
+    ]);
+    value["post"]["setupTools"] = json!([
+        {"setup":"side","assignments":[{"number":90,"lengthRegister":90,"changesTool":true}]},
+    ]);
+    value["post"]["sections"] = json!([
+        {"setup":"top","op":"rough","toolNumbers":[7,99],"heights":{"safe_z_after_tool_change_mm":18}},
+        {"setup":"bottom","op":"finish","toolNumbers":[8]},
+    ]);
+    value["programs"] = json!({
+        "top.ngc":"(T99)\nN20t7m6 ; T90\nG90 G0 Z12\nG0 X1 Y2\nT7 M6\nG0 Z18\nG0 X3 Y4\nM30\n",
+        "bottom.ngc":"T8 M6\nT12 M6\nM30\n",
+    });
+    let sheet = build(value);
+    assert_eq!(sheet.setups[0].tools, BTreeSet::from([7]));
+    assert_eq!(sheet.setups[0].approach_z_mm, Some(12.0));
+    assert_eq!(sheet.setups[1].tools, BTreeSet::from([8, 12]));
+    assert!(sheet.setups[2].tools.is_empty());
+    assert_eq!(sheet.setups[0].ops[0].tool, "T7");
+    assert_eq!(sheet.setups[2].ops[0].tool, MISSING);
+    let listed: Vec<_> = sheet.tools.iter().map(|row| row.tool.as_str()).collect();
+    assert_eq!(listed, ["T7", "T8", "T12"]);
+    for rendered in [crate::render_html(&sheet), crate::render_text(&sheet)] {
+        assert!(rendered.contains("Load T8 T12"));
+        assert!(rendered.contains("Not posted: The side clamp blocks the drill."));
+    }
+}
+
+#[test]
+fn blocked_sheet_shows_material_left_with_the_blocker() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "leftoverCount":0, "blockers":["Fix the clamp"],
+        "notes":[{"kind":"left","count":1,"text":"Left material on one feature"}],
+    });
+    let sheet = build(value.clone());
+    assert_eq!(
+        sheet.status.sentences,
+        ["Fix the clamp.", "0 places with material left."]
+    );
+    value["job"]["readiness"]["leftoverCount"] = json!(3);
+    let sheet = build(value.clone());
+    assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
+    assert_eq!(sheet.status.sentences[1], "3 places with material left.");
+    assert!(crate::render_html(&sheet).contains("3 places with material left."));
+    assert!(crate::render_text(&sheet).contains("3 places with material left."));
+    value["job"]["readiness"]["leftoverCount"] = Value::Null;
+    assert_eq!(
+        build(value).status.sentences[1],
+        "1 place with material left."
+    );
 }
 
 #[test]
@@ -477,13 +549,15 @@ fn flip_steps_cover_both_vise_axes_and_side_faces() {
 fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
     let model = build(json!({
         "tools":[{"number":2,"kind":"flat","dia":5,"stickout":40},{"number":10,"dia":8,"stickout":30}],
-        "job":{"setups":[{"ops":[
+        "job":{"rev":1,"setups":[{"id":"top","ops":[
             {"id":"op1","n":4,"toolId":"T10","params":{"stickout":{"value":20}}},
             {"id":"op2","n":6,"toolId":"T2","params":{"stickout":24},"readouts":{"feedReductionPct":20}},
             {"id":"op3","n":7,"toolId":"T99","enabled":false,"status":"noTool","params":{"feed":{"value":-1,"valid":false}}}
-        ]},{"ops":[{"toolId":2},{"toolId":"T10","params":{"stickout":23}}]}]}
+        ]},{"id":"bottom","ops":[{"id":"op4","toolId":2},{"id":"op5","toolId":"T10","params":{"stickout":23}}]}]},
+        "post":{"rev":1,"files":[{"name":"top.ngc","setup":"top"},{"name":"bottom.ngc","setup":"bottom"}],
+            "sections":[{"op":"op1","toolNumbers":[10]},{"op":"op2","toolNumbers":[2]},
+                {"op":"op4","toolNumbers":[2]},{"op":"op5","toolNumbers":[10]}]},
     }));
-    assert_eq!(model.status.class, "draft");
     assert_eq!(model.tools.len(), 2);
     let t2 = &model.tools[0];
     assert_eq!(t2.tool, "T2");
@@ -499,6 +573,9 @@ fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
 fn long_reach_notes_apply_only_to_milling_tools() {
     let mut value = manifold();
     value["job"]["setups"][1]["ops"][4]["readouts"]["feedReductionPct"] = 20.into();
+    value["post"] =
+        serde_json::from_str(include_str!("../../tests/fixtures/manifold/post.json")).unwrap();
+    value["programs"] = json!({"manifold_setup1.ngc":"T2 M6\n", "manifold_setup2.ngc":"T7 M6\n"});
     let model = build(value);
     let flagged_tools: Vec<_> = model
         .tools

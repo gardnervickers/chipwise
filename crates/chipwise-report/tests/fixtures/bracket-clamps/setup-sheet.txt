@@ -10,7 +10,7 @@ Coolant     Flood (M8)
 Stock       124 x 84 x 27 mm (part +2 sides, +2 top, +0 bottom mm)
 Stock blank Saw-cut plate (check: >= 124 x 84 x 27 mm)
 Cycle time  29:44 (incl. 2 tool changes x 12 s)
-Tools       2 tools (T3 T11)
+Tools       0 tools
 
 RUN ORDER
   Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
@@ -19,9 +19,7 @@ RUN ORDER
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)
        Tool  Description                        D   Flute   Stickout  Holder              Used in
-  [ ]  T3    3FL variable-helix endmill      D6.0    27.0    >= 31.0  ER16 collet         1:1 2 3
-          NOTE Long reach, L/D 5.2.
-  [ ]  T11   4FL carbide endmill            D10.0    26.0    >= 31.0  ER16 collet         1:4
+  -
   "Used in" lists setup: operation numbers. G43 H = tool number.
 
 CHECKS AND NOTES
@@ -38,11 +36,10 @@ SETUP 1/1 Top | toe clamps
   bracket.ngc | O1401 | G54 | 4 ops | 29:44
 ------------------------------------------------------------------------------------------------------
 BEFORE YOU START
-  1 [ ] Load T3 T11 at the stickouts on page 1.
-  2 [ ] Clamp the blank top up with the 2 clamps shown.
-  3 [ ] Set G54: X0 centre of part, Y0 centre of part, Z0 top of part.
-  4 [ ] Stock top is Z +2.0 mm.
-  5 [ ] Flood coolant on. Run O1401 with single block for the first tool.
+  1 [ ] Clamp the blank top up with the 2 clamps shown.
+  2 [ ] Set G54: X0 centre of part, Y0 centre of part, Z0 top of part.
+  3 [ ] Stock top is Z +2.0 mm.
+  4 [ ] Flood coolant on. Run O1401 with single block for the first tool.
 HOLDING AND ORIGIN
   Work offset  G54
   Touch off    X0 centre of part, Y0 centre of part, Z0 top of part
@@ -55,13 +52,13 @@ HOLDING AND ORIGIN
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
-    1  Face inboard of clamps               T3       6000     216    0.5 / 2.4       0.0  7-180           5:07
+    1  Face inboard of clamps               -        6000     216    0.5 / 2.4       0.0  7-180           5:07
          DETAIL    parallel 0 deg, one-way, climb
-    2  Rough round pocket and slot          T3       6000     180    3.0 / 0.6      -6.0  181-606         6:54
+    2  Rough round pocket and slot          -        6000     180    3.0 / 0.6      -6.0  181-606         6:54
          DETAIL    10 % engagement
          NOTE      Estimated power is 89 % of the machine limit.
-    3  Helical bore D9 x 2                  T3       6000     138      0.3 / -     -25.3  607-799         4:35
-    4  Contour: accessible outside profile  T11      6000     190    2.0 / 1.0     -25.2  800-1103       12:44
+    3  Helical bore D9 x 2                  -        6000     138      0.3 / -     -25.3  607-799         4:35
+    4  Contour: accessible outside profile  -        6000     190    2.0 / 1.0     -25.2  800-1103       12:44
          DETAIL    4 tabs 3.0 x 1.0 mm, auto evenly
        Setup 1 total, 2 tool changes                                                                     29:44
 

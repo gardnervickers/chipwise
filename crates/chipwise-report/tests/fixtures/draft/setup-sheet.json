@@ -51,22 +51,11 @@
     },
     {
       "label": "Tools",
-      "value": "1 tool",
-      "detail": "T4"
+      "value": "0 tools",
+      "detail": ""
     }
   ],
-  "tools": [
-    {
-      "tool": "T4",
-      "description": "Single-flute O-flute endmill",
-      "diameter": "6.0",
-      "flute_length": "12.0",
-      "stickout": "18.0",
-      "holder": "ER16 collet",
-      "used_in": "1: 1 2",
-      "note": ""
-    }
-  ],
+  "tools": [],
   "checks": [],
   "setups": [
     {
@@ -82,9 +71,9 @@
       "bytes": "—",
       "time": "2:48",
       "changes": 1,
+      "tools": [],
       "steps_title": "Before you start",
       "steps": [
-        "Load T4 at the stickouts on page 1.",
         "Clamp the blank top up, bottom 4 mm in the jaws, on parallels.",
         "Set G54: X+2.0 Y+4.0 Z0.0 from stock.",
         "Hold this setup until the job is ready to run."
@@ -124,6 +113,11 @@
           "label": "Deepest cut",
           "value": "Z −6.0 mm (op 2, pocket)",
           "detail": ""
+        },
+        {
+          "label": "Program",
+          "value": "Not posted: No current post is available.",
+          "detail": ""
         }
       ],
       "top_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 270\" role=\"img\" aria-label=\"Top view of setup 1 looking down negative Z. The stock is 56 by 40 mm. The fixed and moving jaws run along Y. G54 X0 Y0 at X+2.0 Y+4.0 Z0.0 from stock. X positive points right and Y positive points back. The operator side is at the front.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-top-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-top-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-top-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"134.00\" y=\"94.00\" width=\"112.00\" height=\"80.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"138.00\" y=\"98.00\" width=\"104.00\" height=\"72.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><rect x=\"114.00\" y=\"54.00\" width=\"20.00\" height=\"160.00\" fill=\"url(#diagram-1-top-jaw)\" stroke=\"#111418\"/><text x=\"124.00\" y=\"226.00\" text-anchor=\"middle\">fixed jaw</text><rect x=\"246.00\" y=\"54.00\" width=\"20.00\" height=\"160.00\" fill=\"url(#diagram-1-top-jaw)\" stroke=\"#111418\"/><text x=\"256.00\" y=\"226.00\" text-anchor=\"middle\">moving jaw</text><line x1=\"134.00\" y1=\"30.00\" x2=\"246.00\" y2=\"30.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"134.00\" y1=\"26.00\" x2=\"134.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"246.00\" y1=\"26.00\" x2=\"246.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"378.00\" y1=\"94.00\" x2=\"378.00\" y2=\"174.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"94.00\" x2=\"382.00\" y2=\"94.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"174.00\" x2=\"382.00\" y2=\"174.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"190.00\" y=\"26.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\">stock 56</text><text x=\"365.00\" y=\"134.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\" transform=\"rotate(90 365 134.00)\">stock 40</text><line x1=\"138.00\" y1=\"166.00\" x2=\"188.00\" y2=\"166.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><line x1=\"138.00\" y1=\"166.00\" x2=\"138.00\" y2=\"116.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><g transform=\"translate(138.00 166.00)\"><circle r=\"6\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><path d=\"M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z\" fill=\"#111418\"/></g><text x=\"192.00\" y=\"169.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">X+</text><text x=\"131.00\" y=\"109.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">Y+</text><text x=\"92.00\" y=\"248.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">G54 X0 Y0</text><line x1=\"122.00\" y1=\"240.00\" x2=\"135.00\" y2=\"172.00\" stroke=\"#111418\" stroke-width=\".8\"/><text x=\"190.00\" y=\"262.00\" text-anchor=\"middle\" font-weight=\"600\" letter-spacing=\"1.5\">FRONT · OPERATOR SIDE</text></svg>",
@@ -134,7 +128,7 @@
           "n": 1,
           "name": "Face stock",
           "hint": "",
-          "tool": "T4",
+          "tool": "—",
           "rpm": {
             "text": "12000",
             "overridden": false,
@@ -168,7 +162,7 @@
           "n": 2,
           "name": "Pocket for sensor",
           "hint": "",
-          "tool": "T4",
+          "tool": "—",
           "rpm": {
             "text": "12000",
             "overridden": false,

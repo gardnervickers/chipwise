@@ -127,6 +127,11 @@ pub struct SetupPage {
     pub bytes: String,
     pub time: String,
     pub changes: usize,
+    /// Tool numbers programmed for this setup.
+    pub tools: BTreeSet<u32>,
+    /// Work Z of the setup's first positioning traverse after a tool change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approach_z_mm: Option<f64>,
     pub steps_title: String,
     pub steps: Vec<String>,
     pub hold: Vec<Fact>,
@@ -371,6 +376,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             None
         };
+        blockers.extend(readiness::blocked_material_left(job));
         return Status {
             class: "bad",
             label: "NOT READY — DO NOT RUN",
@@ -471,15 +477,6 @@ enum ToolKey {
     Id(String),
 }
 
-impl ToolKey {
-    fn label(&self) -> String {
-        match self {
-            Self::Number(number) => format!("T{number}"),
-            Self::Id(_) => "Unlisted cutter".into(),
-        }
-    }
-}
-
 #[derive(Default)]
 struct ToolUse<'a> {
     item: Option<&'a Tool>,
@@ -550,24 +547,50 @@ fn op_section<'a>(
     })
 }
 
-fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
-    let mut tools = BTreeMap::<ToolKey, ToolUse>::new();
+fn op_tool_numbers(
+    section: Option<&input::Section>,
+    primary: Option<&ToolKey>,
+    setup_tools: &BTreeSet<u32>,
+) -> Vec<u32> {
+    let Some(section) = section else {
+        return Vec::new();
+    };
+    let fallback = match primary {
+        Some(ToolKey::Number(number)) => std::slice::from_ref(number),
+        _ => &[],
+    };
+    section
+        .tool_numbers
+        .as_deref()
+        .unwrap_or(fallback)
+        .iter()
+        .copied()
+        .filter(|number| setup_tools.contains(number))
+        .collect()
+}
+
+fn tool_rows(input: &ReportInput, pages: &[SetupPage]) -> Vec<ToolRow> {
+    let mut tools = BTreeMap::<u32, ToolUse>::new();
     let post = current_post(input);
     let posted_tools = post.and_then(|post| post.setup_tools.as_ref());
     let cutter_wear = post.and_then(|post| post.cutter_wear.as_ref());
-    if let Some(wear) = cutter_wear {
+    for &number in pages.iter().flat_map(|page| &page.tools) {
+        tools.entry(number).or_default().item = tool_by_number(input, number);
+    }
+    // Legacy posts can supply only a cutter-wear register for a preloaded tool.
+    if let Some(wear) = cutter_wear.filter(|_| tools.is_empty() && !post_files(input).is_empty()) {
         for &number in &wear.registers {
-            tools.entry(ToolKey::Number(number)).or_default().item = tool_by_number(input, number);
+            tools.entry(number).or_default().item = tool_by_number(input, number);
         }
     }
     if let Some(setups) = posted_tools {
         for tool in setups.iter().flat_map(|setup| &setup.assignments) {
-            let row = tools.entry(ToolKey::Number(tool.number)).or_default();
-            row.item = tool_by_number(input, tool.number);
-            row.length_registers.insert(tool.length_register);
+            if let Some(row) = tools.get_mut(&tool.number) {
+                row.length_registers.insert(tool.length_register);
+            }
         }
     }
-    for (i, setup) in input.job.setups.iter().enumerate() {
+    for (i, (setup, page)) in input.job.setups.iter().zip(pages).enumerate() {
         for (j, op) in setup
             .ops
             .iter()
@@ -575,19 +598,14 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
             .filter(|(_, op)| op.enabled && op.status != "skipped")
         {
             let primary = tool_key(input, op);
-            let keys = match posted_tools {
-                Some(_) => op_section(input, setup, i, op)
-                    .and_then(|section| section.tool_numbers.as_deref())
-                    .unwrap_or_default()
-                    .iter()
-                    .copied()
-                    .map(ToolKey::Number)
-                    .collect(),
-                None => primary.iter().cloned().collect::<Vec<_>>(),
-            };
-            for key in keys {
-                let describes_tool = primary.as_ref() == Some(&key);
-                let entry = tools.entry(key).or_default();
+            let numbers = op_tool_numbers(
+                op_section(input, setup, i, op),
+                primary.as_ref(),
+                &page.tools,
+            );
+            for number in numbers {
+                let describes_tool = primary == Some(ToolKey::Number(number));
+                let entry = tools.entry(number).or_default();
                 if describes_tool {
                     entry.item = entry.item.or_else(|| tool_for(input, op));
                     entry.description = first(entry.description, &op.tool_description);
@@ -607,9 +625,9 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
     }
     tools
         .into_iter()
-        .map(|(key, usage)| {
-            let wear_note = match (&key, cutter_wear) {
-                (ToolKey::Number(number), Some(wear)) if wear.registers.contains(number) => {
+        .map(|(number, usage)| {
+            let wear_note = match cutter_wear {
+                Some(wear) if wear.registers.contains(&number) => {
                     format!(
                         "For D{number} wear, set the tool-table diameter to twice the signed radial correction (mm), within ±{} mm. Enter 0 for the nominal path.",
                         compact(wear.max_diameter_mm),
@@ -622,7 +640,7 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
                 .stickout
                 .or_else(|| usage.item.and_then(|t| t.stickout));
             ToolRow {
-                tool: key.label(),
+                tool: format!("T{number}"),
                 description: shown(first(
                     usage.description,
                     usage.item.map_or("", |t| &t.description),
@@ -783,13 +801,14 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
 
 fn op_row(
     input: &ReportInput,
-    setup: &Setup,
     i: usize,
     op: &Op,
     j: usize,
     lines: Option<(u64, u64)>,
     z: Cell,
+    setup_tools: &BTreeSet<u32>,
 ) -> OpRow {
+    let setup = &input.job.setups[i];
     let p = &op.params;
     let mut notes = Vec::new();
     let rotary_index = &op.readouts.rotary_index;
@@ -920,22 +939,19 @@ fn op_row(
         } else {
             cell(p.get(P::Rpm), None, integer)
         };
-    let tool = section
-        .and_then(|section| section.tool_numbers.as_deref())
-        .filter(|numbers| !numbers.is_empty())
-        .map(|numbers| {
-            numbers
-                .iter()
-                .map(|number| format!("T{number}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_else(|| tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label()));
+    let tool = op_tool_numbers(section, tool_key(input, op).as_ref(), setup_tools)
+        .iter()
+        .map(|number| format!("T{number}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tool = shown(&tool).to_owned();
     if let Some(reduction) = op.readouts.feed_reduction_pct.filter(|_| !has_reach_note) {
         let item = tool_for(input, op);
-        let prefix = long_reach_ratio(item, stickout(op, item)).map_or_else(String::new, |r| {
-            format!("Long reach {tool} (L/D {}), ", length(r))
-        });
+        let prefix = long_reach_ratio(item, stickout(op, item))
+            .filter(|_| tool != MISSING)
+            .map_or_else(String::new, |r| {
+                format!("Long reach {tool} (L/D {}), ", length(r))
+            });
         notes.push(Tagged::new(
             "Note",
             format!("{prefix}feeds reduced {} %", compact(reduction)),
@@ -1467,30 +1483,63 @@ fn post_ext(input: &ReportInput) -> String {
     }
 }
 
+fn setup_file<'a>(
+    input: &'a ReportInput,
+    setup: &Setup,
+    index: usize,
+) -> Option<&'a input::ProgramFile> {
+    let files = post_files(input);
+    files
+        .iter()
+        .find(|file| matching(&file.setup, setup, index))
+        .or_else(|| {
+            let index = if post_split(input) == "single" {
+                0
+            } else {
+                index
+            };
+            files.get(index).filter(|file| file.setup.is_empty())
+        })
+}
+
+fn unposted_reason<'a>(input: &'a ReportInput, setup: &Setup, index: usize) -> &'a str {
+    if let Some(check) = current_post(input).and_then(|post| {
+        post.checks.iter().find(|check| {
+            check.status == "fail"
+                && matching(&check.setup, setup, index)
+                && !check.text.trim().is_empty()
+        })
+    }) {
+        return &check.text;
+    }
+    if let Some(note) = input.job.readiness.blockers.iter().find(|note| {
+        matches!(note, Note::Details(detail) if detail.targets().iter().any(|target| matching(&target.setup, setup, index)))
+            && !note.text().trim().is_empty()
+    }) {
+        return note.text();
+    }
+    if current_post(input).is_some() {
+        "No program was generated for this setup."
+    } else {
+        "No current post is available."
+    }
+}
+
 fn setup_program(
     input: &ReportInput,
-    setup: &Setup,
+    file: Option<&input::ProgramFile>,
     index: usize,
     stem: &str,
 ) -> (String, String, String, String) {
     let config = input.job.settings.post.details();
     let single = post_split(input) == "single";
-    let files = post_files(input);
-    let file = if single {
-        files.first()
-    } else {
-        files
-            .iter()
-            .find(|file| matching(&file.setup, setup, index))
-            .or_else(|| files.get(index).filter(|file| file.setup.is_empty()))
-    };
     let extension = post_ext(input);
     let name = file
         .map(|f| f.name.as_str())
         .filter(|name| !name.is_empty())
         .map_or_else(
             || {
-                if !stem.is_empty() {
+                if current_post(input).is_none() && !stem.is_empty() {
                     format!("{stem}_setup{}{extension}", index + 1)
                 } else {
                     MISSING.into()
@@ -1698,12 +1747,41 @@ fn setup_page(
             .filter(|((_, grip), size)| *grip > 0.0 && *grip <= size[2])
             .map(|((bottom, grip), _)| bottom + grip)
     });
-    let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
+    let posted_file = setup_file(input, setup, index);
+    let (file, program, lines, bytes) = setup_program(input, posted_file, index, stem);
+    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
+    let assignments = posted_tools
+        .filter(|_| posted_file.is_some() || post_files(input).is_empty())
+        .and_then(|setups| {
+            setups
+                .iter()
+                .find(|posted| matching(&posted.setup, setup, index))
+        });
+    let setup_nc = posted_file
+        .filter(|file| {
+            !file.setup.is_empty() || post_split(input) != "single" || job.setups.len() == 1
+        })
+        .and_then(|file| programs.get(file.name.as_str()));
+    let tools = if let Some(program) = setup_nc {
+        program.tools.clone()
+    } else if let Some(posted) = assignments {
+        posted.assignments.iter().map(|tool| tool.number).collect()
+    } else if posted_file.is_some() {
+        setup
+            .ops
+            .iter()
+            .filter_map(|op| op_section(input, setup, index, op)?.tool_numbers.as_ref())
+            .flatten()
+            .copied()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut first_approach = None::<(u64, f64)>;
     let mut cut = None::<(f64, u32, &Op, String)>;
     let mut posted_cut = None;
     let mut changes = 0;
     let mut last = None;
-    let mut tools = BTreeSet::new();
     let mut total = 0.0;
     let mut all_timed = true;
     let mut ops = Vec::new();
@@ -1716,18 +1794,17 @@ fn setup_page(
         if op.status == "skipped" {
             ops.push(op_row(
                 input,
-                setup,
                 index,
                 op,
                 j,
                 None,
                 cell(None, None, length),
+                &tools,
             ));
             continue;
         }
         if let Some(key) = tool_key(input, op) {
             changes += usize::from(last.as_ref() != Some(&key));
-            tools.insert(key.clone());
             last = Some(key);
         }
         if let Some(seconds) = op_time(op) {
@@ -1757,9 +1834,18 @@ fn setup_page(
                 invalid: false,
             },
         );
-        let mut row = op_row(input, setup, index, op, j, lines, z_cell);
+        let mut row = op_row(input, index, op, j, lines, z_cell, &tools);
         if let Some(section) = section {
-            row.heights = section.heights;
+            row.heights = OperationHeights {
+                retract_z_mm: posted_z.rapid,
+                ..section.heights
+            };
+            if let Some(z) = row.heights.safe_z_after_tool_change_mm {
+                let line = section.start_line.unwrap_or(u64::MAX);
+                if first_approach.is_none_or(|(first_line, _)| line < first_line) {
+                    first_approach = Some((line, z));
+                }
+            }
             let heights = join(
                 [
                     (
@@ -1776,13 +1862,6 @@ fn setup_page(
             if !heights.is_empty() {
                 row.notes.insert(0, Tagged::new("Work Z", heights));
             }
-        }
-        if let Some(numbers) = section.and_then(|section| section.tool_numbers.as_ref()) {
-            row.tool = numbers
-                .iter()
-                .map(|number| format!("T{number}"))
-                .collect::<Vec<_>>()
-                .join(" ");
         }
         if let Some(z) = z.filter(|_| !row.z.invalid) {
             let lowest_cut = if posted_z.bottom.is_some() {
@@ -1829,19 +1908,14 @@ fn setup_page(
         }
         ops.push(row);
     }
-    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
-    if let Some(posted) = posted_tools {
-        tools.clear();
-        changes = 0;
-        if let Some(setup) = posted
-            .iter()
-            .find(|post| matching(&post.setup, setup, index))
-        {
-            for tool in &setup.assignments {
-                tools.insert(ToolKey::Number(tool.number));
-                changes += usize::from(tool.changes_tool);
-            }
-        }
+    if posted_tools.is_some() {
+        changes = assignments.map_or(0, |setup| {
+            setup
+                .assignments
+                .iter()
+                .filter(|tool| tool.changes_tool)
+                .count()
+        });
     }
     let change_time = changes as f64 * tool_change_seconds(input).unwrap_or(0.);
     let total = setup
@@ -1975,6 +2049,26 @@ fn setup_page(
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
         Fact::new("Deepest cut", deepest, ""),
     ];
+    let approach_z_mm = setup_nc
+        .and_then(|program| program.first_approach)
+        .or_else(|| first_approach.map(|(_, z)| z));
+    if let Some(z) = approach_z_mm {
+        hold.push(Fact::new(
+            "Approach Z",
+            format!("{z} mm"),
+            "First positioning traverse after the tool change.",
+        ));
+    }
+    if posted_file.is_none() && assignments.is_none() {
+        hold.push(Fact::new(
+            "Program",
+            format!(
+                "Not posted: {}",
+                sentence(unposted_reason(input, setup, index))
+            ),
+            "",
+        ));
+    }
     if setup.fixture == "plate" {
         hold.extend(
             setup
@@ -1994,21 +2088,21 @@ fn setup_page(
     }
 
     let mut steps = Vec::new();
+    if !tools.is_empty() {
+        steps.push(format!(
+            "Load {} at the stickouts on page 1.",
+            tools
+                .iter()
+                .map(|number| format!("T{number}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
     let side_word = side.map_or_else(|| shown(&setup.side), |side| side.name());
     let parallels_words = if parallels { ", on parallels" } else { "" };
     let steps_title;
     if index == 0 {
         steps_title = "Before you start".into();
-        if !tools.is_empty() {
-            steps.push(format!(
-                "Load {} at the stickouts on page 1.",
-                tools
-                    .iter()
-                    .map(ToolKey::label)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ));
-        }
         if let Some(grip) = grip.filter(|_| side.is_some()) {
             steps.push(format!(
                 "Clamp the blank {side_word} up, bottom {} mm in the jaws{parallels_words}.",
@@ -2083,7 +2177,7 @@ fn setup_page(
         steps.push(sentence_run(
             &program,
             coolant(&job.settings.coolant).1,
-            safe,
+            safe && posted_file.is_some(),
         ));
     } else {
         if let Some(h) = grip_limit.map(|limit| -limit) {
@@ -2184,6 +2278,8 @@ fn setup_page(
             bytes,
             time: opt(total, time),
             changes,
+            tools,
+            approach_z_mm,
             steps_title,
             steps,
             hold,
@@ -2361,7 +2457,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
     );
     let total_changes = setups.iter().map(|s| s.changes).sum();
     let total_ops = setups.iter().map(|s| s.ops.len()).sum();
-    let tools = tool_rows(input);
+    let tools = tool_rows(input, &setups);
     let mut program_list = Vec::new();
     for program in setups.iter().map(|s| &s.program).filter(|p| *p != MISSING) {
         if !program_list.contains(&program) {

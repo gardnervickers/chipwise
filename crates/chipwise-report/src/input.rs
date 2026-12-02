@@ -261,6 +261,8 @@ pub struct Readiness {
     pub state: String,
     pub blockers: Vec<Note>,
     pub notes: Vec<Note>,
+    #[serde(rename = "leftoverCount")]
+    pub leftover_count: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -561,8 +563,8 @@ pub(crate) fn parameter_display(key: &str) -> (&str, NumberStyle) {
         "zBottom" | "bottomZ" | "zMin" | "bottom" => ("Z bottom", Length),
         "depth" => ("depth", Length),
         "stickout" => ("stickout", Length),
-        "clearance" | "clearanceHeight" => ("clearance", Length),
-        "retract" | "retractHeight" => ("retract", Length),
+        "clearance" | "clearanceHeight" => ("planned clearance", Length),
+        "retract" | "retractHeight" => ("planned retract", Length),
         _ => (key, Compact),
     }
 }
@@ -761,6 +763,8 @@ pub struct OperationHeights {
 pub struct Check {
     #[serde(deserialize_with = "identifier")]
     pub id: String,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
     pub status: String,
     pub text: String,
 }

@@ -9,7 +9,7 @@ mod common;
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
 use chipwise_gcode::{
-    contract::{MachineConfig, Plane, Segment, Severity},
+    contract::{MachineConfig, Plane, Severity},
     linuxcnc::{interpret, source_lines},
 };
 
@@ -67,9 +67,12 @@ enum Check {
     MaterialLeftCount,
     ReadyWithUnfinishedWork,
     BottomZ(u64, u64), // sheet setup and operation numbers
-    ClearanceVsApproach(u64, u64),
-    RetractVsApproach(u64, u64),
+    ApproachZ(u64, u64),
+    SetupApproachZ(u64),
+    ClearanceZ(u64, u64),
+    RetractZ(u64, u64),
     ToolList,
+    SetupToolList(u64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,11 +109,6 @@ const EXPORT_WITH_GAPS: &str = "Post eligibility allows incomplete machining cov
 const SNAPSHOT_WITH_GAPS: &str = "Snapshot ready means verification found no posting blocker.";
 const READY_WITH_GAPS: &str =
     "Export and snapshot allow planner-switched-off work and stock notes.";
-const LEFT_COUNT_OMITTED: &str = "The blocked sheet omits its material-left total.";
-const CLEARANCE_SCOPE: &str = "The sheet's highest local clearance excludes entry positioning.";
-const RETRACT_SCOPE: &str =
-    "The highest local retract and first positioning traverse use different heights.";
-const UNPOSTED_SETUP_TOOLS: &str = "The sheet includes a tool from the unposted second setup.";
 
 use Case::*;
 use Check::*;
@@ -119,51 +117,12 @@ const KNOWN_GAPS: &[(Case, Check, &str)] = &[
     (Bracket, ExportReadiness, EXPORT_WITH_GAPS),
     (Bracket, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (Bracket, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (Bracket, RetractVsApproach(1, 1), RETRACT_SCOPE),
-    (Bracket, ClearanceVsApproach(1, 2), CLEARANCE_SCOPE),
-    (Bracket, RetractVsApproach(1, 3), RETRACT_SCOPE),
-    (Bracket, ClearanceVsApproach(1, 9), CLEARANCE_SCOPE),
-    (Bracket, RetractVsApproach(1, 9), RETRACT_SCOPE),
-    (Bracket, RetractVsApproach(1, 10), RETRACT_SCOPE),
-    (Bracket, ClearanceVsApproach(1, 11), CLEARANCE_SCOPE),
-    (Bracket, RetractVsApproach(1, 11), RETRACT_SCOPE),
-    (Bracket, RetractVsApproach(1, 12), RETRACT_SCOPE),
-    (Bracket, ClearanceVsApproach(1, 13), CLEARANCE_SCOPE),
-    (Bracket, RetractVsApproach(1, 13), RETRACT_SCOPE),
-    (Bracket, ClearanceVsApproach(1, 14), CLEARANCE_SCOPE),
-    (Bracket, RetractVsApproach(1, 14), RETRACT_SCOPE),
-    (Bracket, ClearanceVsApproach(1, 15), CLEARANCE_SCOPE),
-    (Bracket, RetractVsApproach(1, 15), RETRACT_SCOPE),
-    (Bracket, RetractVsApproach(1, 20), RETRACT_SCOPE),
-    (Bracket, RetractVsApproach(1, 21), RETRACT_SCOPE),
-    (Bracket, RetractVsApproach(2, 22), RETRACT_SCOPE),
-    (Bracket, RetractVsApproach(2, 23), RETRACT_SCOPE),
     (Manifold, ExportReadiness, EXPORT_WITH_GAPS),
     (Manifold, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (Manifold, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (Manifold, RetractVsApproach(1, 1), RETRACT_SCOPE),
-    (Manifold, ClearanceVsApproach(1, 2), CLEARANCE_SCOPE),
-    (Manifold, RetractVsApproach(1, 3), RETRACT_SCOPE),
-    (Manifold, RetractVsApproach(1, 11), RETRACT_SCOPE),
-    (Manifold, ClearanceVsApproach(1, 12), CLEARANCE_SCOPE),
-    (Manifold, RetractVsApproach(1, 12), RETRACT_SCOPE),
-    (Manifold, RetractVsApproach(1, 13), RETRACT_SCOPE),
-    (Manifold, ClearanceVsApproach(1, 14), CLEARANCE_SCOPE),
-    (Manifold, RetractVsApproach(1, 14), RETRACT_SCOPE),
-    (Manifold, RetractVsApproach(1, 16), RETRACT_SCOPE),
-    (Manifold, RetractVsApproach(2, 17), RETRACT_SCOPE),
-    (Manifold, ClearanceVsApproach(2, 18), CLEARANCE_SCOPE),
-    (Manifold, RetractVsApproach(2, 19), RETRACT_SCOPE),
-    (Manifold, RetractVsApproach(2, 20), RETRACT_SCOPE),
-    (Manifold, ClearanceVsApproach(2, 22), CLEARANCE_SCOPE),
-    (Manifold, RetractVsApproach(2, 22), RETRACT_SCOPE),
     (Mold, ExportReadiness, EXPORT_WITH_GAPS),
     (Mold, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (Mold, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (Mold, RetractVsApproach(1, 1), RETRACT_SCOPE),
-    (Mold, ClearanceVsApproach(1, 2), CLEARANCE_SCOPE),
-    (Mold, RetractVsApproach(1, 5), RETRACT_SCOPE),
-    (Mold, RetractVsApproach(1, 11), RETRACT_SCOPE),
     (ManifoldFinishesOff, ExportReadiness, EXPORT_WITH_GAPS),
     (ManifoldFinishesOff, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (
@@ -171,69 +130,12 @@ const KNOWN_GAPS: &[(Case, Check, &str)] = &[
         ReadyWithUnfinishedWork,
         READY_WITH_GAPS,
     ),
-    (ManifoldFinishesOff, RetractVsApproach(1, 1), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(1, 2), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(1, 3), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(1, 11), RETRACT_SCOPE),
-    (
-        ManifoldFinishesOff,
-        ClearanceVsApproach(1, 12),
-        CLEARANCE_SCOPE,
-    ),
-    (ManifoldFinishesOff, RetractVsApproach(1, 12), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(1, 13), RETRACT_SCOPE),
-    (
-        ManifoldFinishesOff,
-        ClearanceVsApproach(1, 14),
-        CLEARANCE_SCOPE,
-    ),
-    (ManifoldFinishesOff, RetractVsApproach(1, 14), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(1, 16), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(2, 17), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(2, 18), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(2, 19), RETRACT_SCOPE),
-    (ManifoldFinishesOff, RetractVsApproach(2, 20), RETRACT_SCOPE),
-    (
-        ManifoldFinishesOff,
-        ClearanceVsApproach(2, 22),
-        CLEARANCE_SCOPE,
-    ),
-    (ManifoldFinishesOff, RetractVsApproach(2, 22), RETRACT_SCOPE),
-    (MoldAir, MaterialLeftCount, LEFT_COUNT_OMITTED),
     (MoldTabs, ExportReadiness, EXPORT_WITH_GAPS),
     (MoldTabs, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (MoldTabs, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (MoldTabs, RetractVsApproach(1, 1), RETRACT_SCOPE),
-    (MoldTabs, RetractVsApproach(1, 2), RETRACT_SCOPE),
-    (MoldTabs, RetractVsApproach(1, 5), RETRACT_SCOPE),
-    (MoldTabs, RetractVsApproach(1, 11), RETRACT_SCOPE),
     (UserDisabledFinish, ExportReadiness, EXPORT_WITH_GAPS),
     (UserDisabledFinish, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
     (UserDisabledFinish, ReadyWithUnfinishedWork, READY_WITH_GAPS),
-    (UserDisabledFinish, RetractVsApproach(1, 1), RETRACT_SCOPE),
-    (
-        UserDisabledFinish,
-        ClearanceVsApproach(1, 2),
-        CLEARANCE_SCOPE,
-    ),
-    (UserDisabledFinish, RetractVsApproach(1, 5), RETRACT_SCOPE),
-    (UserDisabledFinish, RetractVsApproach(1, 11), RETRACT_SCOPE),
-    (BracketBlocker, MaterialLeftCount, LEFT_COUNT_OMITTED),
-    (BracketBlocker, ClearanceVsApproach(1, 2), CLEARANCE_SCOPE),
-    (BracketBlocker, ClearanceVsApproach(1, 9), CLEARANCE_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 9), RETRACT_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 10), RETRACT_SCOPE),
-    (BracketBlocker, ClearanceVsApproach(1, 11), CLEARANCE_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 11), RETRACT_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 12), RETRACT_SCOPE),
-    (BracketBlocker, ClearanceVsApproach(1, 13), CLEARANCE_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 13), RETRACT_SCOPE),
-    (BracketBlocker, ClearanceVsApproach(1, 14), CLEARANCE_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 14), RETRACT_SCOPE),
-    (BracketBlocker, ClearanceVsApproach(1, 15), CLEARANCE_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 15), RETRACT_SCOPE),
-    (BracketBlocker, RetractVsApproach(1, 20), RETRACT_SCOPE),
-    (BracketBlocker, ToolList, UNPOSTED_SETUP_TOOLS),
 ];
 
 fn assert_known_gaps(case: Case, observed: &[Disagreement<'_>]) {
@@ -402,7 +304,15 @@ async fn check_case(case: Case) {
         &mut gaps,
     );
     compare_programs(case, &sheet, &post, &mut gaps).await;
-    check_fixture(case, &snapshot, &verification, &post, label, unfinished);
+    let fixture_coverage = unfinished.or_else(|| blocked_material_summary(&sheet));
+    check_fixture(
+        case,
+        &snapshot,
+        &verification,
+        &post,
+        label,
+        fixture_coverage,
+    );
     eprintln!("{case:?} completed in {:.2?}", started.elapsed());
     assert_known_gaps(case, &gaps);
 }
@@ -429,7 +339,6 @@ fn sheet_unfinished<'a>(sheet: &'a Value, label: &str) -> Option<&'a str> {
                 })
                 .expect("unfinished text in partial setup sheet"),
         ),
-        // A blocked sheet prints blockers instead of the coverage summary.
         SHEET_BLOCKED => None,
         _ => panic!("unexpected setup-sheet status {label:?}"),
     }
@@ -445,6 +354,13 @@ fn sheet_count(unfinished: Option<&str>, singular: &str, plural: &str) -> Option
         text.split(", ")
             .find_map(|item| coverage_count(item, singular, plural))
             .unwrap_or(0)
+    })
+}
+
+fn blocked_material_summary(sheet: &Value) -> Option<&str> {
+    rows(&sheet["status"]["sentences"]).find_map(|sentence| {
+        let text = sentence.as_str()?.strip_suffix('.')?;
+        text.ends_with("with material left").then_some(text)
     })
 }
 
@@ -505,7 +421,7 @@ fn compare_readiness<'a>(
         (
             Check::MaterialLeftCount,
             sheet_count(
-                unfinished,
+                unfinished.or_else(|| blocked_material_summary(sheet)),
                 "place with material left",
                 "places with material left",
             ),
@@ -578,13 +494,34 @@ async fn compare_programs(
     let mut tools = BTreeSet::new();
     let mut file_count = 0;
     for setup in rows(&sheet["setups"]) {
+        let setup_n = setup["n"].as_u64().unwrap();
+        let sheet_tools = rows(&setup["tools"])
+            .map(|number| u32::try_from(number.as_u64().unwrap()).unwrap())
+            .collect();
         let Some(file) = rows(&post["files"]).find(|file| file["name"] == setup["file"]) else {
             assert_ne!(
                 post["export"]["eligible"], true,
                 "{case:?} eligible setup {} has no NC file",
                 setup["n"]
             );
-            eprintln!("{case:?} setup {} has no NC file", setup["n"]);
+            assert!(
+                rows(&setup["hold"]).any(|fact| {
+                    fact["label"] == "Program"
+                        && fact["value"]
+                            .as_str()
+                            .and_then(|value| value.strip_prefix("Not posted: "))
+                            .is_some_and(|reason| !reason.trim().is_empty())
+                }),
+                "{case:?}: missing reason for unposted setup {setup_n}"
+            );
+            compare_tools(
+                case,
+                Check::SetupToolList(setup_n),
+                sheet_tools,
+                BTreeSet::new(),
+                gaps,
+            );
+            assert!(setup["approach_z_mm"].is_null());
             continue;
         };
         file_count += 1;
@@ -595,12 +532,19 @@ async fn compare_programs(
         .await;
         let nc = std::str::from_utf8(&bytes).unwrap();
         let lines: Vec<_> = source_lines(nc).collect();
-        tools.extend(
-            lines
-                .iter()
-                .flat_map(|line| code_words(line))
-                .filter(|word| word.starts_with('T'))
-                .map(tool_number),
+        let program_tools: BTreeSet<_> = lines
+            .iter()
+            .flat_map(|line| code_words(line))
+            .filter(|word| word.starts_with('T'))
+            .map(tool_number)
+            .collect();
+        tools.extend(program_tools.iter().copied());
+        compare_tools(
+            case,
+            Check::SetupToolList(setup_n),
+            sheet_tools,
+            program_tools,
+            gaps,
         );
         let program = interpret(nc, &MachineConfig::default());
         assert!(program.program_ended, "{case:?}: {:?}", program.diagnostics);
@@ -618,6 +562,7 @@ async fn compare_programs(
             .filter_map(|(index, line)| op_header(line).map(|number| (index + 1, number)))
             .collect();
         let mut matched = BTreeSet::new();
+        let mut first_approach = None;
         for row in rows(&setup["ops"]) {
             let sheet_lines = row["lines"].as_str().unwrap();
             let Some((start, end)) = sheet_lines.split_once('–') else {
@@ -640,7 +585,6 @@ async fn compare_programs(
                 matched.insert(block),
                 "{case:?}: OP {post_op} matched twice"
             );
-            let setup_n = setup["n"].as_u64().unwrap();
             let op_n = row["n"].as_u64().unwrap();
             let motions = program.segments.iter().filter(|segment| {
                 (header + 1..next).contains(&segment.line)
@@ -675,36 +619,59 @@ async fn compare_programs(
                 case,
                 Check::BottomZ(setup_n, op_n),
                 sheet_bottom,
-                bottom,
+                Some(bottom),
                 gaps,
             );
 
-            // The first positioning traverse is the approach height from N10.
-            // A separate vertical move can first establish Z after M6. For a
-            // canned cycle, use the decoded approach before the first feed.
-            let approach = motions
-                .take_while(|segment| segment.is_rapid())
-                .find(|segment| {
-                    is_lateral(segment)
-                        || code_words(lines[segment.line - 1])
-                            .any(|word| word.starts_with(['X', 'Y']))
+            // Native XYZ entry explicitly sets Z before the XY positioning block.
+            // Read the words even when an interpreter omits zero-length moves.
+            let approach = entry_z(&lines[header..start - 1]);
+            if let Some(z) = approach {
+                first_approach = first_approach
+                    .into_iter()
+                    .chain([(start, z)])
+                    .min_by_key(|&(line, _)| line);
+            }
+            let clearance = motions
+                .clone()
+                .filter(|segment| (start..=end).contains(&segment.line))
+                .filter(|segment| {
+                    segment.is_rapid()
+                        && segment.start_work[2] == segment.end_work[2]
+                        && segment.start_work[..2] != segment.end_work[..2]
                 })
-                .map(|segment| segment.end_work[2]);
-            for (field, check) in [
-                ("clearance_z_mm", Check::ClearanceVsApproach(setup_n, op_n)),
-                ("retract_z_mm", Check::RetractVsApproach(setup_n, op_n)),
+                .map(|segment| segment.end_work[2])
+                .reduce(f64::max);
+            // The sheet contract is the highest posted rapid endpoint in the
+            // entire OP block, including entry and expanded canned-cycle rapids.
+            let retract = motions
+                .filter(|segment| segment.is_rapid())
+                .map(|segment| segment.end_work[2])
+                .chain(approach)
+                .reduce(f64::max);
+            for (field, check, program_z) in [
+                (
+                    "safe_z_after_tool_change_mm",
+                    Check::ApproachZ(setup_n, op_n),
+                    approach,
+                ),
+                (
+                    "clearance_z_mm",
+                    Check::ClearanceZ(setup_n, op_n),
+                    clearance,
+                ),
+                ("retract_z_mm", Check::RetractZ(setup_n, op_n), retract),
             ] {
-                if let Some(height) = row[field].as_f64() {
-                    if let Some(approach) = approach {
-                        compare_z(case, check, Some(height), approach, gaps);
-                    } else {
-                        eprintln!(
-                            "{case:?} {check:?}: no positioning traverse before the first feed"
-                        );
-                    }
-                }
+                compare_z(case, check, row[field].as_f64(), program_z, gaps);
             }
         }
+        compare_z(
+            case,
+            Check::SetupApproachZ(setup_n),
+            setup["approach_z_mm"].as_f64(),
+            first_approach.map(|(_, z)| z),
+            gaps,
+        );
         assert_eq!(
             matched.len(),
             headers.len(),
@@ -717,38 +684,60 @@ async fn compare_programs(
         rows(&post["files"]).count(),
         "{case:?}: unmatched NC file"
     );
-    if file_count > 0 {
-        let sheet_tools = rows(&sheet["tools"])
-            .map(|row| tool_number(row["tool"].as_str().unwrap()))
-            .collect();
-        if sheet_tools != tools {
-            gaps.push(Disagreement {
-                case,
-                check: Check::ToolList,
-                sheet: Evidence::Tools(sheet_tools),
-                other: Evidence::Tools(tools),
-            });
-        }
+    let sheet_tools = rows(&sheet["tools"])
+        .map(|row| tool_number(row["tool"].as_str().unwrap()))
+        .collect();
+    compare_tools(case, Check::ToolList, sheet_tools, tools, gaps);
+}
+
+fn compare_tools(
+    case: Case,
+    check: Check,
+    sheet: BTreeSet<u32>,
+    program: BTreeSet<u32>,
+    gaps: &mut Vec<Disagreement<'_>>,
+) {
+    if sheet != program {
+        gaps.push(Disagreement {
+            case,
+            check,
+            sheet: Evidence::Tools(sheet),
+            other: Evidence::Tools(program),
+        });
     }
 }
 
-fn is_lateral(segment: &Segment) -> bool {
-    segment.start_work[..2] != segment.end_work[..2]
+fn entry_z(lines: &[&str]) -> Option<f64> {
+    let change = lines
+        .iter()
+        .rposition(|line| code_words(line).any(|word| word == "M6"))?;
+    let mut rapids = lines[change + 1..]
+        .iter()
+        .map(|line| code_words(line))
+        .filter_map(|mut words| (words.next() == Some("G0")).then_some(words));
+    let z = rapids.next()?.next()?.strip_prefix('Z')?.parse().ok()?;
+    rapids
+        .next()?
+        .any(|word| word.starts_with(['X', 'Y']))
+        .then_some(z)
 }
 
 fn compare_z(
     case: Case,
     check: Check,
     sheet: Option<f64>,
-    program: f64,
+    program: Option<f64>,
     gaps: &mut Vec<Disagreement<'_>>,
 ) {
-    if sheet.is_none_or(|sheet| (sheet - program).abs() > Z_TOLERANCE_MM) {
+    if match (sheet, program) {
+        (Some(sheet), Some(program)) => (sheet - program).abs() > Z_TOLERANCE_MM,
+        _ => sheet != program,
+    } {
         gaps.push(Disagreement {
             case,
             check,
             sheet: Evidence::Z(sheet),
-            other: Evidence::Z(Some(program)),
+            other: Evidence::Z(program),
         });
     }
 }
