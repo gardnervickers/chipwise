@@ -54,8 +54,11 @@ export function renderField(field, state, ctx) {
     return `<div class="${cls} wide"><label class="check"><input type="checkbox" id="${id}" data-field="${h(field.key)}" ${value ? 'checked' : ''} ${editable ? '' : 'disabled'}> ${h(field.label)}</label>${extras(field, state, unit)}</div>`;
   } else if (field.type === 'choice' || field.library) {
     const list = options(field, ctx.manifest, value);
+    // Choices the server says the job cannot use stay visible, marked and off.
+    const off = state.unsupported ?? {};
     control = `<select id="${id}" data-field="${h(field.key)}" ${editable ? '' : 'disabled'}>${list.map((o) =>
-      `<option value="${h(o.value)}" ${o.value === value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>`;
+      `<option value="${h(o.value)}" ${o.value === value ? 'selected' : ''} ${off[o.value] && o.value !== value ? 'disabled' : ''}
+        ${off[o.value] ? `title="${h(off[o.value])}"` : ''}>${h(o.label)}${off[o.value] ? ' · not supported' : ''}</option>`).join('')}</select>`;
   } else if (field.type === 'number') {
     const shown = value == null ? '' : num(value, 3);
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
@@ -71,6 +74,8 @@ export function renderField(field, state, ctx) {
 
 function extras(field, state, unit) {
   let out = '';
+  const off = state.unsupported?.[state.value];
+  if (off) out += `<div class="msg">${h(off)}. Choose a supported option.</div>`;
   if (state.valid === false) {
     out += `<div class="msg">${h(state.message || 'This value is not valid.')}${state.suggested != null
       ? ` <button class="link" data-suggest="${h(field.key)}" data-value="${h(state.suggested)}">Use ${h(num(state.suggested,3))}</button>` : ''}</div>`;
