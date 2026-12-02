@@ -1,17 +1,141 @@
 //! Workbench finishing selection, expressed using stable STEP picks.
 
-use crate::Part;
+use crate::{Operation, Part};
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::Deserialize;
-use serde_json::Value;
-use std::collections::BTreeSet;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn supports_kind(kind: &str) -> bool {
     matches!(
         kind,
         "parallel_finish" | "waterline_finish" | "scallop_finish"
     )
+}
+
+fn regions(geometry: &Value) -> &[Value] {
+    geometry["regions"]
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(geometry), Vec::as_slice)
+}
+
+pub(crate) fn flat_target_faces(geometry: &Value) -> Result<BTreeSet<FaceId>, String> {
+    let mut faces = BTreeSet::new();
+    for region in regions(geometry) {
+        if let Some(ids) = region.get("target_faces").or_else(|| region.get("faces")) {
+            faces.extend(
+                Vec::<FaceId>::deserialize(ids)
+                    .map_err(|error| format!("Invalid floor face selection. {error}"))?,
+            );
+        }
+    }
+    Ok(faces)
+}
+
+/// Pass floor ownership to surface strategies as a resolved planning input.
+/// It is setup-local and recomputed whenever the enabled targets change.
+pub(crate) fn assign_flat_faces(
+    entries: &mut [(Operation, Value)],
+    templates: &[Value],
+    tolerance: f64,
+) {
+    fn levels(region: &Value) -> &[Value] {
+        region["flat_levels"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+    }
+    let floors: Vec<_> = entries
+        .iter()
+        .filter(|(operation, geometry)| {
+            operation.enabled
+                && operation.kind == "flat_finish"
+                && geometry.get("refusal").is_none()
+        })
+        .filter_map(|(operation, geometry)| {
+            let targets = flat_target_faces(geometry).ok()?;
+            let mut selected: Vec<_> = regions(geometry).iter().flat_map(levels).collect();
+            // A legacy floor can select the nearest level by setup Z instead
+            // of storing face picks.
+            if targets.is_empty()
+                && selected.is_empty()
+                && operation.orientation.is_none()
+                && let Some(z) = geometry["floor_z"].as_f64()
+            {
+                let relative_z =
+                    |level: &Value| level["z"].as_f64().map_or(f64::INFINITY, |v| (v - z).abs());
+                let levels = || templates.iter().flat_map(levels);
+                let min = levels().map(relative_z).fold(f64::INFINITY, f64::min);
+                if min <= tolerance {
+                    selected.extend(levels().filter(|level| relative_z(level) == min));
+                }
+            }
+            let height = operation
+                .overrides
+                .get("height")
+                .filter(|value| !value.is_null())
+                .map(|value| height_range("flat_finish", value))
+                .transpose()
+                .ok()?;
+            let allowance = operation
+                .overrides
+                .get("bottom_allowance_mm")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if allowance < 0.0 {
+                return None;
+            }
+            if !targets.is_empty() && height.is_none() {
+                return Some((operation.orientation, allowance, targets));
+            }
+            if selected.is_empty() && !targets.is_empty() {
+                selected.extend(templates.iter().flat_map(levels));
+                if selected.is_empty() {
+                    return Some((operation.orientation, allowance, targets));
+                }
+            }
+            let faces: BTreeSet<_> = selected
+                .iter()
+                .filter(|level| {
+                    height.is_none_or(|(lo, hi)| {
+                        level["z"]
+                            .as_f64()
+                            .is_some_and(|z| (lo..=hi).contains(&(z + allowance)))
+                    })
+                })
+                .flat_map(|level| level["faces"].as_array().into_iter().flatten())
+                .filter_map(|value| value.as_u64()?.try_into().ok().map(FaceId))
+                .filter(|face| targets.is_empty() || targets.contains(face))
+                .collect();
+            (!faces.is_empty()).then_some((operation.orientation, allowance, faces))
+        })
+        .collect();
+    for (operation, geometry) in entries {
+        if !supports_kind(&operation.kind) {
+            continue;
+        }
+        let mut by_allowance = BTreeMap::<_, BTreeSet<_>>::new();
+        for (_, allowance, faces) in floors
+            .iter()
+            .filter(|(orientation, _, _)| *orientation == operation.orientation)
+        {
+            by_allowance
+                .entry(allowance.to_bits())
+                .or_default()
+                .extend(faces.iter().copied());
+        }
+        let zones: Vec<_> = by_allowance
+            .into_iter()
+            .map(|(allowance, faces)| Avoid {
+                name: "Flat finish faces".into(),
+                geometry: AvoidGeometry::ProtectedFaces(faces.into_iter().collect()),
+                clearance: f64::from_bits(allowance),
+            })
+            .collect();
+        if !zones.is_empty() {
+            geometry["flat_finish_protection"] = json!(zones);
+        }
+    }
 }
 
 const SETTINGS: &[&str] = &[
@@ -293,7 +417,7 @@ impl AvoidSpec {
             return Err("Each avoid zone needs a name and a nonnegative clearance.".into());
         }
         match &zone.geometry {
-            AvoidGeometry::Faces(faces) => {
+            AvoidGeometry::Faces(faces) | AvoidGeometry::ProtectedFaces(faces) => {
                 if faces.is_empty()
                     || part.is_some_and(|part| {
                         faces.iter().any(|id| {
@@ -329,6 +453,54 @@ impl AvoidSpec {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_enabled_flat_faces_in_the_operation_frame_are_assigned() {
+        let floor = |id, orientation, enabled| {
+            (
+                Operation {
+                    kind: "flat_finish".into(),
+                    orientation,
+                    enabled,
+                    ..Operation::default()
+                },
+                json!({"flat_levels":[{"z": -1.0, "faces":[id]}]}),
+            )
+        };
+        let finish = |kind: &str| {
+            (
+                Operation {
+                    kind: kind.into(),
+                    ..Operation::default()
+                },
+                json!({"target_faces":[1, 2, 3, 4]}),
+            )
+        };
+        let mut entries = [
+            floor(1, None, true),
+            floor(2, None, false),
+            floor(
+                3,
+                Some(crate::Orientation::ToolAxis {
+                    axis: [1.0, 0.0, 0.0],
+                }),
+                true,
+            ),
+            (floor(4, None, true).0, json!({"target_faces":[4]})),
+            (floor(5, None, true).0, json!({"faces":[5]})),
+            finish("parallel_finish"),
+            finish("waterline_finish"),
+            finish("scallop_finish"),
+        ];
+        assign_flat_faces(&mut entries, &[], 0.025);
+        for (_, geometry) in &entries[5..] {
+            assert_eq!(
+                geometry["flat_finish_protection"][0]["geometry"]["protected_faces"],
+                json!([1, 4, 5])
+            );
+            assert_eq!(geometry["target_faces"], json!([1, 2, 3, 4]));
+        }
+    }
 
     #[test]
     fn floor_accepts_native_selection_limits() {

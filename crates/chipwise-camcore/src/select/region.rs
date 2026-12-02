@@ -389,6 +389,7 @@ pub(crate) fn derive_region(
                     .map(|shadow| shadow.pattern)
                     .map_err(|detail| geometry(&name, detail))?
             }
+            AvoidGeometry::ProtectedFaces(_) => continue,
             AvoidGeometry::Volume(mesh) => construction
                 .shadow(mesh_triangles(mesh), zone.clearance + radius)
                 .map(|shadow| shadow.pattern)

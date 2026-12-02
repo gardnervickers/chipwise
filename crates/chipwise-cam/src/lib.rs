@@ -1929,6 +1929,7 @@ fn normalize_operations(
             entries.push((operation, geometry));
         }
         entries.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        finish_selection::assign_flat_faces(&mut entries, &templates, job.finish_tolerance_mm);
         let mut ops = Vec::with_capacity(entries.len());
         for (operation, mut geometry) in entries {
             geometry["params"]["rigidTap"] = settings::rigid_tap_param(job.rigid_tapping());

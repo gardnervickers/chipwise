@@ -84,11 +84,12 @@ impl FloorFinish {
         Self { options }
     }
 
-    /// Check the incoming stock and enter through air or ramp within the cut.
+    /// Check the incoming stock and choose an entry compatible with the pattern.
     /// `skin_mm` is the intended thickness to remove across the tool width,
     /// independent of the floor allowance that this pass leaves on the part.
     pub fn link_options(&self, max_depth_mm: f64, skin_mm: f64) -> LinkOptions {
         let ramp_angle = 3.0_f64.to_radians();
+        let one_way = self.one_way();
         LinkOptions {
             stock_linking: StockLinking::Incoming,
             finish_stock: Some(FinishStockLimits {
@@ -98,11 +99,19 @@ impl FloorFinish {
             }),
             local_stock_clearance: true,
             min_lift_height: 0.25,
-            full_retract_between_pieces: self.one_way(),
-            entry: vec![
-                EntryStyle::RampAlongPass { ramp_angle },
-                EntryStyle::RampFollowingPass { ramp_angle },
-            ],
+            full_retract_between_pieces: one_way,
+            disable_fixture_ramps: one_way,
+            entry: if one_way {
+                vec![
+                    EntryStyle::FromOutsideStock { max_distance: 20.0 },
+                    EntryStyle::RampBeforePass { ramp_angle },
+                ]
+            } else {
+                vec![
+                    EntryStyle::RampAlongPass { ramp_angle },
+                    EntryStyle::RampFollowingPass { ramp_angle },
+                ]
+            },
             ..LinkOptions::default()
         }
     }
