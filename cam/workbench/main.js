@@ -28,7 +28,8 @@ const S = {
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
-const tree = new Tree($('#left'), {onSelect:select});
+const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
+  enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order}))});
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
 const card = new Card($('#card'), viewport, {onPick:cardPick});

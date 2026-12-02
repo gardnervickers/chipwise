@@ -307,3 +307,5 @@ details>.fields,details>.stack{margin-top:10px}
 @media (max-width:900px){#shead p{display:none}#shead{gap:10px;padding:12px 12px 8px}#stabs{order:3;max-width:100%;min-width:0;overflow-x:auto}.draw .cap{display:none}#stabs button{white-space:nowrap}#shopx{margin-left:auto}
   #sbody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);padding:4px 12px 12px}.slist{flex-direction:row;overflow-x:auto}.sitem{width:auto;flex:none;max-width:240px}
   .sdet{grid-template-columns:1fr;grid-template-rows:240px 1fr}.sform{border-left:0;border-top:1px solid var(--hair)}}
+
+.op.dragging{opacity:.5;background:rgba(143,214,255,.12)}

@@ -3,10 +3,37 @@
 import { $, clock, h } from '../format.js';
 
 export class Tree {
-  constructor(pane, {onSelect, onSetup}) {
+  constructor(pane, {onSelect, onSetup, onReorder}) {
     this.pane = pane;
     this.list = $('#tree', pane);
     this.shut = new Set();
+    // Drag a toolpath within its setup to change the cutting order.
+    let dragged = null;
+    this.list.addEventListener('dragstart', (e) => {
+      const row = e.target.closest('.op');
+      if (!row) return;
+      dragged = row;
+      row.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', row.dataset.select);
+    });
+    this.list.addEventListener('dragover', (e) => {
+      const row = e.target.closest('.op');
+      if (!dragged || !row || row === dragged || row.parentElement !== dragged.parentElement) return;
+      e.preventDefault();
+      const r = row.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height/2;
+      row.parentElement.insertBefore(dragged, after ? row.nextSibling : row);
+    });
+    this.list.addEventListener('dragend', () => {
+      if (!dragged) return;
+      const kids = dragged.parentElement;
+      const order = [...kids.querySelectorAll('.op')].map((r) => r.dataset.select);
+      const setup = kids.closest('.kids')?.previousElementSibling?.dataset.setup;
+      dragged.classList.remove('dragging');
+      dragged = null;
+      if (setup && order.join() !== this.orders.get(setup)?.join()) onReorder?.(setup, order);
+    });
     this.list.addEventListener('click', (e) => {
       // The chevron folds a setup; the rest of its row opens the setup itself.
       const setup = e.target.closest('.setup');
@@ -35,6 +62,7 @@ export class Tree {
     const ent = (e, amber) => `<button class="ent${selected === e.id ? ' on' : ''}" data-select="${h(e.id)}" data-type="${h(e.type)}">
       <i${amber ? ' class="amber"' : ''}></i><span class="fade"><b>${h(e.label)}</b><small>${h(e.summary || '')}</small></span></button>`;
     let out = ent(doc.stock, true) + ent(doc.machine);
+    this.orders = new Map(doc.setups.map((s) => [s.id, s.ops.map((op) => op.id)]));
     for (const setup of doc.setups) {
       const shut = this.shut.has(setup.id);
       out += `<button class="setup${selected === setup.entity.id ? ' on' : ''}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
@@ -62,7 +90,7 @@ function opRow(op, {selected, current, done}) {
   const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
   const sub = refused ? `<small class="why">${h(op.refusal?.title ?? op.reason ?? 'No toolpath')}</small>`
     : `<small>${op.toolNumber != null ? `T${h(op.toolNumber)} · ` : ''}${h(op.toolDescription ?? '')}</small>`;
-  return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}">
+  return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}" draggable="true" title="Drag to change the order">
     <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>
     <span class="num fade">${off ? 'off' : time ? clock(time) : ''}</span></button>`;
 }
