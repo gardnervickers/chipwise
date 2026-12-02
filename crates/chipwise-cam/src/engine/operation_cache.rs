@@ -18,7 +18,8 @@ use crate::{Job, Operation, OperationPlanning, Part};
 
 pub(crate) type Key = [u8; 32];
 
-const MAX_ENTRIES: usize = 24;
+const MAX_PATH_ENTRIES: usize = 32;
+const MAX_COMMIT_ENTRIES: usize = 24;
 // Keep the roughing path and its neighboring paths resident through local edits.
 const MAX_PATH_BYTES: usize = 96 * 1024 * 1024;
 const MAX_COMMIT_BYTES: usize = 352 * 1024 * 1024;
@@ -66,14 +67,16 @@ pub(crate) fn scope(
 struct Lru<K, V> {
     entries: VecDeque<(K, V, usize)>,
     bytes: usize,
+    max_entries: usize,
     max_bytes: usize,
 }
 
 impl<K: PartialEq, V> Lru<K, V> {
-    fn new(max_bytes: usize) -> Self {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             bytes: 0,
+            max_entries,
             max_bytes,
         }
     }
@@ -92,7 +95,7 @@ impl<K: PartialEq, V> Lru<K, V> {
         if bytes > self.max_bytes {
             return;
         }
-        while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > self.max_bytes {
+        while self.entries.len() >= self.max_entries || self.bytes + bytes > self.max_bytes {
             let (_, _, oldest) = self.entries.pop_front().expect("cache budget exceeded");
             self.bytes -= oldest;
         }
@@ -110,9 +113,9 @@ pub(crate) struct OperationCache {
 impl Default for OperationCache {
     fn default() -> Self {
         Self {
-            paths: Lru::new(MAX_PATH_BYTES),
+            paths: Lru::new(MAX_PATH_ENTRIES, MAX_PATH_BYTES),
             path_store: None,
-            commits: CommitCache(Lru::new(MAX_COMMIT_BYTES)),
+            commits: CommitCache(Lru::new(MAX_COMMIT_ENTRIES, MAX_COMMIT_BYTES)),
         }
     }
 }

@@ -116,11 +116,9 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The top setup has facing, stock roughing, a floor finish, two spot
-        // groups, two hole groups, one thread mill and the outside profile.
-        // The bottom setup has facing, pocket roughing, a floor finish, one
-        // spot group and one hole group.
-        const EXPECTED_PATHS: usize = 14;
+        // Both setups include the floor and wall finishes and their stock
+        // preparation, in addition to the facing, roughing and hole paths.
+        const EXPECTED_PATHS: usize = 28;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -179,7 +177,12 @@ mod tests {
                 .programs
                 .iter()
                 .flat_map(|setup| &setup.authorized_removal)
-                .filter(|(_, volumes)| volumes.cylinders().next().is_some())
+                .filter(|(id, _)| {
+                    plan.job
+                        .operations
+                        .iter()
+                        .any(|op| op.id == id.as_str() && op.kind == "thread")
+                })
                 .collect();
             assert_eq!(threaded.len(), 1);
             assert_eq!(threaded[0].1.cylinders().count(), 4);
