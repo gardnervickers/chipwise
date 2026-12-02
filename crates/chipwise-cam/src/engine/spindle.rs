@@ -4,7 +4,10 @@
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span, SpindleDirection};
 use serde_json::Value;
 
-use super::{PlannedOperation, holes};
+use super::{
+    PlannedOperation,
+    spec::{self, CoolantLookup},
+};
 use crate::Operation;
 
 /// Prepend the spindle start, then any coolant event, to a planned path.
@@ -28,17 +31,17 @@ fn coolant(operation: &Operation) -> Option<CoolantMode> {
     let params = |key: &str| operation.params[key].get("value");
     let overrides = |key: &str| operation.overrides.get(key);
     let calculated = |key: &str| operation.calculated.as_ref()?.get(key);
-    let value = match operation.kind.as_str() {
+    let value = match spec::spec(&operation.kind).map(|strategy| strategy.coolant) {
         // Overrides win; an explicit null reads as no coolant.
-        kind if kind == "facing" || holes::KINDS.contains(&kind) => overrides("coolant")
+        Some(CoolantLookup::OverridesFirst) => overrides("coolant")
             .or_else(|| params("coolant"))
             .or_else(|| calculated("coolant")),
         // Roughing prefers the authored parameter over an override.
-        "roughing" => params("coolant")
+        Some(CoolantLookup::ParamsFirst) => params("coolant")
             .or_else(|| overrides("coolant"))
             .or_else(|| calculated("coolant")),
-        "slot" => calculated("coolant"),
-        _ => return None,
+        Some(CoolantLookup::Calculated) => calculated("coolant"),
+        Some(CoolantLookup::Job) | None => return None,
     };
     Some(match value.and_then(Value::as_str) {
         Some("flood") => CoolantMode::Flood,
