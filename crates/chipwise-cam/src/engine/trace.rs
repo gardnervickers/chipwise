@@ -85,3 +85,7 @@ impl NextPlanner for Planner {
         Ok(planned)
     }
 }
+
+#[cfg(test)]
+#[path = "trace/params_tests.rs"]
+pub(super) mod params_tests;
