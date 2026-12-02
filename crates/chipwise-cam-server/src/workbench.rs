@@ -1,0 +1,548 @@
+//! The viewport workbench (`cam/workbench`) and the contracts it reads.
+//!
+//! The workbench is a generic renderer: everything it knows about a kind of
+//! toolpath, entity or feature arrives here, in the manifest. It never
+//! branches on a kind id.
+
+use std::sync::{Arc, OnceLock};
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use chipwise_cam::Planned;
+use serde_json::{Value, json};
+
+use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
+
+#[path = "workbench/issues.rs"]
+mod issues;
+#[path = "workbench/proposals.rs"]
+mod proposals;
+#[path = "workbench/shop.rs"]
+mod shop;
+
+pub(super) fn router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/api/manifest", get(|| async { Json(manifest()) }))
+        .route("/api/jobs/{id}/proposals", post(proposals::proposals))
+        .route("/api/jobs/{id}/commands", post(commands))
+        .route("/api/jobs/{id}/issues", get(issues::issues))
+        .merge(shop::router())
+        .route("/wb", get(|| async { Redirect::permanent("/wb/") }))
+        .route("/wb/", get(|| async { asset("index.html") }))
+        .route(
+            "/wb/{*path}",
+            get(|Path(path): Path<String>| async move { asset(&path) }),
+        )
+}
+
+/// Several edits applied as one revision and one undo step. Each command
+/// names an edit the job routes already accept: `{action, target?, body}`.
+async fn commands(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    super::mutate(
+        app,
+        id,
+        headers,
+        super::Edit {
+            action: "batch",
+            label: "Apply changes",
+            target: None,
+            body,
+        },
+    )
+    .await
+}
+
+const BATCH_ACTIONS: &[&str] = &[
+    "settings",
+    "fixtures",
+    "add",
+    "edit",
+    "delete",
+    "duplicate",
+    "reorder",
+    "setup",
+];
+
+fn batch_commands(body: &Value) -> Result<&Vec<Value>, String> {
+    let commands = body["commands"]
+        .as_array()
+        .ok_or("commands must be a list")?;
+    if commands.is_empty() {
+        return Err("commands must not be empty".into());
+    }
+    Ok(commands)
+}
+
+/// Whether any command refers to geometry of a finished plan.
+pub(super) fn batch_needs_plan(body: &Value) -> bool {
+    batch_commands(body).is_ok_and(|commands| {
+        commands.iter().any(|command| {
+            matches!(command["action"].as_str(), Some("add" | "edit"))
+                && crate::draft::has_explicit_targets(&command["body"]["targets"])
+        })
+    })
+}
+
+pub(super) fn apply_batch(
+    draft: &mut Draft,
+    body: &Value,
+    prior: Option<&Planned>,
+    part: &chipwise_cam::Part,
+) -> Result<Value, String> {
+    let mut results = Vec::new();
+    let mut op_id = Value::Null;
+    for command in batch_commands(body)? {
+        let action = command["action"].as_str().unwrap_or_default();
+        if !BATCH_ACTIONS.contains(&action) {
+            return Err(format!("unknown command {action:?}"));
+        }
+        let target = command["target"].as_str();
+        let empty = json!({});
+        let result = draft.edit(
+            action,
+            target,
+            command.get("body").unwrap_or(&empty),
+            prior,
+            part,
+        )?;
+        if op_id.is_null() {
+            op_id = result["opId"].clone();
+        }
+        results.push(result);
+    }
+    Ok(json!({"opId":op_id, "results":results}))
+}
+
+macro_rules! workbench_assets {
+    ($($file:literal),+ $(,)?) => {
+        fn bytes(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $($file => Some(include_bytes!(concat!("../../../cam/workbench/", $file))),)+
+                _ => None,
+            }
+        }
+        #[cfg(test)]
+        pub(crate) const ASSETS: &[&str] = &[$($file),+];
+    };
+}
+
+workbench_assets!(
+    "index.html",
+    "workbench.css",
+    "main.js",
+    "api.js",
+    "sim.js",
+    "format.js",
+    "contracts/manifest.js",
+    "contracts/document.js",
+    "contracts/timeline.js",
+    "contracts/status.js",
+    "contracts/proposals.js",
+    "view/viewport.js",
+    "view/volume.js",
+    "view/paths.js",
+    "ui/tree.js",
+    "ui/inspector.js",
+    "ui/fields.js",
+    "ui/compound.js",
+    "ui/card.js",
+    "ui/scrubber.js",
+    "ui/menus.js",
+    "ui/shop.js",
+    "vendor/three.module.min.js",
+    "vendor/GLTFLoader.js",
+    "vendor/BufferGeometryUtils.js",
+    "vendor/LICENSE",
+    "vendor/fonts/barlow-latin-400-normal.woff2",
+    "vendor/fonts/barlow-latin-500-normal.woff2",
+    "vendor/fonts/barlow-latin-600-normal.woff2",
+    "vendor/fonts/barlow-condensed-latin-500-normal.woff2",
+    "vendor/fonts/barlow-condensed-latin-600-normal.woff2",
+    "vendor/fonts/jetbrains-mono-latin-400-normal.woff2",
+    "vendor/fonts/jetbrains-mono-latin-500-normal.woff2",
+    "vendor/fonts/Barlow-OFL.txt",
+    "vendor/fonts/BarlowCondensed-OFL.txt",
+    "vendor/fonts/JetBrainsMono-OFL.txt",
+);
+
+fn asset(path: &str) -> Response {
+    let Some(contents) = bytes(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let kind = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string();
+    ([(header::CONTENT_TYPE, kind)], contents).into_response()
+}
+
+/// A settings field on a non-toolpath entity. `read` is a dotted path into
+/// the entity's snapshot record, `write` names the edit route and the dotted
+/// path of the value in its body. `scope: "job"` marks a field that a setup
+/// row shows but that the job applies to every setup.
+fn field(key: &str, label: &str, kind: &str, read: &str, write: Value) -> Value {
+    json!({"key":key,"label":label,"type":kind,"unit":"","read":read,"write":write,
+        "tier":"essential","editable":!write.is_null(),"scope":"setup"})
+}
+
+fn with(mut value: Value, extra: Value) -> Value {
+    if let (Some(target), Some(source)) = (value.as_object_mut(), extra.as_object()) {
+        for (k, v) in source {
+            target.insert(k.clone(), v.clone());
+        }
+    }
+    value
+}
+
+fn settings(path: &str) -> Value {
+    json!({"route":"settings","path":path})
+}
+
+fn fixtures(path: &str) -> Value {
+    json!({"route":"fixtures","path":path})
+}
+
+fn choices(pairs: &[(&str, &str)]) -> Value {
+    pairs
+        .iter()
+        .map(|(value, label)| json!({"value":value,"label":label}))
+        .collect()
+}
+
+fn entity_kinds() -> Value {
+    let mm = json!({"unit":"mm","type":"number"});
+    let job = json!({"scope":"job"});
+    json!({
+        "stock": {
+            "label": "Stock",
+            "summary": "{size.0} × {size.1} × {size.2} mm · {material}",
+            "fields": [
+                with(field("material","Material","choice","material",settings("material")),
+                    json!({"library":"materials","scope":"job"})),
+                with(field("sides","Sides","number","stock.sides",settings("stock.sides")), with(mm.clone(), job.clone())),
+                with(field("top","Top allowance","number","stock.top",settings("stock.top")), with(mm.clone(), job.clone())),
+                with(field("bottom","Bottom allowance","number","stock.bottom",settings("stock.bottom")), with(mm.clone(), job.clone())),
+            ],
+            "proposals": ["auto-stock"],
+        },
+        "machine": {
+            "label": "Machine",
+            "summary": "{profile}",
+            "fields": [
+                with(field("machineProfile","Machine","choice","machine.profileId",settings("machine.profileId")),
+                    json!({"library":"machines","scope":"job"})),
+                with(field("post","Post","choice","post",settings("post")), json!({"library":"posts","scope":"job"})),
+                with(field("coolant","Coolant","choice","coolant",settings("coolant")), json!({"scope":"job",
+                    "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
+                with(field("wcs","First work offset","choice","wcs",settings("wcs")), json!({"scope":"job",
+                    "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),
+            ],
+        },
+        "fixture": {
+            "label": "Workholding",
+            "summary": "{kind} · grips {gripDepth} mm",
+            "fields": [
+                with(field("kind","Type","choice","workholding.value",settings("workholding")), json!({"scope":"job",
+                    "choices":choices(&[("vise","Vise"),("clamps","Clamps"),("plate","Fixture plate"),("none","None")])})),
+                with(field("gripDepth","Grip depth","number","fixtures.vise.gripDepth",fixtures("vise.gripDepth")),
+                    with(mm.clone(), json!({"scope":"job","source":"fixtures.vise.gripDepthSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("jawWidth","Jaw width","number","fixtures.vise.jawWidth",fixtures("vise.jawWidth")),
+                    with(mm.clone(), json!({"scope":"job","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("jawThickness","Jaw thickness","number","fixtures.vise.jawThickness",fixtures("vise.jawThickness")),
+                    with(mm.clone(), json!({"scope":"job","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("clearance","Clearance above jaws","number","fixtures.vise.clearance",fixtures("vise.clearance")),
+                    with(mm.clone(), json!({"scope":"job","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                with(field("underStockClearance","Clearance under stock","number","fixtures.vise.underStockClearance",fixtures("vise.underStockClearance")),
+                    with(mm.clone(), json!({"scope":"job","tier":"standard","source":"fixtures.vise.underStockClearanceSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
+            ],
+            "proposals": ["auto-fixture"],
+        },
+        "setup": {
+            "label": "Setup",
+            "fields": [
+                with(field("wcs","Work offset","text","wcs",Value::Null), json!({"tier":"essential"})),
+                with(field("touchOff","Touch off","text","touchOff",Value::Null), json!({"tier":"essential","wide":true})),
+                with(field("operatorNote","Operator note","text","operatorNote",Value::Null), json!({"tier":"standard","wide":true})),
+            ],
+            // A new setup is named by the side of the part facing the spindle.
+            "create": {"route":"setup","field":"side","label":"Add a setup","choices":choices(&[
+                ("top","Top"),("bottom","Bottom"),("front","Front"),("back","Back"),("left","Left"),("right","Right"),
+            ])},
+        },
+    })
+}
+
+/// Labels and dimension templates for recognized features. A kind whose name
+/// a toolpath kind shares is named by its analysis family instead, mapped the
+/// same way the feature list maps it. `address` says how a toolpath targets one (by
+/// feature id, by its faces, or as an edge); `generic` kinds lose to a
+/// specific feature when both own the picked face.
+fn feature_kinds() -> Value {
+    let kind = |name: &str, label: &str, dimensions: &str| {
+        let id = crate::geometry::feature_kind(name).unwrap_or(name);
+        json!({"id":id,"label":label,"dimensions":dimensions,"address":"features","generic":false})
+    };
+    let generic = |id: &str, label: &str, dimensions: &str, address: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":address,"generic":true});
+    json!([
+        kind("hole", "Hole", "Ø{dia} · {depth} deep"),
+        kind("open_pockets", "Pocket", "{depth} deep"),
+        kind("slots", "Slot", "{size} wide · {depth} deep"),
+        kind("bosses", "Boss", "{size}"),
+        kind("step_level", "Step", "floor at Z{z}"),
+        kind("through_step", "Through step", "floor at Z{z}"),
+        kind("riser", "Riser", "top at Z{z}"),
+        kind("oriented_chamfers", "Chamfer", "at Z{z}"),
+        kind("fillet", "Fillet", "at Z{z}"),
+        generic(crate::geometry::FACE, "Face", "at Z{z}", "faces"),
+        generic(crate::geometry::EDGE, "Edge", "", "edges"),
+    ])
+}
+
+/// The Shop: what the operator has on hand. Each section lists records from
+/// a library or from the job, shows them with grouped fields, and says how a
+/// record is chosen for the job (`use`) or edited (`write`). The workbench
+/// draws every section from this description.
+fn shop_sections() -> Value {
+    let f = |key: &str, label: &str, unit: &str| json!({"key":key,"label":label,"unit":unit,"type":"number"});
+    let text = |key: &str, label: &str| json!({"key":key,"label":label,"unit":"","type":"text"});
+    // Tool types are the ones the job's tools already carry, so the list
+    // follows the catalog instead of a second copy here.
+    let tool_types = json!({"from": "records"});
+    let machine_fields: Vec<&str> = std::iter::once("name")
+        .chain(shop::MACHINE_OVERRIDES.iter().copied())
+        .collect();
+    json!([
+        {
+            "id": "machines", "label": "Machines", "new": null,
+            "list": {"library": "machines", "store": "machines"}, "title": "{name}",
+            "summary": "{travelX} × {travelY} × {travelZ} · {toolSlots} tools",
+            "current": "machine.profileId",
+            // A saved machine is a library machine plus the overrides a job
+            // can carry; using it writes both into the job's machine settings.
+            "use": {"route": "settings", "path": "machine.profileId", "label": "Use for this job",
+                "base": "base", "overrides": {"path": "machine", "fields": shop::MACHINE_OVERRIDES}},
+            "store": {"route": "/api/shop/machines/{id}", "base": "base",
+                "fields": machine_fields,
+                "copy": "Save a copy you can edit", "delete": "Remove from the shop",
+                "mine": "Saved in your shop. Jobs using it get these spindle and feed limits."},
+            "drawing": "machine",
+            "note": "Jobs check travel, spindle and tool slots against this machine.",
+            "groups": [
+                {"label": "Travel", "fields": [f("travelX","X","mm"), f("travelY","Y","mm"), f("travelZ","Z","mm")]},
+                {"label": "Spindle", "fields": [f("rpmMax","Max speed","rpm"), f("rpmMin","Min speed","rpm"), f("powerKw","Power","kW"),
+                    json!({"key":"rigidTap","label":"Rigid tapping","unit":"","type":"bool"})]},
+                {"label": "Motion", "fields": [f("rapid","Rapid","mm/min"), f("maxFeed","Max cutting feed","mm/min")]},
+                {"label": "Tool change", "fields": [f("toolSlots","Slots",""), f("toolChangeSeconds","Change time","s")]},
+                {"label": "About", "fields": [with(text("name","Name"), json!({"wide":true})), with(text("description","Description"), json!({"wide":true}))]},
+            ],
+        },
+        {
+            "id": "tools", "label": "Tools", "new": "New tool",
+            "list": {"job": "toolLibrary", "store": "tools"}, "title": "T{number} · {name}", "summary": "{description}",
+            "write": {"route": "tool"},
+            // Tools kept in the shop are not in any job until added to one.
+            "store": {"route": "/api/shop/tools/{id}", "fields": shop::TOOL_FIELDS, "title": "{name}",
+                "copy": "Keep in my shop", "add": "Add to this job", "delete": "Remove from the shop",
+                "heading": "In your shop", "mine": "Kept in your shop for any job. Adding it puts a copy in this job's library."},
+            "drawing": "tool", "rack": true,
+            "note": "Tools belong to this job's library. Toolpaths pick from here.",
+            "groups": [
+                {"label": "Cutter", "fields": [
+                    with(text("name","Name"), json!({"wide":true})),
+                    with(text("type","Type"), json!({"type":"choice","choices":tool_types})),
+                    f("diameter","Diameter","mm"), f("flutes","Flutes",""),
+                    f("flute_length","Flute length","mm"), f("corner_radius","Corner radius","mm"),
+                    f("point_angle","Point angle","°"),
+                ]},
+                {"label": "In the holder", "fields": [
+                    f("stickout","Stickout","mm"), f("overall_length","Overall length","mm"),
+                    f("shank_diameter","Shank","mm"),
+                    f("holder_diameter","Holder diameter","mm"), f("holder_length","Holder length","mm"),
+                ]},
+            ],
+        },
+        {
+            "id": "materials", "label": "Materials", "new": null,
+            "list": {"library": "materials"}, "title": "{name}", "summary": "{group}",
+            "current": "material",
+            "use": {"route": "settings", "path": "material", "label": "Use for this job"},
+            "note": "Tools read the material to work out their starting speeds and feeds.",
+            "groups": [
+                {"label": "Material", "fields": [text("group","Family"), text("recommendedCoolant","Coolant"),
+                    with(text("description","Notes"), json!({"wide":true}))]},
+            ],
+        },
+        {
+            "id": "posts", "label": "Posts", "new": null,
+            "list": {"library": "posts"}, "title": "{name}", "summary": "{ext} · {source}",
+            "current": "post",
+            "use": {"route": "settings", "path": "post", "label": "Use for this job"},
+            "note": "The post turns toolpaths into the program your controller runs.",
+            "groups": [
+                {"label": "Post", "fields": [text("ext","File type"), text("version","Version"), text("source","Source")]},
+            ],
+        },
+    ])
+}
+
+fn layer_types() -> Value {
+    json!([
+        {"id":"part","format":"glb","label":"Part","default":true},
+        {"id":"stock","format":"volume","label":"Stock left","default":true,"accent":"amber"},
+        {"id":"paths","format":"segments","label":"Toolpath","default":true},
+        {"id":"fixtures","format":"glb","label":"Workholding","default":true},
+        {"id":"lens","format":"scalar","label":"Depth lens","default":true},
+    ])
+}
+
+fn providers() -> Value {
+    json!([
+        {"id":"machine-feature","selection":["features","faces"],"status":"route","route":"/api/jobs/{id}/proposals"},
+        {"id":"fix-issue","selection":["issue"],"status":"route","route":"/api/jobs/{id}/proposals"},
+        {"id":"index-setup","selection":["faces","tool"],"status":"route","route":"/api/jobs/{id}/setups/suggest-indexes"},
+        {"id":"auto-stock","selection":["part"],"status":"future"},
+        {"id":"auto-fixture","selection":["setup"],"status":"future"},
+    ])
+}
+
+pub(crate) fn manifest() -> &'static Value {
+    static MANIFEST: OnceLock<Value> = OnceLock::new();
+    MANIFEST.get_or_init(|| {
+        let libraries = presentation::libraries();
+        json!({
+            "version": 1,
+            "toolpathKinds": libraries["operationKinds"],
+            "entityKinds": entity_kinds(),
+            "featureKinds": feature_kinds(),
+            "layerTypes": layer_types(),
+            "shop": shop_sections(),
+            "providers": providers(),
+            "libraries": {
+                "materials": libraries["materials"],
+                "machines": libraries["machines"],
+                "posts": libraries["posts"],
+                "tools": libraries["tools"],
+            },
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_asset_exists_and_every_module_is_listed() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/workbench");
+        for asset in ASSETS {
+            assert!(
+                root.join(asset).is_file(),
+                "missing workbench asset {asset}"
+            );
+        }
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let relative = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if relative.starts_with("tests") || relative.starts_with("node_modules") {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                } else if relative.ends_with(".js")
+                    || relative.ends_with(".css")
+                    || relative.ends_with(".html")
+                {
+                    assert!(
+                        ASSETS.contains(&relative.as_str()),
+                        "{relative} is not served"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn entity_fields_read_and_write_declared_paths() {
+        for (kind, entity) in entity_kinds().as_object().unwrap() {
+            for field in entity["fields"].as_array().unwrap() {
+                assert!(
+                    field["read"].is_string(),
+                    "{kind}.{} has no read path",
+                    field["key"]
+                );
+                let write = &field["write"];
+                assert!(
+                    write.is_null() || write["route"].is_string(),
+                    "{kind}.{} write",
+                    field["key"]
+                );
+                assert_eq!(field["editable"], json!(!write.is_null()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_shop_store_keeps_every_field_the_tools_form_edits() {
+        let tools = shop_sections()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| {
+                s["store"]["route"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("/tools/"))
+            })
+            .cloned()
+            .unwrap();
+        for group in tools["groups"].as_array().unwrap() {
+            for field in group["fields"].as_array().unwrap() {
+                let key = field["key"].as_str().unwrap();
+                assert!(shop::TOOL_FIELDS.contains(&key), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn shop_sections_name_their_source_and_how_they_change_the_job() {
+        let libraries = presentation::libraries();
+        for section in shop_sections().as_array().unwrap() {
+            let id = section["id"].as_str().unwrap();
+            let list = &section["list"];
+            if let Some(name) = list["library"].as_str() {
+                assert!(
+                    libraries[name].is_array(),
+                    "{id} lists unknown library {name}"
+                );
+            } else {
+                assert_eq!(list["job"], "toolLibrary", "{id}");
+            }
+            assert!(
+                section["use"].is_null() || section["use"]["route"] == "settings",
+                "{id} use"
+            );
+            for group in section["groups"].as_array().unwrap() {
+                for field in group["fields"].as_array().unwrap() {
+                    assert!(
+                        field["key"].is_string() && field["label"].is_string(),
+                        "{id}"
+                    );
+                }
+            }
+        }
+    }
+}

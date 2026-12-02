@@ -1,0 +1,738 @@
+// The 3D viewport: one renderer, the camera rig and view cube, and the layers
+// of each setup drawn in that setup's own work frame. It knows formats
+// (meshes, segments, volumes) and never what kind of toolpath it draws.
+import * as THREE from 'three';
+import { GLTFLoader } from '../vendor/GLTFLoader.js';
+import { atTime, cutterProfile, jointsAt, poseAt, revolvedSections } from '../sim.js';
+import { StockVolume } from './volume.js';
+import { PathLayer } from './paths.js';
+
+const V3 = THREE.Vector3;
+const ease = (t) => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
+const PART = new THREE.Color(0xc9d3e0), PART_DIM = new THREE.Color(0x8d99ad);
+const VIEWS = {
+  top:[-Math.PI/2,.001], bottom:[-Math.PI/2,Math.PI-.001], front:[-Math.PI/2,Math.PI/2],
+  back:[Math.PI/2,Math.PI/2], right:[0,Math.PI/2], left:[Math.PI,Math.PI/2],
+};
+const HOME = [-1.02, 1.02];
+const CUBE_FACES = {
+  top:[[0,0,1],[1,0,0],[0,1,0]], front:[[0,-1,0],[1,0,0],[0,0,1]], right:[[1,0,0],[0,1,0],[0,0,1]],
+  back:[[0,1,0],[-1,0,0],[0,0,1]], left:[[-1,0,0],[0,-1,0],[0,0,1]], bottom:[[0,0,-1],[1,0,0],[0,-1,0]],
+};
+
+function dispose(object) {
+  object.traverse((child) => {
+    child.geometry?.dispose();
+    for (const material of [child.material].flat().filter(Boolean)) material.dispose();
+  });
+}
+
+// Setup frames are {originModel, rotation} with rotation row-wise model→work.
+export function workFromModel(frame) {
+  const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]];
+  const o = frame?.originModel ?? [0,0,0];
+  const m = new THREE.Matrix4().set(
+    r[0][0],r[0][1],r[0][2],0, r[1][0],r[1][1],r[1][2],0, r[2][0],r[2][1],r[2][2],0, 0,0,0,1);
+  const shift = new THREE.Matrix4().makeTranslation(-o[0],-o[1],-o[2]);
+  return m.multiply(shift);
+}
+
+function toolModel(tool) {
+  const model = new THREE.Group();
+  const metal = (color, opacity = 1) => new THREE.MeshStandardMaterial({color,metalness:.3,roughness:.35,
+    transparent:opacity < 1,opacity,depthWrite:opacity >= 1});
+  if (tool?.revolved) {
+    for (const {kind, points} of revolvedSections(tool)) {
+      const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
+        kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
+      mesh.rotation.x = Math.PI/2;
+      model.add(mesh);
+    }
+    return model;
+  }
+  const {radius, corner} = cutterProfile(tool);
+  const length = tool?.fluteLength || radius*4;
+  const points = [new THREE.Vector2(0,0)];
+  if (corner) {
+    for (let i = 0; i <= 8; i++) {
+      const a = i*Math.PI/16;
+      points.push(new THREE.Vector2(radius-corner+corner*Math.sin(a),corner*(1-Math.cos(a))));
+    }
+  } else points.push(new THREE.Vector2(radius,0));
+  points.push(new THREE.Vector2(radius,length),new THREE.Vector2(0,length));
+  const cutter = new THREE.Mesh(new THREE.LatheGeometry(points,32),metal(0xf2f6fb));
+  cutter.rotation.x = Math.PI/2;
+  model.add(cutter);
+  const cylinder = (d, z0, h, material) => {
+    if (!(d > 0 && h > 0)) return;
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(d/2,d/2,h,32),material);
+    mesh.rotation.x = Math.PI/2;
+    mesh.position.z = z0+h/2;
+    mesh.renderOrder = 7;
+    model.add(mesh);
+  };
+  const stickout = tool?.stickout ?? length;
+  cylinder(tool?.shankDiameter ?? radius*2,length,stickout-length,metal(0xdfe8f3));
+  let z = stickout;
+  for (const {diameter, length:h} of tool?.holder ?? []) {
+    cylinder(diameter,z,h,metal(0x9db8e0,.28));
+    z += h;
+  }
+  return model;
+}
+
+export class Viewport extends EventTarget {
+  constructor(canvas, cube) {
+    super();
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+    this.renderer.setPixelRatio(Math.min(2,devicePixelRatio));
+    this.renderer.localClippingEnabled = true;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(30,1,2,20000);
+    this.camera.up.set(0,0,1);
+    const hemi = new THREE.HemisphereLight(0xffffff,0x35527e,1.3);
+    hemi.position.set(0,0,1);
+    this.key = new THREE.DirectionalLight(0xffffff,1.6);
+    this.fill = new THREE.DirectionalLight(0xcfe4ff,.4);
+    this.fill.position.set(150,-100,500);
+    this.scene.add(hemi,this.key,this.key.target,this.fill);
+
+    this.stage = new THREE.Group();   // everything bolted to the machine table
+    this.work = new THREE.Group();    // the workpiece in the active setup; moves between setups
+    this.work.matrixAutoUpdate = false;
+    this.fixtures = new THREE.Group();
+    this.fixtures.matrixAutoUpdate = false;
+    this.stage.add(this.work,this.fixtures);
+    this.scene.add(this.stage);
+
+    this.partMaterial = new THREE.MeshStandardMaterial({color:PART,metalness:.25,roughness:.42,
+      polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
+    this.fixtureMaterial = new THREE.MeshStandardMaterial({color:0x223c69,metalness:.2,roughness:.7,transparent:true});
+    this.highlight = new THREE.MeshBasicMaterial({color:0x8fd6ff,transparent:true,opacity:.55,depthWrite:false,
+      side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
+    this.hoverMaterial = this.highlight.clone();
+    this.hoverMaterial.opacity = .3;
+    this.grid = new THREE.GridHelper(1200,48,0x9fc4f5,0x9fc4f5);
+    this.grid.rotation.x = Math.PI/2;
+    this.grid.material.transparent = true;
+    this.grid.material.opacity = .13;
+    this.grid.material.depthWrite = false;
+    this.scene.add(this.grid);
+
+    // A simple machine silhouette for machine view until a machine layer exists.
+    const machine = new THREE.MeshStandardMaterial({color:0x15284a,metalness:.2,roughness:.8});
+    this.table = new THREE.Mesh(new THREE.BoxGeometry(1,1,1),machine);
+    this.column = new THREE.Mesh(new THREE.BoxGeometry(1,1,1),machine);
+    this.head = new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:0x9db8e0,
+      metalness:.2,roughness:.5,transparent:true,opacity:.3,depthWrite:false}));
+    this.head.renderOrder = 7;
+    this.stage.add(this.table);
+    this.scene.add(this.column,this.head);
+    for (const m of [this.table,this.column,this.head]) m.visible = false;
+
+    this.tool = new THREE.Group();
+    this.tool.visible = false;
+    this.scene.add(this.tool);
+    this.toolModels = new Map();
+
+    this.ghost = new THREE.Group();
+    this.work.add(this.ghost);
+    this.marker = new THREE.Mesh(new THREE.SphereGeometry(1.6,16,10),
+      new THREE.MeshBasicMaterial({color:0xffc567,depthTest:false,transparent:true}));
+    this.marker.renderOrder = 12;
+    this.marker.visible = false;
+    this.work.add(this.marker);
+
+    this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
+    this.active = null;
+    this.layers = {stock:true, paths:true, fixtures:true, lens:true};
+    this.view = 'part';
+    this.lock = 'work';
+    this.cam = {th:HOME[0], ph:HOME[1], r:600, t:new V3()};
+    this.off = new V3();
+    this.tween = null;
+    this.transition = null;
+    this.dim = 0;
+    this.dimTarget = 0;
+    this.need = true;
+    this.cubeButtons = [...cube.querySelectorAll('button')];
+    this.raycaster = new THREE.Raycaster();
+    this.raycaster.params.Line.threshold = 0;
+    this.lastFrame = performance.now();
+    this.pose = {tip:[0,0,0], axis:[0,0,1]};
+    this.bindInput(cube);
+    new ResizeObserver(() => this.resize()).observe(canvas);
+    this.resize();
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  dirty() { this.need = true; }
+
+  get canRenderVolume() { return this.renderer.capabilities.isWebGL2; }
+
+  resize() {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w,h,false);
+    this.camera.aspect = w/h;
+    this.camera.updateProjectionMatrix();
+    this.dirty();
+  }
+
+  // ---------- setup content ----------
+
+  setup(id) {
+    if (!this.setups.has(id)) {
+      const group = new THREE.Group();
+      group.visible = false;
+      const fixtures = new THREE.Group();
+      fixtures.visible = false;
+      this.work.add(group);
+      this.fixtures.add(fixtures);
+      this.setups.set(id,{id,group,fixtures,part:null,faces:new Map(),paths:new PathLayer(),volume:null,
+        center:new V3(),radius:80,frame:null,top:0});
+      group.add(this.setups.get(id).paths.group);
+    }
+    return this.setups.get(id);
+  }
+
+  clearSetups(keep = []) {
+    for (const [id, s] of this.setups) {
+      if (keep.includes(id)) continue;
+      dispose(s.group); dispose(s.fixtures);
+      s.volume?.dispose();
+      this.work.remove(s.group); this.fixtures.remove(s.fixtures);
+      this.setups.delete(id);
+    }
+  }
+
+  // Bounds come from the snapshot: stock and part bounds in the setup frame.
+  placeSetup(id, {stockBounds, partBounds, frame}) {
+    const s = this.setup(id);
+    const b = stockBounds || partBounds;
+    if (b) {
+      const min = new V3(...b.min), max = new V3(...b.max);
+      s.center.copy(min).add(max).multiplyScalar(.5);
+      s.radius = Math.max(20,min.distanceTo(max)/2);
+      s.bottom = min.z;
+      s.size = max.clone().sub(min);
+    }
+    s.frame = frame;
+    if (!this.active) this.activate(id,false);
+    this.layoutMachine();
+  }
+
+  // World placement of a setup's work frame: stock centred over the table origin, resting on it.
+  worldFromWork(s) {
+    return new THREE.Matrix4().makeTranslation(-s.center.x,-s.center.y,-(s.bottom ?? 0));
+  }
+
+  async loadMesh(bytes) {
+    const {scene} = await new GLTFLoader().parseAsync(bytes,'');
+    return scene;
+  }
+
+  async setPart(id, bytes) {
+    const s = this.setup(id);
+    const scene = await this.loadMesh(bytes);
+    if (s.part) { s.group.remove(s.part); dispose(s.part); }
+    const part = new THREE.Group();
+    s.faces = new Map();
+    scene.updateMatrixWorld(true);
+    scene.traverse((node) => {
+      if (!node.isMesh) return;   // edges arrive as line nodes; the shaded mesh reads cleaner without them
+      const geometry = node.geometry.clone().applyMatrix4(node.matrixWorld);
+      const faceIds = geometry.userData?.faceIds;
+      const mesh = new THREE.Mesh(geometry,this.partMaterial);
+      mesh.userData.faceIds = faceIds;
+      part.add(mesh);
+      if (faceIds) this.indexFaces(s,geometry,faceIds);
+    });
+    dispose(scene);
+    s.part = part;
+    s.group.add(part);
+    this.dirty();
+  }
+
+  // One highlight mesh per STEP face, built lazily from the triangle face ids.
+  indexFaces(s, geometry, faceIds) {
+    const index = geometry.index?.array;
+    for (let t = 0; t < faceIds.length; t++) {
+      const id = faceIds[t];
+      if (!s.faces.has(id)) s.faces.set(id,{triangles:[],geometry,mesh:null});
+      s.faces.get(id).triangles.push(t);
+    }
+    s.faceIndex = index;
+  }
+
+  faceMesh(s, id) {
+    const face = s.faces.get(id);
+    if (!face) return null;
+    if (!face.mesh) {
+      const src = face.geometry.attributes.position.array;
+      const idx = face.geometry.index?.array;
+      const out = new Float32Array(face.triangles.length*9);
+      face.triangles.forEach((t,k) => {
+        for (let c = 0; c < 3; c++) {
+          const v = idx ? idx[t*3+c] : t*3+c;
+          out.set(src.subarray(v*3,v*3+3),k*9+c*3);
+        }
+      });
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position',new THREE.BufferAttribute(out,3));
+      face.mesh = new THREE.Mesh(g,this.highlight);
+      face.mesh.visible = false;
+      face.mesh.renderOrder = 4;
+      s.group.add(face.mesh);
+    }
+    return face.mesh;
+  }
+
+  setHighlight(faces = [], hover = []) {
+    const s = this.setups.get(this.active);
+    if (!s) return;
+    for (const [id, face] of s.faces) if (face.mesh) face.mesh.visible = false;
+    for (const id of hover) { const m = this.faceMesh(s,id); if (m) { m.material = this.hoverMaterial; m.visible = true; } }
+    for (const id of faces) { const m = this.faceMesh(s,id); if (m) { m.material = this.highlight; m.visible = true; } }
+    this.dirty();
+  }
+
+  async setFixtures(id, bytes) {
+    const s = this.setup(id);
+    const scene = await this.loadMesh(bytes);
+    dispose(s.fixtures);
+    s.fixtures.clear();
+    scene.updateMatrixWorld(true);
+    scene.traverse((node) => {
+      if (!node.isMesh) return;
+      const mesh = new THREE.Mesh(node.geometry.clone().applyMatrix4(node.matrixWorld),this.fixtureMaterial);
+      mesh.userData = {...node.geometry.userData};
+      s.fixtures.add(mesh);
+    });
+    dispose(scene);
+    this.syncVisibility();
+  }
+
+  setPaths(id, ops) {
+    this.setup(id).paths.set(ops);
+    this.syncVisibility();
+  }
+
+  async setVolume(id, metadata, decoded, signal) {
+    const s = this.setup(id);
+    const volume = new StockVolume(this.renderer);
+    await volume.upload(metadata,decoded,signal);
+    s.volume?.dispose();
+    s.volume = volume;
+    s.group.add(volume.mesh);
+    this.syncVisibility();
+  }
+
+  hasVolume(id) { return Boolean(this.setups.get(id)?.volume); }
+
+  // ---------- playhead ----------
+
+  setTimeline(id, timeline) { this.setup(id).timeline = timeline; }
+
+  // t is the setup clock in seconds; op the display op id whose path is in focus.
+  setPlayhead(id, t, op) {
+    const s = this.setups.get(id);
+    if (!s) return;
+    if (id !== this.active) this.activate(id,true);
+    s.volume?.setTime(t);
+    s.paths.focus(op,t);
+    const timeline = s.timeline;
+    if (timeline?.count) {
+      const head = atTime(timeline,t);
+      const joints = jointsAt(timeline,head);
+      this.pose = poseAt(timeline,joints,'part',head.index);
+      const toolIndex = timeline.tool[head.index];
+      this.showTool(timeline.tools[toolIndex]);
+    }
+    this.placeTool();
+    this.dirty();
+  }
+
+  showTool(tool) {
+    const key = tool ? tool.id : '';
+    if (this.toolKey === key) return;
+    this.toolKey = key;
+    this.tool.clear();
+    if (!tool) return;
+    if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool));
+    this.tool.add(this.toolModels.get(key));
+  }
+
+  placeTool() {
+    const s = this.setups.get(this.active);
+    if (!s) return;
+    const tip = new V3(...this.pose.tip).applyMatrix4(this.work.matrix);
+    const axis = new V3(...this.pose.axis).transformDirection(this.work.matrix);
+    if (this.view === 'machine') {
+      // The table carries the part under a still spindle.
+      this.stage.position.set(-tip.x,-tip.y,0);
+      tip.set(0,0,tip.z);
+    } else this.stage.position.set(0,0,0);
+    this.tool.position.copy(tip);
+    this.tool.quaternion.setFromUnitVectors(new V3(0,0,1),axis.normalize());
+    this.tool.visible = this.layers.paths && this.toolKey !== undefined && this.toolKey !== '';
+    this.head.position.set(0,90,tip.z+120);
+  }
+
+  // ---------- setup transitions ----------
+
+  activate(id, animate) {
+    const from = this.active && this.setups.get(this.active);
+    const to = this.setup(id);
+    this.active = id;
+    if (!animate || !from || !from.frame || !to.frame || from === to) {
+      this.transition = null;
+      this.work.matrix.copy(this.worldFromWork(to));
+      this.work.matrixWorldNeedsUpdate = true;
+      this.fixtures.matrix.copy(this.work.matrix);
+      this.syncVisibility();
+      return;
+    }
+    // Generic transition: the workpiece travels from its pose in the old
+    // setup to the pose the new setup frame gives it, about its own centre.
+    const workAtoB = workFromModel(to.frame).multiply(workFromModel(from.frame).invert());
+    const end = this.worldFromWork(to).multiply(workAtoB);
+    const start = this.worldFromWork(from);
+    const pivot = from.center.clone();
+    const p0 = pivot.clone().applyMatrix4(start), p1 = pivot.clone().applyMatrix4(end);
+    const q1 = new THREE.Quaternion().setFromRotationMatrix(end);
+    const lift = q1.angleTo(new THREE.Quaternion()) > .01 ? Math.max(40,from.radius*.9) : 0;
+    this.transition = {t0:performance.now(),ms:lift ? 1100 : 500,from,to,pivot,p0,p1,q1,lift};
+    from.group.visible = true;
+    this.syncVisibility();
+  }
+
+  stepTransition(now) {
+    const tr = this.transition;
+    const k = Math.min(1,(now-tr.t0)/tr.ms), e = ease(k);
+    const q = new THREE.Quaternion().slerp(tr.q1,e);
+    const p = tr.p0.clone().lerp(tr.p1,e);
+    p.z += Math.sin(Math.PI*k)*tr.lift;
+    const m = new THREE.Matrix4().compose(p,q,new V3(1,1,1)).multiply(new THREE.Matrix4().makeTranslation(-tr.pivot.x,-tr.pivot.y,-tr.pivot.z));
+    this.work.matrix.copy(m);
+    this.work.matrixWorldNeedsUpdate = true;
+    // Workholding opens and re-seats around the move.
+    const fade = Math.abs(1-2*k);
+    this.fixtureMaterial.opacity = Math.max(.08,fade)*(1-.78*this.dim);
+    if (k >= .5 && this.fixtures.matrix !== tr.to) {
+      this.fixtures.matrix.copy(this.worldFromWork(tr.to));
+      this.fixtures.matrixWorldNeedsUpdate = true;
+    }
+    tr.from.fixtures.visible = k < .5 && this.layers.fixtures;
+    tr.to.fixtures.visible = k >= .5 && this.layers.fixtures;
+    if (k >= 1) {
+      this.transition = null;
+      this.work.matrix.copy(this.worldFromWork(tr.to));
+      this.fixtures.matrix.copy(this.work.matrix);
+      this.fixtureMaterial.opacity = 1-.78*this.dim;
+      this.syncVisibility();
+    }
+  }
+
+  syncVisibility() {
+    const moving = this.transition;
+    for (const [id, s] of this.setups) {
+      const shown = id === this.active || (moving && s === moving.from);
+      const own = moving ? s === moving.from : id === this.active;
+      s.group.visible = Boolean(own || (!moving && shown));
+      if (s.volume) s.volume.mesh.visible = this.layers.stock;
+      s.paths.group.visible = this.layers.paths && !moving;
+      if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
+    }
+    this.tool.visible = this.layers.paths && !moving && Boolean(this.toolKey);
+    this.dirty();
+  }
+
+  setLayer(name, on) {
+    this.layers[name] = on;
+    this.syncVisibility();
+  }
+
+  // ---------- views ----------
+
+  setView(view) {
+    this.view = view;
+    for (const m of [this.table,this.column,this.head]) m.visible = view === 'machine';
+    this.placeTool();
+    this.dirty();
+  }
+
+  layoutMachine() {
+    const s = this.setups.get(this.active);
+    const size = s?.size ?? new V3(120,80,30);
+    const w = Math.max(400,size.x*3.2), d = Math.max(220,size.y*2.4);
+    this.table.scale.set(w,d,18);
+    this.table.position.set(0,0,-9-(this.fixtureDepth ?? 30));
+    this.column.scale.set(w*.4,110,600);
+    this.column.position.set(0,d/2+120,200);
+    this.head.scale.set(120,190,170);
+    this.grid.position.z = -(this.fixtureDepth ?? 30)-18.2;
+  }
+
+  setLock(lock) {
+    if (lock === this.lock) return;
+    const old = this.cam.t.clone();
+    this.lock = lock;
+    this.cam.t.copy(this.baseTarget());
+    this.off.add(old).sub(this.cam.t);
+    this.tween = null;
+    this.undive();
+    this.dirty();
+  }
+
+  baseTarget() {
+    const s = this.setups.get(this.active);
+    if (this.lock === 'tool') return new V3(0,0,6);
+    return new V3(0,0,s ? s.center.z-(s.bottom ?? 0) : 0);
+  }
+
+  fitRadius() {
+    const s = this.setups.get(this.active);
+    const half = this.camera.fov/2*Math.PI/180;
+    const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
+    return (s?.radius ?? 100)*1.35/Math.sin(h);
+  }
+
+  camTo(th, ph, r, t, ms = 480) {
+    let d = th-this.cam.th;
+    d = Math.atan2(Math.sin(d),Math.cos(d));
+    this.tween = {t0:performance.now(),ms,a:{th:this.cam.th,ph:this.cam.ph,r:this.cam.r,t:this.cam.t.clone()},
+      b:{th:this.cam.th+d,ph,r,t}};
+    this.dirty();
+  }
+
+  home(animate = true) {
+    this.undive();
+    if (animate) this.camTo(HOME[0],HOME[1],this.fitRadius(),this.baseTarget());
+    else Object.assign(this.cam,{th:HOME[0],ph:HOME[1],r:this.fitRadius(),t:this.baseTarget()});
+    this.dirty();
+  }
+
+  fit() { this.camTo(this.cam.th,this.cam.ph,this.fitRadius(),this.baseTarget()); }
+
+  standardView(name) {
+    const v = VIEWS[name];
+    if (v) this.camTo(v[0],v[1],this.cam.r,this.cam.t.clone());
+  }
+
+  // Dive: fly to what a toolpath cuts and quiet everything else.
+  dive(faceIds) {
+    const s = this.setups.get(this.active);
+    if (!s) return;
+    const box = new THREE.Box3();
+    for (const id of faceIds) {
+      const mesh = this.faceMesh(s,id);
+      if (mesh) { mesh.geometry.computeBoundingBox(); box.union(mesh.geometry.boundingBox); }
+    }
+    const pathBox = s.paths.focusBounds();
+    if (box.isEmpty() && pathBox) box.copy(pathBox);
+    if (box.isEmpty()) return;
+    const c = box.getCenter(new V3()).applyMatrix4(this.worldFromWork(s));
+    const R = Math.max(12,box.getSize(new V3()).length()/2);
+    const half = this.camera.fov/2*Math.PI/180;
+    const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
+    this.dimTarget = 1;
+    if (this.lock === 'tool') c.set(0,0,6);
+    this.camTo(this.cam.th,Math.max(.55,Math.min(1.08,this.cam.ph)),Math.min(this.fitRadius(),R/Math.sin(h)*2.2),c,700);
+  }
+
+  undive() {
+    if (!this.dimTarget) return;
+    this.dimTarget = 0;
+    this.dirty();
+  }
+
+  applyDim() {
+    const d = this.dim;
+    this.fixtureMaterial.opacity = 1-.78*d;
+    this.grid.material.opacity = .13*(1-.5*d);
+    this.partMaterial.color.copy(PART).lerp(PART_DIM,d);
+  }
+
+  applyCamera() {
+    const c = this.cam, sp = Math.sin(c.ph);
+    const focus = c.t.clone().add(this.off);
+    this.camera.position.set(focus.x+c.r*sp*Math.cos(c.th),focus.y+c.r*sp*Math.sin(c.th),focus.z+c.r*Math.cos(c.ph));
+    this.camera.near = Math.max(.5,c.r/200);
+    this.camera.far = c.r*20+4000;
+    this.camera.updateProjectionMatrix();
+    this.camera.lookAt(focus);
+    this.camera.updateMatrixWorld();
+    const e = this.camera.matrixWorld.elements;
+    const right = new V3(e[0],e[1],e[2]), up = new V3(e[4],e[5],e[6]);
+    this.key.position.copy(this.camera.position).addScaledVector(right,-c.r*.35).addScaledVector(up,c.r*.5);
+    this.key.target.position.copy(focus);
+    this.syncCube();
+  }
+
+  syncCube() {
+    const m = this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert().elements;
+    const R = (v) => [m[0]*v[0]+m[4]*v[1]+m[8]*v[2],-(m[1]*v[0]+m[5]*v[1]+m[9]*v[2]),m[2]*v[0]+m[6]*v[1]+m[10]*v[2]];
+    for (const b of this.cubeButtons) {
+      const [n0,u0,v0] = CUBE_FACES[b.dataset.v];
+      const n = R(n0), u = R(u0), v = R(v0);
+      b.style.transform = 'matrix3d('+[u[0],u[1],u[2],0,-v[0],-v[1],-v[2],0,n[0],n[1],n[2],0,n[0]*26,n[1]*26,n[2]*26,1]
+        .map((x) => x.toFixed(4)).join(',')+')';
+    }
+  }
+
+  // ---------- picking ----------
+
+  ndc(x, y) {
+    const r = this.canvas.getBoundingClientRect();
+    return new THREE.Vector2((x-r.left)/r.width*2-1,-((y-r.top)/r.height)*2+1);
+  }
+
+  // Returns {face, point (setup frame), normal (setup frame)} under the cursor, or null.
+  pick(x, y) {
+    const s = this.setups.get(this.active);
+    if (!s?.part || this.transition) return null;
+    this.raycaster.setFromCamera(this.ndc(x,y),this.camera);
+    const hit = this.raycaster.intersectObjects(s.part.children,false)[0];
+    if (!hit) return null;
+    const inverse = this.work.matrixWorld.clone().invert();
+    const point = hit.point.clone().applyMatrix4(inverse);
+    const normal = hit.face.normal.clone().normalize();
+    if (normal.dot(this.raycaster.ray.direction.clone().transformDirection(inverse)) > 0) normal.negate();
+    const face = hit.object.userData.faceIds?.[hit.faceIndex];
+    return {face, point, normal};
+  }
+
+  // Screen position of a setup-frame point, in CSS pixels relative to the canvas.
+  project(point) {
+    const p = point.clone().applyMatrix4(this.work.matrixWorld).project(this.camera);
+    const r = this.canvas.getBoundingClientRect();
+    return {x:(p.x+1)/2*r.width, y:(1-p.y)/2*r.height, behind:p.z > 1};
+  }
+
+  stockLeft(point, normal) {
+    const s = this.setups.get(this.active);
+    return s?.volume ? s.volume.thicknessAt(point,normal) : null;
+  }
+
+  setMarker(point) {
+    this.marker.visible = Boolean(point);
+    if (point) this.marker.position.fromArray(Array.isArray(point) ? point : point.toArray());
+    this.dirty();
+  }
+
+  setGhost(ops) {
+    for (const child of [...this.ghost.children]) { this.ghost.remove(child); dispose(child); }
+    if (ops?.length) {
+      const layer = new PathLayer({ghost:true});
+      layer.set(ops);
+      layer.focus(null);
+      this.ghost.add(layer.group);
+    }
+    this.dirty();
+  }
+
+  // ---------- input ----------
+
+  bindInput(cube) {
+    const c = this.canvas, pointers = new Map();
+    let drag = null;
+    const orbit = (dx, dy) => {
+      this.cam.th -= dx*.0065;
+      this.cam.ph = Math.max(.001,Math.min(Math.PI-.001,this.cam.ph-dy*.0065));
+      this.tween = null; this.dirty();
+    };
+    const pan = (dx, dy) => {
+      const e = this.camera.matrixWorld.elements, k = 2*this.cam.r*Math.tan(this.camera.fov/2*Math.PI/180)/c.clientHeight;
+      this.cam.t.addScaledVector(new V3(e[0],e[1],e[2]),-dx*k).addScaledVector(new V3(e[4],e[5],e[6]),dy*k);
+      this.tween = null; this.dirty();
+    };
+    const zoom = (k, x, y) => {
+      const r = c.getBoundingClientRect(), h = Math.tan(this.camera.fov/2*Math.PI/180)*this.cam.r, e = this.camera.matrixWorld.elements;
+      const nx = ((x-r.left)/r.width*2-1)*h*this.camera.aspect, ny = (-((y-r.top)/r.height)*2+1)*h;
+      const nr = Math.max(20,Math.min(8000,this.cam.r*k)), s = 1-nr/this.cam.r;
+      this.cam.t.addScaledVector(new V3(e[0],e[1],e[2]),nx*s).addScaledVector(new V3(e[4],e[5],e[6]),ny*s);
+      this.cam.r = nr; this.tween = null; this.dirty();
+    };
+    this.orbit = orbit;
+    c.addEventListener('contextmenu',(e) => e.preventDefault());
+    c.addEventListener('pointerdown',(e) => {
+      c.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId,[e.clientX,e.clientY]);
+      drag = {moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0};
+    });
+    c.addEventListener('pointermove',(e) => {
+      if (!pointers.has(e.pointerId)) {
+        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY}}));
+        return;
+      }
+      const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
+      pointers.set(e.pointerId,[e.clientX,e.clientY]);
+      drag.moved += Math.abs(dx)+Math.abs(dy);
+      if (drag.moved > 4) this.dispatchEvent(new CustomEvent('hover',{detail:null}));
+      if (pointers.size === 2) {
+        const a = [...pointers.values()], d = Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);
+        if (drag.d0) zoom(drag.d0/d,(a[0][0]+a[1][0])/2,(a[0][1]+a[1][1])/2);
+        drag.d0 = d; pan(dx/2,dy/2);
+      } else if (drag.moved > 4) (drag.pan ? pan : orbit)(dx,dy);
+    });
+    const up = (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
+        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY}}));
+      }
+      if (drag) drag.d0 = 0;
+    };
+    c.addEventListener('pointerup',up);
+    c.addEventListener('pointercancel',up);
+    c.addEventListener('pointerleave',() => this.dispatchEvent(new CustomEvent('hover',{detail:null})));
+    c.addEventListener('wheel',(e) => { e.preventDefault(); zoom(Math.exp(e.deltaY*.0012),e.clientX,e.clientY); },{passive:false});
+    c.addEventListener('dblclick',() => this.fit());
+
+    let d = null;
+    cube.addEventListener('pointerdown',(e) => { d = {x:e.clientX,y:e.clientY,m:0,v:e.target.dataset.v}; cube.setPointerCapture(e.pointerId); });
+    cube.addEventListener('pointermove',(e) => {
+      if (!d) return;
+      const dx = e.clientX-d.x, dy = e.clientY-d.y;
+      d.x = e.clientX; d.y = e.clientY; d.m += Math.abs(dx)+Math.abs(dy);
+      if (d.m > 4) orbit(dx*1.6,dy*1.6);
+    });
+    cube.addEventListener('pointerup',() => { if (d && d.m <= 4 && d.v) this.standardView(d.v); d = null; });
+    cube.addEventListener('keydown',(e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset.v) { e.preventDefault(); this.standardView(e.target.dataset.v); }
+    });
+  }
+
+  // ---------- frame loop ----------
+
+  frame(now) {
+    const dt = Math.min(.05,(now-this.lastFrame)/1000);
+    this.lastFrame = now;
+    this.dispatchEvent(new CustomEvent('tick',{detail:{dt}}));
+    if (this.tween) {
+      const k = Math.min(1,(now-this.tween.t0)/this.tween.ms), e = ease(k), {a,b} = this.tween;
+      this.cam.th = a.th+(b.th-a.th)*e; this.cam.ph = a.ph+(b.ph-a.ph)*e; this.cam.r = a.r+(b.r-a.r)*e;
+      this.cam.t.lerpVectors(a.t,b.t,e);
+      if (k >= 1) this.tween = null;
+      this.need = true;
+    }
+    if (Math.abs(this.dim-this.dimTarget) > .003) {
+      this.dim += (this.dimTarget-this.dim)*Math.min(1,dt*6);
+      this.applyDim();
+      this.need = true;
+    }
+    if (this.transition) { this.stepTransition(now); this.placeTool(); this.need = true; }
+    // The camera follows its lock target smoothly, so switching or moving never jumps.
+    const want = this.lock === 'tool' ? this.tool.position : new V3();
+    if (this.off.distanceToSquared(want) > 1e-4) { this.off.lerp(want,Math.min(1,dt*9)); this.need = true; }
+    if (this.need) {
+      this.need = false;
+      this.applyCamera();
+      this.renderer.render(this.scene,this.camera);
+      this.dispatchEvent(new CustomEvent('render'));
+    }
+    requestAnimationFrame((t) => this.frame(t));
+  }
+}

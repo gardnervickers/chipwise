@@ -15,6 +15,7 @@ nix-runtime*
 # Materialized native CAM dependencies. Browser dependencies are checked in.
 vendor/
 !/cam/web/vendor/
+!/cam/workbench/vendor/
 target/
 target-threaded/
 site/

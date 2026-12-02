@@ -1,0 +1,107 @@
+// Timeline: one job clock across setups. Each setup's simulation has its own
+// clock; the job clock lays them end to end, so the scrubber never needs a
+// per-setup special case.
+import { loadSimulationManifest, loadSimulationVolume } from '../sim.js';
+
+export class Timeline {
+  constructor() {
+    this.spans = [];    // [{setup, op, t0, t1, local0, local1, removed}]
+    this.setups = [];   // [{id, t0, t1, total, timeline, volume}]
+    this.total = 0;
+    this.measured = false;
+  }
+
+  // Lay out the clock from the snapshot, then refine from simulations as they arrive.
+  static fromDocument(doc, sims = new Map()) {
+    const clock = new Timeline();
+    let offset = 0;
+    for (const setup of doc.setups) {
+      const sim = sims.get(setup.id)?.timeline;
+      const start = offset;
+      if (sim) {
+        for (const span of sim.ops) {
+          if (!(span.t1 > span.t0)) continue;
+          clock.spans.push({setup:setup.id, op:span.id, t0:offset+span.t0, t1:offset+span.t1, local0:span.t0, local1:span.t1});
+        }
+        offset += sim.total;
+      } else {
+        let local = 0;
+        for (const op of setup.ops) {
+          const d = op.enabled === false ? 0 : op.playbackTime ?? 0;
+          if (!(d > 0)) continue;
+          clock.spans.push({setup:setup.id, op:op.id, t0:offset+local, t1:offset+local+d, local0:local, local1:local+d});
+          local += d;
+        }
+        offset += local;
+      }
+      clock.setups.push({id:setup.id, t0:start, t1:offset, timeline:sim});
+    }
+    clock.total = offset;
+    return clock;
+  }
+
+  // Stock removed per span, from each setup's volume, in mm³.
+  measure(volumes) {
+    let all = true;
+    for (const setup of this.setups) {
+      const volume = volumes.get(setup.id);
+      const spans = this.spans.filter((s) => s.setup === setup.id);
+      if (!volume) { all = false; continue; }
+      const removed = volume.removedBetween(spans.map((s) => [s.local0, s.local1]));
+      spans.forEach((s, k) => { s.removed = removed[k]; });
+      setup.remaining = volume.remaining();
+    }
+    this.measured = all && this.setups.length > 0;
+    const last = this.setups.at(-1);
+    this.left = this.measured ? last.remaining ?? 0 : 0;
+    this.toRemove = this.spans.reduce((a, s) => a + (s.removed ?? 0), 0);
+  }
+
+  index(t) {
+    const spans = this.spans;
+    if (!spans.length) return -1;
+    let lo = 0, hi = spans.length-1;
+    while (lo < hi) { const mid = (lo+hi+1)>>1; if (spans[mid].t0 <= t) lo = mid; else hi = mid-1; }
+    return lo;
+  }
+
+  at(t) {
+    const k = this.index(t);
+    if (k < 0) return null;
+    const span = this.spans[k];
+    const setup = this.setups.find((s) => s.id === span.setup);
+    return {span, index:k, setup:span.setup, local:Math.min(t, setup.t1) - setup.t0};
+  }
+
+  span(op) { return this.spans.find((s) => s.op === op); }
+
+  // Fraction of the job's removal still ahead of time t.
+  stillToGo(t) {
+    if (!this.measured || !this.toRemove) return null;
+    let after = 0;
+    for (const s of this.spans) {
+      if (s.t1 <= t) continue;
+      const f = s.t0 >= t ? 1 : (s.t1-t)/(s.t1-s.t0);
+      after += (s.removed ?? 0)*f;
+    }
+    return after/this.toRemove;
+  }
+}
+
+// Loads each setup's simulation for one plan revision. Abort with the signal when the revision moves on.
+export async function loadSimulations(urlFor, rev, setups, onTimeline, onVolume, signal) {
+  for (const id of setups) {
+    try {
+      const url = urlFor(rev, id, 192);
+      const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
+      if (result.empty) continue;
+      onTimeline(id, result.timeline);
+      if (!result.volume) continue;
+      const decoded = await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal);
+      await onVolume(id, result.volume, decoded);
+    } catch (error) {
+      if (signal.aborted) return;
+      console.warn('simulation', id, error);
+    }
+  }
+}

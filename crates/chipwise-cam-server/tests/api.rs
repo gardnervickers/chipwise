@@ -19,3 +19,5 @@ mod samples;
 mod setups;
 #[path = "api/stock.rs"]
 mod stock;
+#[path = "api/workbench.rs"]
+mod workbench;

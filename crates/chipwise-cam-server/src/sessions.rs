@@ -125,6 +125,11 @@ impl VerificationRun {
 }
 
 impl App {
+    /// Where jobs and the shop are saved between runs, when the server has one.
+    pub(crate) fn workspace(&self) -> Option<&std::path::Path> {
+        self.workspace.as_deref()
+    }
+
     pub(crate) fn registry(&self) -> &NextRegistry {
         match &self.registry {
             Some(registry) => registry,

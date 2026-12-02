@@ -1,0 +1,87 @@
+// The segments layer: toolpaths as scribed lines. The path in focus is drawn
+// faint ahead of the playhead and bright behind it; rapids stay quiet.
+import * as THREE from 'three';
+
+const SCRIBE = new THREE.Color(0xe6f3ff), RAPID = new THREE.Color(0x3d5a85), GHOST = new THREE.Color(0x8fd6ff);
+const RAPID_FEED = 5000;
+
+export class PathLayer {
+  constructor({ghost = false} = {}) {
+    this.group = new THREE.Group();
+    this.group.renderOrder = 5;
+    this.ghost = ghost;
+    this.ops = new Map();
+    this.focused = null;
+    this.times = new Map();
+  }
+
+  set(ops) {
+    for (const op of this.ops.values()) { op.base.geometry.dispose(); op.bold.geometry.dispose(); op.base.material.dispose(); op.bold.material.dispose(); }
+    this.group.clear();
+    this.ops.clear();
+    for (const {id, positions, kinds, motions} of ops) {
+      const n = positions.length/6;
+      if (!n) continue;
+      const colors = new Float32Array(n*6);
+      const cumulative = new Float64Array(n+1);
+      // Each display segment's share of its op's time, from its length and feed.
+      const feeds = new Float32Array(n).fill(1000);
+      let s = 0;
+      for (const motion of motions ?? []) {
+        for (let k = 0; k < motion.segments && s < n; k++, s++) feeds[s] = motion.feed > 0 ? motion.feed : RAPID_FEED;
+      }
+      for (let i = 0; i < n; i++) {
+        const rapid = kinds?.[i] === 'rapid';
+        const c = this.ghost ? GHOST : rapid ? RAPID : SCRIBE;
+        colors.set([c.r,c.g,c.b,c.r,c.g,c.b],i*6);
+        const o = i*6;
+        const len = Math.hypot(positions[o+3]-positions[o],positions[o+4]-positions[o+1],positions[o+5]-positions[o+2]);
+        cumulative[i+1] = cumulative[i]+len/(rapid ? RAPID_FEED : feeds[i]);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+      geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
+      geometry.computeBoundingBox();
+      const base = new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,
+        opacity:this.ghost ? .85 : .28,depthWrite:false}));
+      // Same buffers, own draw range: the bright copy grows behind the playhead.
+      const trail = new THREE.BufferGeometry();
+      trail.setAttribute('position',geometry.attributes.position);
+      trail.setAttribute('color',geometry.attributes.color);
+      const bold = new THREE.LineSegments(trail,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.95,depthWrite:false}));
+      base.renderOrder = bold.renderOrder = 5;
+      base.visible = bold.visible = this.ghost;
+      bold.geometry.setDrawRange(0,0);
+      this.group.add(base,bold);
+      this.ops.set(id,{base,bold,cumulative,n});
+    }
+  }
+
+  setTimes(times) { this.times = times; }
+
+  // Show one op's path, bright up to setup time t. A null op shows nothing (or, for a ghost, everything).
+  focus(id, t) {
+    if (this.focused && this.focused !== id) {
+      const old = this.ops.get(this.focused);
+      if (old) old.base.visible = old.bold.visible = false;
+    }
+    this.focused = id;
+    const op = this.ops.get(id);
+    if (!op) return;
+    op.base.visible = op.bold.visible = true;
+    const span = this.times.get(id);
+    let count = op.n;
+    if (span && t != null) {
+      const f = Math.max(0,Math.min(1,(t-span.t0)/Math.max(1e-9,span.t1-span.t0)));
+      const target = f*op.cumulative[op.n];
+      let lo = 0, hi = op.n;
+      while (lo < hi) { const mid = (lo+hi)>>1; if (op.cumulative[mid+1] < target) lo = mid+1; else hi = mid; }
+      count = f >= 1 ? op.n : lo;
+    }
+    op.bold.geometry.setDrawRange(0,count*2);
+  }
+
+  focusBounds() {
+    return this.ops.get(this.focused)?.base.geometry.boundingBox ?? null;
+  }
+}
