@@ -14,7 +14,7 @@ use chipwise_ops_surface::{
     scallop::{Scallop, Source},
     waterline::Waterline,
 };
-use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
@@ -321,15 +321,7 @@ impl NextPlanner for FinishingPlanner {
                 },
             )?
         };
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
-        }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }

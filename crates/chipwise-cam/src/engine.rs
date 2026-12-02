@@ -40,6 +40,7 @@ pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 mod rest;
 mod roughing;
+mod spindle;
 pub(crate) mod stock;
 mod trace;
 
@@ -215,6 +216,9 @@ pub struct PlannedOperation {
     pub(crate) execution: Option<OperationExecution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
+    /// Spindle speed the strategy chose. Dispatch emits the start events.
+    #[serde(skip)]
+    pub(crate) spindle_rpm: Option<f64>,
 }
 
 /// Readouts and notes that depend on the generated path and incoming stock.
@@ -280,17 +284,9 @@ impl NextRegistry {
             registry.register("rest_rough", rest::RestPlanner);
             registry.register("rest", rest::RestPlanner);
             registry.register("pencil", rest::RestPlanner);
-            registry.register("spot_drill", holes::Planner);
-            registry.register("drilling", holes::Planner);
-            registry.register("reaming", holes::Planner);
-            registry.register("tapping", holes::Planner);
-            registry.register("thread_mill", holes::Planner);
-            registry.register("thread", holes::Planner);
-            registry.register("counterbore", holes::Planner);
-            registry.register("bore", holes::Planner);
-            registry.register("spot", holes::Planner);
-            registry.register("holes", holes::Planner);
-            registry.register("tap", holes::Planner);
+            for kind in holes::KINDS {
+                registry.register(kind, holes::Planner);
+            }
             registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
             registry.revision = 0;
@@ -515,7 +511,7 @@ pub(crate) fn run(
         chain: &operation_chain,
         contact_backend: inputs.contact_backend,
     };
-    planner.plan(input, &|op, link_options| {
+    let mut planned = planner.plan(input, &|op, link_options| {
         operation_chain.with_input(op, link_options, |input| {
             #[cfg(test)]
             if tests::stock_timing::measure_rest(operation) {
@@ -545,7 +541,9 @@ pub(crate) fn run(
                 })
             }
         })
-    })
+    })?;
+    spindle::emit(operation, &mut planned);
+    Ok(planned)
 }
 
 struct OperationChain<'a> {

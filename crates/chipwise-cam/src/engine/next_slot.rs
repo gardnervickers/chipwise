@@ -3,7 +3,7 @@
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection};
 use chipwise_geom::{Point2, PointIn};
 use chipwise_ops_prismatic::slot::{Slot, SlotEnd, SlotOptions, Slotting};
-use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -137,24 +137,7 @@ impl NextPlanner for Planner {
             links,
         )
         .map_err(|failure| super::next_wall::link_error(failure, input.resolved_setup))?;
-        let coolant = match calculated["coolant"].as_str() {
-            Some("flood") => CoolantMode::Flood,
-            Some("mist") => CoolantMode::Mist,
-            Some("air") => CoolantMode::Air,
-            _ => CoolantMode::Off,
-        };
-        if let Some(path) = &mut planned.path {
-            path.spans.splice(
-                ..0,
-                [
-                    Span::Event(MachineEvent::Spindle {
-                        rpm,
-                        direction: SpindleDirection::Cw,
-                    }),
-                    Span::Event(MachineEvent::Coolant(coolant)),
-                ],
-            );
-        }
+        planned.spindle_rpm = Some(rpm);
         let report = pattern.report().expect("planned slot pattern");
         let to_setup = crate::plan::setup_transform(input.resolved_setup).map_err(invalid)?;
         let leftovers: Vec<_> = report.leftovers.iter().enumerate().map(|(index, corner)| {
