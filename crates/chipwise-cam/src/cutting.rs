@@ -5,7 +5,7 @@ use chipwise_feeds::{
     Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile,
     ProfileSnapshot, ProfiledOptions, Range, RecommendationRequest, StrategyProfile,
     TappingOptions, TappingResult, ThreadMillOptions, ToolFamilyProfile, ToolProfile,
-    calculate_profiled_with_coolant, calculate_tapping, calculate_thread_milling,
+    calculate_profiled_with_cam_defaults, calculate_tapping, calculate_thread_milling,
     calculate_with_intent, coolant_effect, evaluate_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
@@ -824,12 +824,6 @@ fn calculate_cut(
     } else {
         (adaptive && !long && fixed_doc.is_none()).then_some(max_doc.min(diameter * 1.5))
     };
-    let compensated_finish = matches!(
-        cutting_profile,
-        "wall_finishing" | "floor_finishing" | "surface_finishing" | "chamfering"
-    );
-    let plastic_finish =
-        chipwise_feeds::plastic_finish_profile(&snapshot.material.name, cutting_profile);
     let options = ProfiledOptions {
         operation: kind.into(),
         cutting_profile: cutting_profile.into(),
@@ -841,8 +835,6 @@ fn calculate_cut(
         fixed_woc_mm: authored_width.or(fixed_woc),
         surface_speed: face_overrides.and_then(|limits| limits.surface_speed_m_min),
         facing_limits: tool.get("facing_limits").cloned(),
-        radial_chip_thinning: (!plastic_finish).then_some(adaptive || compensated_finish),
-        enforce_min_chip_thickness: compensated_finish,
         max_deflection_mm: long.then_some(snapshot.tool.max_deflection_mm),
         restarts: 8,
         ..Default::default()
@@ -853,29 +845,8 @@ fn calculate_cut(
             options.fixed_doc_mm = Some(doc);
             options.min_doc_mm = None;
         }
-        let mut cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-        if adaptive
-            && options.min_doc_mm.is_some()
-            && !cut.as_ref().is_ok_and(|cut| {
-                cut.outcome
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| result.valid)
-            })
-        {
-            options.min_doc_mm = None;
-            cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-        }
-        if compensated_finish
-            && !plastic_finish
-            && cut.as_ref().is_ok_and(|cut| cut.outcome.result.is_none())
-        {
-            // A feed-limited machine can rule out the compensated default.
-            // Keep a feasible cut and flag its actual chip thickness.
-            options.radial_chip_thinning = Some(false);
-            cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-        }
-        cut.map_err(|error| error.to_string())
+        calculate_profiled_with_cam_defaults(profiles, options, coolant, adaptive)
+            .map_err(|error| error.to_string())
     };
     let can_reduce_width =
         adaptive && options.fixed_doc_mm.is_none() && options.fixed_woc_mm.is_none();

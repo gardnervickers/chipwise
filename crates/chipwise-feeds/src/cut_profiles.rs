@@ -21,10 +21,14 @@ pub const LOAD_CURVE_VERSION: &str = "profile-force-budget-v1";
 
 /// Whether a material and resolved cut profile use plastics finish defaults.
 pub fn plastic_finish_profile(material: &str, profile: &str) -> bool {
+    is_finish_profile(profile) && is_plastics(material)
+}
+
+fn is_finish_profile(profile: &str) -> bool {
     matches!(
         profile,
         "wall_finishing" | "floor_finishing" | "surface_finishing" | "chamfering"
-    ) && is_plastics(material)
+    )
 }
 
 /// This one catalogue is also returned to headless adapters for UI rendering.
@@ -303,6 +307,41 @@ pub fn calculate_profiled(
     options: &ProfiledOptions,
 ) -> Result<ProfiledOutcome, FeedsError> {
     calculate_profiled_adjusted(profiles, options, 1.0, 1.0)
+}
+
+/// Apply the CAM adapters' thinning defaults and retry policy to a milling cut.
+pub fn calculate_profiled_with_cam_defaults(
+    profiles: &ProfileSnapshot,
+    mut options: ProfiledOptions,
+    coolant: CoolantMode,
+    adaptive: bool,
+) -> Result<IntentOutcome, FeedsError> {
+    let finish = is_finish_profile(&options.cutting_profile);
+    let plastic_finish = plastic_finish_profile(&profiles.material.name, &options.cutting_profile);
+    // Plastics use the profiled solver's minimum-chip rule and its fallback.
+    options.radial_chip_thinning = (!plastic_finish).then_some(adaptive || finish);
+    options.enforce_min_chip_thickness = finish && !plastic_finish;
+
+    let mut cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+    if adaptive
+        && options.min_doc_mm.is_some()
+        && !cut.as_ref().is_ok_and(|cut| {
+            cut.outcome
+                .result
+                .as_ref()
+                .is_some_and(|result| result.valid)
+        })
+    {
+        options.min_doc_mm = None;
+        cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+    }
+    if finish && !plastic_finish && cut.as_ref().is_ok_and(|cut| cut.outcome.result.is_none()) {
+        // If compensation cannot fit the cutting envelope, try a cut whose
+        // actual chip thickness can be reported in the rubbing diagnostic.
+        options.radial_chip_thinning = Some(false);
+        cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+    }
+    cut
 }
 
 /// Apply the normal-intent coolant policy to a profiled cut, retaining the
