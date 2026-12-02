@@ -329,3 +329,12 @@ settings! {
     HELIX_PITCH = ("helix_pitch_mm", "helix_pitch_mm", "Helix pitch", Mm, Positive, None, Hidden);
     RETRACT_DISTANCE = ("retract_mm", "retract_mm", "Retract distance", Mm, Positive, None, Hidden);
 }
+
+settings! {
+    FLOOR_SKIN = ("floor_skin_mm", "floor_skin_mm", "Floor skin", Mm, NonNegative, None, Hidden);
+    FINISH_OPERATION_KIND = ("operation_kind", "operation_kind", "Finishing operation kind", None, Choice(&["parallel", "scallop", "waterline"]), None, Hidden);
+    SPLINE_STAY_DOWN = ("spline_stay_down", "spline_stay_down", "Spline stay-down linking", None, ValueKind::Bool("Spline stay-down linking must be true or false."), None, Hidden);
+    MAX_CUSP_HEIGHT = ("max_cusp_height_mm", "max_cusp_height_mm", "Max cusp height", Mm, Positive, None, Hidden);
+    SCALLOP_SEEDS = ("scallop_seeds", "scallop_seeds", "Scallop seed points", None, ValueKind::Text, None, Hidden, compound = true);
+    SCALLOP_SPIRAL = ("scallop_spiral", "scallop_spiral", "Scallop spiral", None, ValueKind::Bool("Scallop spiral must be true or false."), None, Hidden);
+}
