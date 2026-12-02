@@ -71,6 +71,7 @@ impl Pattern for ContourPath {
 
 #[derive(Clone, Copy)]
 struct TabSpan {
+    number: usize,
     start: f64,
     top_start: f64,
     top_end: f64,
@@ -79,7 +80,7 @@ struct TabSpan {
 }
 
 impl TabSpan {
-    fn new(tab: Tab, length: f64, depth: f64, closed: bool) -> Option<Self> {
+    fn new(number: usize, tab: Tab, length: f64, depth: f64, closed: bool) -> Option<Self> {
         let half = tab.length / 2.0;
         let at = if closed && tab.at == length {
             0.0
@@ -109,6 +110,7 @@ impl TabSpan {
             return None;
         }
         Some(Self {
+            number,
             start,
             top_start,
             top_end,
@@ -150,12 +152,16 @@ fn tabbed_path(pattern: &ContourPath, ctx: &PatternCtx<'_>) -> Result<ChartPath,
     }
     let closed = pattern.contour.is_closed();
     let mut spans = Vec::new();
-    for &tab in &pattern.tabs {
+    for (i, &tab) in pattern.tabs.iter().enumerate() {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let span = TabSpan::new(tab, length, pattern.depth, closed).ok_or_else(|| {
+        let number = i + 1;
+        let span = TabSpan::new(number, tab, length, pattern.depth, closed).ok_or_else(|| {
             ctx.error(
-                PlanErrorKind::InvalidInput,
-                "Supply in-range tab centers and positive finite lengths, heights and ramps that fit the contour.",
+                PlanErrorKind::HoldingTabPlacement,
+                format!(
+                    "Tab {number} at {:.3} mm along the cutter path needs an in-range center and a positive width, height and ramp that fit the contour.",
+                    tab.at
+                ),
             )
         })?;
         if span.start < 0.0 {
@@ -167,8 +173,15 @@ fn tabbed_path(pattern: &ContourPath, ctx: &PatternCtx<'_>) -> Result<ChartPath,
         spans.push(span);
     }
     spans.sort_by(|a, b| a.start.total_cmp(&b.start));
-    if spans.windows(2).any(|pair| pair[0].end > pair[1].start) {
-        return Err(ctx.error(PlanErrorKind::InvalidInput, "Tab spans and ramps overlap."));
+    if let Some(pair) = spans.windows(2).find(|pair| pair[0].end > pair[1].start) {
+        let at = pair[1].start.rem_euclid(length);
+        return Err(ctx.error(
+            PlanErrorKind::HoldingTabPlacement,
+            format!(
+                "Tab {} overlaps tab {} at {at:.3} mm along the cutter path.",
+                pair[1].number, pair[0].number
+            ),
+        ));
     }
 
     let mut breaks: Vec<_> = spans
@@ -191,7 +204,7 @@ fn tabbed_path(pattern: &ContourPath, ctx: &PatternCtx<'_>) -> Result<ChartPath,
         let end = start + span;
         if !(end.is_finite() && end > start) {
             return Err(ctx.error(
-                PlanErrorKind::ToleranceNotAchievable,
+                PlanErrorKind::HoldingTabPlacement,
                 "Contour arc length cannot distinguish neighboring vertices.",
             ));
         }
@@ -206,9 +219,14 @@ fn tabbed_path(pattern: &ContourPath, ctx: &PatternCtx<'_>) -> Result<ChartPath,
                 segment.point_at((s - start) / span)
             };
             if from == to && !(s == end && from == segment.from() && first == last) {
+                let at = if s == end { breaks[last - 1] } else { s };
+                let index = spans.partition_point(|span| span.end < at);
                 return Err(ctx.error(
-                    PlanErrorKind::ToleranceNotAchievable,
-                    "A tab breakpoint is indistinguishable from its neighboring vertex.",
+                    PlanErrorKind::HoldingTabPlacement,
+                    format!(
+                        "Tab {} has a transition at {at:.3} mm along the cutter path that is too close to a neighboring vertex.",
+                        spans[index].number
+                    ),
                 ));
             }
             let depth = if closed && s == length {

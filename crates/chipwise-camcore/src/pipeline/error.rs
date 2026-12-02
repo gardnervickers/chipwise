@@ -51,6 +51,8 @@ pub enum PlanErrorKind {
     RegionEmpty,
     /// Required tolerance could not be met.
     ToleranceNotAchievable,
+    /// Holding tabs could not be placed on the contour.
+    HoldingTabPlacement,
     /// The requested planar stock section exceeds the sampling budget.
     StockSectionLimit,
     /// The operation was cancelled.
