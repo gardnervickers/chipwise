@@ -2420,6 +2420,10 @@ fn plan_impl(
                             let mut finish = roughing.clone();
                             finish["kind"] = json!("parallel_finish");
                             finish["floor_z"] = json!(r((z - error).max(floor)));
+                            // These suggestions project against the tessellated
+                            // surface. Reserve its measured approximation error
+                            // so the posted cutter stays outside the design.
+                            finish["stock_to_leave_mm"] = finish["surface_error_mm"].clone();
                             finish
                                 .as_object_mut()
                                 .expect("finish target")
@@ -2505,7 +2509,24 @@ fn plan_impl(
                     .collect(),
             );
         }
-        ops.extend(hole_ops);
+        let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
+        if let Some(first_finish) = ops.iter().position(|op| {
+            op["kind"] == "wall_finish" || op["kind"] == "flat_finish" && op["top_face"] != true
+        }) && !adjacent_bores.is_empty()
+        {
+            let (adjacent, remaining): (Vec<_>, Vec<_>) = hole_ops.into_iter().partition(|op| {
+                op["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|feature| adjacent_bores.contains(feature))
+            });
+            ops.splice(first_finish..first_finish, adjacent);
+            ops.extend(remaining);
+        } else {
+            ops.extend(hole_ops);
+        }
         let has_profile = outside_profile.is_some();
         if let (Some(m), Some(all), true) = (
             mesh,
@@ -2552,6 +2573,17 @@ fn plan_impl(
         }
         // Chamfers follow the outside profile, which prepares the outer
         // wall below the edges they break.
+        if let Some(wall) = outside_profile
+            .as_ref()
+            .filter(|op| op["kind"] == "wall_finish" && op["needs_roughing"] == true)
+        {
+            let mut preparation = wall.clone();
+            preparation["kind"] = json!("outside_profile");
+            preparation["target_key"] = json!("prepare-outside-wall");
+            preparation["boundaries"] = json!("outer");
+            preparation["wall_stock_preparation"] = json!(true);
+            ops.push(preparation);
+        }
         ops.extend(outside_profile);
         if let (Some(mesh), Some(triangles)) = (mesh, triangles.as_deref()) {
             let chamfers =

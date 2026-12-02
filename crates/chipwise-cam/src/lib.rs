@@ -237,7 +237,9 @@ impl Planned {
     /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
     pub fn validate_target_edit(&self, mut job: Job, id: &str, part: &Part) -> Result<(), String> {
         let mut geometry = (*self.setup_geometry).clone();
-        normalize_operations(&mut geometry, &mut job, part)?;
+        let library = effective_tool_library(&job)?;
+        let tools = job::Library::new(&library)?;
+        normalize_operations(&mut geometry, &mut job, part, Some(&tools))?;
         let target = geometry["setups"]
             .as_array()
             .into_iter()
@@ -916,10 +918,15 @@ fn plan_with_assemblies(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let (mut outcomes, suggestions) = normalize_operations(&mut geometry, &mut job, part)?;
     let production_registry = std::ptr::eq(registry, engine::NextRegistry::production());
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?;
+    let (mut outcomes, suggestions) = normalize_operations(
+        &mut geometry,
+        &mut job,
+        part,
+        production_registry.then_some(&tools),
+    )?;
     let shortest_stickout = job
         .tools
         .shortest_stickout
@@ -1868,6 +1875,7 @@ fn normalize_operations(
     plan: &mut Value,
     job: &mut Job,
     part: &Part,
+    tools: Option<&job::Library<'_>>,
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
@@ -2145,7 +2153,44 @@ fn normalize_operations(
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
         }
-        entries.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        if let Some(tools) = tools {
+            let targets = automatic_floor_rest(&entries, document, part, tools, &job.prefs);
+            for (order, mut geometry) in targets {
+                let target_id = operation_id(&id, "roughing-rest", &geometry);
+                let saved = authored.remove(&target_id);
+                if saved.is_none() {
+                    suggestions.insert(target_id.clone());
+                }
+                let mut operation = saved.unwrap_or_default();
+                operation.id = target_id;
+                operation.setup.clone_from(&id);
+                operation.kind = "roughing".into();
+                operation.order = operation.order.or(order);
+                apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
+                if let Some(fields) = geometry.as_object_mut() {
+                    fields.shift_remove("required_flip_cut");
+                    fields.shift_remove("flip_preparation_z");
+                }
+                operation_metadata::name_operation(&mut operation, &geometry);
+                bind_operation(&mut geometry, &operation);
+                entries.push((operation, geometry));
+            }
+        }
+        let rest_prefix = format!("{id}-roughing-rest-");
+        let is_generated_rest = |op: &Operation| op.id.starts_with(&rest_prefix);
+        entries.sort_by(|(a, _), (b, _)| {
+            a.order
+                .cmp(&b.order)
+                .then_with(|| is_generated_rest(b).cmp(&is_generated_rest(a)))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if entries.iter().any(|(op, _)| is_generated_rest(op)) {
+            // Generated rest starts at its finish's position. Persist their
+            // resolved order so a workbench insertion preserves the prefix.
+            for (index, (op, _)) in entries.iter_mut().enumerate() {
+                op.order = Some(index as u32);
+            }
+        }
         let mut ops = Vec::with_capacity(entries.len());
         for (operation, mut geometry) in entries {
             geometry["params"]["rigidTap"] = settings::rigid_tap_param(job.rigid_tapping());
@@ -2171,6 +2216,14 @@ fn normalize_operations(
     let mut stale: Vec<_> = authored.into_values().collect();
     stale.sort_by(|a, b| a.id.cmp(&b.id));
     for mut operation in stale {
+        if operation.targets.is_none()
+            && operation.geometry.is_none()
+            && operation
+                .id
+                .starts_with(&format!("{}-roughing-rest-", operation.setup))
+        {
+            continue;
+        }
         if matches!(operation.kind.as_str(), "facing" | "wall_finish")
             && operation.geometry.is_none()
             && operation.targets.is_none()
@@ -2192,6 +2245,169 @@ fn normalize_operations(
     }
     job.setups = normalized_setups;
     Ok((outcomes, suggestions))
+}
+
+fn automatic_floor_rest(
+    entries: &[(Operation, Value)],
+    setup: &Value,
+    part: &Part,
+    tools: &job::Library<'_>,
+    prefs: &JobPreferences,
+) -> Vec<(Option<u32>, Value)> {
+    let Some((rougher, _)) = entries.iter().find(|(operation, target)| {
+        operation.enabled
+            && operation.orientation.is_none()
+            && operation.kind == "roughing"
+            && target["roughing_region"].is_null()
+            && target["refusal"].is_null()
+    }) else {
+        return Vec::new();
+    };
+    let Some(bulk_diameter) = tools.bulk_rougher_diameter(rougher) else {
+        return Vec::new();
+    };
+    let allowance = rougher
+        .overrides
+        .get("radial_allowance_mm")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| prefs.finish_allowance.values().0);
+    let engagement = prefs.max_engagement_pct.unwrap_or(15.0) / 100.0;
+    entries
+        .iter()
+        .filter(|(op, target)| {
+            op.enabled
+                && op.targets.is_none()
+                && op.geometry.is_none()
+                && op.orientation.is_none()
+                && op.kind == "flat_finish"
+                && op.order > rougher.order
+                && target["top_face"] != true
+                && target["refusal"].is_null()
+        })
+        .filter_map(|(operation, target)| {
+            let floor = target["flat_levels"][0]["z"].as_f64()?;
+            let neighbors: HashSet<_> = target["target_faces"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64)
+                .flat_map(|face| {
+                    part.mesh["face_adjacency"][face as usize]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|neighbor| {
+                            neighbor["face"]
+                                .as_str()?
+                                .strip_prefix("face-")?
+                                .parse::<u64>()
+                                .ok()
+                        })
+                })
+                .collect();
+            let mut tight_wall_stock = false;
+            let mut wall_limit: Option<f64> = None;
+            let mut wall_top: Option<f64> = None;
+            let mut adjoining_wall = false;
+            for (wall, wall_target) in entries {
+                if !wall.enabled || wall.kind != "wall_finish" {
+                    continue;
+                }
+                for band in wall_target["wall_bands"].as_array().into_iter().flatten() {
+                    let attached = band["floor_z"].as_f64() == Some(floor)
+                        && band["faces"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .any(|face| neighbors.contains(&face));
+                    if !attached {
+                        continue;
+                    }
+                    adjoining_wall = true;
+                    wall_top = wall_top
+                        .into_iter()
+                        .chain(band["top_z"].as_f64())
+                        .reduce(f64::max);
+                    if band["closed"] == true {
+                        tight_wall_stock = true;
+                    }
+                    if band["closed"] == true || band["concave_corner_radius"].is_number() {
+                        wall_limit = wall_limit
+                            .into_iter()
+                            .chain(wall_target["max_tool_diameter"].as_f64())
+                            .reduce(f64::min);
+                    }
+                }
+            }
+            // Side clearing needs room for the cutter and its lateral bite.
+            // Preserve that room along narrow floors even if a cutter can
+            // physically enter at the nominal radial allowance.
+            let diameter = job::flat_tool_limit(target)
+                .map(|width| (width - 2.0 * allowance) / (1.0 + engagement))
+                .into_iter()
+                .chain(wall_limit)
+                .reduce(f64::min)?;
+            if diameter <= 0.0 || diameter >= bulk_diameter {
+                return None;
+            }
+            let mouths: Vec<_> = entries
+                .iter()
+                .filter(|(hole, geometry)| {
+                    hole.enabled
+                        && hole.order < operation.order
+                        && hole.kind == "holes"
+                        && geometry["bore_top_z"].as_f64() == Some(floor)
+                })
+                .filter_map(|(_, geometry)| {
+                    Some((
+                        geometry["centers"].as_array()?,
+                        geometry["diameter"].as_f64()? / 2.0,
+                    ))
+                })
+                .flat_map(|(centers, radius)| {
+                    centers.iter().filter_map(move |center| {
+                        Some((
+                            chipwise_geom::Point2::new(center[0].as_f64()?, center[1].as_f64()?),
+                            radius,
+                        ))
+                    })
+                })
+                .collect();
+            let mut rest = operation_targets::roughing::floor_rest(
+                target,
+                setup,
+                diameter,
+                &mouths,
+                adjoining_wall && !tight_wall_stock,
+            )?;
+            let finish_diameter = tools.floor_finisher_diameter(operation, target);
+            let preferred = if target["sharp_pocket"].is_object() {
+                // At a right-angle corner, two stock allowances displace the
+                // rougher centre diagonally from the reference finish sweep.
+                // A larger radius gap keeps that sweep inside the cleared area.
+                let radius_gap = allowance / (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+                finish_diameter.map(|finish| finish - 2.0 * radius_gap)
+            } else {
+                wall_limit.zip(finish_diameter).and_then(|(limit, finish)| {
+                    if finish <= limit + 2.0 * allowance {
+                        Some(limit - 2.0 * allowance)
+                    } else {
+                        // Reserve a centre orbit of at least half the rest
+                        // cutter radius when the floor tool closely follows
+                        // the wall corner. A substantially wider floor tool
+                        // already has margin across the prepared corner.
+                        let orbit_limit = limit * (2.0 / 3.0);
+                        (finish <= limit + (limit - orbit_limit)).then_some(orbit_limit)
+                    }
+                })
+            };
+            rest["preferred_rest_tool_diameter"] = json!(preferred.map(|size| size.min(diameter)));
+            rest["tight_wall_stock"] =
+                json!(tight_wall_stock || adjoining_wall && rest["bore_mouths_included"] == true);
+            rest["wall_top_z"] = json!(wall_top);
+            Some((operation.order, rest))
+        })
+        .collect()
 }
 
 fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {

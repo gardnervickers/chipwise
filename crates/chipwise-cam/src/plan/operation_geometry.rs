@@ -422,7 +422,21 @@ pub(super) fn solids(
             ops.push(flat);
         }
     }
-    ops.extend(wall::inner_walls(&section, &levels, thickness));
+    roughing["flat_floor_levels"] = json!(
+        levels
+            .iter()
+            .filter(|level| level.z < top - LEVEL_EPS)
+            .map(|level| json!({"z": level.z, "faces": level.faces}))
+            .collect::<Vec<_>>()
+    );
+    ops.extend(
+        wall::inner_walls(&section, &levels, thickness)
+            .into_iter()
+            .map(|mut wall| {
+                set_wall_mesh_reserve(&mut wall, &roughing["surface_error_mm"]);
+                wall
+            }),
+    );
     if primary && let Some(outside) = profile(&section, part, floor) {
         ops.push(outside);
     }
@@ -454,6 +468,53 @@ fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces:
     flat["top_z"] = json!(z);
     flat["top_face"] = json!((z - top).abs() <= LEVEL_EPS);
     flat
+}
+
+fn set_wall_mesh_reserve(wall: &mut Value, error: &Value) {
+    let curved = wall["wall_bands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|band| band["profile"].as_array().into_iter().flatten())
+        .any(|vertex| vertex[2].as_f64().is_some_and(|bulge| bulge != 0.0));
+    if curved {
+        wall["wall_mesh_reserve_mm"] = error.clone();
+    }
+}
+
+/// Drill the bores whose reserved stock meets a recessed finishing surface.
+/// The roughing operation still leaves the bore for its dedicated strategy.
+pub(super) fn bores_next_to_finishes<'a>(ops: &[Value], holes: &'a [Hole]) -> HashSet<&'a str> {
+    let floors: Vec<_> = ops
+        .iter()
+        .filter(|op| op["kind"] == "flat_finish" && op["top_face"] != true)
+        .flat_map(|op| op["flat_levels"].as_array().into_iter().flatten())
+        .filter_map(|level| {
+            let z = level["z"].as_f64()?;
+            let triangles = serde_json::from_value::<Vec<Tri>>(level["triangles"].clone()).ok()?;
+            Some((z, triangles))
+        })
+        .collect();
+    holes
+        .iter()
+        .filter_map(|hole| {
+            let centre = (hole.center[0].as_f64()?, hole.center[1].as_f64()?);
+            let stages = std::iter::once((hole.diameter, hole.bore_top_z, hole.bottom_z))
+                .chain(hole.enlargements.iter().copied());
+            stages
+                .into_iter()
+                .any(|(diameter, top, bottom)| {
+                    floors.iter().any(|(z, triangles)| {
+                        *z >= bottom - LEVEL_EPS
+                            && *z <= top + LEVEL_EPS
+                            && triangles.iter().any(|triangle| {
+                                disk_meets(centre, diameter / 2.0 + LEVEL_EPS, triangle)
+                            })
+                    })
+                })
+                .then_some(hole.feature.as_str())
+        })
+        .collect()
 }
 
 pub(super) fn chamfers(
@@ -579,6 +640,7 @@ pub(super) fn outer_wall_target(
             "target_faces":target_faces,
         });
         wall::exterior(&section, &mut geometry, &outer, floor + 0.05, r(floor));
+        set_wall_mesh_reserve(&mut geometry, &json!(surface_error));
         geometry
     }))
 }

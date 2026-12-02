@@ -120,7 +120,8 @@ impl NextPlanner for Planner {
         let radial_stock = optional_number(
             settings
                 .get("radial_allowance_mm")
-                .or_else(|| settings.get("leave")),
+                .or_else(|| settings.get("leave"))
+                .or_else(|| operation.params["radial_allowance_mm"].get("value")),
             "radial stock to leave",
             0.,
         )

@@ -6,7 +6,9 @@ mod raster;
 mod refinement;
 mod traversal;
 
-pub use levels::{AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel};
+pub use levels::{
+    AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
+};
 
 use std::{cmp::Reverse, f64::consts::PI};
 
@@ -112,35 +114,49 @@ impl Pattern for Adaptive<'_> {
             ));
         };
         let top = first.top;
-        let sections: Vec<_> = schedule
-            .par_iter()
-            .map(|&level| self.levels.section(ctx, level, &params))
-            .collect();
-        let sections: Vec<_> = sections.into_iter().collect::<Result<_, _>>()?;
-        // All levels read the same incoming stock. Each owns its sweep
-        // history, so cavity preparation can also overlap the base kernels.
-        let (mut results, extra) = rayon::join(
-            || self.generate_base_levels(ctx, &schedule, top, &sections),
+        let generate_additional = |levels: Vec<(RoughingLevel, AdaptiveSection)>| {
+            levels
+                .par_iter()
+                .map(|(level, section)| {
+                    (
+                        level.depth,
+                        self.generate_level(ctx, *level, top, section, true),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // Shelf passes only need the schedule. Prepare and cut them while
+        // building base sections, which also feed the cavity refinement.
+        let (base, shelves) = rayon::join(
             || {
-                if !self.levels.refines_sloping_pockets() {
-                    return Ok(Vec::new());
-                }
-                let additional = refinement::levels(ctx, self, &schedule, &sections)?;
-                Ok::<_, PlanError>(
-                    additional
-                        .par_iter()
-                        .map(|(level, section)| {
-                            (
-                                level.depth,
-                                self.generate_level(ctx, *level, top, section, true),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
+                let sections: Vec<_> = schedule
+                    .par_iter()
+                    .map(|&level| self.levels.section(ctx, level, &params))
+                    .collect();
+                let sections: Vec<_> = sections.into_iter().collect::<Result<_, _>>()?;
+                let (base, refined) = rayon::join(
+                    || self.generate_base_levels(ctx, &schedule, top, &sections),
+                    || {
+                        if self.levels.refines_sloping_pockets() {
+                            refinement::levels(ctx, self, &schedule, &sections)
+                                .map(generate_additional)
+                        } else {
+                            Ok(Vec::new())
+                        }
+                    },
+                );
+                Ok::<_, PlanError>((base, refined, sections))
+            },
+            || {
+                self.levels
+                    .floor_sections(ctx, &params, &schedule)
+                    .map(generate_additional)
             },
         );
+        let (mut results, refined, sections) = base?;
         // Restore depth order before consuming results and assigning pass IDs.
-        results.extend(extra?);
+        results.extend(shelves?);
+        results.extend(refined?);
         results.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut passes = Vec::new();
         for (_, result) in results {

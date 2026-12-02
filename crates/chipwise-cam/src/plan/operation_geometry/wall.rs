@@ -215,6 +215,7 @@ fn set_bands(geometry: &mut Value, bands: &[WallBand], width: Option<f64>) {
     geometry["max_tool_diameter"] = json!(
         width
             .into_iter()
+            .chain(bands.iter().filter_map(open_channel_width))
             .chain(
                 corner
                     .filter(|corner| *corner > 0.0)
@@ -223,6 +224,34 @@ fn set_bands(geometry: &mut Value, bands: &[WallBand], width: Option<f64>) {
             .reduce(f64::min)
     );
     geometry["wall_bands"] = json!(bands);
+}
+
+fn open_channel_width(band: &WallBand) -> Option<f64> {
+    if band.closed {
+        return None;
+    }
+    let contour = Contour2::from_bulges(&band.profile, false, GEOMETRY_TOLERANCE).ok()?;
+    let segments = contour.segments();
+    let [first, .., last] = segments else {
+        return None;
+    };
+    let (&Seg2::Line { from: a, to: b }, &Seg2::Line { from: c, to: d }) = (first, last) else {
+        return None;
+    };
+    let length = a.distance(b);
+    let along = (b - a) / length;
+    if along.dot((d - c).normalize()) > -0.999_999 {
+        return None;
+    }
+    let lo = (d - a).dot(along);
+    let hi = (c - a).dot(along);
+    if lo.max(0.0) >= hi.min(length) {
+        return None;
+    }
+    // The section keeps retained material on the left. Opposing runs on
+    // the right of the first line bound the cutter at an open pocket mouth.
+    let width = -along.perp_dot(c - a);
+    (width > 0.06).then_some(width - 0.06)
 }
 
 fn chain_faces(chain: &[Cut]) -> BTreeSet<usize> {

@@ -184,6 +184,53 @@ impl<'a> Library<'a> {
         })
     }
 
+    pub(crate) fn bulk_rougher_diameter(&self, operation: &Operation) -> Option<f64> {
+        if let Some(tool) = operation.overrides.get("tool") {
+            return self
+                .tools
+                .iter()
+                .find(|candidate| candidate["id"] == *tool && candidate["type"] == "end_mill")
+                .map(|tool| diameter(tool));
+        }
+        self.preferred(&["end_mill"], |_| true).map(diameter)
+    }
+
+    fn floor_finisher(&self, target: &Value) -> Option<&'a Value> {
+        let limit = flat_tool_limit(target).unwrap_or(f64::INFINITY);
+        let fits = |tool: &Value| {
+            target["max_tool_diameter"]
+                .as_f64()
+                .is_none_or(|maximum| diameter(tool) <= maximum)
+        };
+        self.preferred(&["end_mill", "bull_mill"], |tool| {
+            fits(tool) && diameter(tool) <= limit
+        })
+        .or_else(|| {
+            self.tools
+                .iter()
+                .copied()
+                .filter(|tool| {
+                    matches!(tool["type"].as_str(), Some("end_mill" | "bull_mill")) && fits(tool)
+                })
+                .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
+        })
+    }
+
+    pub(crate) fn floor_finisher_diameter(
+        &self,
+        operation: &Operation,
+        target: &Value,
+    ) -> Option<f64> {
+        if let Some(tool) = operation.overrides.get("tool") {
+            return self
+                .tools
+                .iter()
+                .find(|candidate| candidate["id"] == *tool)
+                .map(|tool| diameter(tool));
+        }
+        self.floor_finisher(target).map(diameter)
+    }
+
     fn select(
         &self,
         operation: &Operation,
@@ -194,6 +241,7 @@ impl<'a> Library<'a> {
         machine: &MachineProfile,
         coolant: CoolantMode,
         roughing_allowance: f64,
+        roughing_engagement: f64,
     ) -> Result<(&'a Value, &'static str), String> {
         let kind = operation.kind.as_str();
         let thread_pilot = target["thread"]["optional_thread"] != true
@@ -394,6 +442,33 @@ impl<'a> Library<'a> {
                 "facing" => self
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
+                "roughing" if target["generated_rest"] == true => {
+                    ["preferred_rest_tool_diameter", "max_tool_diameter"]
+                        .into_iter()
+                        .filter_map(|key| target[key].as_f64())
+                        .find_map(|limit| {
+                            self.preferred(&["end_mill"], |tool| {
+                                let diameter = diameter(tool);
+                                if diameter > limit + 1e-8 {
+                                    return false;
+                                }
+                                let Some(floor) = target["floor_z"].as_f64() else {
+                                    return false;
+                                };
+                                let reach = stock_top - floor;
+                                let wider_shank = tool["shank_diameter"]
+                                    .as_f64()
+                                    .is_some_and(|shank| shank > diameter + 1e-8);
+                                let flute_reaches = tool["flute_length"]
+                                    .as_f64()
+                                    .is_some_and(|flute| flute >= reach);
+                                (!wider_shank || flute_reaches)
+                                    && tool["stickout"].as_f64().is_some_and(|stickout| {
+                                        crate::job_policy::minimum_stickout(tool, reach) <= stickout
+                                    })
+                            })
+                        })
+                }
                 "roughing" => {
                     let footprint: Option<chipwise_geom::Region2> = target
                         .get("roughing_region")
@@ -402,17 +477,30 @@ impl<'a> Library<'a> {
                         .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
                     footprint
                         .and_then(|region| {
-                            self.preferred(&["end_mill"], |tool| {
-                                fits_bore(tool)
-                                    && region
-                                        .offset(
-                                            -diameter(tool) / 2.0 - roughing_allowance - 0.05,
-                                            chipwise_geom::OffsetOptions {
-                                                tolerance_mm: 0.005,
-                                            },
-                                        )
-                                        .is_ok_and(|inset| !inset.region.components().is_empty())
-                            })
+                            let fitting = |extra_radius: f64| {
+                                self.preferred(&["end_mill"], |tool| {
+                                    fits_bore(tool)
+                                        && region
+                                            .offset(
+                                                -diameter(tool) * (0.5 + extra_radius)
+                                                    - roughing_allowance
+                                                    - 0.05,
+                                                chipwise_geom::OffsetOptions {
+                                                    tolerance_mm: 0.005,
+                                                },
+                                            )
+                                            .is_ok_and(|inset| {
+                                                !inset.region.components().is_empty()
+                                            })
+                                })
+                            };
+                            // A fitting pocket tool also needs a corridor for
+                            // one engagement step between its centre passes.
+                            if bore_diameter.is_none() && roughing_engagement > 0.0 {
+                                fitting(roughing_engagement / 2.0).or_else(|| fitting(0.0))
+                            } else {
+                                fitting(0.0)
+                            }
                         })
                         // A cutter can overhang an open edge. The pattern
                         // checks the actual stock and part before cutting.
@@ -443,22 +531,7 @@ impl<'a> Library<'a> {
                 }
                 "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
                 "slot" => self.preferred(&["end_mill"], slot),
-                "flat_finish" => {
-                    let limit = flat_tool_limit(target).unwrap_or(f64::INFINITY);
-                    self.preferred(&["end_mill", "bull_mill"], |tool| {
-                        finish(tool) && diameter(tool) <= limit
-                    })
-                    .or_else(|| {
-                        self.tools
-                            .iter()
-                            .copied()
-                            .filter(|tool| {
-                                matches!(tool["type"].as_str(), Some("end_mill" | "bull_mill"))
-                                    && finish(tool)
-                            })
-                            .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
-                    })
-                }
+                "flat_finish" => self.floor_finisher(target),
                 "wall_finish" => {
                     let floor = wanted["floor_z_mm"]
                         .as_f64()
@@ -644,7 +717,7 @@ fn wall_calculation_target(regions: &[Value]) -> Option<Value> {
     Some(combined)
 }
 
-fn flat_tool_limit(target: &Value) -> Option<f64> {
+pub(crate) fn flat_tool_limit(target: &Value) -> Option<f64> {
     // A projected span is a sizing hint. The strategy still computes the
     // actual reachable region, including open edges and gaps around walls.
     let span = target["flat_levels"]
@@ -847,6 +920,11 @@ impl CutContext<'_> {
                 .as_f64()
                 .unwrap_or_else(|| self.preferences.finish_allowance.values().0)
                 .max(0.0),
+            wanted["max_engagement_pct"]
+                .as_f64()
+                .or(self.preferences.max_engagement_pct)
+                .unwrap_or(15.0)
+                / 100.0,
         )?;
         let fractional_stepover = if kind == "facing"
             && wanted.get("stepover_mm").is_none()
@@ -928,7 +1006,9 @@ impl CutContext<'_> {
             .as_f64()
             .or_else(|| target["diameter"].as_f64());
         let plastic_finish = self.preferences.full_depth_finish(self.job_material);
-        let full_depth_finish = plastic_finish && wanted.get("stepdown_mm").is_none();
+        let wall_stock_preparation = target["wall_stock_preparation"] == true;
+        let full_depth_finish =
+            plastic_finish && wanted.get("stepdown_mm").is_none() && !wall_stock_preparation;
         let outside_profile = operation.kind == "outside_profile";
         let mut cut = json!({
             "kind":kind,
@@ -1001,6 +1081,19 @@ impl CutContext<'_> {
         }
         if outside_profile && plastic_finish {
             settings.resolve("spring_passes", wanted, &json!(0), Value::Null);
+        }
+        if wall_stock_preparation {
+            // The incoming exterior stock can still span the cutter at a
+            // corner. Size this cleanup as a shallow cut with full engagement.
+            cut["engagement_woc_mm"] = json!(diameter(tool));
+            cut["axial_step_limit_mm"] = json!(diameter(tool) / 10.0);
+            let radial = self.preferences.finish_allowance.values().0;
+            settings.resolve(
+                "radial_allowance_mm",
+                wanted,
+                &Value::Null,
+                json!(radial.min(self.finish_tolerance_mm / 4.0)),
+            );
         }
         if outside_profile && full_depth_finish {
             let floor = cut["floor_z_mm"]
@@ -1103,6 +1196,7 @@ impl CutContext<'_> {
                     self.machine,
                     coolant,
                     0.0,
+                    0.0,
                 )
                 .is_ok()
             {
@@ -1148,7 +1242,37 @@ impl CutContext<'_> {
             // envelope. The solver still picks the stepdown and respects overrides.
             cut["axial_step_limit_mm"] =
                 json!(diameter(tool) * cutting::SOLID_ENTRY_ROUGHING_STEP_RATIO);
-            let (walls, floors) = self.preferences.finish_allowance.values();
+            cut["adaptive_rest"] = target["generated_rest"].clone();
+            let (mut walls, mut floors) = self.preferences.finish_allowance.values();
+            if target["tight_wall_stock"] == true {
+                // A rest cut prepares a closed wall and its floor together.
+                // Keep only a small local radial skin around the corners.
+                // Allow for tessellation before the wall tip's axial check.
+                let budget = chipwise_geom::tolerance::ToleranceBudget::roughing()
+                    .scaled_to(self.finish_tolerance_mm)
+                    .map_err(|error| error.to_string())?;
+                let tessellation =
+                    budget.share(chipwise_geom::tolerance::ToleranceStage::Tessellation);
+                walls = walls.min(self.finish_tolerance_mm / 4.0);
+                let wall_top = target["wall_top_z"].as_f64().unwrap_or(stock_top);
+                let wall_skin = floors.min(
+                    crate::engine::next_wall::DEFAULT_FLOOR_CLEARANCE_MM + self.finish_tolerance_mm
+                        - tessellation,
+                );
+                floors = if cut["floor_z_mm"].as_f64().is_some_and(|depth| {
+                    wall_top - depth - wall_skin > num(tool, "flute_length").unwrap_or(0.0)
+                }) {
+                    // At long reach, stay just above the bulk skin. The
+                    // floor finish removes it, and the rest cutter only
+                    // needs to clear taller stock left near the wall.
+                    floors + self.finish_tolerance_mm / 5.0
+                } else {
+                    // Size the cap from the adjoining modeled wall. The
+                    // stock linker separately verifies the full assembly
+                    // through the material remaining above that wall.
+                    wall_skin
+                };
+            }
             settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
             if target.get("roughing_pocket").is_none()
                 && target["roughing_bores"]
@@ -1326,6 +1450,7 @@ mod bore_tools {
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
+                    0.0,
                     0.0,
                 )
                 .unwrap();

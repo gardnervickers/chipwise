@@ -814,16 +814,20 @@ impl<'a> Raster<'a> {
         let last = ((a.max(b) + padding - self.origin) / self.spacing)
             .floor()
             .as_ivec2();
+        let padded_squared = padded * padded;
         for y in first.y..=last.y {
             for x in first.x..=last.x {
-                let point = self.node(x, y);
-                if capsule.distance_squared(point * self.scale) > padded * padded {
-                    continue;
-                }
                 let covered = self
                     .index(x, y)
                     .is_some_and(|i| self.signed[i] < -half_cell);
-                if !covered && self.exact_material(point) > -half_cell {
+                if covered {
+                    continue;
+                }
+                let point = self.node(x, y);
+                if capsule.distance_squared(point * self.scale) > padded_squared {
+                    continue;
+                }
+                if self.exact_material(point) > -half_cell {
                     return false;
                 }
             }
@@ -1044,10 +1048,18 @@ impl<'a> Raster<'a> {
         }
         let band = inner * inner..=outer * outer;
         for y in first.y..=last.y {
+            let row = if self.period.is_some() {
+                y.rem_euclid(self.size[1])
+            } else {
+                y
+            };
+            let offset = (row * self.size[0]) as usize;
             for x in first.x..=last.x {
-                let delta = (self.node(x, y) - from) * self.scale;
-                if band.contains(&delta.length_squared()) && self.value(x, y) > -guard {
-                    return true;
+                if self.signed[offset + x as usize] > -guard {
+                    let delta = (self.node(x, y) - from) * self.scale;
+                    if band.contains(&delta.length_squared()) {
+                        return true;
+                    }
                 }
             }
         }

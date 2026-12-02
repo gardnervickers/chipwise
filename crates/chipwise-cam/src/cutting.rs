@@ -739,7 +739,11 @@ fn calculate_cut(
             None,
         ),
         "contour" => (
-            depth.unwrap_or(reach).min(reach),
+            depth.unwrap_or(reach).min(reach).min(
+                operation["axial_step_limit_mm"]
+                    .as_f64()
+                    .unwrap_or(f64::INFINITY),
+            ),
             full_depth_finish.then_some(depth.unwrap_or(reach).min(reach)),
             None,
             Some(fixed_width.unwrap_or(0.3).min(diameter)),
@@ -788,6 +792,14 @@ fn calculate_cut(
         None
     };
     let long = long_roughing(&snapshot.tool, kind);
+    // Rest clearing around small corners can require a slender cutter at
+    // full setup reach. Keep the deflection constraint and give the solver
+    // a shallower axial envelope for that cut.
+    let max_doc = if long && operation["adaptive_rest"] == true {
+        max_doc.min(diameter * 0.10)
+    } else {
+        max_doc
+    };
     let authored_doc = operation["authored_stepdown_mm"].as_f64();
     let fixed_doc = authored_doc
         .map(|doc| doc.min(depth.unwrap_or(reach)))

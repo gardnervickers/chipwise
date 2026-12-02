@@ -21,6 +21,9 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
     };
     match kind {
         "facing" => "Face stock".into(),
+        "roughing" if geometry["generated_rest"] == true => {
+            z("Rough floor rest", &geometry["floor_z"])
+        }
         "roughing" => "Rough stock".into(),
         "flat_finish" => z(
             if geometry["floor_rest_tool"].is_string() {
@@ -57,6 +60,9 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "waterline_finish" => "Waterline surface finish".into(),
         "swarf_finish" => "Swarf flank finish".into(),
         "scallop_finish" => "Scallop surface finish".into(),
+        "outside_profile" if geometry["wall_stock_preparation"] == true => {
+            "Rough outside wall stock".into()
+        }
         "outside_profile" => "Mill outside profile".into(),
         "slot" => geometry["width"]
             .as_f64()

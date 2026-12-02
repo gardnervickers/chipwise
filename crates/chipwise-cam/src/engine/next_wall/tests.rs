@@ -3,7 +3,7 @@ use std::time::Instant;
 use chipwise_toolpath::MoveKind;
 
 use super::*;
-use crate::{Job, analyse_step, effective_tool_library, engine};
+use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
 
 const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
     (
@@ -72,7 +72,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     floor,
                     job.finish_tolerance_mm,
                 );
-                let plan = |stock: &engine::stock::JobStock| {
+                let plan = |operation: &Operation, stock: &engine::stock::JobStock| {
                     engine::run(
                         registry.planner(&operation.kind).unwrap(),
                         operation,
@@ -96,7 +96,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     )
                 };
                 let start = Instant::now();
-                let result = plan(&stock);
+                let result = plan(operation, &stock);
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let planned =
                     result.unwrap_or_else(|error| panic!("{sample}: {}: {error}", operation.name));
@@ -121,6 +121,9 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 let leftovers = readout["leftovers"].as_array().unwrap();
                 if (sample, operation.name.as_str()) == ("bracket", "Finish stepped shoulder Z-11")
                 {
+                    // The 12 mm open pocket needs clearance for an entry and exit.
+                    assert_eq!(path.tool.0, "em10");
+                    let radius = 5.0;
                     assert_eq!(leftovers.len(), 2, "{readout}");
                     for (leftover, y) in leftovers.iter().zip([48.0, 36.0]) {
                         assert!(
@@ -128,11 +131,30 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                             "{leftover}"
                         );
                         assert_eq!(leftover["xyz"], json!([33.0, y, -10.95]));
-                        assert_eq!(leftover["radiusMm"], 6.0);
+                        assert_eq!(leftover["radiusMm"], radius);
                         let remaining = leftover["remainingMm"].as_f64().unwrap();
-                        assert!((remaining - 6.0 * (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
+                        assert!((remaining - radius * (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
                     }
-                    assert!(path.spans.iter().any(|span| match span {
+                    let mut legacy = job.clone();
+                    legacy
+                        .operations
+                        .iter_mut()
+                        .find(|op| op.id == operation.id)
+                        .unwrap()
+                        .overrides
+                        .insert("tool".into(), json!("em12"));
+                    let legacy = crate::Planner::default()
+                        .plan_preview_with_registry(&part, legacy, &engine::NextRegistry::default())
+                        .unwrap();
+                    let legacy_wall = legacy
+                        .job
+                        .operations
+                        .iter()
+                        .find(|op| op.id == operation.id)
+                        .unwrap();
+                    let legacy_path = plan(legacy_wall, &stock).unwrap().path.unwrap();
+                    assert_eq!(legacy_path.tool.0, "em12");
+                    assert!(legacy_path.spans.iter().any(|span| match span {
                         Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
                             motion.kind == MoveKind::Lead
                                 && matches!(motion.curve, chipwise_geom::Curve3::Line { .. })
@@ -144,7 +166,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 }
                 if !checked_blank && sample == "bracket" && operation.name.ends_with("Z-18") {
                     let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
-                    let error = plan(&blank)
+                    let error = plan(operation, &blank)
                         .err()
                         .expect("An untouched pocket must refuse wall finishing");
                     let diagnostic = error.diagnostic(setup);
