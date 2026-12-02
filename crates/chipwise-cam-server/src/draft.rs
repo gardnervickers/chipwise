@@ -14,6 +14,7 @@ mod tool_library;
 use chipwise_cam::{
     Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin, OriginXY,
     OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    spec::{self, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -1272,32 +1273,13 @@ fn is_authored(op: &Operation) -> bool {
 }
 
 pub(crate) fn native_kind(kind: &str) -> &str {
-    match kind {
-        "face" => "facing",
-        "drill" | "peck" | "bore" => "holes",
-        "spot_drill" => "spot",
-        "tapping" => "tap",
-        "threadMill" | "thread_mill" => "thread",
-        "rough3d" | "adaptive" | "pocket" | "pocket_roughing" => "roughing",
-        "rest_pocket" => "rest",
-        "restRough" | "rest-rough" => "rest_rough",
-        "parallel" | "finish_3d" => "parallel_finish",
-        "contour" | "profile" => "outside_profile",
-        "wallFinish" => "wall_finish",
-        "flatFinish" | "floor_finish" | "finish" => "flat_finish",
-        "waterline" => "waterline_finish",
-        "swarf" => "swarf_finish",
-        "scallop" => "scallop_finish",
-        "chamfer" | "deburr" => "edge_chamfer",
-        kind => kind,
-    }
+    spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind)
 }
 
 pub(crate) fn is_finish_setting(key: &str) -> bool {
-    matches!(
-        key,
-        "boundary" | "containment" | "avoid" | "height" | "slopeMin" | "slopeMax"
-    )
+    fields::FINISH_LIMITS
+        .iter()
+        .any(|setting| setting.client == key)
 }
 
 // An authored override replaces the underlying native value. Preserve both
@@ -1351,11 +1333,11 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
         edit.tool_id = None;
         op.overrides.remove("tool");
     }
-    if matches!(
-        key,
-        "holdingTabs" | "tabCount" | "tabWidth" | "tabHeight" | "tabPlacement" | "tabPositions"
-    ) {
-        op.overrides.remove("tabs");
+    if fields::HOLDING_TABS
+        .iter()
+        .any(|setting| setting.client == key)
+    {
+        op.overrides.remove(fields::TABS.native);
     }
     if is_finish_setting(key) {
         op.overrides.retain(|native, _| client_param(native) != key);
@@ -1395,35 +1377,39 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             op.overrides.insert(property.into(), value);
         }
     }
-    if supports_parameter(&op.kind, "tabs") {
-        match edit.params.get("holdingTabs").and_then(Value::as_bool) {
+    if supports_parameter(&op.kind, fields::TABS.native) {
+        match edit
+            .params
+            .get(fields::TABS.client)
+            .and_then(Value::as_bool)
+        {
             Some(true) => {
                 let placement = edit
                     .params
-                    .get("tabPlacement")
+                    .get(fields::TAB_PLACEMENT.client)
                     .and_then(Value::as_str)
                     .unwrap_or("auto");
                 let mut tabs = json!({
-                    "width":edit.params.get("tabWidth").cloned().unwrap_or(json!(3)),
-                    "height":edit.params.get("tabHeight").cloned().unwrap_or(json!(1)),
-                    "placement":placement,
+                    (fields::TAB_WIDTH.native):edit.params.get(fields::TAB_WIDTH.client).cloned().unwrap_or(json!(3)),
+                    (fields::TAB_HEIGHT.native):edit.params.get(fields::TAB_HEIGHT.client).cloned().unwrap_or(json!(1)),
+                    (fields::TAB_PLACEMENT.native):placement,
                 });
-                if let Some(count) = edit.params.get("tabCount") {
-                    tabs["count"] = count.clone();
+                if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
+                    tabs[fields::TAB_COUNT.native] = count.clone();
                 } else if placement == "auto" {
-                    tabs["count"] = json!(4);
+                    tabs[fields::TAB_COUNT.native] = json!(4);
                 }
                 if placement != "auto" {
-                    tabs["positions"] = edit
+                    tabs[fields::TAB_POSITIONS.native] = edit
                         .params
-                        .get("tabPositions")
+                        .get(fields::TAB_POSITIONS.client)
                         .cloned()
                         .unwrap_or(json!([]));
                 }
-                op.overrides.insert("tabs".into(), tabs);
+                op.overrides.insert(fields::TABS.native.into(), tabs);
             }
             Some(false) => {
-                op.overrides.insert("tabs".into(), Value::Null);
+                op.overrides.insert(fields::TABS.native.into(), Value::Null);
             }
             None => {}
         }
@@ -1459,19 +1445,20 @@ pub(crate) fn awaiting_param(
 ) -> bool {
     if is_finish_setting(client_param(key))
         || value.is_null()
-        || key == "dwell" && value.as_f64() == Some(0.)
+        || key == fields::DWELL.client && value.as_f64() == Some(0.)
     {
         return false;
     }
-    if matches!(
-        key,
-        "holdingTabs" | "tabCount" | "tabWidth" | "tabHeight" | "tabPlacement" | "tabPositions"
-    ) {
-        return all.get("holdingTabs") == Some(&json!(true)) && !supports_parameter(kind, "tabs");
+    if fields::HOLDING_TABS
+        .iter()
+        .any(|setting| setting.client == key)
+    {
+        return all.get(fields::TABS.client) == Some(&json!(true))
+            && !supports_parameter(kind, fields::TABS.native);
     }
     native_param(kind, key).is_none()
-        || key == "strategy"
-            && (value == "adaptive" && !supports_parameter(kind, "max_engagement_pct")
+        || key == fields::STRATEGY.client
+            && (value == "adaptive" && !supports_parameter(kind, fields::ENGAGEMENT.native)
                 || value == "rest")
 }
 
@@ -1501,95 +1488,16 @@ fn engine_kind(kind: &str) -> Option<&'static Value> {
         .find(|operation| operation["id"] == kind && operation["available"] != false)
 }
 
-const PARAMETERS: &[(&str, &str)] = &[
-    ("feed", "feed_mm_min"),
-    ("rpm", "spindle_rpm"),
-    ("stickout", "stickout_mm"),
-    ("plunge", "plunge_mm_min"),
-    ("stepdown", "stepdown_mm"),
-    ("stepover", "stepover_mm"),
-    ("roughingStepdown", "roughing_stepdown_mm"),
-    ("roughingStepover", "roughing_stepover_mm"),
-    ("roughingFeed", "roughing_feed_mm_min"),
-    ("peck", "peck_mm"),
-    ("boreFinishAllowance", "bore_finish_allowance_mm"),
-    ("leaveWalls", "radial_allowance_mm"),
-    ("leaveFloors", "bottom_allowance_mm"),
-    ("strategy", "strategy"),
-    ("radialPasses", "radial_passes"),
-    ("springPasses", "spring_passes"),
-    ("ra", "surface_finish_ra"),
-    ("radialEngagementPct", "max_engagement_pct"),
-    ("chipClearance", "chip_clearance"),
-    ("passAngle", "pass_angle_deg"),
-    ("linking", "linking"),
-    ("boundaryCleanup", "boundary_cleanup"),
-    ("cutDirection", "cut_direction"),
-    ("clearance", "clearance_z_mm"),
-    ("pattern", "pattern"),
-    ("chamferWidth", "width_mm"),
-    ("angle", "angle_deg"),
-    ("finishStrategy", "finish_strategy"),
-    ("floorZ", "floor_z_mm"),
-    ("totalDepth", "total_depth_mm"),
-    ("slopeMin", "slope_from_deg"),
-    ("slopeMax", "slope_to_deg"),
-    ("floorOffset", "floor_offset_mm"),
-    ("maxSegment", "max_segment_mm"),
-    ("maxFanning", "max_fanning_deg_per_mm"),
-    ("maxTilt", "max_tilt_deg"),
-    ("nearRuledTolerance", "near_ruled_tolerance_mm"),
-    ("tapMode", "tap_mode"),
-    ("threadDirection", "thread_direction"),
-    ("threadHand", "thread_hand"),
-    ("pitch", "pitch_mm"),
-    ("depthZ", "depth_z_mm"),
-    ("holeEntryZ", "hole_entry_z_mm"),
-    ("boreEntryZ", "bore_entry_z_mm"),
-    ("modelBoreEndZ", "model_bore_end_z_mm"),
-    ("modelBoreDepth", "model_bore_depth_mm"),
-    ("modelTipLimitZ", "model_tip_limit_z_mm"),
-    ("drillPointAngle", "drill_point_angle_deg"),
-    ("drillTipLength", "drill_tip_length_mm"),
-    ("drillTipZ", "drill_tip_z_mm"),
-    ("drillDepth", "drill_depth_mm"),
-    ("fullDiameterDepth", "full_diameter_depth_mm"),
-    ("depthReference", "depth_reference"),
-    ("breakthrough", "breakthrough_mm"),
-    ("compensation", "compensation"),
-    ("leadInType", "lead_in_type"),
-    ("leadInSize", "lead_in_mm"),
-    ("leadOutType", "lead_out_type"),
-    ("leadOutSize", "lead_out_mm"),
-    ("profileStart", "start_point"),
-    ("containment", "containment"),
-    ("boundary", "boundary"),
-    ("avoid", "avoid"),
-    ("height", "height"),
-    ("restSource", "rest_source"),
-    ("referenceDiameter", "reference_diameter_mm"),
-    ("referenceCornerRadius", "reference_corner_radius_mm"),
-    ("referenceAllowance", "reference_allowance_mm"),
-    ("restTolerance", "rest_tolerance_mm"),
-    ("restOverlap", "rest_overlap_mm"),
-    ("minRestVolume", "minimum_rest_volume_mm3"),
-    ("stockToLeave", "stock_to_leave_mm"),
-    ("restSlope", "rest_slope_deg"),
-    ("offsetPasses", "offset_passes"),
-];
-
 pub fn client_param(key: &str) -> &str {
-    PARAMETERS
-        .iter()
-        .find_map(|(client, native)| (*native == key).then_some(*client))
-        .unwrap_or(key)
+    fields::mapped()
+        .find(|setting| setting.native == key)
+        .map_or(key, |setting| setting.client)
 }
 
 pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
-    let parameter = PARAMETERS
-        .iter()
-        .find_map(|(client, native)| (*client == key || *native == key).then_some(*native))?;
-    supports_parameter(kind, parameter).then_some(parameter)
+    let setting =
+        fields::mapped().find(|setting| setting.client == key || setting.native == key)?;
+    supports_parameter(kind, setting.native).then_some(setting.native)
 }
 
 pub(crate) fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
@@ -1623,226 +1531,110 @@ fn profile_start_xy(point: &str) -> Option<[f64; 2]> {
 }
 
 pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String> {
-    let key = client_param(key);
-    if key == "strategy" {
-        if !matches!(
-            value.as_str(),
-            Some("adaptive" | "pocket" | "offset" | "zigzag" | "raster" | "automatic" | "rest")
-        ) {
-            return Some("Choose a supported strategy.".into());
+    let field = fields::by_client(client_param(key)).filter(|field| field.server_validates)?;
+    let kind = field.kind;
+    match kind {
+        ValueKind::Text => return None,
+        ValueKind::Bool(message) => return (!value.is_boolean()).then(|| message.into()),
+        ValueKind::Choice(choices) => {
+            return (!value.as_str().is_some_and(|v| choices.contains(&v))).then(|| {
+                field.choice_error.map_or_else(
+                    || format!("Choose one of {}.", choices.join(", ")),
+                    String::from,
+                )
+            });
         }
-        return None;
-    }
-    if key == "holdingTabs" {
-        return (!value.is_boolean()).then(|| "Choose whether to leave holding tabs.".into());
-    }
-    if key == "chipClearance" {
-        return (!value.is_boolean())
-            .then(|| "Choose whether to retract for chip clearance.".into());
-    }
-    if key == "boundaryCleanup" {
-        return (!value.is_boolean())
-            .then(|| "Choose whether to include a boundary cleanup pass.".into());
-    }
-    let choices: Option<&[&str]> = match key {
-        "tapMode" => Some(&[
-            "rigid",
-            "floating",
-            "floating_holder",
-            "threadMill",
-            "manual",
-        ]),
-        "threadDirection" => Some(&["bottom_up", "top_down"]),
-        "threadHand" => Some(&["right", "left"]),
-        "finishStrategy" => Some(&["automatic", "parallel", "waterline", "scallop"]),
-        "restSource" => Some(&["in_process", "reference_tool"]),
-        "pattern" => Some(&["parallel", "zigzag", "offset", "offset-outside-in"]),
-        "cutDirection" => Some(&["climb", "conventional"]),
-        "compensation" => Some(&["computer", "wear"]),
-        "linking" => Some(&["one-way", "oneWay", "zigzag"]),
-        "tabPlacement" => Some(&["auto", "positions", "pick", "typed"]),
-        "leadInType" | "leadOutType" => Some(&["arc", "arc_with_line", "line", "none"]),
-        _ => None,
-    };
-    if let Some(choices) = choices {
-        return (!value.as_str().is_some_and(|v| choices.contains(&v)))
-            .then(|| format!("Choose one of {}.", choices.join(", ")));
-    }
-    if key == "tabPositions" {
-        if value.as_array().is_none_or(|items| {
-            items
-                .iter()
-                .any(|item| array_numbers::<2>(item, "tab position").is_err())
-        }) {
-            return Some("Each tab position must contain X and Y.".into());
+        ValueKind::TabPositions => {
+            return value
+                .as_array()
+                .is_none_or(|items| {
+                    items
+                        .iter()
+                        .any(|item| array_numbers::<2>(item, "tab position").is_err())
+                })
+                .then(|| "Each tab position must contain X and Y.".into());
         }
-        return None;
-    }
-    if matches!(key, "slopeMin" | "slopeMax" | "restSlope") {
-        return (!value.is_null()
-            && !value
-                .as_f64()
-                .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
-        .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
-    }
-    if key == "containment" {
-        if value.is_null() {
-            return None;
+        ValueKind::Slope => {
+            return (!value.is_null()
+                && !value
+                    .as_f64()
+                    .is_some_and(|angle| (0.0..=90.0).contains(&angle)))
+            .then(|| "Finishing slope must be between 0 and 90 degrees.".into());
         }
-        let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
-        return (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
-            .then(|| "Containment needs ordered X and Y bounds.".into());
+        ValueKind::Containment => {
+            if value.is_null() {
+                return None;
+            }
+            let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
+            return (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
+                .then(|| "Containment needs ordered X and Y bounds.".into());
+        }
+        ValueKind::ProfileStart => {
+            return match value.as_str() {
+                Some("auto") => None,
+                Some(point) if profile_start_xy(point).is_some() => None,
+                _ if array_numbers::<2>(value, "profile start").is_ok() => None,
+                _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
+            };
+        }
+        ValueKind::Positive
+        | ValueKind::NonNegative
+        | ValueKind::Signed
+        | ValueKind::Whole { .. }
+        | ValueKind::Percent
+        | ValueKind::TabCount { .. } => {}
     }
-    if key == "profileStart" {
-        return match value.as_str() {
-            Some("auto") => None,
-            Some(point) if profile_start_xy(point).is_some() => None,
-            _ if array_numbers::<2>(value, "profile start").is_ok() => None,
-            _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
-        };
-    }
-    let allows_zero = matches!(
-        key,
-        "peck"
-            | "peck_mm"
-            | "dwell"
-            | "passAngle"
-            | "springPasses"
-            | "spring_passes"
-            | "boreFinishAllowance"
-            | "leaveWalls"
-            | "leaveFloors"
-            | "radial_allowance_mm"
-            | "bottom_allowance_mm"
-            | "breakthrough"
-            | "offsetPasses"
-            | "referenceCornerRadius"
-            | "referenceAllowance"
-            | "restOverlap"
-            | "minRestVolume"
-            | "stockToLeave"
-            | "floorOffset"
-            | "maxTilt"
-    );
-    let signed = matches!(
-        key,
-        "clearance"
-            | "clearance_z_mm"
-            | "depthZ"
-            | "floorZ"
-            | "floor_z_mm"
-            | "retract"
-            | "passAngle"
-            | "tipOffset"
-            | "retractR"
-    );
-    let numeric = allows_zero
-        || signed
-        || matches!(
-            key,
-            "feed"
-                | "feed_mm_min"
-                | "rpm"
-                | "spindle_rpm"
-                | "plunge"
-                | "plunge_mm_min"
-                | "stepdown"
-                | "stepdown_mm"
-                | "stepover"
-                | "stepover_mm"
-                | "roughingStepdown"
-                | "roughingStepover"
-                | "roughingFeed"
-                | "stepoverPct"
-                | "radialEngagementPct"
-                | "radialPasses"
-                | "radial_passes"
-                | "stickout"
-                | "lead"
-                | "leadInSize"
-                | "leadOutSize"
-                | "ra"
-                | "depth"
-                | "tabCount"
-                | "tabWidth"
-                | "tabHeight"
-                | "chamferWidth"
-                | "angle"
-                | "passes"
-                | "finishPasses"
-                | "finishStepdown"
-                | "totalDepth"
-                | "referenceDiameter"
-                | "restTolerance"
-                | "maxSegment"
-                | "maxFanning"
-                | "nearRuledTolerance"
-        );
-    if !numeric {
-        return None;
-    }
-    let Ok(value) = number(value, key) else {
+
+    let Ok(value) = number(value, field.client) else {
         return Some("Enter a finite number.".into());
     };
-    if (!signed && value < 0.) || (!signed && !allows_zero && value == 0.) {
-        return Some(
-            if allows_zero {
-                "Enter zero or a positive number."
-            } else {
-                "Enter a positive number."
-            }
-            .into(),
-        );
+    let allows_zero = matches!(
+        kind,
+        ValueKind::NonNegative | ValueKind::Whole { allows_zero: true }
+    );
+    if kind != ValueKind::Signed {
+        if allows_zero && value < 0. {
+            return Some("Enter zero or a positive number.".into());
+        }
+        if !allows_zero && value <= 0. {
+            return Some("Enter a positive number.".into());
+        }
     }
-    if matches!(
-        key,
-        "tabCount"
-            | "offsetPasses"
-            | "passes"
-            | "finishPasses"
-            | "radialPasses"
-            | "radial_passes"
-            | "springPasses"
-            | "spring_passes"
-    ) && value.fract() != 0.
-    {
+    if matches!(kind, ValueKind::Whole { .. } | ValueKind::TabCount { .. }) && value.fract() != 0. {
         return Some("Enter a whole number.".into());
     }
-    if matches!(key, "radialEngagementPct" | "stepoverPct") && value > 100. {
+    if kind == ValueKind::Percent && value > 100. {
         return Some("Enter a percentage up to 100.".into());
     }
-    if key == "tabCount" && value > 256. {
-        return Some("Enter a tab count up to 256.".into());
+    if let ValueKind::TabCount { max } = kind
+        && value > f64::from(max)
+    {
+        return Some(format!("Enter a tab count up to {max}."));
+    }
+
+    if !matches!(field.unit, Unit::MmPerMin | Unit::Rpm) {
+        return None;
     }
     let machine = &settings["machine"];
     let profile = machine["profileId"]
         .as_str()
         .and_then(|id| cutting::machine_profile(id).ok());
-    if matches!(
-        key,
-        "feed" | "feed_mm_min" | "plunge" | "plunge_mm_min" | "roughingFeed"
-    ) && machine["maxFeed"]
+    if field.unit == Unit::MmPerMin {
+        return machine["maxFeed"]
+            .as_f64()
+            .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
+            .is_some_and(|max| value > max)
+            .then(|| "The requested feed exceeds the machine's maximum feed.".into());
+    }
+    let min = machine["rpmMin"]
         .as_f64()
-        .or_else(|| profile.as_ref().map(|p| p.max_feed_mm_min))
-        .is_some_and(|max| value > max)
-    {
-        return Some("The requested feed exceeds the machine's maximum feed.".into());
-    }
-    if matches!(key, "rpm" | "spindle_rpm") {
-        let min = machine["rpmMin"]
-            .as_f64()
-            .or_else(|| profile.as_ref().map(|p| p.min_rpm))
-            .unwrap_or(0.);
-        let max = machine["rpmMax"]
-            .as_f64()
-            .or_else(|| profile.as_ref().map(|p| p.max_rpm))
-            .unwrap_or(f64::MAX);
-        if value < min.max(1.) || value > max {
-            return Some(format!(
-                "Enter a spindle speed between {} and {max} RPM.",
-                min.max(1.)
-            ));
-        }
-    }
-    None
+        .or_else(|| profile.as_ref().map(|p| p.min_rpm))
+        .unwrap_or(0.)
+        .max(1.);
+    let max = machine["rpmMax"]
+        .as_f64()
+        .or_else(|| profile.as_ref().map(|p| p.max_rpm))
+        .unwrap_or(f64::MAX);
+    (value < min || value > max)
+        .then(|| format!("Enter a spindle speed between {min} and {max} RPM."))
 }
