@@ -9,6 +9,67 @@ const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 
 const MANIFOLD: &[u8] = include_bytes!("../../../../cam/samples/manifold.step");
 
+#[tokio::test]
+async fn mold_flip_contour_picker_resolves_outer_edges_and_walls() {
+    let job = Job::sample("mold").await;
+    let initial = job.plan(1).await;
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"side":"bottom","fixture":"vise"}),
+            rev(&initial),
+        )
+        .await;
+    let plan = job.plan(rev(&added)).await;
+    let flip = plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["wcs"] == "G55")
+        .expect("flipped mold setup");
+    let setup = flip["id"].as_str().unwrap();
+    let features = get(&job.path(&format!("/features?setup={setup}"))).await;
+    let features = features.as_array().unwrap();
+    let ids = |kind: &str, tag| {
+        let mut ids = features
+            .iter()
+            .filter(|feature| {
+                feature["kind"] == kind && feature["tags"].as_array().unwrap().contains(&json!(tag))
+            })
+            .map(|feature| feature["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    };
+    let outer = ids("edge", "outer");
+    assert_eq!(outer, ["edge-35", "edge-42", "edge-43", "edge-59"]);
+    assert_eq!(ids("edge", "contour-edge"), outer);
+    let top = ids("edge", "top");
+    assert!(outer.iter().all(|id| top.contains(id)));
+    let walls = ids("face", "outer-wall");
+    assert_eq!(walls, ["face-11", "face-12", "face-24", "face-9"]);
+
+    let contour = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"contour", "setup":setup, "targets":{"filter":"allOuterTopEdges"}}),
+            rev(&plan),
+        )
+        .await;
+    assert_eq!(contour["op"]["resolvedTargets"]["edges"], json!(outer));
+    let path = format!("/ops/{}", contour["op"]["id"].as_str().unwrap());
+    let mut revision = rev(&contour);
+    for (key, picks) in [("edges", outer), ("faces", walls)] {
+        let retargeted = job
+            .edit("PATCH", &path, json!({"targets":{(key):picks}}), revision)
+            .await;
+        assert_eq!(retargeted["op"]["targets"][key], json!(picks));
+        revision = rev(&retargeted);
+    }
+}
+
 fn assert_default_holes_generated(snapshot: &Value) {
     for op in ops(snapshot).filter(|op| {
         matches!(

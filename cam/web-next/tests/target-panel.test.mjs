@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { targetControls, targetDraft, targetPatch, targetRow } from '../target-panel.js';
+import { featuresPanel, targetControls, targetDraft, targetPatch, targetRow } from '../target-panel.js';
 
 const state = {features:[
   {id:'face-1',kind:'face',name:'Top',tags:['top']},
@@ -39,6 +39,18 @@ test('clearing automatic contour walls leaves the existing selection at its defa
   const initial = targetDraft(state,op,'walls');
   const panel = {...targetRow(state,op,'contour'),initial,draft:{},clearRequested:true};
   assert.equal(targetPatch(panel),null);
+});
+
+test('the contour picker lists setup-local rim edges and their outer walls', () => {
+  const active = {features:[...state.features,
+    {id:'edge-3',kind:'edge',name:'Contour rim',tags:['outer','contour-edge']},
+    {id:'face-4',kind:'face',name:'Planar face',tags:['outer-wall']}]};
+  const edges = featuresPanel(active,{},'allOuterTopEdges','','contour');
+  assert.match(edges,/data-bind="target-row:edge-3"/);
+  assert.doesNotMatch(edges,/data-bind="target-row:(edge-2|face-)/);
+  const walls = featuresPanel(active,{},'outerContourWalls','','contour');
+  assert.match(walls,/data-bind="target-row:face-4"/);
+  assert.doesNotMatch(walls,/data-bind="target-row:(face-1|edge-2)"/);
 });
 
 test('native face and edge IDs from saved edits match picker IDs', () => {

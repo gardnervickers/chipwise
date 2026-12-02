@@ -2552,6 +2552,15 @@ fn plan_impl(
         }
         // Chamfers follow the outside profile, which prepares the outer
         // wall below the edges they break.
+        let mut exterior_contour = None;
+        if opposite_profile && let (Some(mesh), Some(profile)) = (mesh, outside_profile.as_mut()) {
+            let (_, [_, _, part_top]) =
+                bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
+            let edge_ids =
+                operation_geometry::exterior_contour_edges(mesh, frame, &faces, profile, part_top);
+            profile["contour_edge_ids"] = json!(edge_ids);
+            exterior_contour = Some(json!({"edges":edge_ids,"faces":profile["target_faces"]}));
+        }
         ops.extend(outside_profile);
         if let (Some(mesh), Some(triangles)) = (mesh, triangles.as_deref()) {
             let chamfers =
@@ -2587,6 +2596,9 @@ fn plan_impl(
         if opposite_profile {
             setup.insert("opposite_profile".into(), json!(true));
         }
+        if let Some(contour) = exterior_contour {
+            setup.insert("exterior_contour".into(), contour);
+        }
         frame.describe(&mut setup);
         let edge_labels = ops
             .iter()
@@ -2614,10 +2626,21 @@ fn plan_impl(
                 Value::Object(hole_edge_diameters),
             );
         }
+        let mut seen_edges = std::collections::HashSet::new();
         let exterior_edge_ids: Vec<_> = ops
             .iter()
-            .filter(|op| op["target_filter"] == "allOuterTopEdges")
-            .flat_map(|op| op["edge_ids"].as_array().into_iter().flatten())
+            .flat_map(|op| {
+                let ids = if op["target_filter"] == "allOuterTopEdges" {
+                    &op["edge_ids"]
+                } else {
+                    &op["contour_edge_ids"]
+                };
+                ids.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+            })
+            .filter(|id| seen_edges.insert(*id))
             .collect();
         if !exterior_edge_ids.is_empty() {
             setup.insert("outer_top_edge_ids".into(), json!(exterior_edge_ids));
