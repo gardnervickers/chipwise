@@ -1936,7 +1936,14 @@ fn normalize_operations(
             entries.push((operation, geometry));
         }
         if let Some(tools) = tools {
-            let targets = automatic_floor_rest(&entries, document, part, tools, &job.prefs);
+            let targets = automatic_floor_rest(
+                &entries,
+                document,
+                part,
+                tools,
+                &job.prefs,
+                job.finish_tolerance_mm,
+            );
             for (order, mut geometry) in targets {
                 let target_id = operation_id(&id, "roughing-rest", &geometry);
                 let saved = authored.remove(&target_id);
@@ -2082,6 +2089,7 @@ fn automatic_floor_rest(
     part: &Part,
     tools: &job::Library<'_>,
     prefs: &JobPreferences,
+    tolerance: f64,
 ) -> Vec<(Option<u32>, Value)> {
     let Some((rougher, _)) = entries.iter().find(|(operation, target)| {
         operation.enabled
@@ -2115,6 +2123,27 @@ fn automatic_floor_rest(
         })
         .filter_map(|(operation, target)| {
             let floor = target["flat_levels"][0]["z"].as_f64()?;
+            let floor_faces = target["target_faces"]
+                .as_array()
+                .filter(|faces| !faces.is_empty());
+            let picked_rougher = entries
+                .iter()
+                .filter(|(op, geometry)| {
+                    op.enabled
+                        && strategy_targets::is_roughing(&op.kind)
+                        && op.order < operation.order
+                        && op.orientation.is_none()
+                        && !geometry["roughing_region"].is_null()
+                        && geometry["selected_floor_z"].as_f64() == Some(floor)
+                        && geometry["roughing_bores"].is_null()
+                        && floor_faces
+                            .zip(geometry["target_faces"].as_array())
+                            .is_some_and(|(floor, picked)| {
+                                floor.iter().all(|face| picked.contains(face))
+                            })
+                })
+                .max_by_key(|(op, _)| op.order)
+                .map(|(op, _)| op);
             let mut tight_wall_stock = false;
             let mut wall_limit: Option<f64> = None;
             let mut wall_top: Option<f64> = None;
@@ -2181,7 +2210,13 @@ fn automatic_floor_rest(
                 // At a right-angle corner, two stock allowances displace the
                 // rougher centre diagonally from the reference finish sweep.
                 // A larger radius gap keeps that sweep inside the cleared area.
-                let radius_gap = allowance / (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+                // Keep a gap for the planning reserve when the pick left no wall stock.
+                let corner_stock = picked_rougher
+                    .and_then(|op| op.overrides.get("radial_allowance_mm"))
+                    .and_then(Value::as_f64)
+                    .filter(|&picked| picked >= 0.0 && picked < allowance)
+                    .map_or(allowance, |picked| (picked + tolerance).min(allowance));
+                let radius_gap = corner_stock / (1.0 - std::f64::consts::FRAC_1_SQRT_2);
                 finish_diameter.map(|finish| finish - 2.0 * radius_gap)
             } else {
                 wall_limit.zip(finish_diameter).and_then(|(limit, finish)| {
@@ -2201,6 +2236,15 @@ fn automatic_floor_rest(
             rest["tight_wall_stock"] =
                 json!(tight_wall_stock || adjoining_wall && rest["bore_mouths_included"] == true);
             rest["wall_top_z"] = json!(wall_top);
+            if let Some(picked) = picked_rougher {
+                // A rest cut following a picked rougher must be able to reach
+                // the smaller remnants left at that operation's allowances.
+                for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
+                    if let Some(allowance) = picked.overrides.get(field) {
+                        rest["preceding_roughing_allowance"][field] = allowance.clone();
+                    }
+                }
+            }
             Some((operation.order, rest))
         })
         .collect()

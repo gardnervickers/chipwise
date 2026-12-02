@@ -6,6 +6,7 @@ use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
+use super::spec::params::{FEED, FLOOR_Z, PLUNGE, Param, SPINDLE_RPM, STEPDOWN};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 pub(super) struct Planner;
@@ -24,24 +25,23 @@ impl NextPlanner for Planner {
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Select a cutter for this trace".into()))?;
         let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
-        let number = |key: &str| {
-            operation
-                .overrides
-                .get(key)
-                .and_then(Value::as_f64)
-                .or_else(|| operation.params[key]["value"].as_f64())
-                .or_else(|| calculated[key].as_f64())
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| invalid(format!("Trace requires a finite {key}")))
+        let number = |param: &Param<f64>| {
+            param
+                .first_number([
+                    operation.overrides.get(param.key()),
+                    param.get_resolved(&operation.params),
+                    param.get(calculated),
+                ])
+                .ok_or_else(|| invalid(format!("Trace requires a finite {}", param.key())))
         };
         let points: Vec<[f64; 2]> = serde_json::from_value(input.geometry["points"].clone())
             .map_err(|error| invalid(format!("Trace guide points: {error}")))?;
         let guide = Polyline2::new(points.into_iter().map(Point2::from_array).collect())
             .map_err(|error| invalid(error.to_string()))?;
-        let final_level = number("floor_z_mm")?;
-        let feed = number("feed_mm_min")?;
-        let plunge = number("plunge_mm_min")?;
-        let rpm = number("spindle_rpm")?;
+        let final_level = number(&FLOOR_Z)?;
+        let feed = number(&FEED)?;
+        let plunge = number(&PLUNGE)?;
+        let rpm = number(&SPINDLE_RPM)?;
         if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
             return Err(invalid(
                 "Trace feeds and spindle speed must be positive".into(),
@@ -51,7 +51,7 @@ impl NextPlanner for Planner {
             path: TracePath::Continuous(guide),
             start_level: input.geometry["top_z"].as_f64().unwrap_or(final_level),
             final_level,
-            stepdown: number("stepdown_mm")?,
+            stepdown: number(&STEPDOWN)?,
             cut_feed_mm_min: feed,
         };
         let mut planned = chain(
@@ -85,3 +85,6 @@ impl NextPlanner for Planner {
         Ok(planned)
     }
 }
+
+#[cfg(test)]
+pub(super) mod params_tests;

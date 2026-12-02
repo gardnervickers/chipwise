@@ -56,6 +56,7 @@ pub struct StockContour<'a> {
     profile: &'a Contour,
     cutting: StockCutting,
     feeds: Option<(f64, f64)>,
+    ramped_entries: bool,
     report: OnceLock<StockReport>,
 }
 
@@ -70,11 +71,24 @@ impl StockContour<'_> {
         self.feeds = Some((finish, ramp));
         self
     }
+
+    /// Ramp on the same cutter track when clipped entries cannot be linked.
+    pub fn with_ramped_entries(&self) -> Self {
+        Self {
+            profile: self.profile,
+            cutting: self.cutting,
+            feeds: self.feeds,
+            ramped_entries: true,
+            report: OnceLock::new(),
+        }
+    }
 }
 
 impl Pattern for StockContour<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        let (mut prepared, report) = self.profile.prepare_with_stock(ctx, self.cutting)?;
+        let (mut prepared, report) =
+            self.profile
+                .prepare_with_stock(ctx, self.cutting, self.ramped_entries)?;
         if let Some((finish, ramp)) = self.feeds.filter(|_| report.rough_rings > 0) {
             for pass in &mut prepared.passes {
                 if let Pass::Chart { path, .. } = pass {
@@ -106,6 +120,7 @@ impl Contour {
             profile: self,
             cutting,
             feeds: None,
+            ramped_entries: false,
             report: OnceLock::new(),
         }
     }
@@ -114,6 +129,7 @@ impl Contour {
         &self,
         ctx: &PatternCtx<'_>,
         cutting: StockCutting,
+        ramped_entries: bool,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
             self.prepare(ctx).map(|prepared| {
@@ -382,6 +398,11 @@ impl Contour {
                                     .map_err(geometry_error)?
                             };
                             if let Some(access) = access {
+                                let access = if ramped_entries {
+                                    ring.path.clone()
+                                } else {
+                                    access
+                                };
                                 let pass = rough_pass(
                                     self,
                                     boundary,
@@ -443,21 +464,20 @@ impl Contour {
                         *projection = Some(Projection::CheckOnlyAnalytic);
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
-                        if path.depths.is_none() {
-                            if let Some(access) =
-                                clip_ring(&ring, &incoming.region, entry_clearance, tol)
-                                    .map_err(geometry_error)?
-                            {
-                                if access.is_closed() && info.wear.is_none() {
-                                    add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
-                                        .map_err(geometry_error)?;
-                                } else {
-                                    path.segments = access.segments().to_vec();
-                                }
-                            }
-                        } else if info.wear.is_none() {
+                        if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
                             add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
                                 .map_err(geometry_error)?;
+                        } else if path.depths.is_none()
+                            && let Some(access) =
+                                clip_ring(&ring, &incoming.region, entry_clearance, tol)
+                                    .map_err(geometry_error)?
+                        {
+                            if access.is_closed() && info.wear.is_none() {
+                                add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
+                                    .map_err(geometry_error)?;
+                            } else {
+                                path.segments = access.segments().to_vec();
+                            }
                         }
                     }
                 }
