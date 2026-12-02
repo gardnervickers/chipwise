@@ -59,10 +59,15 @@ export class Scrubber {
       d += ` L${L.at(-1)[1]} 36 Z`;
       $('#burn', this.bar).setAttribute('d', d);
     }
-    // Label every op when they fit, otherwise every few.
-    const every = Math.max(1, Math.ceil(spans.length/28));
-    $('#ticks', this.bar).innerHTML = spans.map((s, k) => k % every ? '' :
-      `<span style="left:${((L[k][0]+L[k][1])/2/W*100).toFixed(2)}%">${h(names.get(s.op)?.n ?? k+1)}</span>`).join('');
+    // Label an op only where its number clears the last label drawn.
+    const MIN = 26;
+    let last = -Infinity;
+    $('#ticks', this.bar).innerHTML = spans.map((s, k) => {
+      const mid = (L[k][0]+L[k][1])/2;
+      if (mid - last < MIN) return '';
+      last = mid;
+      return `<span style="left:${(mid/W*100).toFixed(2)}%">${h(names.get(s.op)?.n ?? k+1)}</span>`;
+    }).join('');
   }
 
   xAt(t) {

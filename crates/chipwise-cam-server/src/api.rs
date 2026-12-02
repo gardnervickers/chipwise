@@ -743,6 +743,7 @@ async fn mutate(
         let needs_plan = match edit.action {
             "accept" => true,
             "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
+            "batch" => workbench::batch_needs_plan(&edit.body),
             _ => false,
         };
         if state.working && (needs_plan || state.part.is_none()) {
@@ -820,6 +821,12 @@ async fn mutate(
                 draft = target.clone();
                 json!({"label":label})
             }
+            "batch" => workbench::apply_batch(&mut draft, &edit.body, state.current_plan(), &part)
+                .map_err(|error| {
+                    let labels =
+                        presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
+                    ApiError::invalid(labels.text(&error))
+                })?,
             action => draft
                 .edit(
                     action,

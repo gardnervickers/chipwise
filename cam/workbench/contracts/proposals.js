@@ -41,7 +41,7 @@ export function machineFeature(manifest, job, features, feature, setupId) {
     const score = declared ? 100 : usage.get(kind.id) ?? 0;
     options.push({
       id:`${kind.id}:${feature.id}`, kind:kind.id, label:kind.name, available, why, score,
-      commands:[{route:'addOp', body:{kind:kind.id, setup:setupId, targets:featureTargets(manifest, feature)}}],
+      commands:[{action:'add', body:{kind:kind.id, setup:setupId, targets:featureTargets(manifest, feature)}}],
     });
   }
   options.sort((a, b) => (b.available-a.available) || (b.score-a.score) || a.label.localeCompare(b.label));

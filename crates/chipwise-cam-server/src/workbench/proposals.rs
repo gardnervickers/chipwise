@@ -1,0 +1,352 @@
+//! Proposals: ranked, applicable suggestions for a selection. A proposal's
+//! commands are exactly what the workbench would send to make the edit
+//! itself, so accepting one is a `POST /commands` at the proposal's revision.
+//!
+//! Providers here: `machine-feature` (toolpaths for a picked feature) and
+//! `fix-issue` (a refused toolpath's repair actions).
+
+use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
+
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde_json::{Value, json};
+
+use chipwise_cam::{Part, Planned};
+
+use crate::{
+    ApiError, JsonInput, draft::Draft, geometry, presentation::DiagnosticLabels, sessions::App,
+};
+
+pub(super) async fn proposals(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let setup = body["setup"]
+        .as_str()
+        .ok_or_else(|| ApiError::invalid("setup is required"))?
+        .to_owned();
+    let job = app.find(&id)?;
+    let (rev, snapshot, part, planned, draft, prior) = {
+        let state = job.lock()?;
+        super::super::check_rev(&state, body["rev"].as_u64())?;
+        let part = state
+            .part
+            .clone()
+            .ok_or_else(|| ApiError::new(StatusCode::TOO_EARLY, "Wait for the part to load"))?;
+        let prior = match state.current_plan() {
+            Some(_) => Some(state.require_plan()?),
+            None => None,
+        };
+        (
+            state.rev,
+            state.snapshot(&id),
+            part,
+            state.display_plan()?,
+            state.editable_draft().clone(),
+            prior,
+        )
+    };
+    let mut out = Vec::new();
+    let mut existing = Vec::new();
+    if let Some(op) = body["op"].as_str() {
+        out.extend(fix_issue(&snapshot, op));
+    }
+    if let Some(feature) = body["feature"].as_str().map(str::to_owned) {
+        let wanted = setup.clone();
+        let (found, proposals) = tokio::task::spawn_blocking(move || {
+            let features = geometry::features(&part, &planned, Some(&wanted))?;
+            let features = features.as_array().cloned().unwrap_or_default();
+            let Some(picked) = features.iter().find(|f| f["id"] == feature.as_str()) else {
+                return Ok((None, Vec::new()));
+            };
+            let mut proposals =
+                machine_feature(&snapshot, &features, picked, &wanted, super::manifest());
+            for proposal in proposals.iter_mut().filter(|p| p["available"] == true) {
+                if let Err(why) = trial(&draft, &proposal["commands"], prior.as_deref(), &part) {
+                    proposal["available"] = json!(false);
+                    proposal["suggested"] = json!(false);
+                    proposal["why"] = json!(why);
+                }
+            }
+            sort(&mut proposals);
+            Ok::<_, String>((Some(machined_by(&snapshot, picked)), proposals))
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::invalid)?;
+        existing = found.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("Unknown feature {}", body["feature"]),
+            )
+        })?;
+        out.extend(proposals);
+    }
+    Ok(Json(
+        json!({"rev":rev, "proposals":out, "existing":existing}),
+    ))
+}
+
+/// Applies a proposal's commands to a copy of the draft, the same checks a
+/// real edit runs, so the card can say why an option does not fit.
+fn trial(
+    draft: &Draft,
+    commands: &Value,
+    prior: Option<&Planned>,
+    part: &Part,
+) -> Result<(), String> {
+    let mut copy = draft.clone();
+    super::apply_batch(&mut copy, &json!({"commands": commands}), prior, part)
+        .map(|_| ())
+        .map_err(|error| DiagnosticLabels::new(Some(&copy), prior).text(&error))
+}
+
+fn sort(proposals: &mut [Value]) {
+    proposals.sort_by(|a, b| {
+        (b["available"] == true)
+            .cmp(&(a["available"] == true))
+            .then(b["score"].as_u64().cmp(&a["score"].as_u64()))
+            .then(
+                a["label"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(b["label"].as_str().unwrap_or_default()),
+            )
+    });
+}
+
+fn ops(snapshot: &Value) -> impl Iterator<Item = (&Value, &Value)> {
+    snapshot["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|setup| {
+            setup["ops"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |op| (setup, op))
+        })
+}
+
+fn strings(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+fn faces(value: &Value) -> BTreeSet<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|face| match face {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+/// How a toolpath addresses a feature of this kind, from the manifest.
+pub(crate) fn targets_for(manifest: &Value, feature: &Value) -> Value {
+    let address = manifest["featureKinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|kind| kind["id"] == feature["kind"])
+        .and_then(|kind| kind["address"].as_str())
+        .unwrap_or("features");
+    match address {
+        "faces" => json!({"faces": feature["faces"]}),
+        address => json!({ address: [feature["id"]] }),
+    }
+}
+
+/// Toolpaths that already cut this feature, by id, face or edge.
+pub(crate) fn machined_by(snapshot: &Value, feature: &Value) -> Vec<Value> {
+    let id = feature["id"].as_str().unwrap_or_default();
+    let owned = faces(&feature["faces"]);
+    ops(snapshot)
+        .filter(|(_, op)| {
+            let t = &op["targets"];
+            strings(&t["features"]).any(|f| f == id)
+                || strings(&t["edges"]).any(|e| e == id)
+                || faces(&t["faces"]).iter().any(|f| owned.contains(f))
+        })
+        .map(|(setup, op)| json!({"op":op["id"], "setup":setup["id"], "n":op["n"], "name":op["name"]}))
+        .collect()
+}
+
+/// Every toolpath kind, ranked for this feature: kinds whose spec declares
+/// the feature kind first, then kinds this job already uses on features of
+/// the same kind. A kind whose spec declares other targets is left out.
+pub(crate) fn machine_feature(
+    snapshot: &Value,
+    features: &[Value],
+    feature: &Value,
+    setup: &str,
+    manifest: &Value,
+) -> Vec<Value> {
+    let kind_of: BTreeMap<&str, &Value> = features
+        .iter()
+        .filter_map(|f| Some((f["id"].as_str()?, &f["kind"])))
+        .collect();
+    let mut usage: BTreeMap<&str, u32> = BTreeMap::new();
+    for (_, op) in ops(snapshot) {
+        let Some(kind) = op["kind"].as_str() else {
+            continue;
+        };
+        if strings(&op["targets"]["features"]).any(|f| kind_of.get(f) == Some(&&feature["kind"])) {
+            *usage.entry(kind).or_default() += 1;
+        }
+    }
+    let targets = targets_for(manifest, feature);
+    let feature_id = feature["id"].as_str().unwrap_or_default();
+    let mut out: Vec<Value> = manifest["toolpathKinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|kind| {
+            let id = kind["id"].as_str()?;
+            let declared = kind["targets"]
+                .as_array()
+                .map(|list| list.contains(&feature["kind"]));
+            if declared == Some(false) {
+                return None;
+            }
+            let available = kind["available"] != false;
+            let score = if declared == Some(true) {
+                100
+            } else {
+                usage.get(id).copied().unwrap_or(0)
+            };
+            Some(json!({
+                "id": format!("machine-feature:{id}:{feature_id}"),
+                "provider": "machine-feature",
+                "kind": id,
+                "label": kind["name"],
+                "available": available,
+                "why": if available { Value::Null } else { kind["reason"].clone() },
+                "score": score,
+                "suggested": available && score > 0,
+                "commands": [{"action":"add", "body":{"kind":id, "setup":setup, "targets":targets}}],
+            }))
+        })
+        .collect();
+    sort(&mut out);
+    out
+}
+
+/// A refused toolpath's repair actions, as proposals.
+pub(crate) fn fix_issue(snapshot: &Value, op_id: &str) -> Vec<Value> {
+    let Some((_, op)) = ops(snapshot).find(|(_, op)| op["id"] == op_id) else {
+        return Vec::new();
+    };
+    op["refusal"]["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, action)| action["patch"].is_object())
+        .map(|(index, action)| {
+            json!({
+                "id": format!("fix-issue:{op_id}:{index}"),
+                "provider": "fix-issue",
+                "label": action["label"],
+                "available": true,
+                "suggested": index == 0,
+                "score": 0,
+                "commands": [{"action":"edit", "target":op_id, "body":action["patch"]}],
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> Value {
+        json!({
+            "featureKinds": [
+                {"id":"f1","address":"features"},
+                {"id":"f2","address":"faces"},
+                {"id":"f3","address":"edges"},
+            ],
+            "toolpathKinds": [
+                {"id":"k1","name":"Spiral"},
+                {"id":"k2","name":"Contour"},
+                {"id":"k3","name":"Wrapped","available":false,"reason":"Needs a rotary axis."},
+                {"id":"k4","name":"Other","targets":["f9"]},
+                {"id":"k5","name":"Declared","targets":["f1"]},
+            ],
+        })
+    }
+
+    fn snapshot() -> Value {
+        json!({"setups":[{"id":"s1","ops":[
+            {"id":"a","n":1,"name":"A","kind":"k1","targets":{"features":["h1"]}},
+            {"id":"b","n":2,"name":"B","kind":"k2","targets":{"faces":[3]},
+             "refusal":{"actions":[{"label":"Use a longer tool","patch":{"toolId":"t9"}},{"label":"Read more"}]}},
+        ]}]})
+    }
+
+    #[test]
+    fn targets_follow_the_manifest_address() {
+        let m = manifest();
+        assert_eq!(
+            targets_for(&m, &json!({"id":"h1","kind":"f1","faces":[1]})),
+            json!({"features":["h1"]})
+        );
+        assert_eq!(
+            targets_for(&m, &json!({"id":"x","kind":"f2","faces":[3,4]})),
+            json!({"faces":[3,4]})
+        );
+        assert_eq!(
+            targets_for(&m, &json!({"id":"e","kind":"f3","faces":[5]})),
+            json!({"edges":["e"]})
+        );
+    }
+
+    #[test]
+    fn machined_by_matches_ids_and_faces() {
+        let found = machined_by(&snapshot(), &json!({"id":"x","kind":"f2","faces":[3]}));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["op"], "b");
+    }
+
+    #[test]
+    fn ranks_declared_then_used_kinds_and_keeps_unavailable_last() {
+        let features = vec![
+            json!({"id":"h1","kind":"f1","faces":[1]}),
+            json!({"id":"h2","kind":"f1","faces":[2]}),
+        ];
+        let out = machine_feature(&snapshot(), &features, &features[1], "s1", &manifest());
+        let order: Vec<_> = out.iter().map(|p| p["kind"].as_str().unwrap()).collect();
+        assert_eq!(order, ["k5", "k1", "k2", "k3"]);
+        assert_eq!(out[1]["suggested"], true);
+        assert_eq!(out[2]["suggested"], false);
+        assert_eq!(out[3]["available"], false);
+        assert_eq!(
+            out[1]["commands"],
+            json!([{"action":"add","body":{"kind":"k1","setup":"s1","targets":{"features":["h2"]}}}])
+        );
+    }
+
+    #[test]
+    fn fix_issue_offers_patch_actions_only() {
+        let out = fix_issue(&snapshot(), "b");
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0]["commands"],
+            json!([{"action":"edit","target":"b","body":{"toolId":"t9"}}])
+        );
+        assert!(fix_issue(&snapshot(), "a").is_empty());
+    }
+}

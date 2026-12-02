@@ -1,0 +1,131 @@
+use crate::common::*;
+
+/// The manifest describes every toolpath kind and how features are addressed.
+#[tokio::test]
+async fn manifest_lists_kinds_features_and_entities() {
+    let manifest = get("/api/manifest").await;
+    assert!(!manifest["toolpathKinds"].as_array().unwrap().is_empty());
+    for kind in manifest["featureKinds"].as_array().unwrap() {
+        assert!(matches!(
+            kind["address"].as_str(),
+            Some("features" | "faces" | "edges")
+        ));
+    }
+    for entity in ["stock", "machine", "fixture", "setup"] {
+        assert!(
+            manifest["entityKinds"][entity]["fields"].is_array(),
+            "{entity}"
+        );
+    }
+}
+
+/// Proposals for a picked feature carry the exact add command, and applying
+/// them through /commands is one revision and one undo step.
+#[tokio::test]
+async fn feature_proposals_apply_as_one_undo_step() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap().to_owned();
+    let features = get(&job.path(&format!("/features?setup={setup}"))).await;
+    let feature = features
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("a cube feature")
+        .clone();
+    let report = json_request(
+        "POST",
+        &job.path("/proposals"),
+        json!({"setup": setup, "feature": feature["id"]}),
+        Some(1),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(report["rev"], 1);
+    assert!(report["existing"].is_array());
+    let proposals = report["proposals"].as_array().unwrap();
+    assert!(!proposals.is_empty());
+    for proposal in proposals {
+        assert_eq!(proposal["provider"], "machine-feature");
+        assert_eq!(proposal["commands"][0]["action"], "add");
+        assert_eq!(proposal["commands"][0]["body"]["setup"], setup.as_str());
+    }
+    json_request(
+        "POST",
+        &job.path("/proposals"),
+        json!({"setup": setup, "feature": "no-such-feature"}),
+        Some(1),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // Every proposal offered as available was tried on a copy of the job,
+    // so the first one applies; the rest say why they do not fit.
+    let before = ops(&initial).count();
+    for proposal in proposals.iter().filter(|p| p["available"] == false) {
+        assert!(proposal["why"].as_str().is_some_and(|why| !why.is_empty()));
+    }
+    let chosen = proposals
+        .iter()
+        .find(|p| p["available"] == true)
+        .expect("a toolpath that fits the feature");
+    let mut commands = chosen["commands"].as_array().unwrap().clone();
+    commands.push(json!({"action":"settings", "body":{"coolant":"flood"}}));
+    let applied = job
+        .edit("POST", "/commands", json!({"commands": commands}), 1)
+        .await;
+    let added = applied["op"]["id"].as_str().expect("the added toolpath");
+    let planned = job.plan(2).await;
+    assert_eq!(ops(&planned).count(), before + 1);
+    assert!(ops(&planned).any(|op| op["id"] == added));
+    assert_eq!(planned["settings"]["coolant"], "flood");
+    assert_eq!(planned["history"]["undo"], "Apply changes");
+
+    let undo = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId": job.id, "rev": 2}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let restored = job.plan(rev(&undo)).await;
+    assert_eq!(ops(&restored).count(), before);
+    assert_eq!(
+        restored["settings"]["coolant"],
+        initial["settings"]["coolant"]
+    );
+}
+
+/// A bad command rejects the whole batch and leaves the job untouched.
+#[tokio::test]
+async fn commands_are_all_or_nothing() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let route = job.path("/commands");
+    for body in [
+        json!({"commands": []}),
+        json!({"commands": [{"action":"settings","body":{"coolant":"flood"}}, {"action":"post","body":{}}]}),
+        json!({"commands": [{"action":"settings","body":{"coolant":"flood"}}, {"action":"delete","target":"missing"}]}),
+    ] {
+        json_request(
+            "POST",
+            &route,
+            body,
+            Some(1),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let after = job.plan(1).await;
+    assert_eq!(rev(&after), 1);
+    assert_eq!(after["settings"]["coolant"], initial["settings"]["coolant"]);
+    json_request(
+        "POST",
+        &route,
+        json!({"commands": [{"action":"settings","body":{"coolant":"flood"}}]}),
+        Some(0),
+        StatusCode::CONFLICT,
+    )
+    .await;
+}

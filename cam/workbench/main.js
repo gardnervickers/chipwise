@@ -490,43 +490,67 @@ function openFeature(feature, point) {
   if (setupId !== viewport.active) viewport.activate(setupId, true);
   const anchor = point ?? featureCentre(feature);
   if (!anchor) return;
+  // Local ranking draws the card at once; the server's proposals, which say
+  // which options actually fit this feature, replace it when they arrive.
+  const local = machineFeature(S.manifest, S.job, S.features.get(setupId) ?? [], feature, setupId);
+  S.card?.abort?.abort();
+  S.card = {feature, faces:feature.faces ?? [], options:[...local.suggested, ...local.others], setup:setupId,
+    anchor, checking:true, abort:new AbortController()};
+  renderCard();
+  viewport.setHighlight(S.card.faces);
+  $('#lens').hidden = true;
+  const current = S.card;
+  api.proposals(S.job.jobId, {setup:setupId, feature:feature.id, rev:S.job.rev}, current.abort.signal).then((result) => {
+    if (S.card !== current || !card.open) return;
+    current.options = result.proposals;
+    current.checking = false;
+    renderCard();
+  }).catch(() => {
+    if (S.card !== current || !card.open) return;
+    current.checking = false;
+    renderCard();
+  });
+}
+
+function renderCard() {
+  const {feature, options, checking} = S.card;
   const {name, dims} = featureLabel(S.manifest, feature);
   const by = machinedBy(S.job, feature);
-  const options = machineFeature(S.manifest, S.job, S.features.get(setupId) ?? [], feature, setupId);
-  S.card = {feature, faces:feature.faces ?? [], options, setup:setupId};
   let html = `<h3>${h(name)}</h3><div class="dim">${h(dims || ' ')}</div>`;
   if (by.length) {
     html += `<span class="label">Machined by</span>` + by.map(({op}) => `<button class="opt" data-pick="go" data-op="${h(op.id)}">
       <span class="n">${h(op.n)}</span><span><b>${h(op.name)}</b><small>${h(op.toolDescription ?? '')}</small></span></button>`).join('');
   } else html += `<div class="none">Not machined yet. Pick a way to cut it:</div>`;
-  const {suggested, others} = options;
+  const suggested = options.filter((o) => o.available && o.score > 0);
+  const fits = options.filter((o) => o.available && !(o.score > 0));
+  const unfit = options.filter((o) => !o.available);
   if (suggested.length) html += (by.length ? '<span class="label">Add a toolpath</span>' : '') + suggested.map(optionButton).join('');
-  if (others.length) html += `<details${suggested.length || by.length ? '' : ' open'}><summary>${suggested.length ? 'Other toolpaths' : 'Choose a toolpath'}</summary>${others.map(optionButton).join('')}</details>`;
-  html += `<div class="foot">Adding plans it right away. Undo takes it back.</div>`;
-  card.show(anchor, html);
-  viewport.setHighlight(S.card.faces);
-  $('#lens').hidden = true;
+  const open = suggested.length || by.length ? '' : ' open';
+  if (fits.length) html += `<details${open}><summary>${suggested.length ? 'Other toolpaths' : 'Choose a toolpath'}</summary>${fits.map(optionButton).join('')}</details>`;
+  if (unfit.length && !checking) html += `<details><summary>Won't fit this feature (${unfit.length})</summary>${unfit.map(optionButton).join('')}</details>`;
+  html += `<div class="foot">${checking ? 'Checking which toolpaths fit…' : 'Adding plans it right away. Undo takes it back.'}</div>`;
+  const keep = card.open ? [...card.el.querySelectorAll('details')].map((d) => d.open) : null;
+  card.show(S.card.anchor, html, {refresh:Boolean(keep)});
+  if (keep) card.el.querySelectorAll('details').forEach((d, k) => { if (keep[k] != null) d.open = keep[k]; });
 }
 
 function closeCard() {
+  S.card?.abort?.abort();
   if (card.close()) { S.card = null; viewport.setHighlight([]); }
 }
 
 function cardPick(kind, data) {
   if (kind === 'go') { closeCard(); select(data.op); return; }
   if (kind === 'add') {
-    const all = [...S.card.options.suggested, ...S.card.options.others];
-    const proposal = all.find((p) => p.id === data.id);
+    const proposal = S.card.options.find((p) => p.id === data.id);
     if (!proposal) return;
     closeCard();
-    for (const command of proposal.commands) {
-      enqueue(`Add ${proposal.label}`, async (id) => {
-        const result = await api.addOp(id, command.body);
-        const added = result?.op?.id ?? result?.op;
-        if (added) { S.selected = added; S.fresh = added; }
-        return result;
-      });
-    }
+    enqueue(`Add ${proposal.label}`, async (id) => {
+      const result = await api.commands(id, proposal.commands);
+      const added = result?.op?.id;
+      if (added) { S.selected = added; S.fresh = added; }
+      return result;
+    });
   }
 }
 

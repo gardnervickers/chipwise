@@ -16,15 +16,18 @@ export class Card {
 
   get open() { return !this.el.hidden; }
 
-  show(anchor, html) {
+  // A refresh redraws the contents in place, without the entry animation or moving focus.
+  show(anchor, html, {refresh = false} = {}) {
     this.anchor = anchor;
     this.el.innerHTML = html;
     this.el.hidden = false;
-    this.el.style.animation = 'none';
-    void this.el.offsetWidth;
-    this.el.style.animation = '';
+    if (!refresh) {
+      this.el.style.animation = 'none';
+      void this.el.offsetWidth;
+      this.el.style.animation = '';
+    }
     this.place();
-    this.el.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
+    if (!refresh) this.el.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
   }
 
   close() {

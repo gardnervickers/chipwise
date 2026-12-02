@@ -125,7 +125,7 @@ test('proposals address features the way the manifest says', () => {
   const features = [{id:'h1', kind:'f1', faces:[1]}, {id:'h2', kind:'f1', faces:[2]}];
   const {suggested, others} = machineFeature(manifest, job(), features, features[1], 's1');
   assert.deepEqual(suggested.map((p) => p.kind), ['k1']);
-  assert.deepEqual(suggested[0].commands, [{route:'addOp', body:{kind:'k1', setup:'s1', targets:{features:['h2']}}}]);
+  assert.deepEqual(suggested[0].commands, [{action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h2']}}}]);
   const off = others.find((p) => p.kind === 'k3');
   assert.equal(off.available, false);
 });

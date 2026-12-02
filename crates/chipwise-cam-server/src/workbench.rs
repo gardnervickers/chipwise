@@ -8,24 +8,113 @@ use std::sync::{Arc, OnceLock};
 
 use axum::{
     Json, Router,
-    extract::Path,
-    http::{StatusCode, header},
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, post},
 };
+use chipwise_cam::Planned;
 use serde_json::{Value, json};
 
-use crate::{presentation, sessions::App};
+use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
+
+#[path = "workbench/proposals.rs"]
+mod proposals;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/manifest", get(|| async { Json(manifest()) }))
+        .route("/api/jobs/{id}/proposals", post(proposals::proposals))
+        .route("/api/jobs/{id}/commands", post(commands))
         .route("/wb", get(|| async { Redirect::permanent("/wb/") }))
         .route("/wb/", get(|| async { asset("index.html") }))
         .route(
             "/wb/{*path}",
             get(|Path(path): Path<String>| async move { asset(&path) }),
         )
+}
+
+/// Several edits applied as one revision and one undo step. Each command
+/// names an edit the job routes already accept: `{action, target?, body}`.
+async fn commands(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    super::mutate(
+        app,
+        id,
+        headers,
+        super::Edit {
+            action: "batch",
+            label: "Apply changes",
+            target: None,
+            body,
+        },
+    )
+    .await
+}
+
+const BATCH_ACTIONS: &[&str] = &[
+    "settings",
+    "fixtures",
+    "add",
+    "edit",
+    "delete",
+    "duplicate",
+    "reorder",
+    "setup",
+];
+
+fn batch_commands(body: &Value) -> Result<&Vec<Value>, String> {
+    let commands = body["commands"]
+        .as_array()
+        .ok_or("commands must be a list")?;
+    if commands.is_empty() {
+        return Err("commands must not be empty".into());
+    }
+    Ok(commands)
+}
+
+/// Whether any command refers to geometry of a finished plan.
+pub(super) fn batch_needs_plan(body: &Value) -> bool {
+    batch_commands(body).is_ok_and(|commands| {
+        commands.iter().any(|command| {
+            matches!(command["action"].as_str(), Some("add" | "edit"))
+                && crate::draft::has_explicit_targets(&command["body"]["targets"])
+        })
+    })
+}
+
+pub(super) fn apply_batch(
+    draft: &mut Draft,
+    body: &Value,
+    prior: Option<&Planned>,
+    part: &chipwise_cam::Part,
+) -> Result<Value, String> {
+    let mut results = Vec::new();
+    let mut op_id = Value::Null;
+    for command in batch_commands(body)? {
+        let action = command["action"].as_str().unwrap_or_default();
+        if !BATCH_ACTIONS.contains(&action) {
+            return Err(format!("unknown command {action:?}"));
+        }
+        let target = command["target"].as_str();
+        let empty = json!({});
+        let result = draft.edit(
+            action,
+            target,
+            command.get("body").unwrap_or(&empty),
+            prior,
+            part,
+        )?;
+        if op_id.is_null() {
+            op_id = result["opId"].clone();
+        }
+        results.push(result);
+    }
+    Ok(json!({"opId":op_id, "results":results}))
 }
 
 macro_rules! workbench_assets {
@@ -213,8 +302,8 @@ fn layer_types() -> Value {
 
 fn providers() -> Value {
     json!([
-        {"id":"machine-feature","selection":["features","faces"],"status":"client"},
-        {"id":"fix-issue","selection":["issue"],"status":"client"},
+        {"id":"machine-feature","selection":["features","faces"],"status":"route","route":"/api/jobs/{id}/proposals"},
+        {"id":"fix-issue","selection":["issue"],"status":"route","route":"/api/jobs/{id}/proposals"},
         {"id":"index-setup","selection":["faces","tool"],"status":"route","route":"/api/jobs/{id}/setups/suggest-indexes"},
         {"id":"auto-stock","selection":["part"],"status":"future"},
         {"id":"auto-fixture","selection":["setup"],"status":"future"},
