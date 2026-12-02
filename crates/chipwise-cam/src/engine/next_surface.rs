@@ -488,7 +488,7 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
-    let mut target = if input.geometry["selected_floor_z"].is_number()
+    let target = if input.geometry["selected_floor_z"].is_number()
         || crate::operation_targets::rest_kind(&input.operation.kind)
             && input.geometry["target_faces"].is_array()
     {
@@ -507,20 +507,18 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
         .transpose()
         .map_err(|err| input_error(input.operation, format!("Flat finish faces: {err}")))?
         .unwrap_or_default();
-    if let Target::Faces(faces) = &mut target
-        && !flat_protection.is_empty()
-    {
-        faces.retain(|face| {
-            !flat_protection.iter().any(|zone| {
-                matches!(&zone.geometry, AvoidGeometry::ProtectedFaces(ids) if ids.contains(face))
-            })
-        });
-        if faces.is_empty() {
-            return Err(input_error(
-                input.operation,
-                "The selected faces are assigned to enabled flat finish operations.",
-            ));
+    // Protection keeps automatic surface finishes off flats that a flat
+    // finish owns. Faces the operator explicitly selects for this operation
+    // are an intended refinish, so they stay cuttable.
+    if let Target::Faces(faces) = &target {
+        for zone in &mut flat_protection {
+            if let AvoidGeometry::ProtectedFaces(ids) = &mut zone.geometry {
+                ids.retain(|id| !faces.contains(id));
+            }
         }
+        flat_protection.retain(
+            |zone| !matches!(&zone.geometry, AvoidGeometry::ProtectedFaces(ids) if ids.is_empty()),
+        );
     }
     let mut selection = selection_for_target(input, target)?;
     if !flat_protection.is_empty() {
