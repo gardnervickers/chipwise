@@ -24,6 +24,19 @@ export function machinedBy(job, feature) {
   return out;
 }
 
+// Whether the spec says a kind machines this feature: true when it names the
+// feature's kind (or, for a generic face or edge, takes faces or edges at
+// all), false when its targets leave it out, null when the spec is silent.
+export function declares(manifest, kind, feature) {
+  if (Array.isArray(kind.targets)) return kind.targets.includes(feature.kind);
+  const t = kind.schema?.targets;
+  if (!t) return null;
+  const address = manifest.feature(feature.kind)?.address;
+  if (address === 'faces') return Boolean(t.faces?.length);
+  if (address === 'edges') return Boolean(t.edges?.length);
+  return Boolean(t.featureKinds?.includes(feature.kind));
+}
+
 export function machineFeature(manifest, job, features, feature, setupId) {
   const kindOf = new Map(features.map((f) => [f.id, f.kind]));
   const usage = new Map();
@@ -36,8 +49,8 @@ export function machineFeature(manifest, job, features, feature, setupId) {
   const options = [];
   for (const kind of manifest.kinds.values()) {
     const {available, why} = manifest.availability(kind.id);
-    const declared = Array.isArray(kind.targets) ? kind.targets.includes(feature.kind) : null;
-    if (declared === false) continue;
+    const declared = declares(manifest, kind, feature);
+    if (declared === false && Array.isArray(kind.targets)) continue;
     const score = declared ? 100 : usage.get(kind.id) ?? 0;
     options.push({
       id:`${kind.id}:${feature.id}`, kind:kind.id, label:kind.name, available, why, score,

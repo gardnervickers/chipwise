@@ -214,10 +214,8 @@ pub(crate) fn machine_feature(
         .flatten()
         .filter_map(|kind| {
             let id = kind["id"].as_str()?;
-            let declared = kind["targets"]
-                .as_array()
-                .map(|list| list.contains(&feature["kind"]));
-            if declared == Some(false) {
+            let declared = declares(manifest, kind, feature);
+            if declared == Some(false) && kind["targets"].is_array() {
                 return None;
             }
             let available = kind["available"] != false;
@@ -241,6 +239,34 @@ pub(crate) fn machine_feature(
         .collect();
     sort(&mut out);
     out
+}
+
+/// Whether a kind's spec says it machines this feature: `Some(true)` when it
+/// names the feature's kind (or, for a generic face or edge, takes faces or
+/// edges at all), `Some(false)` when it names targets that leave it out, and
+/// `None` when the spec says nothing.
+fn declares(manifest: &Value, kind: &Value, feature: &Value) -> Option<bool> {
+    if let Some(list) = kind["targets"].as_array() {
+        return Some(list.contains(&feature["kind"]));
+    }
+    let targets = &kind["schema"]["targets"];
+    if !targets.is_object() {
+        return None;
+    }
+    let named = |key: &str| targets[key].as_array().is_some_and(|list| !list.is_empty());
+    let address = manifest["featureKinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|k| k["id"] == feature["kind"])
+        .and_then(|k| k["address"].as_str());
+    Some(match address {
+        Some("faces") => named("faces"),
+        Some("edges") => named("edges"),
+        _ => targets["featureKinds"]
+            .as_array()
+            .is_some_and(|list| list.contains(&feature["kind"])),
+    })
 }
 
 /// A refused toolpath's repair actions, as proposals.
@@ -337,6 +363,35 @@ mod tests {
             out[1]["commands"],
             json!([{"action":"add","body":{"kind":"k1","setup":"s1","targets":{"features":["h2"]}}}])
         );
+    }
+
+    #[test]
+    fn spec_targets_rank_kinds_that_name_the_feature_first() {
+        let m = json!({
+            "featureKinds": [
+                {"id":"f1","address":"features"},
+                {"id":"f2","address":"faces"},
+            ],
+            "toolpathKinds": [
+                {"id":"k1","name":"Names f1","schema":{"targets":{"featureKinds":["f1"],"faces":[],"edges":[]}}},
+                {"id":"k2","name":"Faces only","schema":{"targets":{"featureKinds":[],"faces":["planarUp"],"edges":[]}}},
+                {"id":"k3","name":"Silent"},
+            ],
+        });
+        let snap = json!({"setups":[]});
+        let hole = json!({"id":"h1","kind":"f1","faces":[1]});
+        let out = machine_feature(&snap, std::slice::from_ref(&hole), &hole, "s1", &m);
+        let order: Vec<_> = out.iter().map(|p| p["kind"].as_str().unwrap()).collect();
+        assert_eq!(order[0], "k1");
+        assert_eq!(
+            out.len(),
+            3,
+            "a kind the spec leaves out is still offered, just not suggested"
+        );
+        let face = json!({"id":"face-1","kind":"f2","faces":["face-1"]});
+        let out = machine_feature(&snap, std::slice::from_ref(&face), &face, "s1", &m);
+        assert_eq!(out[0]["kind"], "k2");
+        assert_eq!(out[0]["suggested"], true);
     }
 
     #[test]
