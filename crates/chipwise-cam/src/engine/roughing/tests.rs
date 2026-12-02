@@ -14,13 +14,15 @@ use chipwise_camcheck::{
     roughing::{CycleSplit, MaterialSide},
 };
 use chipwise_camcore::{pattern::PatternCtx, pipeline::PlanError};
-use chipwise_geom::{Rigid, Unit3, Vec3, plane2d::EdgeKind, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Point2, Region2, Rigid, Unit3, Vec3, plane2d::EdgeKind, tolerance::ToleranceBudget,
+};
 use chipwise_ops_prismatic::adaptive::{
     AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams,
 };
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{SpindleDirection, Toolpath, ValidateOptions};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -29,11 +31,225 @@ use crate::{
     engine::{NextRegistry, environment},
 };
 
+use super::super::trace::params_tests::assert_param_errors;
+use super::super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+
 mod bore_stock;
 mod efficiency;
 mod oracles;
 
 const REPLAY_SPACING: f64 = 0.25;
+
+struct ParameterFixture {
+    has_tool: bool,
+}
+
+impl NextPlanner for ParameterFixture {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let part = Part {
+            sha256: String::new(),
+            bbox: input.part.bbox,
+            analysis: Value::Null,
+            mesh: json!({
+                "positions": [0., 0., -1., 10., 0., -1., 0., 10., -1.],
+                "indices": [0, 1, 2],
+                "faces": [[0, 1]],
+            }),
+        };
+        super::Planner::default().plan(
+            NextPlanInput {
+                part: &part,
+                tool: input.tool.filter(|_| self.has_tool),
+                ..input
+            },
+            chain,
+        )
+    }
+}
+
+fn roughing_parameter_baseline(strategy: &str) -> Value {
+    json!({
+        "calculated": {
+            "strategy": strategy, "floor_z_mm": -1., "feed_mm_min": 100.,
+            "plunge_mm_min": 50., "spindle_rpm": 1000., "stepdown_mm": 1.,
+            "stepover_mm": 1., "radial_allowance_mm": 0.2, "bottom_allowance_mm": 0.1,
+            "max_engagement_pct": 20., "cut_direction": "climb", "chip_clearance": true,
+        },
+    })
+}
+
+fn assert_roughing_parameter_errors(strategy: &str, geometry: &Value) {
+    assert_param_errors(
+        &ParameterFixture { has_tool: true },
+        geometry,
+        &roughing_parameter_baseline(strategy),
+        &[
+            (
+                json!({"calculated": {"floor_z_mm": "bad"}}),
+                "test-op: Roughing requires a finite floor_z_mm.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad"}}),
+                "test-op: Roughing requires a finite feed_mm_min.",
+            ),
+            (
+                json!({"params": {"plunge_mm_min": {"value": "bad"}}}),
+                "test-op: Roughing requires a finite plunge_mm_min.",
+            ),
+            (
+                json!({"calculated": {"spindle_rpm": "bad"}}),
+                "test-op: Roughing requires a finite spindle_rpm.",
+            ),
+            (
+                json!({"calculated": {"feed_mm_min": 0.}}),
+                "test-op: Roughing feeds and spindle speed must be positive.",
+            ),
+            (
+                json!({"calculated": {"plunge_mm_min": -1.}}),
+                "test-op: Roughing feeds and spindle speed must be positive.",
+            ),
+            (
+                json!({"calculated": {"spindle_rpm": 0.}}),
+                "test-op: Roughing feeds and spindle speed must be positive.",
+            ),
+            (
+                json!({"calculated": {"max_engagement_pct": "bad"}}),
+                "test-op: max engagement must be greater than zero and at most 100 percent",
+            ),
+            (
+                json!({"calculated": {"max_engagement_pct": 0.}}),
+                "test-op: max engagement must be greater than zero and at most 100 percent",
+            ),
+            (
+                json!({"calculated": {"max_engagement_pct": 101.}}),
+                "test-op: max engagement must be greater than zero and at most 100 percent",
+            ),
+            (
+                json!({"calculated": {"cut_direction": "unknown"}}),
+                "test-op: Roughing cut direction must be climb or conventional.",
+            ),
+            (
+                json!({"calculated": {"stepdown_mm": "bad"}}),
+                "test-op: Roughing requires a finite stepdown_mm.",
+            ),
+            (
+                json!({"calculated": {"stepover_mm": "bad"}}),
+                "test-op: Roughing requires a finite stepover_mm.",
+            ),
+            (
+                json!({"calculated": {"radial_allowance_mm": "bad"}}),
+                "test-op: Roughing requires a finite radial_allowance_mm.",
+            ),
+            (
+                json!({"calculated": {"bottom_allowance_mm": "bad"}}),
+                "test-op: Roughing requires a finite bottom_allowance_mm.",
+            ),
+            (
+                json!({"overrides": {"containment": "bad"}}),
+                "test-op: Roughing containment requires selected pocket features or floor faces.",
+            ),
+            (
+                json!({"calculated": {"strategy": "unknown"}}),
+                "test-op: Select adaptive roughing or pocket clearing.",
+            ),
+            (
+                json!({"calculated": {"chip_clearance": "bad"}}),
+                "test-op: Roughing chip clearance must be true or false.",
+            ),
+            (
+                json!({"calculated": {"clearance_z_mm": "bad"}}),
+                "test-op: Roughing requires a finite clearance height.",
+            ),
+            (
+                json!({"params": {"clearance_z_mm": {"value": "bad"}}}),
+                "test-op: Roughing requires a finite clearance height.",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": "bad", "chip_clearance": "bad"}}),
+                "test-op: Roughing requires a finite clearance height.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
+                "test-op: Roughing requires a finite feed_mm_min.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": 0., "spindle_rpm": "bad"}}),
+                "test-op: Roughing requires a finite spindle_rpm.",
+            ),
+            (
+                json!({
+                    "params": {"feed_mm_min": {"value": null}},
+                    "overrides": {"feed_mm_min": 100., "spindle_rpm": "bad"},
+                }),
+                "test-op: Roughing requires a finite feed_mm_min.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn adaptive_roughing_parameter_errors() {
+    let strategy = "automatic";
+    assert_roughing_parameter_errors(strategy, &Value::Null);
+    let baseline = roughing_parameter_baseline(strategy);
+    assert_param_errors(
+        &ParameterFixture { has_tool: true },
+        &Value::Null,
+        &baseline,
+        &[(
+            json!({"overrides": {(crate::operation_targets::WORKBENCH_TARGETS): "bad"}}),
+            "test-op: Selected roughing targets require a resolved floor footprint.",
+        )],
+    );
+    assert_param_errors(
+        &ParameterFixture { has_tool: true },
+        &json!({"roughing_bores": [{"radius": 2.}]}),
+        &baseline,
+        &[
+            (
+                json!({"calculated": {"radial_allowance_mm": "bad", "floor_z_mm": "bad"}}),
+                "test-op: Roughing requires a finite radial_allowance_mm.",
+            ),
+            (
+                json!({"calculated": {"radial_allowance_mm": 0.5, "floor_z_mm": "bad"}}),
+                "test-op: The selected tool cannot fit the picked Ø4 mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance.",
+            ),
+        ],
+    );
+    assert_param_errors(
+        &ParameterFixture { has_tool: false },
+        &Value::Null,
+        &baseline,
+        &[
+            (
+                json!({"calculated": {"notes": [false], "feed_mm_min": "bad"}}),
+                "test-op: Select a roughing tool or resolve the operation's cutting data.",
+            ),
+            (
+                json!({"calculated": {"notes": ["No roughing tool fits."], "feed_mm_min": "bad"}}),
+                "test-op: No roughing tool fits.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn offset_roughing_parameter_errors() {
+    assert_roughing_parameter_errors("offset", &Value::Null);
+}
+
+#[test]
+fn generated_rest_roughing_parameter_errors() {
+    let region = Region2::rectangle(Point2::ZERO, Point2::splat(5.0)).unwrap();
+    assert_roughing_parameter_errors(
+        "automatic",
+        &json!({"generated_rest": true, "roughing_region": region}),
+    );
+}
 
 pub(super) struct ClosedEdges<'a>(pub(super) &'a dyn LevelFamily);
 
