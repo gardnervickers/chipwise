@@ -124,12 +124,18 @@ fn xyz_posts_a_z_only_rapid_then_xy_at_clearance_after_every_m6() {
             Span::Event(MachineEvent::Coolant(CoolantMode::Flood)),
             Span::ConstantAxis {
                 axis: Unit3::Z,
-                moves: vec![Move {
-                    curve: Curve3::line(Point3::new(x, y, 3.0), Point3::new(x, y, -1.0)).unwrap(),
-                    kind: MoveKind::Plunge,
+                moves: [
+                    (3.0, -1.0, MoveKind::Plunge),
+                    (-1.0, 3.0, MoveKind::Retract),
+                ]
+                .into_iter()
+                .map(|(from, to, kind)| Move {
+                    curve: Curve3::line(Point3::new(x, y, from), Point3::new(x, y, to)).unwrap(),
+                    kind,
                     feed: Feed::PerMinute(120.0),
                     tag: Default::default(),
-                }],
+                })
+                .collect(),
             },
         ]);
         Toolpath {
@@ -143,6 +149,7 @@ fn xyz_posts_a_z_only_rapid_then_xy_at_clearance_after_every_m6() {
         path("face".into(), "tool", 1.0, 2.0, false),
         path("contour".into(), "tool-b", 5.0, 6.0, false),
         path("reload".into(), "tool-b", 9.0, 10.0, true),
+        path("same-tool".into(), "tool-b", 12.0, 14.0, false),
     ];
     let mut job = Job::new("xyz", Vec::new());
     job.tools.extend(program().tools);
@@ -165,7 +172,16 @@ fn xyz_posts_a_z_only_rapid_then_xy_at_clearance_after_every_m6() {
     job.lowered = lower_with(2.0).unwrap();
     let options = Options::default();
     let post = job.post("linuxcnc-tcp", &options);
-    assert_eq!(post.tool_changes.len(), paths.len());
+    assert_eq!(post.tool_changes.len(), 3);
+    for heights in &post.operation_heights[..3] {
+        assert_eq!(heights.safe_z_after_tool_change_mm, Some(8.0));
+        assert_eq!(heights.clearance_z_mm, None);
+        assert_eq!(heights.retract_z_mm, Some(3.0));
+    }
+    let same_tool = &post.operation_heights[3];
+    assert_eq!(same_tool.safe_z_after_tool_change_mm, None);
+    assert_eq!(same_tool.clearance_z_mm, Some(13.0));
+    assert_eq!(same_tool.retract_z_mm, Some(3.0));
     let blocks: Vec<_> = post.text.lines().collect();
     let mut machine = post.machine_config.clone();
     for arrival in machine.tool_change_xyz_by_line.values_mut() {

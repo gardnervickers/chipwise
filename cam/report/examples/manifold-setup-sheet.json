@@ -213,11 +213,6 @@
           "detail": ""
         },
         {
-          "label": "Clearance",
-          "value": "Z 25.0 mm · retract Z 3.0 mm",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −37.5 mm (op 9, contour)",
           "detail": ""
@@ -644,11 +639,6 @@
         {
           "label": "Keep-outs",
           "value": "K1 datum pad X 0–20 Y 0–20 mm",
-          "detail": ""
-        },
-        {
-          "label": "Clearance",
-          "value": "Z 25.0 mm · retract Z 3.0 mm",
           "detail": ""
         },
         {

@@ -42,7 +42,6 @@ HOLDING AND ORIGIN
   Vise         Jaws along Y, 75 mm wide. Grip bottom 3.0 mm. Stock stands 6.0 mm proud.
   Clamps       None
   Keep-outs    None
-  Clearance    Z 30.0 mm | retract Z 11.0 mm
   Deepest cut  Z 1.0 mm (op 6, drill)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)

@@ -9,11 +9,11 @@ use chipwise_gcode::{
     },
     linuxcnc::{interpret_with_tcp_kinematics, source_lines},
 };
-use chipwise_kinematics::{Pose, add, cross, dot, norm, rotate, scale, sub};
-use chipwise_toolpath::CompensationChange;
+use chipwise_kinematics::{LoweredItem, Pose, add, cross, dot, norm, rotate, scale, sub};
+use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
 
 use super::{
-    Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
+    Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
     curve::{Curve, arc_error_bound, plane_axes},
     emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error, move_semantic},
     joints, xyz,
@@ -26,6 +26,20 @@ pub(super) struct Evidence {
     pub checks: Checks,
     pub mapping: Vec<DecodedMove>,
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
+    pub operation_heights: Vec<OperationHeights>,
+}
+
+fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retract: bool) {
+    let [_, _, start_z] = segment.start_work;
+    let [_, _, end_z] = segment.end_work;
+    if segment.is_rapid() && start_z == end_z && segment.start_work[..2] != segment.end_work[..2] {
+        let clearance = &mut heights.clearance_z_mm;
+        *clearance = Some(clearance.map_or(end_z, |previous| previous.max(end_z)));
+    }
+    if local_retract && end_z > start_z {
+        let retract = &mut heights.retract_z_mm;
+        *retract = Some(retract.map_or(end_z, |previous| previous.max(end_z)));
+    }
 }
 
 pub(super) fn decode(plan: &Plan<'_>, text: &str) -> InterpretedProgram {
@@ -141,6 +155,7 @@ pub(super) fn verify(
     let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
+    let mut operation_heights = plan.posted.operation_heights.clone();
     for piece in &plan.pieces {
         let Some(segment) = motions.next() else {
             return Err(fail(
@@ -159,12 +174,20 @@ pub(super) fn verify(
             ));
         }
         check_piece(request, plan, piece, segment, &mut checks)?;
+        let (item, motion) = plan.moves[piece.move_index];
+        if !plan.multi {
+            // The lift at the start of a same-tool transfer establishes its
+            // traverse plane. The operation's own retract occurs in its path.
+            let local_retract = motion.semantic == MoveKind::Retract
+                && !matches!(&request.lowered.items[item],
+                    LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
+            record_heights(&mut operation_heights[motion.op], segment, local_retract);
+        }
         if segment.is_feed()
             && segment.spindle_direction != SpindleDirection::Off
             && segment.spindle_rpm > 0.0
         {
-            let operation = plan.moves[piece.move_index].1.op;
-            let speeds = &mut spindle_speeds_rpm[operation];
+            let speeds = &mut spindle_speeds_rpm[motion.op];
             if !speeds.contains(&segment.spindle_rpm) {
                 speeds.push(segment.spindle_rpm);
             }
@@ -193,10 +216,18 @@ pub(super) fn verify(
             "Missing program end".into(),
         ));
     }
+    // Undo floating-point noise from applying and removing work and tool offsets.
+    let scale = 10_f64.powi(plan.linear_format.decimals as i32);
+    let on_grid = |z: f64| (z * scale).round() / scale;
+    for heights in &mut operation_heights {
+        heights.clearance_z_mm = heights.clearance_z_mm.map(on_grid);
+        heights.retract_z_mm = heights.retract_z_mm.map(on_grid);
+    }
     Ok(Evidence {
         checks,
         mapping,
         spindle_speeds_rpm,
+        operation_heights,
     })
 }
 

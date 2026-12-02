@@ -254,6 +254,7 @@ fn post_sections(
                 "op":path.op.0, "setup":setup.setup, "file":name,
                 "startLine":first.first, "endLine":last.last, "toolNumbers":[tool_number],
                 "spindleSpeedsRpm":posted.spindle_speeds_rpm[index],
+                "heights":posted.operation_heights[index],
             }))
         })
         .collect()
@@ -541,7 +542,8 @@ mod tests {
         let post = Posted {
             response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top"}],
                 "cutterWear":{"registers":[7], "maxDiameterMm":0.2},
-                "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5}]}),
+                "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5,
+                    "heights":{"clearance_z_mm":8.0, "retract_z_mm":8.0}}]}),
             files: vec![(
                 "part-setup1.ngc".into(),
                 "(Program O1001)\nG90 G0\nZ8\nG1 Z-3\nG0 Z8\nZ99\n".into(),
@@ -554,12 +556,8 @@ mod tests {
         assert!(sheet.tools[0].note.contains("within ±0.2 mm"));
         let setup = &sheet.setups[0];
         assert_eq!(setup.ops[0].z.text, "−3.0");
-        assert!(
-            setup
-                .hold
-                .iter()
-                .any(|fact| fact.label == "Clearance" && fact.value == "Z 8.0 mm")
-        );
+        assert_eq!(setup.ops[0].heights.clearance_z_mm, Some(8.0));
+        assert_eq!(setup.ops[0].heights.retract_z_mm, Some(8.0));
         assert!(
             setup.ops[0]
                 .notes

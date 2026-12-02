@@ -25,8 +25,9 @@ use chipwise_toolpath::{
 
 use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
 use super::{
-    AngularFeed, Checks, Descriptor, Dialect, Error, ErrorKind, Frame, Lines, MoveLines, Options,
-    Orientation, Posted, Request, Switch, ToolAssignment, ToolChange, abc, joints, xyz,
+    AngularFeed, Checks, Descriptor, Dialect, Error, ErrorKind, Frame, Lines, MoveLines,
+    OperationHeights, Options, Orientation, Posted, Request, Switch, ToolAssignment, ToolChange,
+    abc, joints, xyz,
 };
 use crate::numbers::NumberFormat;
 
@@ -94,6 +95,7 @@ pub(super) struct Plan<'a> {
     pub rotary_epsilon: f64,
     pub feed_epsilon: f64,
     pub feed_format: NumberFormat,
+    pub linear_format: NumberFormat,
     pub lever: f64,
     pub events: Vec<ModalEvent>,
     pub item_context: Vec<Option<&'a TcpMove>>,
@@ -341,6 +343,7 @@ pub(super) fn emit<'a>(
             rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
             feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
             feed_format: num(desc.feed_decimals),
+            linear_format: linear,
             lever,
             posted: Posted {
                 text: String::new(),
@@ -356,6 +359,7 @@ pub(super) fn emit<'a>(
                 tool_changes: Vec::new(),
                 decoded_moves: Vec::new(),
                 spindle_speeds_rpm: Vec::new(),
+                operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
                 machine_config: config,
                 gauge_lengths,
                 wear_registers: Vec::new(),
@@ -846,6 +850,9 @@ impl<'a> Writer<'a> {
                     return Err(self.bad("Lowered XYZ entry does not start at clearance"));
                 }
                 self.xyz_entry_blocks(tip)?;
+                let safe_z =
+                    &mut self.plan.posted.operation_heights[motion.op].safe_z_after_tool_change_mm;
+                *safe_z = Some(safe_z.map_or(tip[2], |previous| previous.max(tip[2])));
             }
             let tool_number = self.plan.tool_table[motion.tool].number;
             let gauge = self.plan.posted.gauge_lengths[&tool_number];
