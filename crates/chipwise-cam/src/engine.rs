@@ -30,6 +30,7 @@ mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
 mod next_floor;
+mod next_slot;
 mod next_surface;
 mod next_swarf;
 pub(crate) mod next_wall;
@@ -267,6 +268,7 @@ impl NextRegistry {
             registry.register("parallel_finish", next_surface::FinishingPlanner);
             registry.register("roughing", roughing::Planner::default());
             registry.register("scallop_finish", next_surface::FinishingPlanner);
+            registry.register("slot", next_slot::Planner);
             registry.register("swarf_finish", next_swarf::Planner);
             registry.register("wall_finish", next_wall::Planner);
             registry.register("waterline_finish", next_surface::FinishingPlanner);
@@ -505,7 +507,7 @@ pub(crate) fn run(
             }
             if operation.kind == "edge_chamfer" {
                 chamfer::checked_path(op, input, inputs.contact_backend)
-            } else if operation.kind == "roughing" {
+            } else if matches!(operation.kind.as_str(), "roughing" | "slot") {
                 chain::plan_roughing(op, input, inputs.contact_backend)
             } else if crate::finish_selection::supports_kind(&operation.kind)
                 || crate::operation_targets::rest_kind(&operation.kind)
@@ -574,7 +576,7 @@ impl OperationChain<'_> {
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
-            None if operation.kind == "rest_rough"
+            None if matches!(operation.kind.as_str(), "rest_rough" | "slot")
                 && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
             {
                 rolling_blank = self

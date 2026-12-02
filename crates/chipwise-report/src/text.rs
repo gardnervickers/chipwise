@@ -51,8 +51,11 @@ fn run_file(name: &str, lines: &str, width: usize) -> String {
     }
 }
 
-fn run_origin(origin: &str) -> String {
-    origin
+fn run_origin(origin: &str, wcs: &str, width: usize) -> Vec<String> {
+    if origin == MISSING {
+        return vec![wcs.into()];
+    }
+    let abbreviated = origin
         .replace("front-left", "FL")
         .replace("front-right", "FR")
         .replace("back-left", "BL")
@@ -60,7 +63,16 @@ fn run_origin(origin: &str) -> String {
         .replace(" centre", " ctr")
         .replace("Z0 remaining stock top", "Z0 rem top")
         .replace("Z0 stock top", "Z0 top")
-        .replace(" bottom", " btm")
+        .replace(" bottom", " btm");
+    let origin = format!("{wcs} {abbreviated}");
+    if origin.contains('\n') {
+        origin
+            .lines()
+            .flat_map(|line| wrap(&cell_text(line), width))
+            .collect()
+    } else {
+        vec![origin]
+    }
 }
 
 fn run_side(side: &str) -> String {
@@ -138,6 +150,7 @@ fn columns(cells: Vec<String>, widths: Vec<i32>) -> Result<String, Error> {
 }
 
 fn label(text: &str, width: usize) -> String {
+    let width = width.max(text.len() + 1);
     format!("{text:<width$}")
 }
 
@@ -219,6 +232,38 @@ mod tests {
         assert!(text
             .lines()
             .any(|line| line.contains("3D roughing") && line.contains("1884-10110")));
+        assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));
+    }
+
+    #[test]
+    fn older_flip_snapshots_use_the_detailed_touch_off_in_run_order() {
+        let touch_off = "X0 = the part-facing side of the end stop, \
+                         Y0 = the fixed jaw's contact plane, \
+                         Z0 = the common top of the seating parallels";
+        let input: ReportInput = serde_json::from_value(json!({
+            "job": {
+                "setups": [
+                    { "side": "top", "wcs": "G54" },
+                    {
+                        "side": "bottom", "wcs": "G55", "touchOff": touch_off,
+                        "origin": { "reference": "part", "x": "min", "y": "min", "z": "bottom" },
+                        "flipViseJaws": [
+                            { "min": [0, 0, 0], "max": [1, 1, 6] },
+                            { "min": [0, 3, 0], "max": [1, 4, 6] }
+                        ]
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        let sheet = build_model(&input);
+        assert_eq!(sheet.setups[1].origin.replace('\n', ", "), touch_off);
+        let text = render_text(&sheet);
+        let (_, run_order) = text.split_once("RUN ORDER\n").unwrap();
+        let run_order = run_order.split_once("\n\n").unwrap().0;
+        for datum in ["end stop", "fixed jaw's", "seating parallels"] {
+            assert!(run_order.contains(datum), "{run_order}");
+        }
         assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));
     }
 }

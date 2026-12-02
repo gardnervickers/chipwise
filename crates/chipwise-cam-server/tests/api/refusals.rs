@@ -365,17 +365,21 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
 async fn readiness_names_operations_without_a_strategy_until_disabled() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
-    let added = job
-        .edit(
-            "POST",
-            "/ops",
-            json!({"kind":"slot","setup":initial["setups"][0]["id"],"enabled":false}),
-            rev(&initial),
-        )
-        .await;
-    let id = added["op"]["id"].as_str().unwrap();
+    let id = "3c1275d1-1008-407e-ba03-abb216640731";
+    let mut saved = get(&job.path("/file")).await;
+    saved["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": id,
+            "setup": initial["setups"][0]["id"],
+            "kind": "test_unknown_operation",
+            "targets": {},
+            "enabled": false,
+        }));
+    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
     let route = format!("/ops/{id}");
-    let initial = job.plan(rev(&added)).await;
+    let initial = job.plan(rev(&restored)).await;
     assert_eq!(op_by_id(&initial, id)["status"], "disabled");
     let enabled = job
         .edit("PATCH", &route, json!({"enabled": true}), rev(&initial))

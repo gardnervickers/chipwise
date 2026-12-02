@@ -1,0 +1,433 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/slot-closed-width/flat2",
+  "tier": "fast",
+  "level": "l3",
+  "spacing_mm": 0.18,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.0,
+    "leftover_p95_mm": 0.015385,
+    "leftover_volume_mm3": 0.0,
+    "faces": {
+      "north-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.022703,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "slot-floor": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.015385,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      },
+      "south-wall": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.0,
+        "leftover_p95_mm": 0.043032,
+        "leftover_volume_mm3": 0.0,
+        "leftover_location": null
+      }
+    },
+    "per_operation": {
+      "mill-slot": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.0,
+          "leftover_p95_mm": 0.015385,
+          "leftover_volume_mm3": 0.0,
+          "leftover_location": null
+        },
+        "faces": {
+          "north-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.022703,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "slot-floor": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.015385,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          },
+          "south-wall": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.0,
+            "leftover_p95_mm": 0.043032,
+            "leftover_volume_mm3": 0.0,
+            "leftover_location": null
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 27.609997
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 0,
+      "gouge_count": 0,
+      "max_mm": 0,
+      "volume_mm3": 0
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 33.505051,
+    "cycle_time_s": 28.609997,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "mill-slot": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 9,
+    "sim_spacing_mm": 0.18,
+    "validation": [],
+    "expectations": {
+      "analytic/north-wall": {
+        "value": -0.058824,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            1.058824,
+            -0.6
+          ]
+        }
+      },
+      "analytic/slot-end-floor": {
+        "value": 0.015385,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            5.4,
+            0.0,
+            -1.184615
+          ]
+        }
+      },
+      "analytic/south-wall": {
+        "value": -0.058824,
+        "location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            0.0,
+            -1.058824,
+            -0.6
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/mill-slot/slot-floor",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/mill-slot/south-wall",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/mill-slot/north-wall",
+      "metric": "leftover_max_mm",
+      "value": 0.0,
+      "limit": 0.4,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/slot-end-floor",
+      "metric": "absolute_error",
+      "value": 0.015385,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/south-wall",
+      "metric": "absolute_error",
+      "value": 0.058824,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "analytic/north-wall",
+      "metric": "absolute_error",
+      "value": 0.058824,
+      "limit": 0.171,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "oversized-slot-cutter",
+      "kind": "cutter_radius_ignored",
+      "failed_gates": [
+        {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.441272,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "mill-slot",
+            "span": 1,
+            "item": 6,
+            "point_mm": [
+              -6.57,
+              -1.323529,
+              -1.1
+            ]
+          }
+        },
+        {
+          "name": "analytic/south-wall",
+          "metric": "absolute_error",
+          "value": 0.411765,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.0,
+              -1.411765,
+              -0.6
+            ]
+          }
+        },
+        {
+          "name": "analytic/north-wall",
+          "metric": "absolute_error",
+          "value": 0.411765,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.0,
+              1.411765,
+              -0.6
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "gouge",
+            "window": {
+              "op_id": "mill-slot",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "omit-slot-end",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/mill-slot/slot-floor",
+          "metric": "leftover_max_mm",
+          "value": 0.776923,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "mill-slot",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              4.23,
+              -0.088235,
+              -0.423077
+            ]
+          }
+        },
+        {
+          "name": "leftover/mill-slot/south-wall",
+          "metric": "leftover_max_mm",
+          "value": 0.911765,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "mill-slot",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              4.23,
+              -0.088235,
+              -0.253846
+            ]
+          }
+        },
+        {
+          "name": "leftover/mill-slot/north-wall",
+          "metric": "leftover_max_mm",
+          "value": 0.911765,
+          "limit": 0.4,
+          "pass": false,
+          "location": {
+            "op_id": "mill-slot",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              5.85,
+              0.088235,
+              -0.253846
+            ]
+          }
+        },
+        {
+          "name": "analytic/slot-end-floor",
+          "metric": "absolute_error",
+          "value": 1.2,
+          "limit": 0.171,
+          "pass": false,
+          "location": {
+            "op_id": null,
+            "span": null,
+            "item": null,
+            "point_mm": [
+              5.4,
+              0.0,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "leftover/mill-slot/slot-floor",
+            "window": {
+              "op_id": "mill-slot",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        },
+        {
+          "expected": {
+            "gate": "analytic/slot-end-floor",
+            "window": {
+              "op_id": null,
+              "spans": null,
+              "items": null,
+              "min_mm": [
+                5.15,
+                -0.25,
+                -1.45
+              ],
+              "max_mm": [
+                5.65,
+                0.25,
+                0.1
+              ]
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}
