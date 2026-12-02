@@ -1,12 +1,18 @@
 # CAM persona trial harness
 
-A3 measures whether a fresh machinist can finish a real job and meet a random shop challenge with only minor struggles. Run a fresh agent for every trial against the real try-out server in a real browser. Score the actual downloaded LinuxCNC programs. [Product acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
+A3 measures whether a fresh machinist can finish a real job and meet a random shop challenge with only minor struggles. Run a fresh agent for every trial against the real try-out server in a real browser. Judge the job against the feature set captured from that server and score the actual downloaded LinuxCNC programs. [Product acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
 
 ## Roles
 
-- The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them. On NixOS, set `NODE_PATH` to the serving checkout's `cam/web-next/node_modules` so `require('playwright')` resolves in the Node REPL (a dynamic `import()` ignores `NODE_PATH`), put `node` on the persona's `PATH`, and tell the agent the Chromium `executablePath` (for example `google-chrome-stable`) with `--no-sandbox`. The Bracket dry run on 1 December 2026 ran a Codex persona with `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`, piping the filled brief on stdin. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
+- The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them.
 - The **persona** acts as the assigned machinist. Use the workbench through the browser, record evidence as you go, and form your own judgment about the job and the posted files. The brief contains the URL and goal. The UI provides the workflow. [Persona brief template](persona-brief.md)
-- After the trial, the orchestrator scores the downloads, archives the round's workbench events, fills the round summary table, and turns blocking struggles into fix packages before closing the milestone.
+- After the trials, the orchestrator scores the downloads, archives the round's workbench events, scores the round and turns blocking product issues into fix packages before closing the milestone.
+
+### NixOS browser setup
+
+Put `node` on the persona's `PATH` and set `NODE_PATH` to the serving checkout's `cam/web-next/node_modules`. Use `require('playwright')` in the Node REPL so Node searches `NODE_PATH`. Dynamic `import()` ignores it. Give the persona the Chromium `executablePath` (for example `google-chrome-stable`) and pass `--no-sandbox` if required by the launch environment. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
+
+The Bracket dry run on 1 December 2026 piped the filled brief on stdin to `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`.
 
 ## Isolated try-out server
 
@@ -28,15 +34,20 @@ Run from the harness checkout. The refresh script fetches and builds the selecte
 
 ## Prepare a round
 
-Pass the commit shown by the refresh as `--server-commit`. The manifest records the harness checkout commit separately. If the server commit is unknown, the field is null. The script selects one compatible challenge per part and four different personas. The recorded seed determines the choices. Use `--part-seed` to reproduce or substitute just the generated geometry.
+Live capture requires `--server-commit` with the commit printed by the refresh. The workbench API supplies feature data and the refresh output identifies the server build. The manifest records the harness checkout commit separately. Preparation queries the operation registry and label catalog, materials, machines and posts at `--server-url`. It records the server commit and UTC fetch time in `feature-set.json`, writes a readable `feature-set.md` and inserts the captured IDs and labels into every brief. The registered operation IDs define the supported operations. Machine rotary axes supply the `3-axis`, `3+1-indexed` and `3+2-indexed` modes. A two-rotary machine row must explicitly advertise `5-axis-continuous` for that mode to appear.
 
 ```sh
 nix develop .#trials -c python cam/acceptance/trials/new_round.py "$TRIAL_ROUND" \
-  --seed 42 --server-url "http://127.0.0.1:$TRIAL_PORT/" \
+  --mode goal --seed 42 --server-url "http://127.0.0.1:$TRIAL_PORT/" \
   --server-commit '<commit printed by refresh>' --output-root "$TRIAL_ROOT"
 ```
 
-The round covers Bracket, Manifold, Mold and one seeded challenge part. Challenge selection filters for what each part can express, such as a through profile in plate for tabs or a clear corner for the datum keep-out. A single-part preparation uses the same assignment for that part as a full round with the same seeds. Use `--budget` to set the time and tool-round limit in each brief. The default is 45 minutes or 60 tool rounds.
+The manifest records the selected mode.
+
+- `--mode smoke` (default) judges only unsafe or contradictory output. Any geometrically compatible challenge can be assigned. Use PASS or FAIL, with BLOCKED reserved for a named absent feature that the job requires.
+- `--mode goal` selects only challenges whose `required_features` all appear in the captured list. Preparation stops and names the part and feature gaps if that part has no eligible challenge. The filter checks catalog-level prerequisites. The persona still exercises challenge-specific settings in the browser and judges whether the posted job meets the challenge and is suitable to run as-is.
+
+The round covers Bracket, Manifold, Mold and one seeded challenge part, with a different persona for each. Both modes filter for geometry, such as a through profile in plate for tabs or a clear corner for the datum keep-out. Seeds determine the assignments, and `--part-seed` reproduces or substitutes just the generated geometry. Use `--budget` to set the time and tool-round limit in each brief. The default is 45 minutes or 60 tool rounds.
 
 The default output root is `~/chipwise-trials/`. Keep rounds, server state, and their artifacts outside version control. `--output-root` can point to another location.
 
@@ -45,7 +56,10 @@ The manifest also records the server's event log root. It defaults to `OUTPUT_RO
 ```text
 rounds/<round>/
   manifest.json
+  feature-set.json
+  feature-set.md
   summary.md
+  verdicts.json
   events/
     summary.md
     <session>/events.jsonl
@@ -62,15 +76,16 @@ rounds/<round>/
     checks/
 ```
 
-The harness prepares the manifest, table, input parts, briefs, and screenshot directories. The persona produces the log, report, screenshots and downloads. Retain preliminary downloads with distinct names if they explain a struggle, and identify the final set in the report.
+Preparation writes the manifest, feature set, initial summary, input parts, briefs and screenshot directories. The persona produces the log, report, screenshots and downloads. Retain preliminary downloads with distinct names if they explain a struggle, and identify the final set in the report. Round scoring writes `verdicts.json` and the verdict table in `summary.md`.
 
 ### Bracket dry run
 
-This prepares and renders one brief without contacting a server or launching a persona. Inspect the output manifest, input STEP and brief. Use a fresh round name on subsequent runs.
+Pass `--feature-set` with a JSON snapshot from a previous round to prepare without contacting a server. The snapshot retains the original server commit and fetch time. Without a working workbench URL or a supplied snapshot, preparation fails. Inspect the output manifest, input STEP and brief. Use a fresh round name on subsequent runs.
 
 ```sh
 nix develop -c python cam/acceptance/trials/new_round.py bracket-dry \
-  --part bracket --seed 42 --output-root /tmp/chipwise-trials-dry
+  --mode smoke --part bracket --seed 42 --output-root /tmp/chipwise-trials-dry \
+  --feature-set "$TRIAL_ROOT/rounds/$TRIAL_ROUND/feature-set.json"
 ```
 
 ### Generate a part separately
@@ -90,6 +105,21 @@ nix develop .#trials -c python cam/acceptance/trials/make_challenge_part.py \
 4. Post for LinuxCNC. Download every final `.ngc`, the setup sheet and the saved job JSON. Preserve the exact downloaded files.
 5. Finish `report.md` within the budget, including when posting was blocked. Say whether G-code came out, whether you would run it and under what conditions, what the output honoured, and what remains unmet.
 
+### Verdicts
+
+- **PASS** means the persona would run the posted job as-is.
+- **FAIL** means a listed feature misbehaved within the trial's scope or unsafe or contradictory output got through. A false-ready label is a failure. This includes READY, verified or ready-to-run while coverage or readiness says the job is incomplete.
+- **BLOCKED** means the persona declines because the job requires an absent feature. Name the feature. If any named feature is listed, the scorer counts the verdict as FAIL.
+
+End each `report.md` with the following fields. Use one verdict, comma-separated feature IDs or `none`, and `yes` or `no` for false-ready. Give comma-separated, trial-relative evidence paths for a false-ready finding, or `none` when there is no finding.
+
+```text
+VERDICT: FAIL
+MISSING FEATURES: none
+FALSE READY: yes
+EVIDENCE: bracket-setup-sheet.html, screens/verification.png
+```
+
 Log each action and outcome with a timestamp. Add a screenshot or program line number when it helps reproduce the issue. The severity records the effect on this trial.
 
 | Log marker | Classification |
@@ -98,7 +128,7 @@ Log each action and outcome with a timestamp. Add a screenshot or program line n
 | `STUMBLE (major)` | Substantial rework, misleading behavior or a material concern the persona could work around. |
 | `STUMBLE (BLOCKER)` | A required step or shop constraint the persona could not complete, or an unresolved issue that made the output unsuitable to run. |
 
-Create one fix package per distinct blocking behavior, or link the trial to an existing package. Capture the server commit, part and seed, challenge, setup and actions that reproduce it, expected and observed results, and evidence paths with relevant G-code lines. Give the package a testable acceptance condition. Link the package from the summary and arrange a fresh-persona rerun after the fix lands. Group evidence from multiple trials when they exhibit the same problem.
+Create one fix package per distinct blocking product issue, or link the trial to an existing package. Capture the server commit, part and seed, challenge, setup and actions that reproduce it, expected and observed results, and evidence paths with relevant G-code lines. Give the package a testable acceptance condition. Link the package from the summary and arrange a fresh-persona rerun after the fix lands. Group evidence from multiple trials when they exhibit the same problem.
 
 For M2 use the three samples to exercise profiling and adaptive roughing and require the checker and simulator gates on the downloads. At M4 exercise all three samples end to end. M3 and M5 use the rotary study samples and need rotary-aware checking for TCP and winding. M6 uses the 5-axis swarf, tilted finishing and deburr coupons. Lab playback image comparisons remain a separate visual regression check. Physical machining is outside the A3 gate. [Milestone acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
 
@@ -130,7 +160,20 @@ nix develop -c python cam/acceptance/trials/score_trial.py \
   --sim-part /path/to/setup1-aligned.stl
 ```
 
-The native simulator can expose motion limits, stock collisions, gouges and leftover with appropriate input. Stock-only evidence covers stock and motion, with no target comparison. Review profile, installed tooling, fixture clearance and controller offsets against the saved job and setup sheet. Missing simulation inputs or executable mean the simulator gate has no result. Fill the summary with the persona verdict, checker status, simulation scope and result, and links to fix packages. [Checker verdicts and limitations](../README.md)
+The native simulator can expose motion limits, stock collisions, gouges and leftover with appropriate input. Stock-only evidence covers stock and motion. Review profile, installed tooling, fixture clearance and controller offsets against the saved job and setup sheet. Missing simulation inputs or executable mean the simulator gate has no result. Record checker status, simulation scope and result, and links to fix packages in the summary. [Checker verdicts and limitations](../README.md)
+
+## Score the round
+
+After all personas finish their reports, run the round scorer.
+
+```sh
+nix develop -c python cam/acceptance/trials/score_round.py \
+  "$TRIAL_ROOT/rounds/$TRIAL_ROUND"
+```
+
+The scorer reads the report verdicts and captured feature set. Missing or malformed reports stop scoring. It checks the setup sheet, downloads and report for ready claims contradicted by incomplete coverage or readiness, such as `READY TO RUN` alongside `PART INCOMPLETE` or disabled coverage. It counts those trials as FAIL even if the persona gave another verdict. `verdicts.json` and the `summary.md` table record each scored verdict, missing features and false-ready findings, plus totals, the blocked count and the union of named missing features.
+
+The goal is met when there is at least one non-blocked trial, at least `ceil(0.75 * non_blocked)` of the non-blocked trials pass, and there are zero false-ready findings. For four trials with `k` blocked, the requirement is `ceil(0.75 * (4 - k))` passes with `k < 4` and zero false-ready findings. Use the scored verdicts for this calculation, including any reclassifications.
 
 ## Check the harness
 
