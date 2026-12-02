@@ -7,7 +7,7 @@
 mod common;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     ops::Bound::{Excluded, Included},
     path::Path,
@@ -109,8 +109,9 @@ struct Disagreement<'a> {
     other: Evidence<'a>,
 }
 
-// Keys include the operation when a geometry comparison disagrees, so an
-// existing gap cannot hide a regression in another operation of the same job.
+// A known gap is keyed by (Case, Check). Live values, including coverage
+// counts, appear in diagnostics. Geometry checks distinguish individual rows
+// so a disagreement on one operation cannot hide another.
 const EXPORT_WITH_GAPS: &str = "Post eligibility allows incomplete machining coverage.";
 const SNAPSHOT_WITH_GAPS: &str = "Snapshot ready means verification found no posting blocker.";
 const READY_WITH_GAPS: &str =
@@ -135,6 +136,11 @@ const KNOWN_GAPS: &[(Case, Check, &str)] = &[
         ManifoldFinishesOff,
         ReadyWithUnfinishedWork,
         READY_WITH_GAPS,
+    ),
+    (
+        MoldAir,
+        SwitchedOffCount,
+        "The blocked sheet's capped check list omits the switched-off note.",
     ),
     (MoldTabs, ExportReadiness, EXPORT_WITH_GAPS),
     (MoldTabs, SnapshotReadiness, SNAPSHOT_WITH_GAPS),
@@ -278,6 +284,7 @@ async fn check_case(case: Case) {
         _ => rev(&initial),
     };
     let verification = job.verify(current).await;
+    assert_eq!(rev(&verification), current);
     let snapshot = job.plan(current).await;
     assert_eq!(rev(&snapshot), current);
     assert_eq!(snapshot["verification"]["current"], true);
@@ -310,6 +317,9 @@ async fn check_case(case: Case) {
         &mut gaps,
     );
     compare_programs(case, &snapshot, &sheet, &post, &mut gaps).await;
+    eprintln!("{case:?} completed in {:.2?}", started.elapsed());
+    assert_known_gaps(case, &gaps);
+
     let fixture_coverage = unfinished.or_else(|| blocked_material_summary(&sheet));
     check_fixture(
         case,
@@ -319,8 +329,6 @@ async fn check_case(case: Case) {
         label,
         fixture_coverage,
     );
-    eprintln!("{case:?} completed in {:.2?}", started.elapsed());
-    assert_known_gaps(case, &gaps);
 }
 
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {
@@ -791,12 +799,80 @@ fn compare_z(
     }
 }
 
-fn fields(value: &Value, keys: &[&str]) -> Value {
-    Value::Object(
-        keys.iter()
-            .filter_map(|&key| value.get(key).map(|value| (key.to_owned(), value.clone())))
-            .collect(),
-    )
+fn fixture_notes(readiness: &Value) -> Vec<Value> {
+    let mut counts = BTreeMap::new();
+    for note in rows(&readiness["notes"]).filter(|note| note.is_object()) {
+        let kind = note["kind"].as_str();
+        let status = note["status"].as_str();
+        let targets = match note["targets"].as_array() {
+            Some(targets) if !targets.is_empty() => targets.as_slice(),
+            _ => note
+                .get("target")
+                .filter(|target| !target.is_null())
+                .map_or(&[][..], std::slice::from_ref),
+        };
+        let count = note["count"]
+            .as_u64()
+            .unwrap_or(targets.len().max(1) as u64);
+        let has_feature = !matches!(kind, Some("switchedOff" | "left" | "vise" | "chamfer"))
+            && !matches!(status, Some("pass" | "fail" | "info"))
+            && targets.iter().any(|target| {
+                let feature = &target["feature"];
+                feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
+            });
+        *counts.entry((kind, status, has_feature)).or_insert(0) += count;
+    }
+    counts
+        .into_iter()
+        .map(|((kind, status, has_feature), count)| {
+            let mut note = json!({"kind": kind, "count": count});
+            if let Some(status) = status {
+                note["status"] = json!(status);
+            }
+            if has_feature {
+                note["targets"] = json!([{"feature": 1}]);
+            }
+            note
+        })
+        .collect()
+}
+
+fn fixture_blockers(readiness: &Value, verification: &Value) -> (Vec<Value>, Vec<Vec<Value>>) {
+    // readyClaim counts blockers that share a left group as one row. Retain
+    // that relationship only where it affects the count.
+    let left_groups: BTreeMap<_, _> = rows(&verification["problemGroups"])
+        .filter(|group| group["kind"] == "left")
+        .flat_map(|group| {
+            rows(&group["locations"])
+                .filter_map(|location| Some((location["problem"].as_u64()?, group["id"].as_u64()?)))
+        })
+        .collect();
+    let mut blockers = Vec::new();
+    let mut shared = BTreeMap::<_, Vec<_>>::new();
+    for issue in rows(&readiness["blockers"]) {
+        let accepted = issue["accepted"] == true;
+        let blocker = json!({"kind": issue["kind"], "accepted": accepted});
+        let group = issue["target"]["problem"]
+            .as_u64()
+            .and_then(|problem| left_groups.get(&problem));
+        if let Some(group) = group.filter(|_| !accepted && issue["kind"] != "switchedOff") {
+            shared.entry(*group).or_default().push(blocker);
+        } else {
+            blockers.push(blocker);
+        }
+    }
+    let mut groups = Vec::new();
+    for mut members in shared.into_values() {
+        if members.len() > 1 {
+            members.sort_by_cached_key(Value::to_string);
+            groups.push(members);
+        } else {
+            blockers.extend(members);
+        }
+    }
+    blockers.sort_by_cached_key(Value::to_string);
+    groups.sort_by_cached_key(|members| serde_json::to_string(members).unwrap());
+    (blockers, groups)
 }
 
 fn check_fixture(
@@ -807,74 +883,43 @@ fn check_fixture(
     label: &str,
     unfinished: Option<&str>,
 ) {
-    // Store the inputs read by readyClaim, excluding job UUIDs, file URLs,
-    // confirmation keys and verification geometry.
-    let setups: Vec<_> = rows(&job["setups"])
-        .map(|setup| {
-            let ops: Vec<_> = rows(&setup["ops"])
-                .map(|op| fields(op, &["enabled", "switchedOff"]))
-                .collect();
-            json!({"ops":ops})
-        })
-        .collect();
-    let notes: Vec<_> = rows(&job["readiness"]["notes"])
-        .map(|note| {
-            let mut projected = fields(note, &["status", "kind", "count"]);
-            if let Some(target) = note.get("target") {
-                projected["target"] = fields(target, &["feature"]);
-            }
-            if let Some(targets) = note["targets"].as_array() {
-                let targets: Vec<_> = targets
-                    .iter()
-                    .map(|target| fields(target, &["feature"]))
-                    .collect();
-                projected["targets"] = json!(targets);
-            }
-            projected
-        })
-        .collect();
-    let blockers: Vec<_> = rows(&job["readiness"]["blockers"])
-        .map(|issue| {
-            let mut projected = fields(issue, &["kind", "accepted", "text"]);
-            projected["target"] = fields(&issue["target"], &["problem"]);
-            projected
-        })
-        .collect();
-    let problems: Vec<_> = rows(&verification["problems"])
-        .map(|problem| fields(problem, &["accepted", "stockReviewChanged"]))
-        .collect();
-    let groups: Vec<_> = rows(&verification["problemGroups"])
-        .filter(|group| group["kind"] == "left")
-        .map(|group| {
-            let mut projected = fields(
-                group,
-                &["id", "kind", "count", "regionCount", "maxThickness"],
-            );
-            if let Some(feature) = group.get("nearestFeature") {
-                projected["nearestFeature"] = fields(feature, &["name"]);
-            }
-            let locations: Vec<_> = rows(&group["locations"])
-                .map(|location| fields(location, &["problem", "regionDescription", "depth"]))
-                .collect();
-            projected["locations"] = json!(locations);
-            projected
-        })
-        .collect();
+    let readiness = &job["readiness"];
+    let (blockers, blocker_groups) = fixture_blockers(readiness, verification);
+    let stock_review_changed = rows(&verification["problems"])
+        .any(|issue| issue["stockReviewChanged"] == true && issue["accepted"] != true);
+    let job_current = job["verification"]["current"] != false;
+    let plan_failed = job["planRevision"].is_null();
     let verified = job["programEmpty"] != true
         && verification["current"] == true
-        && job["verification"]["current"] != false
-        && !job["planRevision"].is_null()
-        && job["readiness"]["state"] != "working";
+        && job_current
+        && !plan_failed
+        && readiness["state"] != "working";
     let fixture = json!({
-        "state": {
-            "job":{"rev":job["rev"],"planRevision":job["planRevision"],"setups":setups,
-                   "readiness":{"state":job["readiness"]["state"],"blockers":blockers,"notes":notes},
-                   "verification":{"error":job["verification"]["error"],"current":job["verification"]["current"]}},
-            "verification":{"rev":verification["rev"],"current":verification["current"],"problems":problems,"problemGroups":groups},
-            "verified":verified,"blocked":job["readiness"]["state"] == "blocked",
-            "postResult":{"rev":post["rev"],"export":{"eligible":post["export"]["eligible"],"blockedReasons":post["export"]["blockedReasons"]}},
+        "job": {
+            "readiness": {
+                "state": readiness["state"],
+                "notes": fixture_notes(readiness),
+                "blockers": blockers,
+                "blockerGroups": blocker_groups,
+                "switchedOffCount": ops(job).filter(|op| is_switched_off(op)).count(),
+                "leftoverCount": readiness["leftoverCount"],
+            },
+            "planFailed": plan_failed,
+            "verification": {
+                "current": job_current,
+                "error": job["verification"]["error"].as_str().is_some_and(|error| !error.is_empty()),
+            },
         },
-        "sheet":{"statusLabel":label,"unfinished":unfinished.unwrap_or_default()},
+        "verification": {
+            "current": verification["current"] != false,
+            "verified": verified,
+            "stockReviewChanged": stock_review_changed,
+        },
+        "post": {
+            "eligible": post["export"]["eligible"],
+            "blockedReasonCount": rows(&post["export"]["blockedReasons"]).count(),
+        },
+        "sheet": {"statusLabel": label, "unfinished": unfinished.unwrap_or_default()},
     });
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../cam/web-next/tests/fixtures/proof-consistency");

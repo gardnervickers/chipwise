@@ -1,166 +1,75 @@
 {
-  "state": {
-    "job": {
-      "rev": 1,
-      "planRevision": 1,
-      "setups": [
+  "job": {
+    "readiness": {
+      "state": "ready",
+      "notes": [
         {
-          "ops": [
+          "kind": "fillet",
+          "count": 4,
+          "targets": [
             {
-              "enabled": true
-            },
-            {
-              "enabled": true
-            },
-            {
-              "enabled": false,
-              "switchedOff": "The cutter cannot reach a finishing pass with a clear approach or withdrawal. Incoming stock stands 1.8 mm above the tool tip at this entry point. Rough an entry opening before finishing and check clearance around the cutter and holder. Change the pass angle to approach from an open edge, or raise Floor Z. Check near setup X54.00, Y23.64, Z-11.00 mm."
-            },
-            {
-              "enabled": false,
-              "switchedOff": "The cutter cannot reach a finishing pass with a clear approach or withdrawal. Incoming stock stands 2.4 mm above the tool tip at this entry point. Rough an entry opening before finishing and check clearance around the cutter and holder. Raise Floor Z to finish a shallower band. Check near setup X74.98, Y15.59, Z-3.20 mm."
-            },
-            {
-              "enabled": true
-            },
-            {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 4.15 mm above the floor at setup X29.00, Y34.81, Z-5.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
-            },
-            {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 1.82 mm above the floor at setup X51.95, Y3.00, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
-            },
-            {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 3.40 mm above the floor at setup X94.54, Y20.00, Z-13.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
-            },
-            {
-              "enabled": true
-            },
-            {
-              "enabled": false,
-              "switchedOff": "The cutter cannot reach a finishing pass with a clear approach or withdrawal. Rough an entry opening before finishing and check clearance around the cutter and holder. Change the pass angle to approach from an open edge, or raise Floor Z. Check near setup X54.00, Y23.64, Z-11.00 mm."
-            },
-            {
-              "enabled": true
+              "feature": 1
             }
           ]
+        },
+        {
+          "kind": "freeform_surface",
+          "count": 1,
+          "targets": [
+            {
+              "feature": 1
+            }
+          ]
+        },
+        {
+          "kind": "left",
+          "count": 17
+        },
+        {
+          "kind": "riser",
+          "count": 1,
+          "targets": [
+            {
+              "feature": 1
+            }
+          ]
+        },
+        {
+          "kind": "step_level",
+          "count": 3,
+          "targets": [
+            {
+              "feature": 1
+            }
+          ]
+        },
+        {
+          "kind": "switchedOff",
+          "count": 6
         }
       ],
-      "readiness": {
-        "state": "ready",
-        "blockers": [],
-        "notes": [
-          {
-            "kind": "fillet",
-            "count": 4,
-            "target": {
-              "feature": "fillets:7"
-            },
-            "targets": [
-              {
-                "feature": "fillets:7"
-              },
-              {
-                "feature": "fillets:21"
-              },
-              {
-                "feature": "fillets:20"
-              },
-              {
-                "feature": "fillets:6"
-              }
-            ]
-          },
-          {
-            "kind": "flip_workholding_refused",
-            "count": 1,
-            "target": {},
-            "targets": [
-              {}
-            ]
-          },
-          {
-            "kind": "freeform_surface",
-            "count": 1,
-            "target": {
-              "feature": "freeform_surfaces:26"
-            },
-            "targets": [
-              {
-                "feature": "freeform_surfaces:26"
-              }
-            ]
-          },
-          {
-            "kind": "riser",
-            "count": 1,
-            "target": {
-              "feature": "risers:23"
-            },
-            "targets": [
-              {
-                "feature": "risers:23"
-              }
-            ]
-          },
-          {
-            "kind": "step_level",
-            "count": 3,
-            "target": {
-              "feature": "step_levels:10"
-            },
-            "targets": [
-              {
-                "feature": "step_levels:10"
-              },
-              {
-                "feature": "step_levels:4"
-              },
-              {
-                "feature": "step_levels:13"
-              }
-            ]
-          },
-          {
-            "kind": "switchedOff",
-            "count": 6,
-            "target": {},
-            "targets": [
-              {},
-              {},
-              {},
-              {},
-              {},
-              {}
-            ]
-          }
-        ]
-      },
-      "verification": {
-        "error": null,
-        "current": true
-      }
+      "blockers": [],
+      "blockerGroups": [],
+      "switchedOffCount": 6,
+      "leftoverCount": 17
     },
+    "planFailed": false,
     "verification": {
-      "rev": 1,
       "current": true,
-      "problems": [],
-      "problemGroups": []
-    },
-    "verified": true,
-    "blocked": false,
-    "postResult": {
-      "rev": 1,
-      "export": {
-        "eligible": true,
-        "blockedReasons": []
-      }
+      "error": false
     }
+  },
+  "verification": {
+    "current": true,
+    "verified": true,
+    "stockReviewChanged": false
+  },
+  "post": {
+    "eligible": true,
+    "blockedReasonCount": 0
   },
   "sheet": {
     "statusLabel": "POSTED — PART INCOMPLETE",
-    "unfinished": "6 operations switched off, 9 features without their own cut"
+    "unfinished": "6 operations switched off, 17 places with material left, 9 features without their own cut"
   }
 }
