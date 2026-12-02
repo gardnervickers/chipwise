@@ -1,6 +1,9 @@
 //! Setup-sheet facts from LinuxCNC readback of a posted file.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    ops::Bound::{Excluded, Included},
+};
 
 use chipwise_gcode::{
     contract::{EventKind, Severity},
@@ -80,6 +83,15 @@ pub fn extract_program_facts(text: &str, readback: &TracedProgram) -> ProgramFac
         }
     }
     let mut bottoms = vec![None; decoded_end + 1];
+    let mut controller_lines = trace.machine_motion_lines.clone();
+    controller_lines.extend(
+        program
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::ToolChange)
+            .map(|event| event.line),
+    );
+    let mut last_work_line = 0;
     for segment in &program.segments {
         if segment.line > decoded_end
             || segment.is_dwell()
@@ -87,11 +99,25 @@ pub fn extract_program_facts(text: &str, readback: &TracedProgram) -> ProgramFac
         {
             continue;
         }
-        let z = segment.end_work[2];
+        // A positioning rapid from a controller-managed pose contributes its
+        // commanded destination, since the incoming Z can depend on the machine.
+        let rapid = segment.is_rapid();
+        let entering_work = last_work_line == 0
+            || controller_lines
+                .range((Excluded(last_work_line), Included(segment.line)))
+                .next()
+                .is_some();
+        let (min_z, max_z) = if rapid && entering_work {
+            let z = segment.end_work[2];
+            (z, z)
+        } else {
+            segment.work_z_range()
+        };
+        last_work_line = segment.line;
         let bottom = &mut bottoms[segment.line];
-        *bottom = Some(bottom.map_or(z, |previous: f64| previous.min(z)));
-        if segment.is_rapid() {
-            record_rapid(&mut operations, segment.line, z);
+        *bottom = Some(bottom.map_or(min_z, |previous: f64| previous.min(min_z)));
+        if rapid {
+            record_rapid(&mut operations, segment.line, max_z);
         }
     }
     let mut approach_z_mm = None;
@@ -164,5 +190,22 @@ mod tests {
         assert_eq!(facts.bottom_z_mm(6, 7), Some(-5.0));
         assert_eq!(facts.highest_rapid_z_mm(10, 12), Some(5.0));
         assert_eq!(facts.highest_rapid_z_mm(6, 10), None);
+    }
+
+    #[test]
+    fn uses_arc_interior_and_both_ends_of_work_rapids() {
+        let text = concat!(
+            "(OP 1: Profile)\n",
+            "G18 G90.1 G0 X23 Z14\n",
+            "G3 X17 Z14 I20 K10 F100\n",
+            "(OP 2: Traverse)\n",
+            "G0 X23 Z12\n",
+            "M30\n",
+        );
+        let readback = interpret_with_block_trace(text, &MachineConfig::default());
+        assert!(readback.program.diagnostics.is_empty());
+        let facts = extract_program_facts(text, &readback);
+        assert_eq!(facts.bottom_z_mm(3, 3), Some(5.0));
+        assert_eq!(facts.highest_rapid_z_mm(5, 5), Some(14.0));
     }
 }

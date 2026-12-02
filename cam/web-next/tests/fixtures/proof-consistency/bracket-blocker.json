@@ -20,8 +20,7 @@
               "switchedOff": "Incoming stock stands 1.81 mm above the floor at setup X109.70, Y2.03, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
             },
             {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 10.15 mm above the floor at setup X15.25, Y42.00, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+              "enabled": true
             },
             {
               "enabled": false,
@@ -66,15 +65,13 @@
               "enabled": true
             },
             {
-              "enabled": false,
-              "switchedOff": "No strategy available yet."
+              "enabled": true
             },
             {
               "enabled": true
             },
             {
-              "enabled": false,
-              "switchedOff": "The edge portion has no certified air entry."
+              "enabled": true
             }
           ]
         },
@@ -114,45 +111,19 @@
         ],
         "notes": [
           {
-            "kind": "chamfer",
-            "count": 6,
-            "target": {
-              "feature": "chamfers:9"
-            },
+            "kind": "left",
+            "count": 1,
+            "target": {},
             "targets": [
-              {
-                "feature": "chamfers:9"
-              },
-              {
-                "feature": "chamfers:23"
-              },
-              {
-                "feature": "chamfers:2"
-              },
-              {
-                "feature": "chamfers:7"
-              },
-              {
-                "feature": "chamfers:24"
-              },
-              {
-                "feature": "chamfers:29"
-              }
+              {}
             ]
           },
           {
-            "kind": "pocket",
-            "count": 2,
-            "target": {
-              "feature": "pockets:30.31.32.33.34"
-            },
+            "kind": "left",
+            "count": 1,
+            "target": {},
             "targets": [
-              {
-                "feature": "pockets:30.31.32.33.34"
-              },
-              {
-                "feature": "pockets:4.8"
-              }
+              {}
             ]
           },
           {
@@ -187,12 +158,9 @@
           },
           {
             "kind": "switchedOff",
-            "count": 8,
+            "count": 5,
             "target": {},
             "targets": [
-              {},
-              {},
-              {},
               {},
               {},
               {},
@@ -231,9 +199,48 @@
         },
         {
           "accepted": false
+        },
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
         }
       ],
-      "problemGroups": []
+      "problemGroups": [
+        {
+          "id": 1,
+          "kind": "left",
+          "count": 1,
+          "maxThickness": 2.0710678118654755,
+          "nearestFeature": {
+            "name": "step_level"
+          },
+          "locations": [
+            {
+              "problem": 1,
+              "regionDescription": null,
+              "depth": 2.0710678118654755
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "kind": "left",
+          "count": 1,
+          "maxThickness": 2.0710678118654755,
+          "nearestFeature": {
+            "name": "step_level"
+          },
+          "locations": [
+            {
+              "problem": 2,
+              "regionDescription": null,
+              "depth": 2.0710678118654755
+            }
+          ]
+        }
+      ]
     },
     "verified": true,
     "blocked": true,
@@ -253,6 +260,6 @@
   },
   "sheet": {
     "statusLabel": "NOT READY — DO NOT RUN",
-    "unfinished": "0 places with material left"
+    "unfinished": "2 places with material left"
   }
 }

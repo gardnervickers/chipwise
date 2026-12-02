@@ -3,6 +3,8 @@
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::geometry::ArcPath;
+
 pub const REPORT_SCHEMA: &str = "chipwise.gcode-report/1";
 pub const PLANNED_SCHEMA: &str = "chipwise.planned-motions/1";
 pub const LIMITS_SCHEMA: &str = "chipwise.machine-limits/1";
@@ -470,6 +472,36 @@ impl MoveSemantic {
 }
 
 impl Segment {
+    /// Minimum and maximum work-coordinate Z along an interpreted move, in mm.
+    ///
+    /// Panics if a non-XY arc lacks valid work-coordinate geometry.
+    pub fn work_z_range(&self) -> (f64, f64) {
+        const Z: usize = 2;
+        if let Some(spline) = &self.spline {
+            let ((min, _), (max, _)) = spline.range(Z);
+            return (min, max);
+        }
+        if let Some(arc) = &self.arc
+            && arc.plane != Plane::Xy
+        {
+            let path = ArcPath::new(
+                self.start_work,
+                self.end_work,
+                arc.center_work,
+                arc.plane,
+                arc.sweep_radians.is_sign_negative(),
+                arc.turns,
+            )
+            .expect("interpreted arc must have valid work-coordinate geometry");
+            let bounds = path.bounds();
+            return (bounds.min[Z][Z], bounds.max[Z][Z]);
+        }
+        // Z is linear for straight moves and axial on XY arcs, including helices.
+        let start = self.start_work[Z];
+        let end = self.end_work[Z];
+        (start.min(end), start.max(end))
+    }
+
     pub fn start_rotary(&self) -> Xyz {
         [self.start_a, self.start_bc[0], self.start_bc[1]]
     }
@@ -536,6 +568,7 @@ pub struct Arc {
     pub center_machine: Xyz,
     pub plane: Plane,
     pub turns: u32,
+    /// Total sweep, including extra turns, negative for G2 and positive for G3.
     pub sweep_radians: f64,
 }
 

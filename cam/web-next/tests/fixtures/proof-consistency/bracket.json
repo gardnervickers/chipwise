@@ -20,8 +20,7 @@
               "switchedOff": "Incoming stock stands 1.81 mm above the floor at setup X109.70, Y2.03, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
             },
             {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 10.15 mm above the floor at setup X15.25, Y42.00, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+              "enabled": true
             },
             {
               "enabled": false,
@@ -66,8 +65,7 @@
               "enabled": true
             },
             {
-              "enabled": false,
-              "switchedOff": "No strategy available yet."
+              "enabled": true
             },
             {
               "enabled": true
@@ -145,18 +143,11 @@
             ]
           },
           {
-            "kind": "pocket",
-            "count": 2,
-            "target": {
-              "feature": "pockets:30.31.32.33.34"
-            },
+            "kind": "left",
+            "count": 1,
+            "target": {},
             "targets": [
-              {
-                "feature": "pockets:30.31.32.33.34"
-              },
-              {
-                "feature": "pockets:4.8"
-              }
+              {}
             ]
           },
           {
@@ -191,11 +182,9 @@
           },
           {
             "kind": "switchedOff",
-            "count": 7,
+            "count": 5,
             "target": {},
             "targets": [
-              {},
-              {},
               {},
               {},
               {},
@@ -246,6 +235,9 @@
         },
         {
           "accepted": false
+        },
+        {
+          "accepted": false
         }
       ],
       "problemGroups": [
@@ -253,16 +245,15 @@
           "id": 1,
           "kind": "left",
           "count": 1,
-          "regionCount": 1,
-          "maxThickness": 0.5803571343421936,
+          "maxThickness": 2.0710678118654755,
           "nearestFeature": {
-            "name": "Planar face (face 43)"
+            "name": "step_level"
           },
           "locations": [
             {
               "problem": 1,
-              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
-              "depth": 0.5803571343421936
+              "regionDescription": null,
+              "depth": 2.0710678118654755
             }
           ]
         },
@@ -270,16 +261,15 @@
           "id": 2,
           "kind": "left",
           "count": 1,
-          "regionCount": 1,
-          "maxThickness": 0.5803571343421936,
+          "maxThickness": 2.0710678118654755,
           "nearestFeature": {
-            "name": "Planar face (face 44)"
+            "name": "step_level"
           },
           "locations": [
             {
               "problem": 2,
-              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
-              "depth": 0.5803571343421936
+              "regionDescription": null,
+              "depth": 2.0710678118654755
             }
           ]
         },
@@ -290,7 +280,7 @@
           "regionCount": 1,
           "maxThickness": 0.5803571343421936,
           "nearestFeature": {
-            "name": "Planar face (face 45)"
+            "name": "Planar face (face 43)"
           },
           "locations": [
             {
@@ -305,15 +295,15 @@
           "kind": "left",
           "count": 1,
           "regionCount": 1,
-          "maxThickness": 2.8620688915252686,
+          "maxThickness": 0.5803571343421936,
           "nearestFeature": {
-            "name": "pocket"
+            "name": "Planar face (face 44)"
           },
           "locations": [
             {
               "problem": 4,
               "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
-              "depth": 2.8620688915252686
+              "depth": 0.5803571343421936
             }
           ]
         },
@@ -322,20 +312,37 @@
           "kind": "left",
           "count": 1,
           "regionCount": 1,
-          "maxThickness": 5.758620738983154,
+          "maxThickness": 0.5803571343421936,
           "nearestFeature": {
-            "name": "pocket"
+            "name": "Planar face (face 45)"
           },
           "locations": [
             {
               "problem": 5,
               "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
-              "depth": 5.758620738983154
+              "depth": 0.5803571343421936
             }
           ]
         },
         {
           "id": 6,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 2,
+          "maxThickness": 1.2734375,
+          "nearestFeature": {
+            "name": "step_level"
+          },
+          "locations": [
+            {
+              "problem": 6,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 1.2734375
+            }
+          ]
+        },
+        {
+          "id": 7,
           "kind": "left",
           "count": 1,
           "regionCount": 1,
@@ -345,7 +352,7 @@
           },
           "locations": [
             {
-              "problem": 6,
+              "problem": 7,
               "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
               "depth": 1.603723168373108
             }
@@ -365,6 +372,6 @@
   },
   "sheet": {
     "statusLabel": "POSTED — PART INCOMPLETE",
-    "unfinished": "7 operations switched off, 6 places with material left, 8 features without their own cut"
+    "unfinished": "5 operations switched off, 7 places with material left, 6 features without their own cut"
   }
 }
