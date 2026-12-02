@@ -183,6 +183,10 @@ impl DexelStock {
         self.state.sim.remaining_mm3()
     }
 
+    pub fn center_of_volume(&self) -> Option<[f64; 3]> {
+        self.state.sim.center_of_volume()
+    }
+
     /// Identity of the current native stock for planning queries.
     pub fn material_fingerprint(&self) -> [u8; 32] {
         *self

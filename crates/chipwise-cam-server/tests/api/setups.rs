@@ -6,39 +6,20 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
 }
 
 #[tokio::test]
-async fn default_mold_flip_warns_about_an_unstable_seat_and_posts_g54() {
+async fn default_mold_flip_lists_its_seating_patches() {
     let job = Job::sample("mold").await;
     let plan = job.plan(1).await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
-    assert_eq!(plan["setups"][0]["wcs"], "G54");
-    let refusal = plan["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|note| note["kind"] == "flip_workholding_refused")
-        .expect("Mold should identify the automatic flip workholding failure");
-    let diagnostic = &refusal["diagnostic"];
-    assert_eq!(diagnostic["code"], "flip_no_stable_seat");
-    assert_eq!(diagnostic["setup"], "bottom");
-    assert_eq!(diagnostic["grip_available_mm"], 6.0);
-    assert_eq!(diagnostic["fixture"], "Flip parallels");
-    assert_eq!(diagnostic["face_ids"], json!([9, 11, 12, 24, 25]));
-    assert!(
-        diagnostic["suggestion"]
-            .as_str()
-            .unwrap()
-            .contains("soft-jaw nest")
-    );
-    assert_eq!(refusal["severity"], "warning");
-    assert_eq!(refusal["target"]["setup"], plan["setups"][0]["id"]);
-    assert_eq!(refusal["target"]["oppositeSide"], "bottom");
-    assert!(refusal["text"].as_str().unwrap().contains("soft-jaw nest"));
-    let report = job.verify(1).await;
-    assert_simulation_available(&report);
-    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
-    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
-    assert_eq!(post["files"].as_array().unwrap().len(), 1);
-    assert_eq!(post["files"][0]["setup"], plan["setups"][0]["id"]);
+    assert_eq!(plan["setups"][1]["wcs"], "G55", "{}", plan["readiness"]);
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    let instructions = sheet["setups"][1]["steps"].to_string();
+    for text in [
+        "Seat machined face 3 on both supports",
+        "Support 1 spans X55.5",
+        "Support 2 spans X106.50–109.50 Y",
+        "touch off X110.00 at the part-facing side of the end stop",
+    ] {
+        assert!(instructions.contains(text), "{instructions}");
+    }
 }
 
 #[tokio::test]

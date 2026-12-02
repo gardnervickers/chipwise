@@ -40,7 +40,11 @@ impl SetupContext {
             .as_str()
             .zip(touch["y"].as_str())
             .zip(touch["z"].as_str())
-            .map(|((x, y), z)| format!("X0 = {x}, Y0 = {y}, Z0 = {z}"));
+            .map(|((x, y), z)| {
+                let x_mm = touch["x_mm"].as_f64().unwrap_or_default();
+                let y_mm = touch["y_mm"].as_f64().unwrap_or_default();
+                format!("X{x_mm:.2} = {x}, Y{y_mm:.2} = {y}, Z0 = {z}")
+            });
         let flip_jaws = flip["predecessor"].as_str().and_then(|_| {
             let jaws = geometry["fixtures"]
                 .as_array()?

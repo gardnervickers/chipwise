@@ -178,6 +178,28 @@ fn bracket_flip_resolves_its_machined_datum_and_vise() {
 }
 
 #[test]
+fn mold_flip_seats_on_the_high_land_with_a_far_end_stop() {
+    let part = analyse_step(MOLD).unwrap();
+    let outline = Planner::default()
+        .outline(&part, Job::default(), NextRegistry::production())
+        .unwrap();
+    let flip = &outline.plan["setups"][1]["automatic_flip"];
+    assert_eq!(flip["seat_face"], 3, "{}", outline.plan["flip_refusal"]);
+    let patches: [chipwise_cam::Bounds; 2] =
+        serde_json::from_value(flip["seat_bounds"].clone()).unwrap();
+    for patch in patches {
+        let [x0, y0, _] = patch.min;
+        let [x1, y1, z] = patch.max;
+        assert!((55.005..=110.).contains(&x0) && x1 <= 110., "{patch:?}");
+        assert_eq!(z, 0.);
+        assert!((x1 - x0) * (y1 - y0) >= 72. - 1e-6, "{patch:?}");
+    }
+    assert!(patches[0].min[0] < 58.4 && patches[1].max[0] > 58.4);
+    assert_eq!(flip["stop_face"], 11);
+    assert_eq!(flip["touch_off"]["x_mm"], 110.);
+}
+
+#[test]
 fn bracket_flip_respects_explicit_setups_and_refuses_unmodeled_workholding() {
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();

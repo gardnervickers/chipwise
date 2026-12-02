@@ -581,12 +581,12 @@ fn resolve_flip_vise(
     for (id, label, bounds) in [
         (
             "flip-parallel-fixed",
-            "Flip fixed-side parallel",
+            "Flip seating support 1",
             holding.seat_bounds[0],
         ),
         (
             "flip-parallel-moving",
-            "Flip moving-side parallel",
+            "Flip seating support 2",
             holding.seat_bounds[1],
         ),
         ("flip-stop", "Flip end stop", holding.stop_bounds),
@@ -732,6 +732,23 @@ pub(crate) fn verify_flip_seating(
     let pitch = stock.spacing().into_iter().fold(0., f64::max);
     let margin = 2. * tolerance.max(pitch);
     let spacing = margin.max(0.5);
+    let part_to_work = plan::setup_transform(setup).map_err(setup_error)?;
+    let center = stock
+        .center_of_volume()
+        .map(part_to_work)
+        .ok_or_else(|| setup_error("Carried stock has no measurable center of volume.".into()))?;
+    if !holding.supports(center, margin) {
+        return Err(FlipSeatingRefusal {
+            fixture: "Flip seating supports".into(),
+            detail: format!(
+                "The carried stock center at X{:.2} Y{:.2} mm is outside the support polygon or within {margin:.2} mm of its edge.",
+                center[0], center[1],
+            ),
+            face: Some(holding.seat_face),
+            grip_available_mm: Some(holding.grip_available_mm),
+            point_work_mm: Some(center),
+        });
+    }
     let check = |fixture: &str, face: u64, points: Vec<[f64; 3]>, expected: bool| {
         let model_points: Vec<_> = points
             .iter()
@@ -766,6 +783,12 @@ pub(crate) fn verify_flip_seating(
     };
     let contact = holding.jaw_contact_bounds;
     let [fixed_seat, moving_seat] = holding.seat_bounds;
+    let stop_plane = [holding.touch_off.x_mm, holding.touch_off.y_mm][along];
+    let stop_inward = if holding.stop_bounds.min[along] < stop_plane {
+        1.
+    } else {
+        -1.
+    };
     for (label, face, patch, axis, plane, inward) in [
         (
             "Flip fixed vise jaw",
@@ -784,7 +807,7 @@ pub(crate) fn verify_flip_seating(
             -1.,
         ),
         (
-            "Flip fixed-side parallel",
+            "Flip seating support 1",
             holding.seat_face,
             fixed_seat,
             2,
@@ -792,7 +815,7 @@ pub(crate) fn verify_flip_seating(
             1.,
         ),
         (
-            "Flip moving-side parallel",
+            "Flip seating support 2",
             holding.seat_face,
             moving_seat,
             2,
@@ -804,8 +827,8 @@ pub(crate) fn verify_flip_seating(
             holding.stop_face,
             holding.stop_bounds,
             along,
-            holding.stop_bounds.max[along],
-            1.,
+            stop_plane,
+            stop_inward,
         ),
     ] {
         let mut witness = patch;
