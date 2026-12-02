@@ -132,13 +132,14 @@ These conventions cover details its sketch leaves open.
   operation. Supply a signed Z coordinate in the operation's work coordinates.
   Positive `params.depth` is a cut length in native drilling and boring ops.
   Use `zBottom` or `zMin` for a positive coordinate in params.
-  Current posted sections supply the lowest interpreted motion endpoint Z,
+  Current posted sections supply the lowest Z reached by interpreted motion,
   including canned cycles, in work coordinates. The setup's Approach Z is
   the Z at the first XY positioning traverse after a tool change. The Work Z
   note shows the checked positioning, clearance and withdrawal heights when
-  available, plus the highest rapid endpoint across the operation's NC block,
+  available, plus the highest Z reached by a rapid across the operation's NC block,
   including entry and canned-cycle rapids. Home and machine-coordinate moves
-  do not contribute to the interpreted heights. The JSON operation row
+  are excluded. The first work rapid from a controller-managed position
+  contributes its commanded destination Z. The JSON operation row
   exposes those values in millimetres as `safe_z_after_tool_change_mm`,
   `clearance_z_mm`, `retract_z_mm` and `highest_rapid_z_mm`.
   Readouts can also carry `powerPct`,

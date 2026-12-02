@@ -6,10 +6,16 @@
 #[path = "api/common.rs"]
 mod common;
 
-use std::{collections::BTreeSet, fs, path::Path, time::Instant};
+use std::{
+    collections::BTreeSet,
+    fs,
+    ops::Bound::{Excluded, Included},
+    path::Path,
+    time::Instant,
+};
 
 use chipwise_gcode::{
-    contract::{MachineConfig, Plane, Severity},
+    contract::{MachineConfig, Severity},
     linuxcnc::{interpret, source_lines},
 };
 
@@ -566,6 +572,43 @@ async fn compare_programs(
             "{case:?}: {:?}",
             program.diagnostics
         );
+        let machine_lines: BTreeSet<_> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                code_words(line)
+                    .any(|word| matches!(word, "G28" | "G30" | "G53"))
+                    .then_some(i + 1)
+            })
+            .collect();
+        let mut controller_lines = machine_lines.clone();
+        controller_lines.extend(lines.iter().enumerate().filter_map(|(i, line)| {
+            code_words(line)
+                .any(|word| matches!(word, "M6" | "M06"))
+                .then_some(i + 1)
+        }));
+        let mut last_work_line = 0;
+        let work_motions: Vec<_> = program
+            .segments
+            .iter()
+            .filter(|segment| !segment.is_dwell() && !machine_lines.contains(&segment.line))
+            .map(|segment| {
+                // Independent readback has no machine-specific M6 position.
+                let entering_work = last_work_line == 0
+                    || controller_lines
+                        .range((Excluded(last_work_line), Included(segment.line)))
+                        .next()
+                        .is_some();
+                last_work_line = segment.line;
+                let range = if segment.is_rapid() && entering_work {
+                    let z = segment.end_work[2];
+                    (z, z)
+                } else {
+                    segment.work_z_range()
+                };
+                (segment, range)
+            })
+            .collect();
         let headers: Vec<_> = lines
             .iter()
             .enumerate()
@@ -596,30 +639,14 @@ async fn compare_programs(
                 "{case:?}: OP {post_op} matched twice"
             );
             let op_n = row["n"].as_u64().unwrap();
-            let motions = program.segments.iter().filter(|segment| {
-                (header + 1..next).contains(&segment.line)
-                    && !segment.is_dwell()
-                    && !code_words(lines[segment.line - 1])
-                        .any(|word| matches!(word, "G28" | "G30" | "G53"))
-            });
-            // For straight motion and XY-plane arcs the extrema of the
-            // commanded Z are endpoints. Exclude the initial controller pose.
+            let motions = work_motions
+                .iter()
+                .filter(|(segment, _)| (header + 1..next).contains(&segment.line));
             let bottom = motions
                 .clone()
-                .map(|segment| {
+                .map(|(segment, (min_z, _))| {
                     assert_eq!(segment.work_offset, setup["wcs"], "{case:?}: OP {post_op}");
-                    assert!(
-                        segment
-                            .arc
-                            .as_ref()
-                            .is_none_or(|arc| arc.plane == Plane::Xy),
-                        "Z extrema of non-XY arcs need support"
-                    );
-                    assert!(
-                        segment.spline.is_none(),
-                        "Z extrema of splines need support"
-                    );
-                    segment.end_work[2]
+                    *min_z
                 })
                 .reduce(f64::min)
                 .expect("work motion in posted OP block");
@@ -644,19 +671,19 @@ async fn compare_programs(
             }
             let clearance = motions
                 .clone()
-                .filter(|segment| (start..=end).contains(&segment.line))
-                .filter(|segment| {
+                .filter(|(segment, _)| (start..=end).contains(&segment.line))
+                .filter(|(segment, _)| {
                     segment.is_rapid()
                         && segment.start_work[2] == segment.end_work[2]
                         && segment.start_work[..2] != segment.end_work[..2]
                 })
-                .map(|segment| segment.end_work[2])
+                .map(|(segment, _)| segment.end_work[2])
                 .reduce(f64::max);
-            // The sheet contract is the highest posted rapid endpoint in the
+            // The sheet contract is the highest Z reached by a rapid in the
             // entire OP block, including entry and expanded canned-cycle rapids.
             let highest_rapid = motions
-                .filter(|segment| segment.is_rapid())
-                .map(|segment| segment.end_work[2])
+                .filter(|(segment, _)| segment.is_rapid())
+                .map(|(_, (_, max_z))| *max_z)
                 .chain(approach)
                 .reduce(f64::max);
             let section = rows(&post["sections"])
