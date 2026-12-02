@@ -1,5 +1,98 @@
 # S5 front-following spike
 
+## Run 7
+
+The exterior-band planner divides the measured width into equal nominal
+stepovers and generates one set of rounded offsets from the cutter-centre
+wall. It walks the offsets from outside to inside, trimming them to the
+legal centre domain and current stock. A partial offset uses the same
+guide as a loaded lap. The planner tries to merge short corner stock into
+the next offset before cutting it separately. The roll-in and roll-out
+arcs use one tool radius. Verified clearance allows stay-down traverses
+between loaded intervals. Successive full laps can blend through a shared
+seam. At a tight reentrant mouth, the exterior guide spans the opening and
+nested climb peels approach the local wall within the engagement limit.
+
+An enclosed source entry starts from its verified floor sweep. Circular
+pocket growth blends a growing circle into successive insets of the legal
+wall, with matched arclength stations and a fixed seam. If the next lap
+fails the load, legal-centre, or committed-cut check, the planner follows
+the remaining stock front within that lobe and checks short advances from
+its flanks. Each centre-domain lobe is worked before moving to the next.
+The Manifold boss splits the cutter-centre domain at the bridges, so the
+two lobe paths can wrap the flanks but cannot stay down across those gaps.
+Regions narrower than one stepover use the swept source racetrack and
+its two side rails with checked terminal advances.
+
+Run from the workspace root using the existing single-threaded release
+section dumps. Compare writes the reports and images before returning an
+error for a gate miss when invoked with `--gate`.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run7
+"$s5" plan target/s5/bracket "$out/bracket"
+"$s5" plan target/s5/manifold "$out/manifold"
+"$s5" compare target/s5/bracket "$out/bracket"
+"$s5" compare target/s5/manifold "$out/manifold" --levels 5
+python3 "$out/report.py" "$out" bracket manifold > "$out/report.md"
+```
+
+[Run 7 report](out/run7/report.md) includes the legacy, orderliness and
+short-motion tables, gate misses, run 6 comparison and coordinate-based
+offender lists. The two worst baseline levels and Manifold level 5 have
+paired images. Every level has a 1600 px machinist view with pass colors
+in execution order. The paired images mark tiny moves, short family
+passes and fed-air stretches.
+
+Bracket passes the legacy gates on all seven levels. Its L2 notch CV
+is 0.694, while the isolated right band is 0.0013. The other six
+levels pass orderliness and the short-motion gates. Manifold retains
+zero cut crossings and improves reachable residue over run 6 on six
+levels. Its legacy and orderliness gates still fail on multiple levels.
+
+The spike records pass families, optional entry and exit arc ranges,
+and scoped exceptions against the emitted chord indices. An uninterrupted
+tagged offset can include swept-clear travel along its contour between
+loaded intervals. Family length and heading comparisons use its cut
+chords. Spacing can reference the actual traversed contour. The kernel
+dump carries move kinds, so baseline families are inferred from cut
+geometry and ambiguous passes are reported as unclassified. Regions follow
+connected islands of the dumped legal centre domain and separate original
+removable stock islands within each centre component.
+
+Neighbour heading compares the midpoint of each cutting chord with the
+nearest cutting chord on the immediately preceding or following pass within
+1.5 nominal stepovers. The report gives directed and 180°-folded p95 and
+retains the matched chord count. Spacing uses regular arclength samples
+at one sixteenth of the tool radius, with first-pass stock distances and
+recorded trimmed ends excluded from the per-region CV. Adjacent pairs
+share a distance of at most 1.5 stepovers. A return to a region counts its
+earlier departure as a switch before that region finished. Smoothness
+weights heading change per millimetre by cut length and checks every
+contiguous cut junction for jumps over 30°. Loaded chord crossings require
+a proper intersection between distinct passes. The lead radius rule is
+one tool radius and the replay allows a 5% fit tolerance for tessellation.
+Tangency uses the 15° cut-junction limit.
+The JSON and report also include intersections between all cut-tagged
+chords from distinct passes, including air.
+
+At level, feed stretches include Cut, WallContour, Lead, Ramp and Link.
+A lift, plunge, feed interruption or turn over 30° separates the stretches.
+The tangent part of a lead shares a stretch with its cut. A stretch under
+three diameters is tiny at any load. A stretch with more than half its
+length below 5° counts as fed air for its full length. The diagnostic also
+reports the sample-weighted length below 5°, including low-load subspans
+of longer cuts. A pass below 25% of its region's median cutting length is
+a short family pass. The numeric thresholds requested for this run are
+unchanged.
+
 ## Run 6
 
 The pocket entry grows through complete counterclockwise laps. When the

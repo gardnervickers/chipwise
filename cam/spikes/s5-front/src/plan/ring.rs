@@ -1,8 +1,11 @@
 //! Climb clearing for rectangular blanks with an exterior wall.
 //! Loaded wraps give way to one-way strips as faces reach the wall.
+#[path = "wall_offsets.rs"]
+mod wall_offsets;
+
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use crate::section::{EdgeKind, MoveKind, Point, bounds, segments};
+use crate::section::{EdgeKind, MoveKind, PassFamily, Point, bounds, segments};
 
 use super::{
     Block, EPS, Join, LINK_MARGIN, MAX_PASSES, MAX_VERTICES, Planner, Shape, Stage, Trial,
@@ -219,13 +222,16 @@ impl Planner<'_> {
             };
             outside = y;
             if let Some(trial) = trial {
-                self.commit(trial);
+                self.commit_as(trial, PassFamily::OneWayOffset);
                 self.ring_stats.open_strip_passes += 1;
             }
         }
     }
 
     pub(super) fn clear_ring(&mut self) -> bool {
+        if self.clear_wall_offsets() {
+            return true;
+        }
         let Some((wall, radius, seam)) = self.exterior_envelopes() else {
             return false;
         };
@@ -371,7 +377,7 @@ impl Planner<'_> {
                 Ok(mut trial) if trial.blocked.is_none() && trial.engaged > self.spacing => {
                     trial.lead = lead;
                     trial.return_link = link;
-                    self.commit(trial);
+                    self.commit_as(trial, PassFamily::OneWayOffset);
                     self.ring_stats.open_strip_passes += 1;
                     self.ring_stats.open_strip_down_returns += usize::from(last_out.is_some());
                     last_out = Some((exit, across));
@@ -653,7 +659,7 @@ impl Planner<'_> {
                     Ok(mut trial) if trial.blocked.is_none() => {
                         trial.wall_contour_start = Some(steps);
                         trial.return_link = link;
-                        self.commit(trial);
+                        self.commit_as(trial, PassFamily::OffsetRing);
                         return Some(*smoothing);
                     }
                     Ok(trial) => {
@@ -775,7 +781,7 @@ impl Planner<'_> {
                 location,
                 reason: "localized partial wall approach reduced engagement",
             });
-            self.commit(trial);
+            self.commit_as(trial, PassFamily::CornerPeel);
             true
         } else {
             false
@@ -862,7 +868,7 @@ impl Planner<'_> {
             if let Some(block) = trial.blocked {
                 self.stops.push(block);
             }
-            self.commit(trial);
+            self.commit_as(trial, PassFamily::CornerPeel);
             self.ring_stats.notch_cleanup_passes += 1;
         }
     }
@@ -965,7 +971,17 @@ impl Planner<'_> {
                     .sum::<f64>()
                     < 0.0
             })?;
-        let mut points = wall.clone();
+        self.wall_route_from(wall, seam, smoothing, round_notch)
+    }
+
+    fn wall_route_from(
+        &self,
+        wall: &[Point],
+        seam: f64,
+        smoothing: usize,
+        round_notch: bool,
+    ) -> Option<Contour> {
+        let mut points = wall.to_vec();
         if points.first() == points.last() {
             points.pop();
         }

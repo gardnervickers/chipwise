@@ -7,6 +7,12 @@ use crate::{after_file, eval, level_files, read_json, read_level, render, sectio
 #[derive(Deserialize)]
 struct AfterPath {
     after_path: section::Path,
+    #[serde(default)]
+    pass_tags: Vec<section::PassTag>,
+    #[serde(default)]
+    lead_tags: Vec<section::LeadTag>,
+    #[serde(default)]
+    path_exceptions: Vec<section::PathException>,
     plan_wall_ms: f64,
     plan_threads: Option<usize>,
     plan_profile: Option<String>,
@@ -60,6 +66,8 @@ enum PlanTimeScope {
 struct TimedMetrics {
     #[serde(flatten)]
     metrics: eval::Metrics,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orderliness: Option<eval::orderliness::Details>,
     plan_wall_ms: Option<f64>,
     plan_wall_ms_scope: PlanTimeScope,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,6 +109,7 @@ struct LevelComparison {
     level: usize,
     top: f64,
     depth: f64,
+    legacy_gate_misses: Vec<&'static str>,
     #[serde(flatten)]
     comparison: Comparison,
 }
@@ -116,7 +125,12 @@ struct Report {
     image_levels: Vec<usize>,
 }
 
-pub(super) fn run(input: &Path, out: &Path, requested: &[usize]) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(
+    input: &Path,
+    out: &Path,
+    requested: &[usize],
+    gate: bool,
+) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
     for &level in requested {
         if !files.iter().any(|(index, _)| *index == level) {
@@ -146,24 +160,39 @@ pub(super) fn run(input: &Path, out: &Path, requested: &[usize]) -> Result<(), B
         let level = dump.level;
         let planned_file = after_file(out, index);
         let planned: AfterPath = read_json(&planned_file)?;
-        let before = eval::evaluate(&level, &level.before_path)
+        let mut before = eval::evaluate(&level, &level.before_path)
             .map_err(|err| format!("{}: {err}", file.display()))?;
-        let (after, verification) = eval::evaluate_after(
+        let (mut after, verification) = eval::evaluate_tagged_after(
             &level,
             &planned.after_path,
             &planned.finish_stretches,
             planned.finish_stretch_mm,
+            &planned.pass_tags,
+            &planned.lead_tags,
+            &planned.path_exceptions,
         )
         .map_err(|err| format!("{}: {err}", planned_file.display()))?;
         render::render_pair(&level, &before, &after, &before_dir, &after_dir)?;
+        render::render_machinist(&level, &planned.after_path, &after, out)?;
+        let kernel_ms = dump.kernel_level_ms.or(dump.plan_wall_ms);
+        let misses = legacy_gate(
+            &before.metrics,
+            &after.metrics,
+            dump.kernel_level_ms,
+            &planned,
+            kernel_timing.as_ref().unwrap(),
+            &verification,
+        );
         levels.push(LevelComparison {
             level: index,
             top: level.top,
             depth: level.depth,
+            legacy_gate_misses: misses,
             comparison: Comparison {
                 before: TimedMetrics {
                     metrics: before.metrics,
-                    plan_wall_ms: dump.kernel_level_ms.or(dump.plan_wall_ms),
+                    orderliness: Some(std::mem::take(&mut before.orderliness)),
+                    plan_wall_ms: kernel_ms,
                     plan_wall_ms_scope: if dump.kernel_level_ms.is_some() {
                         PlanTimeScope::Level
                     } else {
@@ -176,6 +205,7 @@ pub(super) fn run(input: &Path, out: &Path, requested: &[usize]) -> Result<(), B
                 },
                 after: TimedMetrics {
                     metrics: after.metrics,
+                    orderliness: Some(std::mem::take(&mut after.orderliness)),
                     plan_wall_ms: Some(planned.plan_wall_ms),
                     plan_wall_ms_scope: PlanTimeScope::Level,
                     plan_threads: planned.plan_threads,
@@ -269,7 +299,7 @@ pub(super) fn run(input: &Path, out: &Path, requested: &[usize]) -> Result<(), B
         },
     };
     let report = Report {
-        schema_version: 4,
+        schema_version: 5,
         sample,
         kernel_timing: kernel_timing.unwrap_or_default(),
         levels,
@@ -282,7 +312,72 @@ pub(super) fn run(input: &Path, out: &Path, requested: &[usize]) -> Result<(), B
         report.levels.len(),
         out.display()
     );
+    if gate {
+        let failing: Vec<_> = report
+            .levels
+            .iter()
+            .filter_map(|level| {
+                let orderliness = level.comparison.after.orderliness.as_ref().unwrap();
+                let failures = [
+                    level.legacy_gate_misses.as_slice(),
+                    orderliness.gate_misses.as_slice(),
+                ]
+                .concat();
+                (!failures.is_empty())
+                    .then(|| format!("L{} ({})", level.level, failures.join(", ")))
+            })
+            .collect();
+        if !failing.is_empty() {
+            return Err(format!("compare gates failed for {}", failing.join("; ")).into());
+        }
+    }
     Ok(())
+}
+
+fn legacy_gate(
+    before: &eval::Metrics,
+    after: &eval::Metrics,
+    kernel_level_ms: Option<f64>,
+    plan: &AfterPath,
+    kernel_timing: &KernelTiming,
+    verification: &eval::Verification,
+) -> Vec<&'static str> {
+    [
+        (after.in_cut_reversals != 0, "reversals"),
+        (after.short_passes > before.short_passes / 2, "short passes"),
+        (after.est_cycle_s > before.est_cycle_s * 0.8, "cycle"),
+        (
+            after.reachable_residue_mm2 > before.reachable_residue_mm2 + 1e-8,
+            "reachable residue",
+        ),
+        (
+            after.enclosed_reachable_residue_mm2 > before.enclosed_reachable_residue_mm2 + 1e-8,
+            "pocket residue",
+        ),
+        (
+            after.total_residue_mm2 > before.total_residue_mm2 + 1e-8,
+            "total residue",
+        ),
+        (
+            (after.engagement_p95_deg - after.aim_deg).abs() > 5.0,
+            "lateral p95",
+        ),
+        (
+            kernel_level_ms.is_none_or(|ms| plan.plan_wall_ms > ms),
+            "plan time",
+        ),
+        (
+            kernel_timing.kernel_threads != Some(1)
+                || kernel_timing.kernel_profile.as_deref() != Some("release")
+                || plan.plan_threads != Some(1)
+                || plan.plan_profile.as_deref() != Some("release"),
+            "release, one thread",
+        ),
+        (!verification.passed(), "independent replay"),
+    ]
+    .into_iter()
+    .filter_map(|(failed, name)| failed.then_some(name))
+    .collect()
 }
 
 fn fraction(part: f64, whole: f64) -> f64 {

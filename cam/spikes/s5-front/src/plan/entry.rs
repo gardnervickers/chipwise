@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use crate::section::{MoveKind, PathPoint, Point};
+use crate::section::{ExceptionKind, MoveKind, PathPoint, Point};
 
 use super::{
     Block, EPS, Join, Notice, Planner, Shape, Trial, Work, fallback,
@@ -16,6 +16,7 @@ const MAX_ENTRY_LAPS: usize = 24;
 impl Planner<'_> {
     pub(super) fn reuse_entries(&mut self) {
         let before = &self.level.before_path;
+        let mut regions = Vec::<(Option<usize>, Vec<_>)>::new();
         let mut i = 1;
         while i < before.len() {
             if !matches!(before[i].kind, MoveKind::Ramp | MoveKind::Plunge) {
@@ -26,69 +27,93 @@ impl Planner<'_> {
             while i < before.len() && matches!(before[i].kind, MoveKind::Ramp | MoveKind::Plunge) {
                 i += 1;
             }
-            let entry = &before[first..i];
-            let start = entry[0];
-            if self.field.stock_clear(start.xy(), start.xy(), self.radius)
-                || self.field.near_open(start.xy(), self.radius)
+            let range = first..i;
+            let region = self.pocket_domain(before[i - 1].xy());
+            if let Some((_, entries)) = regions.iter_mut().find(|(id, _)| *id == region) {
+                entries.push(range);
+            } else {
+                regions.push((region, vec![range]));
+            }
+        }
+        for (region, entries) in regions {
+            let reused_before = self.reused_entry_chords;
+            for range in entries {
+                self.reuse_entry(&before[range]);
+            }
+            if let Some(index) = region
+                && reused_before < self.reused_entry_chords
             {
-                continue;
+                self.finish_entry_pocket(index);
             }
-            let end = *entry.last().unwrap();
-            if end.z_chart_depth > self.level.depth + FLOOR_TOL {
-                self.fallbacks.push(Notice {
-                    kind: "enclosed_entry_above_level",
-                    location: end.xy(),
-                    reason: "production entry ends above this dumped level",
-                });
-                continue;
-            }
-            let sweeps = match self.entry_sweeps(entry) {
-                Ok(sweeps) => sweeps,
-                Err(block) => {
-                    self.stops.push(block);
-                    self.fallbacks.push(Notice {
-                        kind: "enclosed_entry_blocked",
-                        location: block.at,
-                        reason: block.reason,
-                    });
-                    continue;
-                }
-            };
-            self.travel_above(start.xy(), start.z_chart_depth);
-            self.path.extend_from_slice(&entry[1..]);
-            self.reused_entry_chords += entry.len() - 1;
-            for &[from, to] in &sweeps {
-                let n = (distance(from, to) / self.material.pitch).ceil() as usize;
-                self.material.stamp(from);
-                for i in 1..=n {
-                    self.material.stamp(lerp(from, to, i as f64 / n as f64));
-                }
-                self.field.stamp(from, to, self.radius);
-            }
-            self.profile.count(Work::DistanceUpdates);
-            self.field.update();
+        }
+    }
+
+    fn reuse_entry(&mut self, entry: &[PathPoint]) {
+        let start = entry[0];
+        if self.field.stock_clear(start.xy(), start.xy(), self.radius)
+            || self.field.near_open(start.xy(), self.radius)
+        {
+            return;
+        }
+        let end = *entry.last().unwrap();
+        if end.z_chart_depth > self.level.depth + FLOOR_TOL {
             self.fallbacks.push(Notice {
-                kind: "enclosed_entry_reused",
+                kind: "enclosed_entry_above_level",
                 location: end.xy(),
-                reason: "source descent and its floor footprint passed the geometry checks",
+                reason: "production entry ends above this dumped level",
             });
-            if let Some(seed) = floor_circle(&sweeps, self.material.pitch) {
-                let radius = distance(seed, end.xy());
-                let laps = self.spiral_revolutions;
-                self.grow_entry_spiral(seed);
-                if self.spiral_revolutions == laps
-                    && self.field.sample_clearance(seed) < radius + self.step
-                {
-                    self.slot_from_seed(seed);
-                }
-            } else if let Some(rail) = sweeps
-                .iter()
-                .copied()
-                .max_by(|a, b| distance(a[0], a[1]).total_cmp(&distance(b[0], b[1])))
-                .filter(|p| distance(p[0], p[1]) > 2.0 * self.radius)
-            {
-                self.widen_slot(rail);
+            return;
+        }
+        let sweeps = match self.entry_sweeps(entry) {
+            Ok(sweeps) => sweeps,
+            Err(block) => {
+                self.stops.push(block);
+                self.fallbacks.push(Notice {
+                    kind: "enclosed_entry_blocked",
+                    location: block.at,
+                    reason: block.reason,
+                });
+                return;
             }
+        };
+        self.travel_above(start.xy(), start.z_chart_depth);
+        let first_entry_chord = self.path.len();
+        self.path.extend_from_slice(&entry[1..]);
+        self.reused_entry_chords += entry.len() - 1;
+        for &[from, to] in &sweeps {
+            let n = (distance(from, to) / self.material.pitch).ceil() as usize;
+            self.material.stamp(from);
+            for i in 1..=n {
+                self.material.stamp(lerp(from, to, i as f64 / n as f64));
+            }
+            self.field.stamp(from, to, self.radius);
+        }
+        self.profile.count(Work::DistanceUpdates);
+        self.field.update();
+        self.fallbacks.push(Notice {
+            kind: "enclosed_entry_reused",
+            location: end.xy(),
+            reason: "source descent and its floor footprint passed the geometry checks",
+        });
+        if let Some(seed) = floor_circle(&sweeps, self.material.pitch) {
+            let radius = distance(seed, end.xy());
+            if self.morph_pocket(seed, radius) {
+                return;
+            }
+            let laps = self.spiral_revolutions;
+            self.grow_entry_spiral(seed);
+            if self.spiral_revolutions == laps
+                && self.field.sample_clearance(seed) < radius + self.step
+            {
+                self.slot_from_seed(seed);
+            }
+        } else if let Some(rail) = sweeps
+            .iter()
+            .copied()
+            .max_by(|a, b| distance(a[0], a[1]).total_cmp(&distance(b[0], b[1])))
+            .filter(|p| distance(p[0], p[1]) > 2.0 * self.radius)
+        {
+            self.widen_slot(rail, first_entry_chord);
         }
     }
 
@@ -148,7 +173,7 @@ impl Planner<'_> {
 
     /// A long, narrow source racetrack has already slotted the ridge.
     /// Follow the two remaining fronts from that capsule towards the walls.
-    fn widen_slot(&mut self, section: [Point; 2]) {
+    fn widen_slot(&mut self, section: [Point; 2], first_entry_chord: usize) {
         let across = left(unit(sub(section[1], section[0])));
         let middle = lerp(section[0], section[1], 0.5);
         let limit = |planner: &Self, p: Point, d: Point, scale_mm: f64| {
@@ -170,6 +195,11 @@ impl Planner<'_> {
         if a + b >= self.step || a.min(b) <= self.material.pitch {
             return;
         }
+        self.record_pocket_exception(
+            first_entry_chord,
+            &[ExceptionKind::TinyMove],
+            "The verified floor entry follows the reused racetrack inside a slot narrower than one stepover.",
+        );
         let ridge = scale(across, (a - b) * 0.5);
         self.fallbacks.push(Notice {
             kind: "racetrack_ridge_slotted",
@@ -213,7 +243,13 @@ impl Planner<'_> {
                     location: start,
                     reason: "one-way wall approach from the source racetrack ridge",
                 });
+                let first = self.path.len();
                 self.commit(trial);
+                self.record_pocket_exception(
+                    first,
+                    &[ExceptionKind::Lead, ExceptionKind::TinyMove],
+                    "The slotted racetrack is narrower than one stepover and the side rail starts axially in the swept raceway.",
+                );
             }
         }
         for i in 0..2 {
@@ -281,7 +317,13 @@ impl Planner<'_> {
                 location: trial.chain[0],
                 reason: "short terminal front across the end of the cleared slot",
             });
+            let first = self.path.len();
             self.commit(trial);
+            self.record_pocket_exception(
+                first,
+                &[ExceptionKind::Lead, ExceptionKind::Family, ExceptionKind::TinyMove, ExceptionKind::ShortFamilyPass],
+                "The slotted racetrack is narrower than one stepover and its end stock requires a separate short climb advance.",
+            );
         }
     }
 

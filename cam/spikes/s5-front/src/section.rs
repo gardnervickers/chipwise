@@ -8,6 +8,55 @@ pub type Point = [f64; 2];
 pub type Polylines = Vec<Vec<Point>>;
 pub type Path = Vec<PathPoint>;
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassFamily {
+    OffsetRing,
+    OneWayOffset,
+    WallOffset,
+    Spiral,
+    #[serde(rename = "spiral_to_offset")]
+    SpiralToOffset,
+    Trochoid,
+    CornerPeel,
+    Unclassified,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PassTag {
+    /// Chord indices are destination point indices in the emitted path.
+    pub first_chord: usize,
+    pub last_chord: usize,
+    pub family: PassFamily,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct LeadTag {
+    /// A lead may contain loaded Cut and swept-clear Lead or Link chords.
+    pub first_chord: usize,
+    pub last_chord: usize,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExceptionKind {
+    TrimmedEnd,
+    Lead,
+    Corner,
+    RegionSwitch,
+    Family,
+    TinyMove,
+    ShortFamilyPass,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PathException {
+    pub kind: ExceptionKind,
+    pub first_chord: usize,
+    pub last_chord: usize,
+    pub reason: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum MoveKind {
     Rapid,
@@ -145,7 +194,7 @@ pub fn bounds(loops: &[Vec<Point>]) -> Option<(Point, Point)> {
     }))
 }
 
-pub fn segments(loops: &[Vec<Point>]) -> impl Iterator<Item = (Point, Point)> + '_ {
+pub fn segments(loops: &[Vec<Point>]) -> impl Iterator<Item = (Point, Point)> + Clone + '_ {
     loops.iter().flat_map(|line| {
         line.iter()
             .copied()

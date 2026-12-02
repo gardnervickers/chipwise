@@ -3,6 +3,7 @@
 mod grid;
 mod leads;
 mod motion;
+pub(crate) mod orderliness;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -11,7 +12,9 @@ use std::collections::VecDeque;
 
 use serde::Serialize;
 
-use crate::section::{Level, MoveKind, PathPoint, Point, bounds, segments};
+use crate::section::{
+    LeadTag, Level, MoveKind, PassTag, PathException, PathPoint, Point, bounds, segments,
+};
 pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
@@ -73,6 +76,7 @@ pub(crate) struct Metrics {
 
 pub(crate) struct Evaluation {
     pub metrics: Metrics,
+    pub orderliness: orderliness::Details,
     pub strokes: Vec<Stroke>,
     pub passes: Vec<PassStart>,
     pub reversals: Vec<Point>,
@@ -507,7 +511,7 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
 }
 
 pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, String> {
-    replay(level, path, None)
+    replay(level, path, None, &[], &[], &[])
 }
 
 pub(crate) fn path_seconds(path: &[PathPoint]) -> f64 {
@@ -517,14 +521,34 @@ pub(crate) fn path_seconds(path: &[PathPoint]) -> f64 {
         .sum()
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate_after(
     level: &Level,
     path: &[PathPoint],
     finish: &[FinishStretch],
     finish_mm: f64,
 ) -> Result<(Evaluation, Verification), String> {
+    evaluate_tagged_after(level, path, finish, finish_mm, &[], &[], &[])
+}
+
+pub(crate) fn evaluate_tagged_after(
+    level: &Level,
+    path: &[PathPoint],
+    finish: &[FinishStretch],
+    finish_mm: f64,
+    tags: &[PassTag],
+    lead_tags: &[LeadTag],
+    exceptions: &[PathException],
+) -> Result<(Evaluation, Verification), String> {
     let mut verifier = verify::Verifier::new(&level.section, finish);
-    let evaluation = replay(level, path, Some(&mut verifier))?;
+    let evaluation = replay(
+        level,
+        path,
+        Some(&mut verifier),
+        tags,
+        lead_tags,
+        exceptions,
+    )?;
     let checks = verifier.finish(finish_mm, evaluation.metrics.lateral_cut_mm);
     Ok((evaluation, checks))
 }
@@ -533,8 +557,12 @@ fn replay(
     level: &Level,
     path: &[PathPoint],
     mut verifier: Option<&mut verify::Verifier<'_>>,
+    tags: &[PassTag],
+    lead_tags: &[LeadTag],
+    exceptions: &[PathException],
 ) -> Result<Evaluation, String> {
     level.validate(path)?;
+    let spike = verifier.is_some();
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad.to_degrees();
     let pitch = radius / 64.0;
@@ -564,6 +592,7 @@ fn replay(
             ..Metrics::default()
         },
         strokes: Vec::new(),
+        orderliness: orderliness::Details::default(),
         passes: Vec::new(),
         reversals: Vec::new(),
         station_return_points: Vec::new(),
@@ -579,13 +608,16 @@ fn replay(
     let mut lift_groups = 0;
     let mut in_lift = false;
     let mut loaded_chords = Vec::new();
+    let mut fed = vec![None; motions.len()];
 
     count_station_returns(&motions, level, &mut result);
-    for motion in &motions {
+    for (motion_index, motion) in motions.iter().enumerate() {
         let interval = motion.active_interval(level.depth);
         let (start, end) = interval.unwrap_or((0.0, 0.0));
         let duration = motion.duration(0.0, 1.0);
         let lateral = motion.planar * (end - start);
+        let fed_at_level = lateral > EPS && (cutting(motion.kind) || motion.kind == MoveKind::Link);
+        let mut low_mm = 0.0;
         let is_cut = cutting(motion.kind)
             && (motion.kind != MoveKind::Lead || verifier.is_none())
             && lateral > EPS;
@@ -597,7 +629,8 @@ fn replay(
         } else {
             false
         };
-        let is_lift = motion.lifts(level.depth);
+        let is_lift = motion.lifts(level.depth)
+            && !(spike && motion.kind == MoveKind::Rapid && motion.is_planar_at(level.depth));
         if is_lift && !is_cut && !in_lift {
             lift_groups += 1;
         }
@@ -610,6 +643,7 @@ fn replay(
             run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
             curvature.break_run();
             if motion.is_level_link(level.depth)
+                || (spike && motion.kind == MoveKind::Rapid && motion.is_planar_at(level.depth))
                 || (verifier.is_some()
                     && motion.kind == MoveKind::Lead
                     && motion.is_planar_at(level.depth))
@@ -719,6 +753,9 @@ fn replay(
                     }
                     angle
                 };
+                if angle < 5.0 {
+                    low_mm += motion.length() * (t - previous_t);
+                }
                 run.removed += material.stamp(point, radius);
                 recent.stamp(point);
                 if overlaps_protected(&protected_edges, point, radius) {
@@ -758,6 +795,30 @@ fn replay(
                 }
             }
         } else {
+            if fed_at_level {
+                let a = motion.point(start);
+                let b = motion.point(end);
+                let length = motion.length() * (end - start);
+                if !material.intersects_capsule(a, b, radius) {
+                    low_mm = length;
+                } else {
+                    let samples = (lateral / pitch).ceil() as usize;
+                    for i in 1..=samples {
+                        let t = start + (end - start) * i as f64 / samples as f64;
+                        let sides = forward_engagement(
+                            |p| recent.occupied(p),
+                            motion.point(t),
+                            motion.heading(),
+                            &angles,
+                            radius,
+                            pitch,
+                        );
+                        if engagement_degrees(sides) < 5.0 {
+                            low_mm += length / samples as f64;
+                        }
+                    }
+                }
+            }
             if let Some((start, end)) = interval {
                 if motion.kind == MoveKind::Plunge
                     || (cutting(motion.kind)
@@ -788,13 +849,26 @@ fn replay(
             };
             unscored_stroke(&mut result, motion, 0.0, 1.0, kind);
         }
+        if fed_at_level {
+            fed[motion_index] = Some(orderliness::FedChord { start, end, low_mm });
+        }
     }
 
     run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
     finish_pass(&mut result.metrics, &mut pass_length, 2.0 * radius);
     result.metrics.pass_count = result.passes.len();
     result.metrics.in_cut_reversals = result.reversals.len();
-    result.metrics.cut_crossings = leads::cut_crossings(&mut loaded_chords);
+    result.orderliness = orderliness::measure(
+        level,
+        &motions,
+        &fed,
+        tags,
+        lead_tags,
+        exceptions,
+        &mut loaded_chords,
+        spike,
+    )?;
+    result.metrics.cut_crossings = result.orderliness.cut_crossings;
     result.metrics.retract_groups = result.metrics.lifts;
     result.metrics.est_cycle_s =
         result.metrics.cut_s + result.metrics.link_s + result.metrics.rapid_s;

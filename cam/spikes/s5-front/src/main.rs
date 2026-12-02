@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{eval::Metrics, section::Level};
 
-const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir>\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
+const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir>\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
 
 #[derive(Deserialize)]
 struct LevelDump {
@@ -46,6 +46,7 @@ struct LevelMetrics<'a> {
     depth: f64,
     #[serde(flatten)]
     metrics: &'a Metrics,
+    orderliness: &'a eval::orderliness::Details,
 }
 
 fn main() -> ExitCode {
@@ -68,21 +69,30 @@ fn run() -> Result<(), Box<dyn Error>> {
         [command, input, out] if command == Path::new("eval") => evaluate_directory(input, out),
         [command, input, out] if command == Path::new("plan") => plan_directory(input, out),
         [command, input, out, options @ ..] if command == Path::new("compare") => {
-            let requested = match options {
-                [] => Vec::new(),
-                [flag, levels] if flag == Path::new("--levels") => levels
-                    .to_str()
-                    .ok_or("--levels expects a comma-separated list of level indices")?
-                    .split(',')
-                    .map(|level| {
-                        level
-                            .parse::<usize>()
-                            .map_err(|_| format!("invalid level index {level:?}"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                _ => return Err(USAGE.into()),
-            };
-            compare::run(input, out, &requested)
+            let mut options = options.iter();
+            let mut requested = Vec::new();
+            let mut gate = false;
+            while let Some(flag) = options.next() {
+                match flag.to_str() {
+                    Some("--levels") if requested.is_empty() => {
+                        let levels = options
+                            .next()
+                            .and_then(|value| value.to_str())
+                            .ok_or("--levels expects a comma-separated list of level indices")?;
+                        requested = levels
+                            .split(',')
+                            .map(|level| {
+                                level
+                                    .parse::<usize>()
+                                    .map_err(|_| format!("invalid level index {level:?}"))
+                            })
+                            .collect::<Result<_, _>>()?;
+                    }
+                    Some("--gate") if !gate => gate = true,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            compare::run(input, out, &requested, gate)
         }
         [command, before, after, output] if command == Path::new("side-by-side") => {
             render::side_by_side(before, after, output)
@@ -127,7 +137,7 @@ fn evaluate_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         evaluations.push(evaluation);
     }
     let report = MetricsReport {
-        schema_version: 2,
+        schema_version: 3,
         levels: headers
             .into_iter()
             .zip(&evaluations)
@@ -136,6 +146,7 @@ fn evaluate_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
                 top,
                 depth,
                 metrics: &evaluation.metrics,
+                orderliness: &evaluation.orderliness,
             })
             .collect(),
         totals: eval::totals(&evaluations),

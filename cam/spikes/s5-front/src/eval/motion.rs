@@ -11,6 +11,7 @@ pub(super) const DEPTH_TOL: f64 = 1e-3;
 pub(super) const EPS: f64 = 1e-10;
 
 pub(super) struct Motion {
+    pub(super) chord_index: usize,
     pub(super) from: Point,
     pub(super) to: Point,
     pub(super) kind: MoveKind,
@@ -24,13 +25,14 @@ pub(super) struct Motion {
 }
 
 impl Motion {
-    fn new(from: &PathPoint, to: &PathPoint) -> Option<Self> {
+    fn new(chord_index: usize, from: &PathPoint, to: &PathPoint) -> Option<Self> {
         let [a, b] = [from.xy(), to.xy()];
         let z = [from.z_chart_depth, to.z_chart_depth];
         let delta = [b[0] - a[0], b[1] - a[1], z[1] - z[0]];
         let planar = delta[0].hypot(delta[1]);
         let length = planar.hypot(delta[2]);
         (length > EPS).then(|| Self {
+            chord_index,
             from: a,
             to: b,
             kind: to.kind,
@@ -128,7 +130,8 @@ pub(super) fn cutting(kind: MoveKind) -> bool {
 pub(super) fn timed(path: &[PathPoint]) -> Vec<Motion> {
     let mut motions = path
         .windows(2)
-        .filter_map(|pair| Motion::new(&pair[0], &pair[1]))
+        .enumerate()
+        .filter_map(|(index, pair)| Motion::new(index + 1, &pair[0], &pair[1]))
         .collect::<Vec<_>>();
     let mut junctions = vec![0.0_f64; motions.len() + 1];
     for (i, pair) in motions.windows(2).enumerate() {

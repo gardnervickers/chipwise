@@ -10,3 +10,4 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tiny-skia = "=0.11.4"
+clipper2-rust = "=1.2.0"

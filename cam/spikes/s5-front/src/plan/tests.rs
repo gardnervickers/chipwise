@@ -142,7 +142,7 @@ fn reuses_floor_orbit_and_grows_ccw_without_adding_entry_to_lateral_load() {
 }
 
 #[test]
-fn right_strip_uses_down_returns_and_reserves_the_closed_wall_contour() {
+fn partial_wall_offsets_use_checked_returns_and_finish_at_the_wall() {
     let mut level = open_island();
     let rectangle = |lo: Point, hi: Point| vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
     let blank = rectangle([0.0, 0.0], [70.0, 45.0]);
@@ -178,40 +178,37 @@ fn right_strip_uses_down_returns_and_reserves_the_closed_wall_contour() {
     };
 
     let planned = plan(&level).unwrap();
-    assert_eq!(planned.spiral_revolutions, 0);
-    assert!(planned.ring_stats.open_strip_passes > 1);
-    assert_eq!(
-        planned.ring_stats.open_strip_down_returns + 1,
-        planned.ring_stats.open_strip_passes,
-    );
-    let first = planned
-        .after_path
-        .iter()
-        .position(|p| p.kind == MoveKind::WallContour)
-        .unwrap_or_else(|| {
-            panic!(
-                "missing wall contour: {:?}",
-                planned
-                    .fallbacks
-                    .iter()
-                    .map(|notice| (notice.location, notice.reason))
-                    .collect::<Vec<_>>()
-            )
-        });
-    let last = planned
-        .after_path
-        .iter()
-        .rposition(|p| p.kind == MoveKind::WallContour)
-        .unwrap();
+    assert!(planned.pass_tags.len() > 1);
     assert!(
-        planned.after_path[first..=last]
+        planned
+            .pass_tags
             .iter()
-            .all(|p| p.kind == MoveKind::WallContour)
+            .all(|pass| pass.family == PassFamily::OffsetRing)
     );
-    assert!(
-        distance(
-            planned.after_path[first - 1].xy(),
-            planned.after_path[last].xy()
-        ) < EPS
-    );
+    assert!(planned.after_path.windows(2).any(|pair| {
+        pair[1].kind == MoveKind::Rapid
+            && pair
+                .iter()
+                .all(|p| (p.z_chart_depth - level.depth).abs() < EPS)
+            && distance(pair[0].xy(), pair[1].xy()) > EPS
+    }));
+    let cuts: Vec<_> = planned
+        .after_path
+        .iter()
+        .filter(|p| p.kind == MoveKind::WallContour)
+        .collect();
+    assert!(cuts.iter().any(|p| p.y < 6.0));
+    assert!(cuts.iter().any(|p| p.y > 39.0));
+    let (evaluation, verification) = eval::evaluate_tagged_after(
+        &level,
+        &planned.after_path,
+        &[],
+        planned.finish_stretch_mm,
+        &planned.pass_tags,
+        &planned.lead_tags,
+        &planned.path_exceptions,
+    )
+    .unwrap();
+    assert!(verification.passed());
+    assert_eq!(evaluation.metrics.cut_crossings, 0);
 }

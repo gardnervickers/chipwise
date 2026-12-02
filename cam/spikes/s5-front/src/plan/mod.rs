@@ -20,7 +20,9 @@ use serde::Serialize;
 
 use crate::{
     eval::{EngagementAngles, engagement_angles, path_seconds},
-    section::{Level, MoveKind, Path, PathPoint, Point},
+    section::{
+        LeadTag, Level, MoveKind, PassFamily, PassTag, Path, PathException, PathPoint, Point,
+    },
 };
 
 use contour::Contour;
@@ -38,6 +40,9 @@ const EPS: f64 = 1e-8;
 #[derive(Serialize)]
 pub(crate) struct Planned {
     after_path: Path,
+    pass_tags: Vec<PassTag>,
+    lead_tags: Vec<LeadTag>,
+    path_exceptions: Vec<PathException>,
     fallbacks: Vec<Notice>,
     gaps: Vec<Gap>,
     finish_stretches: Vec<Finish>,
@@ -102,6 +107,10 @@ struct Planner<'a> {
     field: Field,
     material: Material,
     path: Path,
+    pass_tags: Vec<PassTag>,
+    lead_tags: Vec<LeadTag>,
+    path_exceptions: Vec<PathException>,
+    pass_family: Option<PassFamily>,
     angles: EngagementAngles,
     aim: f64,
     radius: f64,
@@ -142,6 +151,10 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
         profile: Rc::clone(&profile),
         material: Material::new(level)?,
         path: Vec::new(),
+        pass_tags: Vec::new(),
+        lead_tags: Vec::new(),
+        path_exceptions: Vec::new(),
+        pass_family: None,
         angles: engagement_angles(),
         aim: level.max_engagement_rad.to_degrees(),
         radius: level.tool_radius,
@@ -182,6 +195,9 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
     }
     Ok(Planned {
         after_path: planner.path,
+        pass_tags: planner.pass_tags,
+        lead_tags: planner.lead_tags,
+        path_exceptions: planner.path_exceptions,
         fallbacks: planner.fallbacks,
         gaps,
         finish_stretches: planner.finish_stretches,
@@ -206,6 +222,7 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
 enum Join {
     Continue,
     Down,
+    ClearRapid,
     Lift(Option<Point>),
 }
 
@@ -573,7 +590,7 @@ impl Planner<'_> {
                     location: arc[0],
                     reason: "progressive radius-limited concave corner cut",
                 });
-                self.commit(trial);
+                self.commit_as(trial, PassFamily::CornerPeel);
                 committed = true;
             }
         }
@@ -719,17 +736,48 @@ impl Planner<'_> {
     }
 
     fn commit(&mut self, trial: Trial) {
+        let family = self
+            .pass_family
+            .unwrap_or(match (trial.spiral, trial.shape) {
+                (true, _) => PassFamily::Spiral,
+                (_, Shape::Open) => PassFamily::OneWayOffset,
+                (_, Shape::Closed) => PassFamily::OffsetRing,
+                (_, Shape::Spiral) => PassFamily::Spiral,
+                (_, Shape::Trochoid) => PassFamily::Trochoid,
+                (_, Shape::SlotEnd) => PassFamily::CornerPeel,
+                (_, Shape::Front) => PassFamily::WallOffset,
+            });
+        self.commit_as(trial, family);
+    }
+
+    fn commit_as(&mut self, trial: Trial, family: PassFamily) {
+        let first = self.path.len();
         let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
         let depth = self.level.depth;
+        // A legacy wall rail can run across faces whose previous levels
+        // already cleared the whole band.
+        let rest_wall = trial.shape == Shape::Spiral && trial.wall_contour_start.is_some();
         let profile = Rc::clone(&self.profile);
         let links = profile.measure(Stage::Links);
         match trial.join {
             Join::Continue => {}
-            Join::Down => {
+            Join::Down | Join::ClearRapid => {
+                let clear_wall_return = rest_wall
+                    && self.current().is_some_and(|from| {
+                        std::iter::once(from)
+                            .chain(trial.return_link.iter().copied())
+                            .zip(trial.return_link.iter().copied().chain([start]))
+                            .all(|(a, b)| self.pocket_link_clear(a, b))
+                    });
+                let kind = if matches!(trial.join, Join::ClearRapid) || clear_wall_return {
+                    MoveKind::Rapid
+                } else {
+                    MoveKind::Link
+                };
                 for &point in &trial.return_link {
-                    self.emit(point, depth, MoveKind::Link);
+                    self.emit(point, depth, kind);
                 }
-                self.emit(start, depth, MoveKind::Link);
+                self.emit(start, depth, kind);
             }
             Join::Lift(air) => {
                 self.travel_above(air.unwrap_or(start), depth);
@@ -748,15 +796,24 @@ impl Planner<'_> {
         let mut air_mm = 0.0;
         let mut index = 0;
         let chain = &trial.chain;
+        let first_chain_chord = self.path.len();
         while index + 1 < chain.len() {
             if let Some((first, last, down)) = gaps.next_if(|&(from, _, _)| from == index) {
-                air_mm += chain[first..=last]
+                let span_mm = chain[first..=last]
                     .windows(2)
                     .map(|w| distance(w[0], w[1]))
                     .sum::<f64>();
+                air_mm += span_mm;
                 if down {
+                    // Front trials verified the complete live capsule for
+                    // each chord of this span before committing the cut.
+                    let kind = if trial.shape == Shape::Front && span_mm >= 2.0 * self.radius {
+                        MoveKind::Rapid
+                    } else {
+                        MoveKind::Link
+                    };
                     for &point in &chain[first + 1..=last] {
-                        self.emit(point, depth, MoveKind::Link);
+                        self.emit(point, depth, kind);
                     }
                     self.fallbacks.push(Notice {
                         kind: "contour_air_link",
@@ -774,7 +831,10 @@ impl Planner<'_> {
                 index = last;
                 continue;
             }
-            let kind = if trial.clear_chords.get(index) == Some(&true) {
+            let kind = if rest_wall && self.pocket_link_clear(chain[index], chain[index + 1]) {
+                air_mm += distance(chain[index], chain[index + 1]);
+                MoveKind::Rapid
+            } else if trial.clear_chords.get(index) == Some(&true) {
                 air_mm += distance(chain[index], chain[index + 1]);
                 MoveKind::Link
             } else if trial.wall_contour_start.is_some_and(|start| index >= start) {
@@ -785,7 +845,8 @@ impl Planner<'_> {
             if kind.is_cut_pass() {
                 self.field
                     .stamp(chain[index], chain[index + 1], self.radius);
-                if self.reused_entry_chords > 0 {
+                if self.reused_entry_chords > 0 || self.pass_family == Some(PassFamily::OffsetRing)
+                {
                     self.cut_chords
                         .insert(chain[index], chain[index + 1], self.step);
                 }
@@ -801,6 +862,44 @@ impl Planner<'_> {
         for stretch in trial.finish {
             self.finish_mm += stretch.length_mm;
             self.finish_stretches.push(stretch);
+        }
+        if trial.shape == Shape::Spiral
+            && let Some(prefix) = trial.wall_contour_start
+            && self.path.len() - first_chain_chord == trial.chain.len() - 1
+        {
+            // The legacy wall rail blends from its setup pose over a
+            // prefix of the contour. Measure that blend as an approach.
+            let end = first_chain_chord + prefix;
+            let fed_prefix = self.path[first_chain_chord..end]
+                .iter()
+                .rev()
+                .take_while(|point| {
+                    point.kind.is_cut_pass()
+                        || matches!(point.kind, MoveKind::Lead | MoveKind::Link)
+                })
+                .count();
+            if fed_prefix > 0 {
+                self.lead_tags.push(LeadTag {
+                    first_chord: end - fed_prefix,
+                    last_chord: end - 1,
+                });
+            }
+        }
+        self.tag_passes_from(first, family);
+    }
+
+    fn tag_passes_from(&mut self, first: usize, family: PassFamily) {
+        let mut start = None;
+        for index in first.max(1)..=self.path.len() {
+            if self.path.get(index).is_some_and(|p| p.kind.is_cut_pass()) {
+                start.get_or_insert(index);
+            } else if let Some(first_chord) = start.take() {
+                self.pass_tags.push(PassTag {
+                    first_chord,
+                    last_chord: index - 1,
+                    family,
+                });
+            }
         }
     }
 }

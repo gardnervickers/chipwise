@@ -39,6 +39,19 @@ pub(crate) struct Verification {
     first_over_finishing_limit_at: Option<Point>,
 }
 
+impl Verification {
+    pub(crate) fn passed(&self) -> bool {
+        self.illegal_centre_chords == 0
+            && self.protected_overlap_chords == 0
+            && self.uncleared_link_chords == 0
+            && self.non_climb_mm == 0.0
+            && self.over_normal_unrecorded_mm == 0.0
+            && self.over_finishing_limit_mm == 0.0
+            && self.unmatched_finish_stretches == 0
+            && self.finish_budget_ok
+    }
+}
+
 pub(super) struct Verifier<'a> {
     domain: Vec<(Point, Point)>,
     protected: Vec<(Point, Point)>,

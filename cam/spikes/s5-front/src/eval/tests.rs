@@ -209,3 +209,122 @@ fn independent_replay_checks_the_finishing_record_and_budget() {
     assert_eq!(checks.over_normal_unrecorded_mm, 0.0);
     assert!(!checks.finish_budget_ok);
 }
+
+#[test]
+fn tangent_tool_radius_lead_joins_its_pass_for_tiny_move_detection() {
+    let level = level(rectangle([-8.0, -7.5], [-2.0, -1.8]));
+    let mut path: Vec<_> = (0..=12)
+        .map(|index| {
+            let theta = (12 - index) as f64 * std::f64::consts::FRAC_PI_2 / 12.0;
+            PathPoint {
+                x: -theta.sin(),
+                y: 1.0 - theta.cos(),
+                z_chart_depth: 0.0,
+                kind: MoveKind::Lead,
+            }
+        })
+        .collect();
+    path.push(point(7.0, 0.0, MoveKind::Cut));
+    let evaluation = evaluate(&level, &path).unwrap();
+    let measured = evaluation.orderliness;
+    assert_eq!(measured.lead_count, 1);
+    assert!(measured.non_tangent_leads.is_empty());
+    assert!(measured.inconsistent_leads.is_empty());
+    assert!(measured.tiny_moves.is_empty());
+    assert_eq!(measured.fed_air.len(), 1);
+    assert!(measured.fed_air_share > 0.99);
+}
+
+#[test]
+fn sharp_fed_air_stub_is_detected_even_where_legacy_passes_look_long() {
+    let level = level(rectangle([-8.0, -7.5], [-2.0, -1.8]));
+    let path = [
+        point(-6.0, 0.0, MoveKind::Cut),
+        point(2.0, 0.0, MoveKind::Cut),
+        PathPoint {
+            y: 1.0,
+            ..point(2.0, 0.0, MoveKind::Link)
+        },
+        point(2.0, 1.0, MoveKind::Retract),
+    ];
+    let evaluation = evaluate(&level, &path).unwrap();
+    assert_eq!(evaluation.metrics.short_passes, 0);
+    assert_eq!(evaluation.orderliness.tiny_moves.len(), 1);
+    assert!((evaluation.orderliness.tiny_moves_mm - 1.0).abs() < EPS);
+    assert!((evaluation.orderliness.fed_air_mm - 9.0).abs() < EPS);
+}
+
+#[test]
+fn antiparallel_passes_are_spatial_neighbours_but_fail_directed_parallelism() {
+    let level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
+    let path = [
+        point(-4.0, 0.0, MoveKind::Cut),
+        point(4.0, 0.0, MoveKind::Cut),
+        point(4.0, 1.0, MoveKind::Retract),
+        PathPoint {
+            y: 0.5,
+            ..point(4.0, 1.0, MoveKind::Rapid)
+        },
+        PathPoint {
+            y: 0.5,
+            ..point(4.0, 0.0, MoveKind::Plunge)
+        },
+        PathPoint {
+            y: 0.5,
+            ..point(-4.0, 0.0, MoveKind::Cut)
+        },
+    ];
+    let evaluation = evaluate(&level, &path).unwrap();
+    let measured = evaluation.orderliness;
+    assert_eq!(measured.neighbour_p95_deg, Some(180.0));
+    assert_eq!(measured.neighbour_p95_mod_180_deg, Some(0.0));
+    assert_eq!(measured.monotonicity, Some(1.0));
+    assert_eq!(measured.worst_spacing_cv, Some(0.0));
+    assert_eq!(measured.neighbour_chords, 2);
+}
+
+#[test]
+fn tagged_stay_down_intervals_share_a_pass_but_keep_separate_fed_diagnostics() {
+    use crate::section::PassFamily;
+
+    let level = level(rectangle([-8.0, -7.5], [-2.0, -1.8]));
+    let path = [
+        point(-6.0, 0.0, MoveKind::Cut),
+        point(-2.0, 0.0, MoveKind::Cut),
+        point(2.0, 0.0, MoveKind::Rapid),
+        point(6.0, 0.0, MoveKind::Cut),
+    ];
+    let tags = [PassTag {
+        first_chord: 1,
+        last_chord: 3,
+        family: PassFamily::OffsetRing,
+    }];
+    let (evaluation, checks) =
+        evaluate_tagged_after(&level, &path, &[], 0.0, &tags, &[], &[]).unwrap();
+    assert!(checks.passed());
+    assert_eq!(evaluation.metrics.pass_count, 2);
+    assert_eq!(evaluation.metrics.lifts, 0);
+    assert_eq!(evaluation.orderliness.passes.len(), 1);
+    assert_eq!(evaluation.orderliness.untagged_passes, 0);
+    assert_eq!(evaluation.orderliness.tiny_move_count, 2);
+}
+
+#[test]
+fn disconnected_rest_stock_is_grouped_separately_inside_one_centre_island() {
+    let left = rectangle([-8.0, -4.0], [-2.0, 2.0]);
+    let right = rectangle([4.0, 8.0], [-2.0, 2.0]);
+    let mut level = level(left.clone());
+    level.section.removable_polylines = vec![left, right];
+    let path = [
+        point(-8.0, 0.0, MoveKind::Cut),
+        point(-4.0, 0.0, MoveKind::Cut),
+        point(-4.0, 1.0, MoveKind::Retract),
+        point(4.0, 1.0, MoveKind::Rapid),
+        point(4.0, 0.0, MoveKind::Plunge),
+        point(8.0, 0.0, MoveKind::Cut),
+    ];
+    let evaluation = evaluate(&level, &path).unwrap();
+    assert_eq!(evaluation.orderliness.passes.len(), 2);
+    assert_eq!(evaluation.orderliness.regions.len(), 2);
+    assert_eq!(evaluation.orderliness.consecutive_pairs, 0);
+}

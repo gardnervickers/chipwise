@@ -1,6 +1,6 @@
 //! Bounded passes around a pocket's swept footprint and legal wall.
 
-use crate::section::{Point, bounds};
+use crate::section::{ExceptionKind, PassFamily, PathException, Point, bounds};
 
 const MAX_TIP_PASSES: usize = 4;
 
@@ -12,32 +12,263 @@ use super::{
 
 const FRONT_LAYERS: usize = 64;
 
-impl Planner<'_> {
-    pub(super) fn clear_entry_fronts(&mut self) {
-        let domains = self.level.section.centre_domain_polylines.clone();
-        for ring in domains {
-            let Some((lo, hi)) = bounds(std::slice::from_ref(&ring)) else {
-                continue;
-            };
-            let area: f64 = ring
-                .iter()
-                .zip(ring.iter().cycle().skip(1))
-                .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
-                .sum();
-            if area <= 0.0 || !self.field.enclosed_at(ring[0]) {
-                continue;
-            }
-            if !self.path.iter().any(|p| {
-                p.kind.is_entry()
-                    && (p.z_chart_depth - self.level.depth).abs() < 1e-3
-                    && (0..2).all(|axis| p.xy()[axis] >= lo[axis] && p.xy()[axis] <= hi[axis])
-            }) {
-                continue;
-            }
-            self.clear_pocket([lo, hi], &ring);
-            self.finish_pocket_tips(&ring);
-        }
+fn contains(ring: &[Point], p: Point) -> bool {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .filter(|&(a, b)| {
+            (a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1])
+        })
+        .count()
+        % 2
+        != 0
+}
 
+/// Put successive contours on a common seam ray before matching by
+/// arc length. A fixed seam keeps the blend from walking around the wall.
+fn align_at_seam(points: &[Point], seed: Point, ray: Point) -> Option<Vec<Point>> {
+    let axis = left(ray);
+    let (i, at) = (0..points.len())
+        .filter_map(|i| {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            let da = dot(sub(a, seed), axis);
+            let db = dot(sub(b, seed), axis);
+            (da <= 0.0 && db > 0.0)
+                .then(|| (i, lerp(a, b, da / (da - db))))
+                .filter(|&(_, at)| dot(sub(at, seed), ray) > 0.0)
+        })
+        .min_by(|a, b| distance(a.1, seed).total_cmp(&distance(b.1, seed)))?;
+    let rest = (1..=points.len()).map(|j| points[(i + j) % points.len()]);
+    Some(std::iter::once(at).chain(rest).collect())
+}
+
+struct ArcLength<'a> {
+    points: &'a [Point],
+    stations: Vec<f64>,
+}
+
+impl<'a> ArcLength<'a> {
+    fn new(points: &'a [Point]) -> Self {
+        let mut stations = vec![0.0];
+        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            stations.push(stations.last().unwrap() + distance(a, b));
+        }
+        Self { points, stations }
+    }
+
+    fn at(&self, fraction: f64) -> Point {
+        let t = fraction * self.stations.last().unwrap();
+        let i = self.stations.partition_point(|&s| s < t).saturating_sub(1);
+        let a = self.stations[i];
+        let b = self.stations[i + 1];
+        lerp(
+            self.points[i],
+            self.points[(i + 1) % self.points.len()],
+            if b > a { (t - a) / (b - a) } else { 0.0 },
+        )
+    }
+}
+
+impl Planner<'_> {
+    pub(super) fn pocket_domain(&self, at: Point) -> Option<usize> {
+        self.level
+            .section
+            .centre_domain_polylines
+            .iter()
+            .enumerate()
+            .filter(|(_, ring)| contains(ring, at))
+            .filter_map(|(index, ring)| {
+                let area: f64 = ring
+                    .iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                    .sum();
+                (area > 0.0 && self.field.enclosed_at(ring[0])).then_some((index, area))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+
+    pub(super) fn finish_entry_pocket(&mut self, index: usize) {
+        let ring = &self.level.section.centre_domain_polylines[index];
+        if let Some((lo, hi)) = bounds(std::slice::from_ref(ring)) {
+            self.clear_pocket([lo, hi], ring);
+            self.finish_pocket_tips(ring);
+        }
+    }
+
+    pub(super) fn record_pocket_exception(
+        &mut self,
+        first_chord: usize,
+        kinds: &[ExceptionKind],
+        reason: &str,
+    ) {
+        self.path_exceptions
+            .extend(kinds.iter().map(|&kind| PathException {
+                kind,
+                first_chord,
+                last_chord: self.path.len() - 1,
+                reason: reason.into(),
+            }));
+    }
+
+    /// Grow the seed into the wall instead of waiting until a circular lap
+    /// is blocked. The outer arcs follow successive insets of the legal
+    /// wall while the part of the lap crossing the pocket still follows
+    /// the growing entry orbit.
+    pub(super) fn morph_pocket(&mut self, seed: Point, seed_radius: f64) -> bool {
+        let Some(index) = self.pocket_domain(seed) else {
+            return false;
+        };
+        let ring = &self.level.section.centre_domain_polylines[index];
+        let Some((lo, hi)) = bounds(std::slice::from_ref(ring)) else {
+            return false;
+        };
+        let far = ring
+            .iter()
+            .map(|&p| distance(seed, p))
+            .fold(seed_radius, f64::max);
+        let wall_start = (self.field.sample_clearance(seed) - seed_radius - self.field.pitch)
+            .min(self.step * 2.5);
+        let wall_end = self.field.pitch * 0.27;
+        if wall_start <= 2.0 * wall_end || far - seed_radius < self.step {
+            return false;
+        }
+        let extent = far + self.field.pitch - seed_radius;
+        let nominal = 0.80 * self.step;
+        let layers = (extent / nominal).ceil() as usize;
+        let window = [lo.map(|p| p - self.step), hi.map(|p| p + self.step)];
+        let Some(current) = self.current() else {
+            return false;
+        };
+        let seam = unit(sub(current, seed));
+        let mut previous = (0..64)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / 64.0;
+                add(
+                    seed,
+                    scale(
+                        add(scale(seam, angle.cos()), scale(left(seam), angle.sin())),
+                        seed_radius,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut phase = 0.0;
+        // If advancing takes more than one checked pass per nominal layer,
+        // hand the remaining fronts to the bounded contour routine.
+        let laps = layers.min(FRONT_LAYERS);
+        let mut stop = None;
+        for _ in 0..laps {
+            if phase >= 1.0 - super::EPS {
+                break;
+            }
+            let mut next = None;
+            let mut rejected = None;
+            for advance in [1.0, 0.72, 0.50, 0.32, 0.18, 0.09] {
+                let t = (phase + advance / layers as f64).min(1.0);
+                let reach = seed_radius + extent * t;
+                let inset = wall_start + (wall_end - wall_start) * t;
+                let transition = self.step * (1.0 - t).min(0.85);
+                let traces = {
+                    let _timer = self.profile.measure(Stage::Tracing);
+                    self.profile.count(Work::ContourTraces);
+                    contour::trace_window(&self.field, window, 0.0, |i| {
+                        let circle = distance(self.field.index_point(i), seed) - reach;
+                        let wall = inset - self.field.clearance[i];
+                        let overlap = (transition - (circle - wall).abs()).max(0.0);
+                        -(circle.max(wall)
+                            + if transition > super::EPS {
+                                overlap * overlap / (4.0 * transition)
+                            } else {
+                                0.0
+                            })
+                    })
+                };
+                let Some(mut contour) = traces
+                    .into_iter()
+                    .find(|trace| trace.closed && contains(&trace.points, seed))
+                    .and_then(|trace| trace.resample(self.spacing * 0.60, super::MAX_VERTICES))
+                else {
+                    continue;
+                };
+                contour.smooth(8);
+                let Some(points) = align_at_seam(&contour.points, seed, seam) else {
+                    continue;
+                };
+                match self.pocket_lap(&previous, &points) {
+                    Ok(trial) => {
+                        next = Some((t, points, trial, rejected));
+                        break;
+                    }
+                    Err(block) => rejected = Some(block),
+                }
+            }
+            let Some((t, points, mut trial, reduced)) = next else {
+                stop = Some(rejected.unwrap_or(Block {
+                    at: previous[0],
+                    reason: "no dominant closed wall blend remains at this seam",
+                }));
+                break;
+            };
+            self.fallbacks.push(Notice {
+                kind: "pocket_spiral_wall_offset",
+                location: trial.chain[0],
+                reason: "continuous seed lap blended into a closer inset of the legal wall",
+            });
+            if let Some(block) = reduced {
+                self.fallbacks.push(Notice {
+                    kind: "pocket_spiral_reduced_stepover",
+                    location: block.at,
+                    reason: block.reason,
+                });
+            }
+            trial.spiral = true;
+            self.commit_as(trial, PassFamily::SpiralToOffset);
+            previous = points;
+            phase = t;
+        }
+        if phase > 0.0 && phase < 1.0 - super::EPS {
+            let stop = stop.unwrap_or(Block {
+                at: previous[0],
+                reason: "deterministic budget of one blended lap per nominal layer",
+            });
+            self.fallbacks.push(Notice {
+                kind: "pocket_spiral_limit",
+                location: stop.at,
+                reason: stop.reason,
+            });
+        }
+        phase > 0.0
+    }
+
+    fn pocket_lap(&self, previous: &[Point], target: &[Point]) -> Result<Trial, Block> {
+        let n = target.len().max(previous.len());
+        let current = previous[0];
+        let mut chain = vec![current];
+        let previous = ArcLength::new(previous);
+        let target = ArcLength::new(target);
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            let advance = (t / 0.4).min(1.0);
+            let rise = advance * advance * (3.0 - 2.0 * advance);
+            chain.push(lerp(previous.at(t), target.at(t), rise));
+        }
+        let trial = self.try_chain(chain, Join::Continue, false, Shape::Front)?;
+        if let Some(block) = trial.blocked {
+            return Err(block);
+        }
+        if trial.engaged < 0.65 * trial.length || trial.work < 0.035 * self.step * trial.length {
+            return Err(Block {
+                at: current,
+                reason: "the next blended lap does not sustain right-side cutting",
+            });
+        }
+        Ok(trial)
+    }
+
+    pub(super) fn clear_entry_fronts(&mut self) {
         if !self.clear_exterior_wall() {
             for component in 0..self.components {
                 if self
@@ -375,7 +606,15 @@ impl Planner<'_> {
                 location: *trial.chain.last().unwrap(),
                 reason: "advanced a checked climb sweep towards a pinched centre tip",
             });
+            let first = self.path.len();
+            let old_family = self.pass_family.replace(PassFamily::CornerPeel);
             self.commit_pocket(trial);
+            self.pass_family = old_family;
+            self.record_pocket_exception(
+                first,
+                &[ExceptionKind::Family, ExceptionKind::TinyMove, ExceptionKind::ShortFamilyPass],
+                "A pinched centre tip has stock reachable from its swept flank only in a short verified advance.",
+            );
         }
         let reachable_samples = self
             .material

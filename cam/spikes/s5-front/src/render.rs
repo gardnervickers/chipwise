@@ -9,10 +9,11 @@ use tiny_skia::{
 };
 
 use crate::eval::{Evaluation, Metrics, Stroke as EvaluatedStroke};
-use crate::section::{Level, MoveKind, Point};
+use crate::section::{Level, MoveKind, PathPoint, Point};
 
 const WIDTH: u32 = 1600;
-const TITLE_HEIGHT: f64 = 196.0;
+const TITLE_HEIGHT: f64 = 213.0;
+const MACHINIST_TITLE_HEIGHT: f64 = 42.0;
 const MARGIN: f64 = 32.0;
 const TAG_INSET: f64 = 6.0;
 const TAG_ROW: f64 = 13.0;
@@ -29,6 +30,37 @@ const ENTRY: Rgb = Rgb(109, 92, 143);
 const REVERSAL: Rgb = Rgb(196, 35, 47);
 const RETURN: Rgb = Rgb(221, 102, 17);
 const LEAD_CROSSING: Rgb = Rgb(209, 0, 180);
+
+#[derive(Clone, Copy)]
+enum DiagnosticMark {
+    TinyMove,
+    ShortFamilyPass,
+    FedAir,
+}
+
+impl DiagnosticMark {
+    fn draw(self, canvas: &mut Canvas, [x, y]: Point) {
+        let (color, vertices): (_, &[_]) = match self {
+            Self::TinyMove => (Rgb(177, 76, 6), &[[0.0, -5.0], [5.0, 4.0], [-5.0, 4.0]]),
+            Self::ShortFamilyPass => (
+                Rgb(66, 53, 176),
+                &[[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]],
+            ),
+            Self::FedAir => (
+                Rgb(0, 124, 144),
+                &[[0.0, -5.0], [5.0, 0.0], [0.0, 5.0], [-5.0, 0.0]],
+            ),
+        };
+        let [dx, dy] = vertices[0];
+        let mut shape = DrawingPath::default();
+        shape.move_to([x + dx, y + dy]);
+        for &[dx, dy] in &vertices[1..] {
+            shape.line_to([x + dx, y + dy]);
+        }
+        shape.close();
+        canvas.path(shape, Some(color), Some(LineStyle::solid(WHITE, 1.0)));
+    }
+}
 
 pub(crate) fn render_level(
     level: &Level,
@@ -49,6 +81,210 @@ pub(crate) fn render_pair(
     let chart = Chart::new(level, &[before, after])?;
     render_chart(level, before, before_dir, chart)?;
     render_chart(level, after, after_dir, chart)
+}
+
+pub(crate) fn render_machinist(
+    level: &Level,
+    path: &[PathPoint],
+    evaluation: &Evaluation,
+    out_dir: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let section = &level.section;
+    let chart = Chart::from_points(
+        section
+            .stock_polylines
+            .iter()
+            .chain(&section.protected_polylines)
+            .flatten()
+            .copied()
+            .chain(path.iter().map(|point| point.xy())),
+        MACHINIST_TITLE_HEIGHT,
+        0.0,
+    )?;
+    let mut canvas = Canvas::new(chart.height)?;
+    canvas.path(
+        region_path(&section.protected_polylines, chart),
+        Some(PART),
+        None,
+    );
+    canvas.path(
+        region_path(&section.stock_polylines, chart),
+        None,
+        Some(LineStyle::solid(STOCK, 0.9)),
+    );
+
+    let passes = &evaluation.orderliness.passes;
+    let mut owners = vec![None; path.len()];
+    for (number, pass) in passes.iter().enumerate() {
+        owners[pass.first_chord..=pass.last_chord].fill(Some(number));
+    }
+    let mut links = DrawingPath::default();
+    let mut traverses = DrawingPath::default();
+    for pair in path.windows(2) {
+        let [from, to] = [pair[0].xy(), pair[1].xy()];
+        if from == to {
+            continue;
+        }
+        let lines = match pair[1].kind {
+            MoveKind::Rapid | MoveKind::Retract => &mut traverses,
+            MoveKind::Link => &mut links,
+            _ => continue,
+        };
+        lines.append_segment(chart.screen(from), chart.screen(to));
+    }
+    canvas.path(
+        traverses,
+        None,
+        Some(LineStyle {
+            color: Rgb(169, 180, 189),
+            width: 0.8,
+            dash: Some([1.5, 4.0]),
+        }),
+    );
+    canvas.path(
+        links,
+        None,
+        Some(LineStyle {
+            color: Rgb(124, 138, 150),
+            width: 0.95,
+            dash: Some([5.0, 3.0]),
+        }),
+    );
+
+    // Entry chords without a pass tag take the color of the first contiguous pass.
+    let mut next = None;
+    for (owner, point) in owners.iter_mut().zip(path).rev() {
+        match (*owner, point.kind) {
+            (Some(_), _) => next = *owner,
+            (None, MoveKind::Ramp | MoveKind::Lead) => *owner = next,
+            (None, _) => next = None,
+        }
+    }
+    let mut batches = Vec::new();
+    batches.resize_with(passes.len().max(1), DrawingPath::default);
+    let mut previous_owner = 0;
+    for (index, pair) in path.windows(2).enumerate() {
+        let [from, to] = [pair[0].xy(), pair[1].xy()];
+        let owner = owners[index + 1].unwrap_or(previous_owner);
+        previous_owner = owner;
+        if from != to
+            && matches!(
+                pair[1].kind,
+                MoveKind::Cut | MoveKind::WallContour | MoveKind::Lead | MoveKind::Ramp
+            )
+        {
+            batches[owner].append_segment(chart.screen(from), chart.screen(to));
+        }
+    }
+    for (number, lines) in batches.into_iter().enumerate() {
+        canvas.path(
+            lines,
+            None,
+            Some(LineStyle::solid(order_color(number, passes.len()), 2.0)),
+        );
+    }
+    let starts = passes.iter().map(|pass| pass.start);
+    draw_machinist_starts(&mut canvas, chart, starts);
+    canvas.label(
+        [MARGIN, 16.0],
+        &format!("LEVEL {}   DEPTH {:.3} MM", level.level, level.depth),
+        2,
+        INK,
+    );
+    canvas
+        .pixels
+        .save_png(out_dir.join(format!("machinist-level-{}.png", level.level)))?;
+    Ok(())
+}
+
+fn order_color(number: usize, passes: usize) -> Rgb {
+    const RAMP: [Rgb; 9] = [
+        Rgb(51, 43, 122),
+        Rgb(48, 72, 135),
+        Rgb(39, 101, 143),
+        Rgb(35, 130, 140),
+        Rgb(31, 152, 125),
+        Rgb(58, 175, 99),
+        Rgb(110, 197, 65),
+        Rgb(181, 212, 42),
+        Rgb(241, 221, 40),
+    ];
+    let last = RAMP.len() - 1;
+    let along = number as f64 * last as f64 / passes.saturating_sub(1).max(1) as f64;
+    let index = along.floor() as usize;
+    RAMP[index].mix(RAMP[(index + 1).min(last)], along.fract())
+}
+
+fn draw_machinist_starts(canvas: &mut Canvas, chart: Chart, starts: impl Iterator<Item = Point>) {
+    let points: Vec<_> = starts.map(|point| chart.screen(point)).collect();
+    let mut placed = Vec::<[Point; 2]>::with_capacity(points.len());
+    for (number, &[x, y]) in points.iter().enumerate() {
+        let text = (number + 1).to_string();
+        let width = 6.0 * text.len() as f64 + 2.0;
+        let directions = [
+            [0.0, -1.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [-1.0, 0.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+            [-1.0, -1.0],
+            [-1.0, 1.0],
+        ];
+        let candidates = [2.0, 6.0, 10.0, 14.0, 18.0, 22.0]
+            .into_iter()
+            .flat_map(|offset| {
+                directions.into_iter().map(move |[dx, dy]| {
+                    let left = x + dx * (offset + width / 2.0) - width / 2.0;
+                    let top = y + dy * (offset + 5.0) - 5.0;
+                    [
+                        left.floor().clamp(1.0, f64::from(WIDTH) - width - 1.0),
+                        top.floor()
+                            .clamp(chart.title_height, f64::from(chart.height) - 11.0),
+                    ]
+                })
+            });
+        let [left, top] = candidates
+            .min_by_key(|&[left, top]| {
+                let right = left + width;
+                let bottom = top + 10.0;
+                let collisions = placed
+                    .iter()
+                    .filter(|&&[[a, b], [c, d]]| {
+                        left - 1.0 < c && a - 1.0 < right && top - 1.0 < d && b - 1.0 < bottom
+                    })
+                    .count();
+                let start_covered = points
+                    .iter()
+                    .filter(|&&[px, py]| left <= px && px <= right && top <= py && py <= bottom)
+                    .count();
+                (collisions, start_covered)
+            })
+            .expect("fixed label candidates");
+        let target = [x.clamp(left, left + width), y.clamp(top, top + 10.0)];
+        if (target[0] - x).hypot(target[1] - y) > 6.0 {
+            let mut leader = DrawingPath::default();
+            leader.append_segment([x, y], target);
+            canvas.path(
+                leader,
+                None,
+                Some(LineStyle::solid(Rgb(142, 151, 159), 0.65)),
+            );
+        }
+        canvas.circle([x, y], 1.65, order_color(number, points.len()), None);
+        let [label_x, label_y] = [left + 1.0, top + 1.0];
+        for [dx, dy] in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
+            bitmap_text(
+                &mut canvas.pixels,
+                [label_x + dx, label_y + dy],
+                &text,
+                1,
+                WHITE,
+            );
+        }
+        canvas.label([label_x, label_y], &text, 1, INK);
+        placed.push([[left, top], [left + width, top + 10.0]]);
+    }
 }
 
 fn render_chart(
@@ -97,7 +333,36 @@ fn render_chart(
     for point in &evaluation.lead_crossings {
         canvas.ring(chart.screen(*point), 8.25, LEAD_CROSSING);
     }
+    let diagnostics = &evaluation.orderliness;
+    let groups = [
+        (
+            DiagnosticMark::TinyMove,
+            "TINY MOVES",
+            &diagnostics.tiny_moves,
+        ),
+        (
+            DiagnosticMark::ShortFamilyPass,
+            "SHORT FAMILY PASSES",
+            &diagnostics.short_family_passes,
+        ),
+        (DiagnosticMark::FedAir, "FED AIR", &diagnostics.fed_air),
+    ];
+    for (mark, _, events) in groups {
+        for event in events {
+            mark.draw(&mut canvas, chart.screen(event.at));
+        }
+    }
     draw_title(&mut canvas, level, &evaluation.metrics);
+    for (index, (mark, name, events)) in groups.into_iter().enumerate() {
+        let x = MARGIN + 195.0 * index as f64;
+        mark.draw(&mut canvas, [x + 5.0, 193.0]);
+        canvas.label(
+            [x + 16.0, 190.0],
+            &format!("{name} {}", events.len()),
+            1,
+            INK,
+        );
+    }
 
     canvas.svg.push_str("</svg>\n");
     fs::write(
@@ -153,12 +418,13 @@ struct Chart {
     max_y: f64,
     scale: f64,
     height: u32,
+    title_height: f64,
 }
 
 impl Chart {
     fn new(level: &Level, evaluations: &[&Evaluation]) -> Result<Self, Box<dyn Error>> {
         let section = &level.section;
-        let mut points = section
+        let points = section
             .stock_polylines
             .iter()
             .chain(&section.protected_polylines)
@@ -171,6 +437,17 @@ impl Chart {
                     .flat_map(|evaluation| &evaluation.strokes)
                     .flat_map(|stroke| [stroke.from, stroke.to]),
             );
+        let tag_height = evaluations.iter().fold(0.0_f64, |height, evaluation| {
+            height.max(TagGrid::new(evaluation.passes.len()).required_height())
+        });
+        Self::from_points(points, TITLE_HEIGHT, tag_height)
+    }
+
+    fn from_points(
+        mut points: impl Iterator<Item = Point>,
+        title_height: f64,
+        tag_height: f64,
+    ) -> Result<Self, Box<dyn Error>> {
         let first = points.next().unwrap_or([0.0, 0.0]);
         let mut min = first;
         let mut max = first;
@@ -193,11 +470,8 @@ impl Chart {
             return Err("cannot draw a chart with zero area".into());
         }
         let scale = (f64::from(WIDTH) - 2.0 * MARGIN) / x_span;
-        let tag_height = evaluations.iter().fold(0.0_f64, |height, evaluation| {
-            height.max(TagGrid::new(evaluation.passes.len()).required_height())
-        });
-        let min_height = TITLE_HEIGHT + 2.0 * TAG_INSET + tag_height;
-        let height = (TITLE_HEIGHT + 2.0 * MARGIN + y_span * scale)
+        let min_height = title_height + 2.0 * TAG_INSET + tag_height;
+        let height = (title_height + 2.0 * MARGIN + y_span * scale)
             .max(min_height)
             .ceil();
         if !height.is_finite() || height > f64::from(i32::MAX) {
@@ -208,13 +482,14 @@ impl Chart {
             max_y: max[1],
             scale,
             height: height as u32,
+            title_height,
         })
     }
 
     fn screen(self, [x, y]: Point) -> Point {
         [
             MARGIN + (x - self.min_x) * self.scale,
-            TITLE_HEIGHT + MARGIN + (self.max_y - y) * self.scale,
+            self.title_height + MARGIN + (self.max_y - y) * self.scale,
         ]
     }
 }
@@ -575,22 +850,33 @@ impl LineStyle {
 struct DrawingPath {
     svg: String,
     pixels: PathBuilder,
+    last: Option<Point>,
 }
 
 impl DrawingPath {
     fn move_to(&mut self, [x, y]: Point) {
         write!(self.svg, "M{x:.2},{y:.2}").unwrap();
         self.pixels.move_to(x as f32, y as f32);
+        self.last = Some([x, y]);
     }
 
     fn line_to(&mut self, [x, y]: Point) {
         write!(self.svg, "L{x:.2},{y:.2}").unwrap();
         self.pixels.line_to(x as f32, y as f32);
+        self.last = Some([x, y]);
+    }
+
+    fn append_segment(&mut self, from: Point, to: Point) {
+        if self.last != Some(from) {
+            self.move_to(from);
+        }
+        self.line_to(to);
     }
 
     fn close(&mut self) {
         self.svg.push('Z');
         self.pixels.close();
+        self.last = None;
     }
 }
 
