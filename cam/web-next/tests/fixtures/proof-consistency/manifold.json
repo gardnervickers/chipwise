@@ -1,0 +1,264 @@
+{
+  "state": {
+    "job": {
+      "rev": 1,
+      "planRevision": 1,
+      "setups": [
+        {
+          "ops": [
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 1.91 mm above the floor at setup X47.05, Y31.01, Z-7.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 2.57 mm above the floor at setup X85.47, Y29.80, Z-16.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify that incoming stock stays within the 0.30 mm finishing depth limit along this cut. Check at setup X33.09, Y26.20, Z-23.00 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 5.96 mm above the programmed tip and extends at least 1.62 mm into the cutter. The wall finishing radial stock limit is 0.40 mm. Rough this first. Check setup X95.87, Y67.02, Z-6.95 mm."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 2.52 mm above the programmed tip and extends at least 3.00 mm into the cutter. The wall finishing radial stock limit is 0.40 mm. Rough this first. Check setup X80.80, Y36.95, Z-15.95 mm."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X49.35, Y48.09, Z-22.95 mm."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 17.86 mm above the programmed tip and extends at least 3.00 mm into the cutter. The wall finishing radial stock limit is 0.40 mm. Rough this first. Check setup X45.09, Y20.30, Z-22.95 mm."
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            }
+          ]
+        },
+        {
+          "ops": [
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X52.00, Y27.30, Z-8.95 mm."
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X52.00, Y78.30, Z-8.95 mm."
+            }
+          ]
+        }
+      ],
+      "readiness": {
+        "state": "ready",
+        "blockers": [],
+        "notes": [
+          {
+            "kind": "blend",
+            "count": 8,
+            "target": {
+              "feature": "blends:39"
+            },
+            "targets": [
+              {
+                "feature": "blends:39"
+              },
+              {
+                "feature": "blends:35"
+              },
+              {
+                "feature": "blends:38"
+              },
+              {
+                "feature": "blends:34"
+              },
+              {
+                "feature": "blends:28"
+              },
+              {
+                "feature": "blends:24"
+              },
+              {
+                "feature": "blends:27"
+              },
+              {
+                "feature": "blends:23"
+              }
+            ]
+          },
+          {
+            "kind": "boss",
+            "count": 1,
+            "target": {
+              "feature": "bosses:53"
+            },
+            "targets": [
+              {
+                "feature": "bosses:53"
+              }
+            ]
+          },
+          {
+            "kind": "fillet",
+            "count": 4,
+            "target": {
+              "feature": "fillets:20"
+            },
+            "targets": [
+              {
+                "feature": "fillets:20"
+              },
+              {
+                "feature": "fillets:16"
+              },
+              {
+                "feature": "fillets:19"
+              },
+              {
+                "feature": "fillets:15"
+              }
+            ]
+          },
+          {
+            "kind": "pocket",
+            "count": 2,
+            "target": {
+              "feature": "pockets:22.25.26.29"
+            },
+            "targets": [
+              {
+                "feature": "pockets:22.25.26.29"
+              },
+              {
+                "feature": "pockets:33.36.37.40"
+              }
+            ]
+          },
+          {
+            "kind": "section_recesse",
+            "count": 2,
+            "target": {
+              "feature": "section_recesses:22.23.24.25.26.27.28.29"
+            },
+            "targets": [
+              {
+                "feature": "section_recesses:22.23.24.25.26.27.28.29"
+              },
+              {
+                "feature": "section_recesses:33.34.35.36.37.38.39.40"
+              }
+            ]
+          },
+          {
+            "kind": "step_level",
+            "count": 5,
+            "target": {
+              "feature": "step_levels:29"
+            },
+            "targets": [
+              {
+                "feature": "step_levels:29"
+              },
+              {
+                "feature": "step_levels:22.40"
+              },
+              {
+                "feature": "step_levels:21"
+              },
+              {
+                "feature": "step_levels:33"
+              },
+              {
+                "feature": "step_levels:14"
+              }
+            ]
+          },
+          {
+            "kind": "switchedOff",
+            "count": 9,
+            "target": {},
+            "targets": [
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {}
+            ]
+          }
+        ]
+      },
+      "verification": {
+        "error": null,
+        "current": true
+      }
+    },
+    "verification": {
+      "rev": 1,
+      "current": true,
+      "problems": [],
+      "problemGroups": []
+    },
+    "verified": true,
+    "blocked": false,
+    "postResult": {
+      "rev": 1,
+      "export": {
+        "eligible": true,
+        "blockedReasons": []
+      }
+    }
+  },
+  "sheet": {
+    "statusLabel": "POSTED — PART INCOMPLETE",
+    "unfinished": "9 operations switched off, 22 features without their own cut"
+  }
+}
