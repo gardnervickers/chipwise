@@ -22,7 +22,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Point2, plane2d::Seg2};
 use chipwise_ops_prismatic::chamfer::{Bevel, Chamfer, Edge, Settings, SkipNote, SkipReason};
-use chipwise_toolpath::{MachineEvent, MoveKind, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -222,15 +222,7 @@ impl NextPlanner for Planner {
                 planned = alternate;
             }
         }
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
-        }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }

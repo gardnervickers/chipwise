@@ -5,7 +5,7 @@ use chipwise_camcore::{
     select::Target,
 };
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
-use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use crate::finish_selection::flat_target_faces;
@@ -198,14 +198,8 @@ impl NextPlanner for Planner {
         let selected = job.with_selection(&selection);
         let mut planned = chain(&selected.as_input(), links)
             .map_err(|error| floor_link_error(error, input.resolved_setup, one_way))?;
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
+        planned.spindle_rpm = Some(rpm);
+        if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
                 readouts: json!({"floorFinish": {"faces": faces}}),
                 notes: Vec::new(),

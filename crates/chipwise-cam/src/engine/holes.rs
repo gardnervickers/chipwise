@@ -25,11 +25,26 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::holes::{
     Hole, HoleKind, HoleNote, Holes, Thread, ThreadMill, ThreadMillForm,
 };
-use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::{Operation, fixtures::DrillBreakthrough, timing};
+
+/// Hole-cycle kinds served by this planner.
+pub(super) const KINDS: [&str; 11] = [
+    "spot_drill",
+    "drilling",
+    "reaming",
+    "tapping",
+    "thread_mill",
+    "thread",
+    "counterbore",
+    "bore",
+    "spot",
+    "holes",
+    "tap",
+];
 
 pub(super) struct Planner;
 
@@ -404,7 +419,7 @@ impl NextPlanner for Planner {
         } else {
             None
         };
-        let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+        let planned = input.chain.with_input(&op, link_options, |env_input| {
             let fixtures;
             let env_input = if let Some(support) = &support {
                 fixtures = [env_input.fixtures, &[support.as_mesh()]].concat();
@@ -436,28 +451,11 @@ impl NextPlanner for Planner {
                 scene_error(failure)
             })
         })?;
-        if let Some(path) = &mut planned.path {
-            let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {
-                Some("flood") => CoolantMode::Flood,
-                Some("mist") => CoolantMode::Mist,
-                Some("air") => CoolantMode::Air,
-                _ => CoolantMode::Off,
-            };
-            path.spans.splice(
-                ..0,
-                [
-                    Span::Event(MachineEvent::Spindle {
-                        rpm,
-                        direction: SpindleDirection::Cw,
-                    }),
-                    Span::Event(MachineEvent::Coolant(coolant)),
-                ],
-            );
-        }
         Ok(PlannedOperation {
             path: planned.path,
             hole_notes: planned.notes,
             authorized_removal,
+            spindle_rpm: Some(rpm),
             ..Default::default()
         })
     }

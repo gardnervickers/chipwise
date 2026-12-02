@@ -3,7 +3,7 @@
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput};
 use chipwise_geom::{Point2, Polyline2};
 use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
-use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
@@ -81,15 +81,7 @@ impl NextPlanner for Planner {
             },
             link_options(),
         )?;
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
-        }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }

@@ -10,7 +10,7 @@ use chipwise_ops_prismatic::{
     facing::CutDirection,
     pocket::Pocket,
 };
-use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use crate::{
@@ -221,26 +221,10 @@ impl NextPlanner for Planner {
             },
             options,
         )?;
-        let coolant = match parameter(op, "coolant").and_then(Value::as_str) {
-            Some("flood") => CoolantMode::Flood,
-            Some("mist") => CoolantMode::Mist,
-            Some("air") => CoolantMode::Air,
-            _ => CoolantMode::Off,
-        };
-        let path = planned
-            .path
-            .as_mut()
-            .ok_or_else(|| invalid("Roughing did not produce a toolpath.".into()))?;
-        path.spans.splice(
-            ..0,
-            [
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-                Span::Event(MachineEvent::Coolant(coolant)),
-            ],
-        );
+        if planned.path.is_none() {
+            return Err(invalid("Roughing did not produce a toolpath.".into()));
+        }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }

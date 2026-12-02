@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
 use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_options};
-use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
@@ -138,24 +138,7 @@ impl NextPlanner for Planner {
             },
             links,
         )?;
-        let coolant = match parameter(op, "coolant").and_then(Value::as_str) {
-            Some("flood") => CoolantMode::Flood,
-            Some("mist") => CoolantMode::Mist,
-            Some("air") => CoolantMode::Air,
-            _ => CoolantMode::Off,
-        };
-        if let Some(path) = &mut planned.path {
-            path.spans.splice(
-                ..0,
-                [
-                    Span::Event(MachineEvent::Spindle {
-                        rpm,
-                        direction: SpindleDirection::Cw,
-                    }),
-                    Span::Event(MachineEvent::Coolant(coolant)),
-                ],
-            );
-        }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }

@@ -14,7 +14,7 @@ use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model};
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{CycleKind, ValidateOptions};
+use chipwise_toolpath::{CycleKind, Span, ValidateOptions};
 use serde_json::{Value, json};
 
 use super::*;

@@ -4,7 +4,7 @@ use chipwise_camcheck::{Case, Fixture, ToolDefinition, gate::standard_gates, pos
 use chipwise_geom::{Point2, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_post::tcp;
 use chipwise_sim::stock::StockShape;
-use chipwise_toolpath::{MoveKind, Toolpath, ValidateOptions};
+use chipwise_toolpath::{MoveKind, Span, Toolpath, ValidateOptions};
 use serde_json::json;
 
 use super::*;
