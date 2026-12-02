@@ -1,17 +1,21 @@
 //! Workbench finishing selection, expressed using stable STEP picks.
 
-use crate::{Operation, Part, spec};
+use crate::{
+    Operation, Part,
+    spec::{self, FinishClass},
+};
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[path = "../tests/support/finish_class_capture.rs"]
+mod finish_class_capture;
+
 pub fn supports_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "parallel_finish" | "waterline_finish" | "scallop_finish"
-    )
+    FinishClass::for_native_kind(kind) == FinishClass::Surface
 }
 
 fn regions(geometry: &Value) -> &[Value] {
@@ -150,10 +154,11 @@ const SETTINGS: &[&str] = &[
 
 // Swarf, floor and rest patterns take centre rectangles and selection limits.
 fn supports_setting(kind: &str, key: &str) -> bool {
-    supports_kind(kind)
-        || (matches!(kind, "swarf_finish" | "flat_finish")
-            || crate::operation_targets::rest_kind(kind))
-            && key != "boundary"
+    match FinishClass::for_native_kind(kind) {
+        FinishClass::Surface => true,
+        FinishClass::Rest | FinishClass::LimitedSelection => key != "boundary",
+        FinishClass::None => false,
+    }
 }
 
 /// Check the saved restrictions before generating any cutting motion. Return
@@ -531,7 +536,3 @@ mod tests {
         assert!(height_range("parallel_finish", &selection["height"]).is_err());
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/support/finish_class_capture.rs"]
-mod finish_class_capture;

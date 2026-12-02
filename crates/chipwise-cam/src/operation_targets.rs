@@ -522,7 +522,7 @@ pub(crate) fn geometry(
 }
 
 pub(crate) fn rest_kind(kind: &str) -> bool {
-    spec::native_targets(kind).is_some_and(|targets| targets.resolution == Resolution::Rest)
+    spec::FinishClass::for_native_kind(kind) == spec::FinishClass::Rest
 }
 
 pub(crate) struct SurfaceTargets<'a> {

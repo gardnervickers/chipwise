@@ -346,6 +346,25 @@ pub(crate) enum CoolantLookup {
     Calculated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FinishClass {
+    None,
+    Surface,
+    Rest,
+    /// Finishing with selection limits and containment.
+    LimitedSelection,
+}
+
+impl FinishClass {
+    /// Classify the exact native kind used by the operation.
+    pub(crate) fn for_native_kind(kind: &str) -> Self {
+        specs()
+            .iter()
+            .find(|strategy| strategy.native_kind == kind)
+            .map_or(Self::None, |strategy| strategy.finishing)
+    }
+}
+
 pub struct StrategySpec {
     pub native_kind: &'static str,
     pub ui_kinds: &'static [UiKind],
@@ -374,6 +393,7 @@ pub struct StrategySpec {
     pub targets: TargetSpec,
     pub(crate) cutting: CuttingSpec,
     naming: naming::NamingSpec,
+    pub(crate) finishing: FinishClass,
 }
 
 impl StrategySpec {
@@ -403,6 +423,7 @@ impl StrategySpec {
             targets: targets::NONE,
             cutting: CuttingSpec::UNSUPPORTED,
             naming: naming::NamingSpec::Generic,
+            finishing: FinishClass::None,
         }
     }
 
@@ -552,6 +573,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::SURFACE,
         cutting: cutting::PARALLEL,
         naming: naming::PARALLEL,
+        finishing: FinishClass::Surface,
         ..StrategySpec::new(
             ui_kinds!("3D parallel finishing", Finishing, "parallel_finish"),
             fields!(
@@ -573,6 +595,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::SURFACE,
         cutting: cutting::WATERLINE,
         naming: naming::WATERLINE,
+        finishing: FinishClass::Surface,
         ..StrategySpec::new(
             ui_kinds!("3D waterline finishing", Finishing, "waterline_finish"),
             fields!(
@@ -594,6 +617,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::SWARF,
         cutting: cutting::SWARF,
         naming: naming::SWARF,
+        finishing: FinishClass::LimitedSelection,
         ..StrategySpec::new(
             ui_kinds!("Swarf flank finishing", Finishing, "swarf_finish"),
             fields!(
@@ -624,6 +648,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::SURFACE,
         cutting: cutting::SCALLOP,
         naming: naming::SCALLOP,
+        finishing: FinishClass::Surface,
         ..StrategySpec::new(
             ui_kinds!("3D scallop finishing", Finishing, "scallop_finish"),
             fields!(
@@ -644,6 +669,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::FLAT,
         cutting: cutting::FLAT,
         naming: naming::FLAT,
+        finishing: FinishClass::LimitedSelection,
         ..StrategySpec::new(
             ui_kinds!("Finish flat faces", Finishing, targets::FLAT_FINISH),
             fields!(
@@ -916,6 +942,7 @@ static SPECS: &[StrategySpec] = &[
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::REST,
         cutting: cutting::REST,
+        finishing: FinishClass::Rest,
         ..StrategySpec::new(
             ui_kinds!("Rest finishing", Rest, "rest"),
             fields!(
@@ -937,6 +964,7 @@ static SPECS: &[StrategySpec] = &[
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::REST,
         cutting: cutting::REST_ROUGH,
+        finishing: FinishClass::Rest,
         ..StrategySpec::new(
             ui_kinds!("Rest roughing", Rest, "rest_rough"),
             fields!(COMMON_CUT, REST_COMMON, REST_FIELDS, &[&STEPDOWN]),
@@ -952,6 +980,7 @@ static SPECS: &[StrategySpec] = &[
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::REST,
         cutting: cutting::PENCIL,
+        finishing: FinishClass::Rest,
         ..StrategySpec::new(
             ui_kinds!("Pencil finishing", Rest, "pencil"),
             fields!(COMMON_CUT, REST_COMMON, REST_FIELDS, &[&OFFSET_PASSES]),
