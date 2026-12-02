@@ -52,32 +52,11 @@
     },
     {
       "label": "Tools",
-      "value": "2 tools",
-      "detail": "T3 T11"
+      "value": "0 tools",
+      "detail": ""
     }
   ],
-  "tools": [
-    {
-      "tool": "T3",
-      "description": "3FL variable-helix endmill",
-      "diameter": "6.0",
-      "flute_length": "27.0",
-      "stickout": "31.0",
-      "holder": "ER16 collet",
-      "used_in": "1: 1 2 3",
-      "note": "Long reach, L/D 5.2."
-    },
-    {
-      "tool": "T11",
-      "description": "4FL carbide endmill",
-      "diameter": "10.0",
-      "flute_length": "26.0",
-      "stickout": "31.0",
-      "holder": "ER16 collet",
-      "used_in": "1: 4",
-      "note": ""
-    }
-  ],
+  "tools": [],
   "checks": [
     {
       "class": "ok",
@@ -114,9 +93,9 @@
       "bytes": "21886",
       "time": "29:44",
       "changes": 2,
+      "tools": [],
       "steps_title": "Before you start",
       "steps": [
-        "Load T3 T11 at the stickouts on page 1.",
         "Clamp the blank top up with the 2 clamps shown.",
         "Set G54: X0 centre of part, Y0 centre of part, Z0 top of part.",
         "Stock top is Z +2.0 mm.",
@@ -167,7 +146,7 @@
           "n": 1,
           "name": "Face inboard of clamps",
           "hint": "parallel 0°, one-way, climb",
-          "tool": "T3",
+          "tool": "—",
           "rpm": {
             "text": "6000",
             "overridden": false,
@@ -201,7 +180,7 @@
           "n": 2,
           "name": "Rough round pocket and slot",
           "hint": "10 % engagement",
-          "tool": "T3",
+          "tool": "—",
           "rpm": {
             "text": "6000",
             "overridden": false,
@@ -241,7 +220,7 @@
           "n": 3,
           "name": "Helical bore Ø9 × 2",
           "hint": "",
-          "tool": "T3",
+          "tool": "—",
           "rpm": {
             "text": "6000",
             "overridden": false,
@@ -275,7 +254,7 @@
           "n": 4,
           "name": "Contour: accessible outside profile",
           "hint": "4 tabs 3.0 × 1.0 mm, auto evenly",
-          "tool": "T11",
+          "tool": "—",
           "rpm": {
             "text": "6000",
             "overridden": false,

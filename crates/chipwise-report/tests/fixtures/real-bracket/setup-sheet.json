@@ -144,6 +144,14 @@
       "bytes": "124171",
       "time": "10:57",
       "changes": 6,
+      "tools": [
+        7,
+        16,
+        19,
+        22,
+        31
+      ],
+      "approach_z_mm": 10.0,
       "steps_title": "Before you start",
       "steps": [
         "Load T7 T16 T19 T22 T31 at the stickouts on page 1.",
@@ -185,6 +193,11 @@
           "label": "Deepest cut",
           "value": "Z −29.7039 mm (op 5, drill)",
           "detail": ""
+        },
+        {
+          "label": "Approach Z",
+          "value": "10 mm",
+          "detail": "First positioning traverse after the tool change."
         }
       ],
       "top_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 270\" role=\"img\" aria-label=\"Top view of setup 1 looking down negative Z. The stock is 124 by 84 mm. G54 X0 Y0 at stock front-left. X positive points right and Y positive points back. The operator side is at the front.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-top-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-top-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-top-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"66.00\" y=\"50.00\" width=\"248.00\" height=\"168.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"70.00\" y=\"54.00\" width=\"240.00\" height=\"160.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><line x1=\"66.00\" y1=\"30.00\" x2=\"314.00\" y2=\"30.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"66.00\" y1=\"26.00\" x2=\"66.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"314.00\" y1=\"26.00\" x2=\"314.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"378.00\" y1=\"50.00\" x2=\"378.00\" y2=\"218.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"50.00\" x2=\"382.00\" y2=\"50.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"218.00\" x2=\"382.00\" y2=\"218.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"190.00\" y=\"26.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\">stock 124</text><text x=\"365.00\" y=\"134.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\" transform=\"rotate(90 365 134.00)\">stock 84</text><line x1=\"66.00\" y1=\"218.00\" x2=\"116.00\" y2=\"218.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><line x1=\"66.00\" y1=\"218.00\" x2=\"66.00\" y2=\"168.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><g transform=\"translate(66.00 218.00)\"><circle r=\"6\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><path d=\"M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z\" fill=\"#111418\"/></g><text x=\"120.00\" y=\"221.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">X+</text><text x=\"59.00\" y=\"161.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">Y+</text><text x=\"20.00\" y=\"248.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">G54 X0 Y0</text><line x1=\"50.00\" y1=\"240.00\" x2=\"63.00\" y2=\"224.00\" stroke=\"#111418\" stroke-width=\".8\"/><text x=\"190.00\" y=\"262.00\" text-anchor=\"middle\" font-weight=\"600\" letter-spacing=\"1.5\">FRONT · OPERATOR SIDE</text></svg>",
@@ -223,7 +236,13 @@
           },
           "lines": "25–42",
           "time": "0:47",
+          "retract_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -263,7 +282,13 @@
           },
           "lines": "49–2850",
           "time": "8:15",
+          "retract_z_mm": 18.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 18 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -323,7 +348,13 @@
           },
           "lines": "2857–2870",
           "time": "0:11",
+          "retract_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -378,7 +409,13 @@
           },
           "lines": "2877–2885",
           "time": "0:12",
+          "retract_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -438,7 +475,13 @@
           },
           "lines": "2892–2901",
           "time": "0:13",
+          "retract_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -498,7 +541,13 @@
           },
           "lines": "2908–2934",
           "time": "0:10",
+          "retract_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -543,7 +592,13 @@
           },
           "lines": "2937–3001",
           "time": "0:21",
+          "retract_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest retract Z 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",

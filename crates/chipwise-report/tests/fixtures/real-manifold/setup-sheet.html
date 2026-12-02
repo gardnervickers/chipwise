@@ -330,6 +330,8 @@ Z0 top of stock</dd>
 
           <dt>Deepest cut</dt><dd>Z −40.248 mm (op 2, rough3d)</dd>
 
+          <dt>Approach Z</dt><dd>10 mm<br>First positioning traverse after the tool change.</dd>
+
         </dl>
       </section>
     </div>
@@ -344,28 +346,28 @@ Z0 top of stock</dd>
         <tr class="has-note"><td class="n">1</td><td>Face stock <span class="faint">· parallel 0°, zigzag, plunge 255 mm&#x2f;min</span></td><td class="tn">T31</td><td class="r n"><span>5093</span></td><td class="r n"><span>1528</span></td><td class="r n"><span>1.0</span> / <span>12.5</span></td><td class="r n"><span>−1.0</span></td><td class="n">25–40</td><td class="r n">0:36</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> Calculator limits: feed, rpm, torque.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 10 mm.</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: feed, rpm, torque.</span>
         </td></tr>
 
 
         <tr class="has-note"><td class="n">2</td><td>3D roughing <span class="faint">· zigzag, leaves 0.2 floor &#x2f; 0.3 wall, plunge 382 mm&#x2f;min</span></td><td class="tn">T7</td><td class="r n"><span>8092</span></td><td class="r n"><span>2549</span></td><td class="r n"><span>4.1</span> / <span>6.0</span></td><td class="r n"><span>−40.248</span></td><td class="n">47–2560</td><td class="r n">13:55</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, deflection.</span> <span class="op-note"><span class="tag note">Note</span> Roughing feed models full-width engagement when the first pass opens material.</span> <span class="op-note"><span class="tag note">Note</span> clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web.</span> <span class="op-note"><span class="tag note">Note</span> Estimated power is 100 % of the machine limit.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 18 mm.</span> <span class="op-note"><span class="tag note">Note</span> The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, deflection.</span> <span class="op-note"><span class="tag note">Note</span> Roughing feed models full-width engagement when the first pass opens material.</span> <span class="op-note"><span class="tag note">Note</span> clears 0.3 mm from the walls and leaves a 0.5 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web.</span> <span class="op-note"><span class="tag note">Note</span> Estimated power is 100 % of the machine limit.</span>
         </td></tr>
 
 
         <tr class="has-note"><td class="n">3</td><td>Drill Ø6 mm <span class="faint">· plunge 863 mm&#x2f;min</span></td><td class="tn">T19</td><td class="r n"><span>4851</span></td><td class="r n"><span>863</span></td><td class="r n"><span>16.0</span> / <span>6.0</span></td><td class="r n"><span>−23.0</span></td><td class="n">2567–2571</td><td class="r n">0:05</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.</span> <span class="op-note"><span class="tag note">Note</span> Drill feed from 0.076-0.178 mm&#x2f;rev (RedLine&#x27;s HSS drill feeds for a 6 mm drill in aluminum, 1&#x2f;8-1&#x2f;4 in band, medium to heavy).</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, rpm.</span> <span class="op-note"><span class="tag note">Note</span> ⌀6.0 flat-bottomed holes: the drill&#x27;s tip stops at the bottom, so full diameter ends 1.8026 mm short of it and a point is left.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 10 mm.</span> <span class="op-note"><span class="tag note">Note</span> Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.</span> <span class="op-note"><span class="tag note">Note</span> Drill feed from 0.076-0.178 mm&#x2f;rev (RedLine&#x27;s HSS drill feeds for a 6 mm drill in aluminum, 1&#x2f;8-1&#x2f;4 in band, medium to heavy).</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, rpm.</span> <span class="op-note"><span class="tag note">Note</span> ⌀6.0 flat-bottomed holes: the drill&#x27;s tip stops at the bottom, so full diameter ends 1.8026 mm short of it and a point is left.</span>
         </td></tr>
 
 
         <tr class="has-note"><td class="n">4</td><td>Drill Ø6.8 mm <span class="faint">· plunge 978 mm&#x2f;min</span></td><td class="tn">T20</td><td class="r n"><span>4280</span></td><td class="r n"><span>978</span></td><td class="r n"><span>20.0</span> / <span>6.8</span></td><td class="r n"><span>−21.0</span></td><td class="n">2578–2595</td><td class="r n">0:18</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.</span> <span class="op-note"><span class="tag note">Note</span> Drill feed from 0.127-0.229 mm&#x2f;rev (RedLine&#x27;s HSS drill feeds for a 6.8 mm drill in aluminum, 1&#x2f;4-1&#x2f;2 in band, medium to heavy).</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, feed.</span> <span class="op-note"><span class="tag note">Note</span> ⌀6.8 flat-bottomed holes: the drill&#x27;s tip stops at the bottom, so full diameter ends 2.0429 mm short of it and a point is left.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 10 mm.</span> <span class="op-note"><span class="tag note">Note</span> Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.</span> <span class="op-note"><span class="tag note">Note</span> Drill feed from 0.127-0.229 mm&#x2f;rev (RedLine&#x27;s HSS drill feeds for a 6.8 mm drill in aluminum, 1&#x2f;4-1&#x2f;2 in band, medium to heavy).</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, feed.</span> <span class="op-note"><span class="tag note">Note</span> ⌀6.8 flat-bottomed holes: the drill&#x27;s tip stops at the bottom, so full diameter ends 2.0429 mm short of it and a point is left.</span>
         </td></tr>
 
 
@@ -406,7 +408,7 @@ Z0 top of stock</dd>
       <section class="box flip" aria-labelledby="t-s2-pre">
         <h2 id="t-s2-pre">Flip from setup 1</h2>
         <ol class="steps">
-<li><span class="chk" role="img" aria-label="not ticked"></span><span>Remove the part and deburr. The finished top face goes down.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Flip 180° to bring the bottom face up. Confirm the axis from the fixture.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of remaining stock.</span></li>
+<li><span class="chk" role="img" aria-label="not ticked"></span><span>Load T7 T17 T31 at the stickouts on page 1.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Remove the part and deburr. The finished top face goes down.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Flip 180° to bring the bottom face up. Confirm the axis from the fixture.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of remaining stock.</span></li>
         </ol>
       </section>
       <section class="box" aria-labelledby="t-s2-hold">
@@ -429,6 +431,8 @@ Z0 top of remaining stock</dd>
 
           <dt>Deepest cut</dt><dd>Z −10.0 mm (op 7, drill)</dd>
 
+          <dt>Approach Z</dt><dd>11 mm<br>First positioning traverse after the tool change.</dd>
+
         </dl>
       </section>
     </div>
@@ -443,21 +447,21 @@ Z0 top of remaining stock</dd>
         <tr class="has-note"><td class="n">5</td><td>Face stock <span class="faint">· parallel 0°, zigzag, plunge 255 mm&#x2f;min</span></td><td class="tn">T31</td><td class="r n"><span>5093</span></td><td class="r n"><span>1528</span></td><td class="r n"><span>1.0</span> / <span>12.5</span></td><td class="r n"><span>0.0</span></td><td class="n">25–40</td><td class="r n">0:36</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> Calculator limits: feed, rpm, torque.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 11 mm.</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: feed, rpm, torque.</span>
         </td></tr>
 
 
         <tr class="has-note"><td class="n">6</td><td>3D roughing <span class="faint">· zigzag, leaves 0.2 floor &#x2f; 0.3 wall, plunge 382 mm&#x2f;min</span></td><td class="tn">T7</td><td class="r n"><span>8092</span></td><td class="r n"><span>2549</span></td><td class="r n"><span>4.1</span> / <span>6.0</span></td><td class="r n"><span>−9.748</span></td><td class="n">47–355</td><td class="r n">3:19</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, deflection.</span> <span class="op-note"><span class="tag note">Note</span> Roughing feed models full-width engagement when the first pass opens material.</span> <span class="op-note"><span class="tag note">Note</span> clears 0.3 mm from the walls and leaves a 30.0 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web.</span> <span class="op-note"><span class="tag note">Note</span> Estimated power is 100 % of the machine limit.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 11 mm.</span> <span class="op-note"><span class="tag note">Note</span> The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm). Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: torque, power, deflection.</span> <span class="op-note"><span class="tag note">Note</span> Roughing feed models full-width engagement when the first pass opens material.</span> <span class="op-note"><span class="tag note">Note</span> clears 0.3 mm from the walls and leaves a 30.0 mm web around the part; it cuts the margin where vise jaws on the stock would be, so hold the stock from below or by the web.</span> <span class="op-note"><span class="tag note">Note</span> Estimated power is 100 % of the machine limit.</span>
         </td></tr>
 
 
         <tr class="has-note"><td class="n">7</td><td>Drill Ø5 mm <span class="faint">· plunge 1035 mm&#x2f;min</span></td><td class="tn">T17</td><td class="r n"><span>5821</span></td><td class="r n"><span>1035</span></td><td class="r n"><span>10.0</span> / <span>5.0</span></td><td class="r n"><span>−10.0</span></td><td class="n">362–379</td><td class="r n">0:12</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
-<span class="op-note"><span class="tag note">Note</span> Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.</span> <span class="op-note"><span class="tag note">Note</span> Drill feed from 0.076-0.178 mm&#x2f;rev (RedLine&#x27;s HSS drill feeds for a 5 mm drill in aluminum, 1&#x2f;8-1&#x2f;4 in band, medium to heavy).</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: rpm, feed, torque.</span> <span class="op-note"><span class="tag note">Note</span> ⌀5.0 flat-bottomed holes: the drill&#x27;s tip stops at the bottom, so full diameter ends 1.5022 mm short of it and a point is left.</span>
+<span class="op-note"><span class="tag info">Work Z</span> Highest retract Z 11 mm.</span> <span class="op-note"><span class="tag note">Note</span> Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.</span> <span class="op-note"><span class="tag note">Note</span> Drill feed from 0.076-0.178 mm&#x2f;rev (RedLine&#x27;s HSS drill feeds for a 5 mm drill in aluminum, 1&#x2f;8-1&#x2f;4 in band, medium to heavy).</span> <span class="op-note"><span class="tag note">Note</span> Calculator limits: rpm, feed, torque.</span> <span class="op-note"><span class="tag note">Note</span> ⌀5.0 flat-bottomed holes: the drill&#x27;s tip stops at the bottom, so full diameter ends 1.5022 mm short of it and a point is left.</span>
         </td></tr>
 
 

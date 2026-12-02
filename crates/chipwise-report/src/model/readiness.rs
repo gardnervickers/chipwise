@@ -122,16 +122,21 @@ pub(super) fn targeted_operation_notes(
     })
 }
 
+fn coverage_notes(job: &Job) -> impl Iterator<Item = (&NoteDetails, usize)> {
+    job.readiness.notes.iter().filter_map(|note| {
+        let Note::Details(note) = note else {
+            return None;
+        };
+        let count = note.count.unwrap_or(note.targets().len().max(1));
+        (check_tag(&note.status, "Note") == "Note").then_some((note.as_ref(), count))
+    })
+}
+
 /// What the posted program does not machine, from the job's coverage notes.
 /// Edges left sharp are hand work and do not make a part incomplete.
 pub(super) fn unfinished(job: &Job) -> Vec<String> {
     let (mut off, mut left, mut vise, mut features) = (0, 0, 0, 0);
-    for note in &job.readiness.notes {
-        let Note::Details(note) = note else { continue };
-        if check_tag(&note.status, "Note") != "Note" {
-            continue;
-        }
-        let count = note.count.unwrap_or(note.targets().len().max(1));
+    for (note, count) in coverage_notes(job) {
         match note.kind.as_str() {
             "switchedOff" => off += count,
             "left" => left += count,
@@ -171,6 +176,19 @@ pub(super) fn unfinished(job: &Job) -> Vec<String> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+pub(super) fn blocked_material_left(job: &Job) -> Option<String> {
+    let count = job.readiness.leftover_count.or_else(|| {
+        coverage_notes(job)
+            .filter(|(note, _)| note.kind == "left")
+            .map(|(_, count)| count)
+            .reduce(|total, count| total + count)
+    })?;
+    Some(format!(
+        "{count} {} with material left.",
+        if count == 1 { "place" } else { "places" }
+    ))
 }
 
 fn operation_summary(text: &str) -> Option<(usize, &str)> {
