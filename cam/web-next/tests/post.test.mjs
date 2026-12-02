@@ -71,13 +71,42 @@ test('a ready job names the operations the planner switched off', () => {
       readiness:{blockers:[],notes:[{kind:'switchedOff',text:'1 operation switched off',severity:'warning'}]}}};
   const [status,html] = readiness(state);
   assert.equal(status,'ready');
-  assert.match(html,/Ready to post · 1 operation switched off</);
+  assert.match(html,/Part incomplete · 1 operation switched off</);
+  assert.doesNotMatch(html,/Ready to post/);
   const details = readinessDetails(state);
-  assert.match(details,/Switched off <span>1<[\s\S]*No strategy available yet\./);
+  assert.match(details,/Part incomplete · Switched off <span>1<[\s\S]*No strategy available yet\.[\s\S]*Blockers <span>0</);
   assert.match(details,/Notes and warnings <span>0</);
   ops[1].switchedOff = undefined;
   assert.match(readiness(state)[1],/Ready to post · 1 operation verified</);
   assert.doesNotMatch(readinessDetails(state),/Switched off/);
+});
+
+test('coolant the post cannot run is marked and never recommended', () => {
+  const state = {
+    job:{jobId:'sample',rev:1,file:{name:'sample.step',size:[100,70,40]},
+      settings:{material:'pom',machine:{profileId:machines[0].id},post:'linuxcnc',coolant:'auto',
+        coolantStatus:{value:'off',source:'auto',recommended:'air',reason:'Automatic coolant uses off.',
+          unsupported:{air:'The LinuxCNC post does not declare air blast'}}},
+      setups:[{id:'setup-1',name:'Setup 1',ops:[]}]},
+    materials, machines, tools, features:[], step:'setup', selected:{}, posts:[{id:'linuxcnc',name:'LinuxCNC'}],
+    setupSections:new Set(['coolant','material']), materialSearch:'', toolSearch:'',
+    materialChange:{before:'Al 6061-T6',coolant:'air'},
+  };
+  let html = setupPanel(state);
+  assert.match(html,/<option value="air" disabled>Air blast \(M7\) · not supported</);
+  assert.match(html,/<option value="mist">Mist \(M7\)</);
+  assert.doesNotMatch(html,/Recommended coolant/);
+
+  state.job.settings.coolant = 'air';
+  state.job.settings.coolantStatus = {...state.job.settings.coolantStatus,value:'air',source:'job'};
+  html = setupPanel(state);
+  assert.match(html,/<option value="air" selected disabled>/);
+  assert.match(html,/does not declare air blast\. Select a supported coolant mode\./);
+
+  state.job.settings.coolantStatus.unsupported = {};
+  html = setupPanel(state);
+  assert.match(html,/Recommended coolant: Air blast \(M7\)\./);
+  assert.doesNotMatch(html,/not supported/);
 });
 
 test('stock display and job review are independent of the focused operation', () => {

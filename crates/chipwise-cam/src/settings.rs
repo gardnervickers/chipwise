@@ -5,6 +5,7 @@ use chipwise_post::{PostCoolant, PostOptions, tcp};
 use chipwise_toolpath::CoolantMode as ToolpathCoolant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -80,6 +81,8 @@ pub(crate) struct CoolantSetting {
     pub recommended: PostCoolant,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Why the machine or post cannot run a mode, for each such mode.
+    pub unsupported: BTreeMap<&'static str, String>,
 }
 
 pub(crate) fn coolant_setting(
@@ -102,6 +105,15 @@ pub(crate) fn coolant_setting(
         Coolant::Mist => Some(PostCoolant::Mist),
         Coolant::Air => Some(PostCoolant::Air),
     };
+    let unsupported = [
+        ("flood", ToolpathCoolant::Flood),
+        ("mist", ToolpathCoolant::Mist),
+        ("air", ToolpathCoolant::Air),
+        ("off", ToolpathCoolant::Off),
+    ]
+    .into_iter()
+    .filter_map(|(id, mode)| Some((id, coolant_unavailable(mode, machine, dialect, options)?)))
+    .collect();
     if let Some(value) = job.post_options.coolant.or(explicit) {
         let source = if job.post_options.coolant.is_some() {
             "override"
@@ -113,6 +125,7 @@ pub(crate) fn coolant_setting(
             source,
             recommended,
             reason: None,
+            unsupported,
         };
     }
 
@@ -144,6 +157,7 @@ pub(crate) fn coolant_setting(
         source: "auto",
         recommended,
         reason: Some(reason),
+        unsupported,
     }
 }
 
@@ -459,6 +473,11 @@ mod tests {
             &tcp::Options::default(),
         );
         assert_eq!(setting.value, PostCoolant::Mist);
+        assert_eq!(
+            setting.unsupported.keys().copied().collect::<Vec<_>>(),
+            ["air", "flood"],
+            "M7 is mist for this post, and the machine has no flood"
+        );
         assert_eq!(setting.recommended, PostCoolant::Flood);
         assert_eq!(setting.source, "auto");
     }

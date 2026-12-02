@@ -608,6 +608,7 @@ impl Draft {
             .transpose()
             .map_err(|error| format!("Invalid operation orientation: {error}"))?;
         let index = self.operation_index(id)?;
+        self.validate_flat_finish_edit(index, body)?;
         let op = &mut self.engine.operations[index];
         let edit = self.ops.entry(id.into()).or_default();
         // A saved invalid selection keeps the operation refused, but must not
@@ -706,6 +707,56 @@ impl Draft {
             .into_iter()
             .find(|(key, _)| touched(key) || saved.iter().all(|(old, _)| old != key))
             .map_or(Ok(()), |(_, reason)| Err(reason))
+    }
+
+    fn validate_flat_finish_edit(&self, index: usize, body: &Value) -> Result<(), String> {
+        let op = &self.engine.operations[index];
+        if op.kind != "flat_finish" {
+            return Ok(());
+        }
+        let edit = self.ops.get(&op.id);
+        let reset_tool = body["reset"] == "all"
+            || body["reset"].as_array().is_some_and(|keys| {
+                keys.iter()
+                    .any(|key| matches!(key.as_str(), Some("tool" | "toolId")))
+            });
+        let tool_id = match body.get("toolId") {
+            Some(tool) => tool.as_str(),
+            None if reset_tool => None,
+            None => edit
+                .and_then(|edit| edit.tool_id.as_deref())
+                .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
+                .or_else(|| op.calculated.as_ref()?.get("tool")?.as_str()),
+        };
+        for (stored, value) in body["params"].as_object().into_iter().flatten() {
+            let key = client_param(stored);
+            if !matches!(key, "stepdown" | "stepover")
+                || value["source"] == "calc" && value.get("value").is_none()
+            {
+                continue;
+            }
+            let value = value.get("value").unwrap_or(value);
+            let message = if key == "stepover"
+                && let Some(id) = tool_id
+            {
+                let number = id
+                    .strip_prefix('T')
+                    .and_then(|digits| digits.parse::<u64>().ok());
+                let catalog = self.tool_catalog()?;
+                let tool = catalog["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|tool| tool["id"] == id || number.is_some_and(|n| tool["number"] == n));
+                flat_finish_range_error(key, value, tool)
+            } else {
+                flat_finish_range_error(key, value, None)
+            };
+            if let Some(message) = message.or_else(|| param_error(key, value, &self.settings)) {
+                return Err(message);
+            }
+        }
+        Ok(())
     }
 
     fn suggest(&mut self, body: &Value) -> Result<Value, String> {
@@ -1467,6 +1518,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("chipClearance", "chip_clearance"),
     ("passAngle", "pass_angle_deg"),
     ("linking", "linking"),
+    ("boundaryCleanup", "boundary_cleanup"),
     ("cutDirection", "cut_direction"),
     ("clearance", "clearance_z_mm"),
     ("pattern", "pattern"),
@@ -1535,6 +1587,30 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
     supports_parameter(kind, parameter).then_some(parameter)
 }
 
+pub(crate) fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
+    match key {
+        "stepdown" => Some(cutting::FLAT_FINISH_MAX_STEPDOWN_MM),
+        "stepover" => cutting::flat_finish_max_stepover_mm(tool?),
+        _ => None,
+    }
+}
+
+pub(crate) fn flat_finish_range_error(
+    key: &str,
+    value: &Value,
+    tool: Option<&Value>,
+) -> Option<String> {
+    let max = flat_finish_param_max(key, tool)?;
+    let amount = value.as_f64()?;
+    (!(0.0 < amount && amount <= max)).then(|| {
+        if key == "stepdown" {
+            format!("Finishing stepdown limit must be greater than zero and at most {max:.2} mm.")
+        } else {
+            format!("Finishing stepover must be greater than zero and at most {max} mm.")
+        }
+    })
+}
+
 fn profile_start_xy(point: &str) -> Option<[f64; 2]> {
     let (x, y) = point.split_once(',')?;
     let xy = [x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?];
@@ -1558,6 +1634,10 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     if key == "chipClearance" {
         return (!value.is_boolean())
             .then(|| "Choose whether to retract for chip clearance.".into());
+    }
+    if key == "boundaryCleanup" {
+        return (!value.is_boolean())
+            .then(|| "Choose whether to include a boundary cleanup pass.".into());
     }
     let choices: Option<&[&str]> = match key {
         "tapMode" => Some(&[

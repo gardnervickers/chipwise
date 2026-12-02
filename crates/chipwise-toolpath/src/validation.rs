@@ -743,7 +743,10 @@ impl Validator {
                     );
                 }
             }
-            MachineEvent::SpindleStop | MachineEvent::Coolant(_) | MachineEvent::Stop { .. } => {}
+            MachineEvent::SpindleStop
+            | MachineEvent::Coolant(_)
+            | MachineEvent::Stop { .. }
+            | MachineEvent::Comment(_) => {}
         }
     }
 
@@ -1324,7 +1327,8 @@ mod tests {
                         MachineEvent::Dwell { seconds } => slots.floats.push(seconds),
                         MachineEvent::SpindleStop
                         | MachineEvent::Coolant(_)
-                        | MachineEvent::Stop { .. } => {}
+                        | MachineEvent::Stop { .. }
+                        | MachineEvent::Comment(_) => {}
                     },
                 }
             }
