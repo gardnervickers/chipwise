@@ -1,0 +1,321 @@
+use std::{sync::OnceLock, time::Duration};
+
+use axum::{
+    Router,
+    body::to_bytes,
+    http::{Request, header},
+    response::Response,
+};
+pub(crate) use axum::{body::Body, http::StatusCode};
+use chipwise_cam_server::router;
+pub(crate) use serde_json::{Value, json};
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::{sleep, timeout};
+use tower::ServiceExt;
+
+pub(crate) const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
+
+pub(crate) static ACTIVE_JOBS: Semaphore = Semaphore::const_new(2);
+
+// A sample can occupy the shared planner for much longer than a cube.
+pub(crate) static ACTIVE_SAMPLES: Semaphore = Semaphore::const_new(1);
+
+pub(crate) fn test_wait() -> Duration {
+    std::env::var("CHIPWISE_CAM_TEST_WAIT_SECS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .filter(|&seconds| seconds > 0)
+        .map_or(Duration::from_secs(300), Duration::from_secs)
+}
+
+pub(crate) fn app() -> &'static Router {
+    static APP: OnceLock<Router> = OnceLock::new();
+    APP.get_or_init(|| router(None).unwrap())
+}
+
+pub(crate) async fn request(
+    method: &str,
+    route: &str,
+    content_type: &str,
+    body: impl Into<Body>,
+    rev: Option<u64>,
+) -> Response {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(route)
+        .header(header::HOST, "127.0.0.1:8737");
+    if !content_type.is_empty() {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    if let Some(rev) = rev {
+        builder = builder.header(header::IF_MATCH, format!("\"{rev}\""));
+    }
+    app()
+        .clone()
+        .oneshot(builder.body(body.into()).unwrap())
+        .await
+        .unwrap()
+}
+
+pub(crate) async fn response_bytes(response: Response, expected: StatusCode) -> Vec<u8> {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 128 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+    bytes.to_vec()
+}
+
+pub(crate) async fn json_request(
+    method: &str,
+    route: &str,
+    value: Value,
+    rev: Option<u64>,
+    expected: StatusCode,
+) -> Value {
+    let (media_type, data) = if matches!(method, "GET" | "DELETE") && value.is_null() {
+        ("", String::new())
+    } else {
+        ("application/json", value.to_string())
+    };
+    let response = request(method, route, media_type, data, rev).await;
+    let bytes = response_bytes(response, expected).await;
+    if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+pub(crate) async fn get(route: &str) -> Value {
+    json_request("GET", route, Value::Null, None, StatusCode::OK).await
+}
+
+pub(crate) fn rev(job: &Value) -> u64 {
+    job["rev"].as_u64().expect("numeric job revision")
+}
+
+pub(crate) struct Job {
+    pub(crate) id: String,
+    pub(crate) route: String,
+    _permit: SemaphorePermit<'static>,
+    _sample_permit: Option<SemaphorePermit<'static>>,
+}
+
+impl Job {
+    pub(crate) fn created(
+        response: Value,
+        permit: SemaphorePermit<'static>,
+        sample_permit: Option<SemaphorePermit<'static>>,
+    ) -> Self {
+        assert_eq!(rev(&response), 1);
+        assert!(response["changed"].is_object());
+        let id = response["jobId"].as_str().unwrap().to_owned();
+        let progress = response["progress"].as_str().unwrap().to_owned();
+        let route = format!("/api/jobs/{id}");
+        assert_eq!(progress, format!("{route}/events"));
+        Self {
+            id,
+            route,
+            _permit: permit,
+            _sample_permit: sample_permit,
+        }
+    }
+
+    pub(crate) async fn sample(name: &str) -> Self {
+        // Wait for the sample slot before reserving a slot in the shared job queue.
+        let sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
+        let permit = ACTIVE_JOBS.acquire().await.unwrap();
+        let created = json_request(
+            "POST",
+            "/api/jobs",
+            json!({"sample": name}),
+            None,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        Self::created(created, permit, Some(sample_permit))
+    }
+
+    pub(crate) async fn cube() -> Self {
+        Self::cube_step(CUBE).await
+    }
+
+    pub(crate) async fn cube_step(step: &[u8]) -> Self {
+        Self::upload_step("test-cube.step", step).await
+    }
+
+    pub(crate) async fn upload_step(name: &str, step: &[u8]) -> Self {
+        let permit = ACTIVE_JOBS.acquire().await.unwrap();
+        let mut data = format!(
+            "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
+        )
+        .into_bytes();
+        data.extend_from_slice(step);
+        data.extend_from_slice(b"\r\n--step-boundary--\r\n");
+        let response = request(
+            "POST",
+            "/api/jobs",
+            "multipart/form-data; boundary=step-boundary",
+            data,
+            None,
+        )
+        .await;
+        let bytes = response_bytes(response, StatusCode::ACCEPTED).await;
+        Self::created(serde_json::from_slice(&bytes).unwrap(), permit, None)
+    }
+
+    pub(crate) fn path(&self, tail: &str) -> String {
+        format!("{}{tail}", self.route)
+    }
+
+    pub(crate) async fn plan(&self, revision: u64) -> Value {
+        timeout(test_wait(), async {
+            loop {
+                let job = get(&self.route).await;
+                assert_eq!(job["jobId"], self.id);
+                if rev(&job) >= revision
+                    && matches!(
+                        job["readiness"]["state"].as_str(),
+                        Some("ready" | "blocked")
+                    )
+                {
+                    return job;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("job plan completed")
+    }
+
+    pub(crate) async fn edit(&self, method: &str, tail: &str, value: Value, prior: u64) -> Value {
+        let result =
+            json_request(method, &self.path(tail), value, Some(prior), StatusCode::OK).await;
+        assert_eq!(rev(&result), prior + 1, "mutation {method} {tail}");
+        assert!(result["changed"].is_object(), "mutation {method} {tail}");
+        result
+    }
+
+    pub(crate) async fn settings(&self, patch: Value, prior: u64) -> Value {
+        let update = self.edit("PATCH", "/settings", patch, prior).await;
+        assert!(update["job"].is_object());
+        assert!(update["changed"]["opsRecalculated"].is_number());
+        self.plan(rev(&update)).await
+    }
+
+    pub(crate) async fn verify(&self, revision: u64) -> Value {
+        let result = timeout(test_wait(), async {
+            loop {
+                let result = get(&self.path("/verify")).await;
+                if result["rev"] == revision && result["current"] == true {
+                    assert!(result["problems"].is_array());
+                    assert_eq!(result["pct"], 100);
+                    return result;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        match result {
+            Ok(verified) => verified,
+            Err(_) => panic!(
+                "verification of revision {revision} did not finish: {}",
+                get(&self.route).await["readiness"]
+            ),
+        }
+    }
+}
+
+pub(crate) fn ops(job: &Value) -> impl Iterator<Item = &Value> {
+    job["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+}
+
+pub(crate) fn assert_simulation_available(report: &Value) {
+    assert!(report["deviationTolerance"].is_number(), "{report}");
+    assert!(
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|problem| {
+                !problem["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Simulation unavailable:"))
+            }),
+        "{report}"
+    );
+}
+
+pub(crate) fn assert_verification_passed(report: &Value) {
+    assert_simulation_available(report);
+    let blockers: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["severity"] == "error" || problem["blocksPost"] == true)
+        .collect();
+    assert!(blockers.is_empty(), "{blockers:?}");
+}
+
+pub(crate) fn op_by_id<'a>(job: &'a Value, id: &str) -> &'a Value {
+    ops(job)
+        .find(|op| op["id"] == id)
+        .expect("operation in snapshot")
+}
+
+pub(crate) fn facing(job: &Value) -> &Value {
+    ops(job)
+        .find(|op| op["kind"] == "facing")
+        .expect("automatic facing operation")
+}
+
+pub(crate) fn assert_params(op: &Value, expected: &Value) {
+    for (field, value) in expected.as_object().unwrap() {
+        let param = &op["params"][field];
+        assert_eq!(&param["value"], value, "parameter {field}");
+        assert_eq!(param["source"], "override", "parameter {field}");
+        assert!(param["valid"].is_boolean(), "parameter {field}");
+    }
+}
+
+pub(crate) fn assert_floor_generated(op: &Value) {
+    assert_eq!(op["status"], "generated", "{op}");
+    let timing = &op["timeBreakdown"];
+    let cutting = timing["cutting"].as_f64().unwrap();
+    let ramps = timing["ramps"].as_f64().unwrap();
+    eprintln!(
+        "{}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+        op["toolId"],
+        op["playbackTime"].as_f64().unwrap(),
+    );
+    assert!(cutting > 0.0, "{op}");
+    if op["params"]["linking"]["value"] == "zigzag"
+        || matches!(
+            op["params"]["pattern"]["value"].as_str(),
+            Some("offset" | "offset-outside-in")
+        )
+    {
+        assert!(ramps < 0.75 * cutting, "{op}");
+    }
+}
+
+pub(crate) async fn bracket() -> (Job, Value) {
+    let job = Job::sample("bracket").await;
+    let snapshot = job.plan(1).await;
+    (job, snapshot)
+}
+
+pub(crate) fn assert_no_rubbing(job: &str, snapshot: &Value) {
+    let notes: Vec<_> = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "rubbing")
+        .collect();
+    assert!(notes.is_empty(), "{job}: {notes:?}");
+}

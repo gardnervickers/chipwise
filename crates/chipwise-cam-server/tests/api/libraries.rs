@@ -1,0 +1,203 @@
+use axum::http::{Request, header};
+use tower::ServiceExt;
+
+use crate::common::*;
+
+#[tokio::test]
+async fn barrel_catalog_edits_derive_taper_diameter() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let added = job
+        .edit(
+            "PUT",
+            "/tools/taper-barrel",
+            json!({
+                "name":"Taper barrel","type":"barrel_mill","tip_diameter":4.,"taper_angle":12.,
+                "flutes":3,"flute_length":8.,"overall_length":55.,"shank_diameter":8.,
+                "stickout":25.,"holder_diameter":20.,"holder_length":30.,
+                "barrel":{"form":"taper","profile_radius":50.,"contact_zone_length":5.}
+            }),
+            rev(&initial),
+        )
+        .await;
+    assert_eq!(added["toolId"], "taper-barrel");
+    let tool = added["job"]["toolLibrary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "taper-barrel")
+        .unwrap();
+    assert_eq!(tool["kind"], "barrel");
+    assert!(tool["diameter"].as_f64().is_some_and(|d| d > 4.));
+    assert_eq!(tool["barrel"]["profile_radius"], 50.);
+    assert_eq!(tool["barrel"]["contact_zone_length"], 5.);
+}
+
+#[tokio::test]
+async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let tool_id = "long-5";
+    let path = "/tools/long-5";
+    let added = job
+        .edit(
+            "PUT",
+            path,
+            json!({
+                "name":"Long 5 mm end mill","type":"end_mill","diameter":5,
+                "flutes":3,"flute_length":25,"overall_length":75,
+                "shank_diameter":6,"stickout":35,"holder_diameter":20,"holder_length":35
+            }),
+            rev(&initial),
+        )
+        .await;
+    assert_eq!(added["toolId"], tool_id);
+    let find_tool = |snapshot: &Value, id: &str| {
+        snapshot["toolLibrary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let tool = find_tool(&added["job"], tool_id);
+    assert_eq!(tool["diameter"], 5.);
+    assert_eq!(tool["fluteLength"], 25.);
+    assert!(
+        added["job"]["settings"]["tools"]["allowed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(tool_id))
+    );
+
+    let finish = ops(&added["job"])
+        .find(|op| op["kind"] == "flatFinish")
+        .unwrap();
+    let changed = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", finish["id"].as_str().unwrap()),
+            json!({
+                "enabled":true, "toolId":tool_id
+            }),
+            rev(&added),
+        )
+        .await;
+    let planned = job.plan(rev(&changed)).await;
+    let finish = op_by_id(&planned, finish["id"].as_str().unwrap());
+    assert_floor_generated(finish);
+    assert_eq!(finish["toolId"], tool_id);
+    assert_eq!(finish["toolNumber"], tool["number"]);
+
+    let edited = job
+        .edit(
+            "PUT",
+            path,
+            json!({"flute_length":26,"holder_length":40}),
+            rev(&changed),
+        )
+        .await;
+    assert_eq!(find_tool(&edited["job"], tool_id)["holder_length"], 40.);
+    let duplicate = job
+        .edit(
+            "PUT",
+            "/tools/long-5-copy",
+            json!({"copyFrom":tool_id}),
+            rev(&edited),
+        )
+        .await;
+    let copy = find_tool(&duplicate["job"], "long-5-copy");
+    assert_eq!(copy["name"], "Long 5 mm end mill copy");
+    assert_eq!(copy["fluteLength"], 26.);
+    assert_ne!(copy["number"], tool["number"]);
+    let saved = get(&job.path("/file")).await;
+    let rows = saved["engine"]["tool_library"]["tools"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|tool| tool["id"] == "long-5-copy" && tool["holder_length"] == 40.)
+    );
+
+    json_request(
+        "PUT",
+        &job.path(path),
+        json!({"overall_length":10}),
+        Some(rev(&duplicate)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(rev(&get(&job.route).await), rev(&duplicate));
+}
+
+#[tokio::test]
+async fn libraries_assets_and_local_host_are_available() {
+    for library in ["materials", "machines", "tools", "posts"] {
+        let records = get(&format!("/api/{library}")).await;
+        let records = records.as_array().unwrap();
+        assert!(!records.is_empty(), "{library}");
+        assert!(
+            records
+                .iter()
+                .all(|record| record["id"].is_string() && record["name"].is_string())
+        );
+    }
+    let machines = get("/api/machines").await;
+    let machines = machines.as_array().unwrap();
+    let mill = machines
+        .iter()
+        .find(|machine| machine["id"] == "generic-mill")
+        .unwrap();
+    assert_eq!(mill["rpmMin"], 300.);
+    assert_eq!(mill["travelX"], 600.);
+    assert_eq!(mill["travelY"], 400.);
+    assert_eq!(mill["travelZ"], 400.);
+    for id in ["compact-er11-router", "bt30-carousel-vmc"] {
+        assert!(machines.iter().any(|machine| machine["id"] == id));
+    }
+    assert!(
+        !machines
+            .iter()
+            .any(|machine| machine["id"] == "generic-vmc-linuxcnc")
+    );
+    let tools = get("/api/tools").await;
+    assert!(tools.as_array().unwrap().iter().any(|tool| {
+        tool["id"] == "em6-2fl" && tool["flutes"] == 2 && tool["holder_length"] == 35.
+    }));
+    let posts = get("/api/posts").await;
+    let linuxcnc = posts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|post| post["id"] == "linuxcnc")
+        .unwrap();
+    assert_eq!(linuxcnc["ext"], ".ngc");
+    assert!(linuxcnc["optionsSchema"].is_object());
+    for path in [
+        "/",
+        "/app.js",
+        "/api.js",
+        "/views.js",
+        "/ready-claim.js",
+        "/simulation.js",
+        "/vendor/three.module.min.js",
+        "/vendor/GLTFLoader.js",
+    ] {
+        let response = request("GET", path, "text/html", Body::empty(), None).await;
+        let bytes = response_bytes(response, StatusCode::OK).await;
+        if path == "/views.js" {
+            assert!(String::from_utf8(bytes).unwrap().contains("Try a sample:"));
+        }
+    }
+    let response = app()
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/posts")
+                .header(header::HOST, "other.test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}

@@ -12,5 +12,6 @@ pub mod facing;
 pub mod floor;
 pub mod holes;
 pub mod pocket;
+pub mod slot;
 pub mod trace;
 pub mod wall;

@@ -270,20 +270,21 @@ fn profile(section: &Section<'_>, part: (V3, V3), floor: f64) -> Option<Value> {
     }))
 }
 
-/// A square-ended slot open at the part perimeter needs its own cutter selection.
-/// Keep the inner corners so verification can distinguish them from a missed cut.
-fn sharp_open_pocket(
+struct SlotPocket {
+    sharp_floor: Option<Value>,
+    slot: Option<Value>,
+}
+
+/// Resolve a sharp perimeter opening or a long pocket with four proved fillets.
+fn slot_pocket(
     feature: &Value,
     section: &Section<'_>,
     part: (V3, V3),
     level: &Level,
     face: u64,
-) -> Option<Value> {
+) -> Option<SlotPocket> {
     let record = &feature["record"];
-    if feature["family"] != "pockets"
-        || !record["end_radius"].is_null()
-        || !record["corner_radius"].is_null()
-    {
+    if feature["family"] != "pockets" || !record["end_radius"].is_null() {
         return None;
     }
     let axis = |key: &str| ["x", "y", "z"].iter().position(|a| record[key] == *a);
@@ -297,6 +298,15 @@ fn sharp_open_pocket(
     }
     let width = record["width"].as_f64()?;
     let along = [record["lo"].as_f64()?, record["hi"].as_f64()?];
+    let length = along[1] - along[0];
+    let fillet = record["corner_radius"].as_f64();
+    // A long pocket with nearly semicircular ends is a slot. Small corner
+    // fillets on an otherwise rectangular pocket keep the pocket strategies.
+    if fillet
+        .is_some_and(|radius| length < 2. * width || radius < width / 3. || radius >= width / 2.)
+    {
+        return None;
+    }
     let width_center = record["w_center"].as_f64()?;
     let bottom = record[if section.frame.rows[2][d] > 0. {
         "d_lo"
@@ -331,8 +341,10 @@ fn sharp_open_pocket(
             .collect::<Vec<_>>(),
     );
     let area = section.faces.get(&face)?["area"].as_f64()?;
+    let expected_area =
+        width * length - (4. - std::f64::consts::PI) * fillet.unwrap_or_default().powi(2);
     if (level.z - lo[2]).abs() > LEVEL_EPS
-        || (area - width * (along[1] - along[0])).abs() > LEVEL_EPS
+        || (area - expected_area).abs() > LEVEL_EPS
         || (0..2).any(|i| (lo[i] - floor_lo[i]).abs().max((hi[i] - floor_hi[i]).abs()) > LEVEL_EPS)
     {
         return None;
@@ -345,21 +357,53 @@ fn sharp_open_pocket(
             .min((end[long] - part.1[long]).abs())
             <= LEVEL_EPS
     };
-    let closed = match (at_edge(corners[0][0]), at_edge(corners[1][0])) {
-        (true, false) => 1,
-        (false, true) => 0,
+    let closed = match (at_edge(corners[0][0]), at_edge(corners[1][0]), fillet) {
+        (true, false, None) => Some(1),
+        (false, true, None) => Some(0),
+        (false, false, Some(_)) => None,
         _ => return None,
     };
-    let center = point((along[0] + along[1]) / 2., 0., bottom);
-    let inner = corners[closed].map(|p| {
+    let rim = point(along[0], 0., top)[2];
+    let sharp_floor = closed.map(|closed| {
+        let center = point((along[0] + along[1]) / 2., 0., bottom);
+        let inner = corners[closed].map(|p| {
+            json!({
+                "xy":[p[0],p[1]], "inside":[(center[0]-p[0]).signum(),(center[1]-p[1]).signum()]
+            })
+        });
+        json!({"feature":feature["id"], "width":width, "floor_z":level.z,
+            "top_z":rim, "corners":inner})
+    });
+    let slot = (length >= 2. * width).then(|| {
+        let ends = along.map(|end| point(end, 0., bottom));
+        let shapes = match fillet {
+            Some(radius) => [0, 1].map(|_| json!({"filleted": radius})),
+            None => [0, 1].map(|i| json!(if Some(i) == closed { "square" } else { "open" })),
+        };
         json!({
-            "xy":[p[0],p[1]], "inside":[(center[0]-p[0]).signum(),(center[1]-p[1]).signum()]
+            "kind": "slot",
+            "width": r(width),
+            "length": r(length),
+            "a": [r(ends[0][0]), r(ends[0][1])],
+            "b": [r(ends[1][0]), r(ends[1][1])],
+            "ends": shapes,
+            "top_z": r(rim),
+            "rim_z": r(rim),
+            "floor_z": level.z,
+            "bottom": "blind",
+            "features": [feature["id"]],
+            "faces": [face],
+            "target_faces": [face],
         })
     });
-    Some(
-        json!({"feature":feature["id"], "width":width, "floor_z":level.z,
-        "top_z":point(along[0],0.,top)[2], "corners":inner}),
-    )
+    Some(SlotPocket { sharp_floor, slot })
+}
+
+fn replace_slot_floor(slot: &mut Value, floor: &mut Value) {
+    slot["replaces_slot_floor"] = json!({
+        "features":floor["features"], "faces":floor["faces"], "boundaries":floor["boundaries"],
+    });
+    floor["slot_floor_fallback"] = json!(true);
 }
 
 pub(super) fn solids(
@@ -397,14 +441,27 @@ pub(super) fn solids(
         }
         let mut regular = Vec::new();
         let mut pockets = Vec::new();
+        let mut filleted_slots = Vec::new();
         for &face in &level.faces {
-            if let Some(pocket) = features
+            match features
                 .iter()
-                .find_map(|feature| sharp_open_pocket(feature, &section, part, level, face))
+                .find_map(|feature| slot_pocket(feature, &section, part, level, face))
             {
-                pockets.push((face, pocket));
-            } else {
-                regular.push(face);
+                Some(SlotPocket {
+                    sharp_floor: Some(floor),
+                    slot,
+                }) => {
+                    pockets.push((face, floor, slot));
+                }
+                other => {
+                    regular.push(face);
+                    if let Some(mut slot) = other.and_then(|pocket| pocket.slot) {
+                        // The analytic fillets extend beyond the tessellated
+                        // pocket used by stock verification.
+                        slot["slot_mesh_reserve_mm"] = roughing["surface_error_mm"].clone();
+                        filleted_slots.push(slot);
+                    }
+                }
             }
         }
         if !regular.is_empty() {
@@ -412,13 +469,23 @@ pub(super) fn solids(
             if let Some(width) = floor_channel_diameter(&section, level) {
                 flat["channel_tool_diameter"] = json!(r(width - 0.06));
             }
+            if regular.len() == 1
+                && let [slot] = filleted_slots.as_mut_slice()
+            {
+                replace_slot_floor(slot, &mut flat);
+            }
+            ops.extend(filleted_slots);
             ops.push(flat);
         }
-        for (face, pocket) in pockets {
+        for (face, floor, slot) in pockets {
             let mut flat = flat_finish(roughing, &section, level.z, top, &[face]);
             flat["target_key"] = json!(format!("open-pocket-{face}"));
-            flat["features"] = json!([pocket["feature"]]);
-            flat["sharp_pocket"] = pocket;
+            flat["features"] = json!([floor["feature"]]);
+            flat["sharp_pocket"] = floor;
+            if let Some(mut slot) = slot {
+                replace_slot_floor(&mut slot, &mut flat);
+                ops.push(slot);
+            }
             ops.push(flat);
         }
     }

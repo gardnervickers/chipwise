@@ -309,9 +309,10 @@ impl<'a> Library<'a> {
             .or_else(|| self.preferred(&["end_mill"], fallback))
         };
         let slot = |tool: &Value| {
+            let leave = wanted["radial_allowance_mm"].as_f64().unwrap_or(0.0);
             target["width"]
                 .as_f64()
-                .is_none_or(|width| diameter(tool) < width - 0.05)
+                .is_none_or(|width| diameter(tool) <= width - 2.0 * leave + 1e-7)
         };
         let tap_diameter = |tool: &Value| {
             target["major"]
@@ -387,7 +388,7 @@ impl<'a> Library<'a> {
                     Some("roughing")
                 }
                 "pencil" if shape == "ball_mill" => Some("parallel"),
-                "slot" if shape == "end_mill" && slot(tool) => Some("slot"),
+                "slot" if shape == "end_mill" => Some("slot"),
                 "flat_finish" if matches!(shape, "end_mill" | "bull_mill") && finish(tool) => {
                     Some("flat")
                 }
@@ -547,7 +548,41 @@ impl<'a> Library<'a> {
                         })
                 }
                 "trace" => self.preferred(&["end_mill", "bull_mill", "ball_mill"], |_| true),
-                "slot" => self.preferred(&["end_mill"], slot),
+                "slot" => {
+                    let depth = target["rim_z"]
+                        .as_f64()
+                        .or_else(|| target["top_z"].as_f64())
+                        .zip(
+                            wanted["floor_z_mm"]
+                                .as_f64()
+                                .or_else(|| target["floor_z"].as_f64()),
+                        )
+                        .map_or(0.0, |(rim, floor)| rim - floor);
+                    let reaches = |tool: &Value| {
+                        slot(tool)
+                            && tool["flute_length"]
+                                .as_f64()
+                                .is_some_and(|flute| flute >= depth)
+                    };
+                    let square = target["ends"]
+                        .as_array()
+                        .is_some_and(|ends| ends.iter().any(|end| end == "square"));
+                    let width = target["width"].as_f64().unwrap_or(f64::INFINITY);
+                    let leave = wanted["radial_allowance_mm"].as_f64().unwrap_or(0.0);
+                    let corner = target["ends"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|end| end["filleted"].as_f64())
+                        .reduce(f64::min)
+                        .unwrap_or(f64::INFINITY);
+                    self.preferred(&["end_mill"], |tool| {
+                        reaches(tool)
+                            && (!square || diameter(tool) < width - 0.05)
+                            && diameter(tool) <= 2.0 * (corner - leave) + 1e-7
+                    })
+                    .or_else(|| self.preferred(&["end_mill"], reaches))
+                }
                 "flat_finish" => self.floor_finisher(target),
                 "wall_finish" => {
                     let floor = wanted["floor_z_mm"]
@@ -1311,10 +1346,15 @@ impl CutContext<'_> {
             };
             settings.resolve("linking", wanted, &Value::Null, json!(link));
         }
-        if kind == "flat" {
+        if matches!(kind, "flat" | "slot") {
             for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
                 settings.resolve(field, wanted, &Value::Null, json!(0.0));
             }
+        }
+        if kind == "slot" {
+            settings.resolve("chip_clearance", wanted, &Value::Null, json!(true));
+        }
+        if kind == "flat" {
             if let Some(skin) = self.facing_handoff.finish_skin_mm {
                 // Use the programmed skin for feeds, up to the finish's own DOC limit.
                 let max_depth = wanted["stepdown_mm"]
@@ -1327,7 +1367,10 @@ impl CutContext<'_> {
                 && wanted["linking"].is_null();
             settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(cleanup));
         }
-        if !matches!(kind, "drilling" | "thread_mill" | "tapping" | "bore") {
+        if !matches!(
+            kind,
+            "drilling" | "thread_mill" | "tapping" | "bore" | "slot"
+        ) {
             settings.resolve(
                 "cut_direction",
                 wanted,
@@ -1447,12 +1490,7 @@ impl CutContext<'_> {
         }
         // Both roughing patterns use stock-aware adaptive clearing. Match the
         // feeds calculation to the cap consumed by the applicable pattern.
-        let adaptive = kind == "roughing"
-            || kind == "slot"
-                && wanted["strategy"]
-                    .as_str()
-                    .or(self.preferences.pocket_roughing.as_deref())
-                    == Some("adaptive");
+        let adaptive = kind == "roughing";
         if adaptive {
             settings.resolve(
                 "max_engagement_pct",
@@ -1462,11 +1500,7 @@ impl CutContext<'_> {
             );
             let pct =
                 operation_settings::engagement_percent(&settings.values["max_engagement_pct"])?;
-            cut["kind"] = json!(if kind == "slot" {
-                "adaptive_pocket"
-            } else {
-                "adaptive"
-            });
+            cut["kind"] = json!("adaptive");
             cut["engagement_cap_mm"] = json!(diameter(tool) * pct / 100.);
         }
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;

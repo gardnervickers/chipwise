@@ -478,6 +478,22 @@ impl Draft {
             "reorder" => {
                 let setup = string(&body["setup"], "setup")?;
                 self.setup(setup)?;
+                if let Some(op) = optional_text(body, "op")? {
+                    // Move relative to the current order, which a client view may not show yet.
+                    let delta = body["by"].as_i64().ok_or("by must be an integer")?;
+                    let mut order = self.visible_in_setup(setup);
+                    let from = order
+                        .iter()
+                        .position(|id| id == op)
+                        .ok_or("That operation is no longer available in this setup.")?;
+                    let last = order.len() as i64 - 1;
+                    let to = (from as i64 + delta).clamp(0, last) as usize;
+                    let moved = order.remove(from);
+                    order.insert(to, moved);
+                    self.order_ops(&order.iter().map(String::as_str).collect::<Vec<_>>());
+                    self.settings["prefs"]["keepOperationOrder"] = json!(true);
+                    return Ok(json!({}));
+                }
                 let order = body["order"]
                     .as_array()
                     .ok_or("order must be an array of operation IDs")?

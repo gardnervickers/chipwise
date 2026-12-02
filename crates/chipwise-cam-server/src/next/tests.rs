@@ -299,6 +299,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "rest_rough",
             "roughing",
             "scallop_finish",
+            "slot",
             "spot",
             "spot_drill",
             "swarf_finish",
@@ -329,7 +330,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
         operation["enabled"] = json!(false);
     }
     operations.push(json!({
-        "id": id, "kind": "slot", "setup": setup, "targets": {}, "enabled": false
+        "id": id, "kind": "test_unknown_operation", "setup": setup, "targets": {}, "enabled": false
     }));
     let (job, _) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
     let result = call(
@@ -413,7 +414,7 @@ async fn flat_finish_fresh_samples_require_roughing() {
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let recognized = super::super::router_for(recognized);
     for (sample, step, expected_floors) in [
-        ("bracket", BRACKET, 4),
+        ("bracket", BRACKET, 3),
         (
             "manifold",
             include_bytes!("../../../../cam/samples/manifold.step").as_slice(),

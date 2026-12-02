@@ -1,60 +1,104 @@
 use std::collections::BTreeSet;
 
-use chipwise_cam::{Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry};
 use chipwise_sim::stock::RegionKind;
 
 use super::{BRACKET, bottom_roughing::posted_evidence};
-use crate::draft::Draft;
+use crate::draft::{Draft, OpEdit};
 
 #[test]
 fn default_finishing_after_roughing() {
     const SPACING_MM: f64 = 0.25;
     let mut failures = Vec::new();
-    for (filename, step, min_floors, min_walls) in [
-        ("bracket.step", BRACKET, 4, 2),
+    for (filename, step, min_floors, min_walls, min_slots, saved_floor) in [
+        ("bracket.step", BRACKET, 3, 2, 2, None),
         (
             "manifold.step",
             include_bytes!("../../../../../cam/samples/manifold.step").as_slice(),
             6,
             6,
+            0,
+            None,
         ),
         (
             "mold.step",
             include_bytes!("../../../../../cam/samples/mold.step").as_slice(),
             4,
             0,
+            0,
+            None,
         ),
         // The same STEP generated for persona round goal-r2 with seed 20261201.
         (
             "challenge-16653068502039449290.step",
             include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
                 .as_slice(),
+            2,
+            2,
+            1,
+            None,
+        ),
+        (
+            "bracket.step",
+            BRACKET,
+            4,
+            2,
+            1,
+            Some("top-flat_finish-016296e3242698e0"),
+        ),
+        (
+            "challenge-16653068502039449290.step",
+            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
+                .as_slice(),
             3,
             2,
+            0,
+            Some("top-flat_finish-31e19f39390104f9"),
         ),
     ] {
         let part = analyse_step(step).unwrap();
-        let job = Draft::new(filename, &part.sha256).prepare(&part).unwrap();
+        let mut draft = Draft::new(filename, &part.sha256);
+        let sample = if let Some(id) = saved_floor {
+            // Keep the original pocket-floor coverage for restored jobs.
+            draft.engine.operations.push(Operation {
+                id: id.into(),
+                setup: "top".into(),
+                kind: "flat_finish".into(),
+                ..Operation::default()
+            });
+            let mut edit = OpEdit::default();
+            edit.enabled_edited = true;
+            draft.ops.insert(id.into(), edit);
+            format!("{filename} (saved floor)")
+        } else {
+            filename.to_owned()
+        };
+        let job = draft.prepare(&part).unwrap();
         let mut planner = Planner::default();
         let outline = planner
             .outline(&part, job.clone(), NextRegistry::production())
             .unwrap();
-        let finishes =
-            outline.job.operations.iter().filter(|op| {
-                op.enabled && matches!(op.kind.as_str(), "flat_finish" | "wall_finish")
-            });
+        let finishes = outline.job.operations.iter().filter(|op| {
+            op.enabled && matches!(op.kind.as_str(), "flat_finish" | "wall_finish" | "slot")
+        });
         // The outline preserves intent before any incoming-stock refusal can
         // switch a finish off. Require the previously recognized finish counts.
-        let (floors, walls) = finishes
-            .clone()
-            .partition::<Vec<_>, _>(|op| op.kind == "flat_finish");
-        assert!(floors.len() >= min_floors, "{filename}: floors {floors:?}");
-        assert!(walls.len() >= min_walls, "{filename}: walls {walls:?}");
-        eprintln!(
-            "{filename}: checking {} floor finishes and {} wall finishes",
-            floors.len(),
-            walls.len()
-        );
+        for (kind, minimum) in [
+            ("flat_finish", min_floors),
+            ("wall_finish", min_walls),
+            ("slot", min_slots),
+        ] {
+            let operations: Vec<_> = finishes
+                .clone()
+                .filter(|op| op.kind == kind)
+                .map(|op| op.name.as_str())
+                .collect();
+            assert!(
+                operations.len() >= minimum,
+                "{sample}: {kind} {operations:?}"
+            );
+            eprintln!("{sample}: checking {} {kind} operations", operations.len());
+        }
 
         let planned = planner.plan_with_final_stock(&part, job).unwrap();
         let failure_count = failures.len();
@@ -63,9 +107,9 @@ fn default_finishing_after_roughing() {
                 .operation_outcomes
                 .iter()
                 .find(|outcome| outcome["id"] == finish.id)
-                .unwrap_or_else(|| panic!("{filename}: missing {}", finish.name));
+                .unwrap_or_else(|| panic!("{sample}: missing {}", finish.name));
             if outcome["status"] != "planned" || !outcome["reason"].is_null() {
-                failures.push(format!("{filename}: {outcome:?}"));
+                failures.push(format!("{sample}: {outcome:?}"));
                 continue;
             }
             let program = planned
@@ -77,20 +121,23 @@ fn default_finishing_after_roughing() {
                 .toolpaths
                 .iter()
                 .position(|path| path.op.0 == finish.id)
-                .unwrap_or_else(|| panic!("{filename}: {} has no path", finish.name));
+                .unwrap_or_else(|| panic!("{sample}: {} has no path", finish.name));
+            if finish.kind == "slot" {
+                continue;
+            }
             let setup = crate::geometry::display_setup(&outline, Some(&finish.setup)).unwrap();
             let rougher = setup["operations"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|target| target["kind"] == "roughing" && target["roughing_region"].is_null())
-                .unwrap_or_else(|| panic!("{filename}: {} has no default rougher", finish.setup));
+                .unwrap_or_else(|| panic!("{sample}: {} has no default rougher", finish.setup));
             if !program.toolpaths[..finish_index]
                 .iter()
                 .any(|path| rougher["id"] == path.op.0)
             {
                 failures.push(format!(
-                    "{filename}: {} has no preceding bulk roughing path in {}",
+                    "{sample}: {} has no preceding bulk roughing path in {}",
                     finish.name, finish.setup
                 ));
             }
@@ -103,13 +150,13 @@ fn default_finishing_after_roughing() {
         }
         assert!(
             planned.export.eligible,
-            "{filename}: {:?}",
+            "{sample}: {:?}",
             planned.export.blocking_reasons
         );
 
         let mut previous_stock = None;
         for program in &planned.programs {
-            let label = format!("{filename}, {}", program.setup);
+            let label = format!("{sample}, {}", program.setup);
             eprintln!("{label}: replaying posted motion");
             let (case, evidence) = posted_evidence(&part, &planned, program);
             let decoded = evidence.decode(SPACING_MM).unwrap();

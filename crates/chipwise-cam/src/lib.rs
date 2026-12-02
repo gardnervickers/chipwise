@@ -488,8 +488,10 @@ pub fn operation_catalog() -> Value {
                 "plunge_mm_min",
                 "stepdown_mm",
                 "stepover_mm",
-                "max_engagement_pct",
-                "cut_direction",
+                "radial_allowance_mm",
+                "bottom_allowance_mm",
+                "floor_z_mm",
+                "chip_clearance",
             ],
         ),
         (
@@ -1053,9 +1055,8 @@ fn plan_with_assemblies(
         } else {
             None
         };
-        if let Some(bounds) = plan::stock_bounds(stock, setup, false) {
-            setup["incoming_stock"] = json!(bounds);
-        }
+        let mut entry_stock = plan::stock_bounds(stock, setup, false);
+        let mut capture_entry_stock = predecessor_setup.is_some();
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {
             tools: &tools,
@@ -1358,6 +1359,15 @@ fn plan_with_assemblies(
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
+                    // The first operation sees the carried material after the last
+                    // pending sweep and before this setup removes anything.
+                    if std::mem::take(&mut capture_entry_stock)
+                        && let Some(snapshot) = job_stock.query_view()
+                    {
+                        entry_stock = snapshot.material_extents().and_then(|(min, max)| {
+                            plan::stock_bounds(Bounds { min, max }, setup, false)
+                        });
+                    }
                     let (result, activity) = cache.operations.plan(
                         planner,
                         operation,
@@ -1473,11 +1483,15 @@ fn plan_with_assemblies(
             if let Some(planned) = planned {
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
-                        if let Some(leftovers) = readouts.get("wallFinish").and_then(|wall| {
-                            wall["leftovers"]
-                                .as_array()
-                                .filter(|items| !items.is_empty())
-                        }) {
+                        if let Some(leftovers) = readouts
+                            .get("wallFinish")
+                            .or_else(|| readouts.get("slot"))
+                            .and_then(|wall| {
+                                wall["leftovers"]
+                                    .as_array()
+                                    .filter(|items| !items.is_empty())
+                            })
+                        {
                             outcome["wall_leftovers"] = json!(leftovers);
                         }
                         for (key, value) in readouts {
@@ -1587,6 +1601,7 @@ fn plan_with_assemblies(
                 planning,
             });
         }
+        setup["incoming_stock"] = json!(entry_stock);
         setup["operations"] = setup_operations;
         predecessor_setup = Some(setup);
         programs.push(SetupProgram {
@@ -2110,6 +2125,14 @@ fn normalize_operations(
             if geometry["optional_thread"] == true && !authored.contains_key(&template_id) {
                 continue;
             }
+            // An existing pocket floor keeps its saved identity and
+            // settings. New jobs mill the same geometry as a slot.
+            if geometry.get("replaces_slot_floor").is_some_and(|floor| {
+                authored.contains_key(&operation_id(&id, "flat_finish", floor))
+            }) || geometry["slot_floor_fallback"] == true && !authored.contains_key(&template_id)
+            {
+                continue;
+            }
             let mut saved = authored.remove(&template_id);
             if saved.is_none() && kind == "thread" && !rigid_tap {
                 let tap_id = operation_id(&id, "tap", &geometry);
@@ -2577,7 +2600,9 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
             "exit_clear_mm",
         ],
         "counterbore" => &["centers", "diameter", "top_z", "floor_z"],
-        "slot" => &["a", "b", "width", "top_z", "floor_z", "bottom"],
+        "slot" => &[
+            "a", "b", "width", "top_z", "rim_z", "floor_z", "bottom", "ends",
+        ],
         "rest" | "rest_rough" | "pencil" => &["floor_z"],
         "swarf_finish" => &["lower_guide", "upper_guide"],
         "roughing" | "parallel_finish" => {

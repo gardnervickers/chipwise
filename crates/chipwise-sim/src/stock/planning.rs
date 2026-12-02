@@ -490,6 +490,29 @@ impl PlanningStock {
         self.stock.summary.remaining_mm3
     }
 
+    /// Bounds estimated from the surviving intervals along each dexel axis.
+    /// This queries the replay directly, without rasterizing a stock mesh.
+    pub fn material_extents(&self) -> Option<(Point, Point)> {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for (axis, rays) in self.stock.rays.iter().enumerate() {
+            for ray in rays {
+                for interval in ray
+                    .intervals
+                    .iter()
+                    .filter(|interval| interval.source == UNCUT)
+                {
+                    min[axis] = min[axis].min(interval.range.low);
+                    max[axis] = max[axis].max(interval.range.high);
+                }
+            }
+            if min[axis] > max[axis] {
+                return None;
+            }
+        }
+        Some((min, max))
+    }
+
     #[inline]
     pub fn contains(&self, point: Point, time: f64) -> bool {
         if time != f64::INFINITY {

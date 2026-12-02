@@ -1,4 +1,4 @@
-use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{Job, Operation, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 use serde_json::json;
 
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
@@ -9,7 +9,15 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
-    let baseline = planner.outline(&part, Job::default(), registry).unwrap();
+    let mut job = Job::default();
+    // Fresh jobs slot this pocket. A saved floor still needs its rest pass.
+    job.operations.push(Operation {
+        id: "top-flat_finish-016296e3242698e0".into(),
+        setup: "top".into(),
+        kind: "flat_finish".into(),
+        ..Operation::default()
+    });
+    let baseline = planner.outline(&part, job, registry).unwrap();
     let geometry = baseline.plan["setups"][0]["operations"].as_array().unwrap();
     let at_pocket = |op: &&serde_json::Value| op["target_faces"] == json!([6]);
     let rest = geometry

@@ -350,11 +350,17 @@ def resolve_surface_speed(
     limited = machine_limited_surface_speed(profile_range, tool, machine)
     if limited is None:
         return profile_range, warnings
-    return limited, warnings + [
-        f"Spindle maximum {machine.max_rpm:.0f} rpm limits cutting speed to {limited.maximum:.1f} m/min, "
-        f"below the profile range {profile_range.minimum:.1f}-{profile_range.maximum:.1f} m/min; "
-        "chipload is kept within its profile range."
-    ]
+    if limited.maximum < profile_range.minimum:
+        note = (
+            f"Spindle maximum {machine.max_rpm:.0f} rpm limits cutting speed to {limited.maximum:.1f} m/min, "
+            f"below the profile minimum of {profile_range.minimum:.1f} m/min."
+        )
+    else:
+        note = (
+            f"Spindle maximum {machine.max_rpm:.0f} rpm lowers the profile's upper cutting speed bound "
+            f"from {profile_range.maximum:.1f} to {limited.maximum:.1f} m/min."
+        )
+    return limited, warnings + [note]
 
 
 def machine_limited_surface_speed(profile_range: Range, tool: ToolProfile, machine: MachineProfile) -> Range | None:
@@ -395,9 +401,9 @@ def slowed_surface_speed(profile_range: Range, tool: ToolProfile, machine: Machi
 def slowed_speed_warning(slowed: Range, tool: ToolProfile, machine: MachineProfile) -> str:
     floor_rpm = slowed.minimum * 1000.0 / (math.pi * tool.diameter_mm)
     return (
-        f"No cut fits at the spindle's top speed of {machine.max_rpm:.0f} rpm, so the speed may drop to "
-        f"{floor_rpm:.0f} rpm ({slowed.minimum:.0f} m/min), where the spindle has more torque. "
-        "The catalog speed is above this spindle's reach either way."
+        f"No cut fits in the spindle-limited speed range (up to {machine.max_rpm:.0f} rpm). "
+        f"The speed may drop to {floor_rpm:.0f} rpm ({slowed.minimum:.0f} m/min), "
+        "where the spindle has more torque."
     )
 
 

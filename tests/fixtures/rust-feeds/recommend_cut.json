@@ -3007,7 +3007,7 @@
     "implementation": "chipwise-python",
     "source_sha256": {
       "mymill_feeds/__init__.py": "cb2a12fafbb60a31916c9a8adf5376c0455bdc1805974857d321c0a1cf9c6505",
-      "mymill_feeds/calculator.py": "ddd3016c9ea1a34114bb2e3b8327072eed930dbd16d580f15196e891bdff170d",
+      "mymill_feeds/calculator.py": "de4929e3b9db2063419e77ba41ae0da0ec40bcd6842364c6f2325c147bbedc1c",
       "mymill_feeds/cutting_speed.py": "9ba64ae2b9c39523270bd3e54f992e242c9d7c26698a53cc8e836a40a0e43425",
       "mymill_feeds/data/generic_drilling_feeds.yaml": "9988278d03b826860e3af3170de4ae51e696a47b140efbf73c861bbc22c3182a",
       "mymill_feeds/data/generic_drilling_speeds.yaml": "c192344b6e302530314540fe75616bd3465571251ee4555199237e40384da18b",
