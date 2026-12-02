@@ -26,6 +26,8 @@ export class Manifest {
     const kind = this.kind(id);
     if (!kind) return {available:false, why:'This server does not offer it.'};
     if (kind.available === false) return {available:false, why:kind.reason || 'No strategy available yet.'};
+    const cells = kind.schema?.app_supported ?? kind.schema?.appSupported;
+    if (Array.isArray(cells) && !cells.length) return {available:false, why:'The app does not plan this toolpath yet.'};
     return {available:true};
   }
 

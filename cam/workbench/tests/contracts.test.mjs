@@ -179,3 +179,16 @@ test('targets gain and lose features by their address', async () => {
   assert.deepEqual(withoutTarget(manifest, {faces:[3, 4, 5], features:['h1']}, face), {faces:[5], features:['h1']});
   assert.deepEqual(withoutTarget(manifest, {features:['h1']}, bore), {});
 });
+
+test('spec visibility predicates read sibling values', async () => {
+  const { matchesVisibility } = await import('../ui/fields.js');
+  const values = {mode:'peck', depth:3, off:0, kind:'k9'};
+  const at = (key) => values[key];
+  assert.equal(matchesVisibility(undefined, at), true);
+  assert.equal(matchesVisibility({key:'mode', equals:'peck'}, at), true);
+  assert.equal(matchesVisibility({key:'mode', in:['chip', 'full']}, at), false);
+  assert.equal(matchesVisibility({key:'depth', truthy:true}, at), true);
+  assert.equal(matchesVisibility({key:'off', truthy:true}, at), false);
+  assert.equal(matchesVisibility({all:[{key:'mode', in:['peck']}, {key:'kind', equals:'k9'}]}, at), true);
+  assert.equal(matchesVisibility({all:[{key:'mode', in:['peck']}, {key:'off', truthy:true}]}, at), false);
+});

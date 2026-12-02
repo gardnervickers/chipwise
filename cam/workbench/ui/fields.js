@@ -21,10 +21,20 @@ function options(field, manifest, current) {
   return list;
 }
 
-const visible = (field, values) => !field.visibleWhen || [field.visibleWhen.in].flat().includes(values[field.visibleWhen.key]);
+// A spec visibility predicate over sibling values: {key, equals}, {key, in},
+// {key, truthy} or {all:[...]}.
+export function matchesVisibility(predicate, valueFor) {
+  if (!predicate) return true;
+  if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor));
+  const value = valueFor(predicate.key);
+  if ('equals' in predicate) return value === predicate.equals;
+  if ('in' in predicate) return [predicate.in].flat().includes(value);
+  return predicate.truthy === true && Boolean(value);
+}
 
 export function renderFields(fields, values, ctx) {
-  const shown = fields.filter((f) => visible(f, Object.fromEntries(Object.entries(values).map(([k,v]) => [k, stateOf(v).value]))));
+  const valueFor = (key) => key in values ? stateOf(values[key]).value : ctx.context?.[key];
+  const shown = fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
   return shown.map((f) => renderField(f, stateOf(values[f.key]), ctx)).join('');
 }
 

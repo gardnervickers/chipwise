@@ -101,7 +101,7 @@ export class Inspector {
         return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds}});
       };
     }
-    const fctx = {scope:op.id, manifest, widgets};
+    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
     const tiers = (list) => fields.filter((f) => list.includes(f.tier) && (f.editable || stateOf(values[f.key]).value != null));
     let out = '';
     const {available, why} = manifest.availability(op.kind);
