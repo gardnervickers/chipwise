@@ -57,11 +57,11 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
     1  Face stock                           T31      5093    1528   1.0 / 12.5      -1.0  25-42           0:44
          DETAIL    parallel 0 deg, zigzag, plunge 255 mm/min
-         WORK Z    Highest retract Z 10 mm.
+         WORK Z    Highest rapid Z (program) 10 mm.
          NOTE      Calculator limits: feed, rpm, torque.
     2  3D roughing                          T7       8092    2549    4.1 / 6.0   -35.219  49-1877        10:47
          DETAIL    zigzag, leaves 0.2 floor / 0.3 wall, plunge 382 mm/min
-         WORK Z    Highest retract Z 10 mm.
+         WORK Z    Highest rapid Z (program) 10 mm.
          NOTE      The tool deflects about 0.056 mm, 2.2x its 0.025 mm limit (roughing allows up to 0.102 mm).
                    Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool
                    chatters.
@@ -71,7 +71,7 @@ OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
                    where vise jaws on the stock would be, so hold the stock from below or by the web.
          NOTE      Estimated power is 100 % of the machine limit.
     3  Parallel finish | plunge 297 mm/min  T9      24000    3407    0.3 / 0.7    -12.99  1884-10112      9:15
-         WORK Z    Highest retract Z 10 mm.
+         WORK Z    Highest rapid Z (program) 10 mm.
          NOTE      Spindle maximum 24000 rpm limits cutting speed to 197.2 m/min, below the profile range
                    340.0-680.1 m/min; chipload is kept within its profile range.
          NOTE      Calculator limits: rpm, feed, deflection.

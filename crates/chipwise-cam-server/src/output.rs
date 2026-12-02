@@ -6,6 +6,7 @@
 
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram, chain};
 use chipwise_post::{WorkOffset, tcp};
+use chipwise_report::program_facts::{ProgramFacts, extract_program_facts};
 use chipwise_toolpath::MAX_WEAR_RADIUS_MM;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,6 +146,7 @@ pub fn post(
     });
     let tools = chipwise_cam::effective_tool_library(&planned.job)?;
     let mut files = Vec::new();
+    let mut skipped_setups = skipped_setup_reasons(snapshot, true);
     let mut file_infos = Vec::new();
     let mut checks = Vec::new();
     let mut sections = Vec::new();
@@ -166,15 +168,18 @@ pub fn post(
             &override_comments,
         ) {
             Ok(posted) => {
-                sections.extend(post_sections(setup, &posted, &tools, &name));
+                let facts = extract_program_facts(&posted.text, &posted.readback);
+                sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
+                skipped_setups.remove(&setup.setup);
                 limitations.extend(posted.warnings);
-                numbers.extend(posted.gauge_lengths.keys().copied());
+                numbers.extend(facts.tool_numbers.iter().copied());
                 wear_registers.extend(posted.wear_registers.iter().copied());
                 file_infos.push(json!({
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
                     "setup":setup.setup, "program":format!("O{number}"),
                     "url":format!("{}/{name}", file_base.trim_end_matches('/')),
                     "cycleTimeJerkS":posted.cycle_time_jerk_s,
+                    "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
                 }));
                 checks.push(json!({
                     "id":format!("{}-readback", setup.setup), "status":"pass", "setup":setup.setup,
@@ -184,7 +189,9 @@ pub fn post(
                 files.push((name, posted.text));
             }
             Err(error) => {
-                let reason = format!("Setup {}: {}", setup.setup, labels.text(&error));
+                let reason = labels.text(&error);
+                skipped_setups.insert(setup.setup.clone(), reason.clone());
+                let reason = format!("Setup {}: {reason}", setup.setup);
                 checks.push(json!({
                     "id":format!("{}-post", setup.setup), "status":"fail", "setup":setup.setup,
                     "text":reason,
@@ -206,6 +213,7 @@ pub fn post(
         .collect();
     let mut response = json!({
         "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
+        "skippedSetups":skipped_setups,
         "toolNumbers":numbers, "programTools":program_tools,
         "export":{"eligible":blocked_reasons.is_empty() && !files.is_empty(),
             "canPostAnyway":blockers.is_empty() && !review.is_empty() && !files.is_empty(),
@@ -233,6 +241,7 @@ fn post_sections(
     posted: &tcp::Posted,
     tools: &Value,
     name: &str,
+    facts: &ProgramFacts,
 ) -> Vec<Value> {
     setup
         .toolpaths
@@ -246,6 +255,10 @@ fn post_sections(
                 .filter_map(|movement| movement.lines);
             let first = lines.next()?;
             let last = lines.last().unwrap_or(first);
+            let mut heights = json!(posted.operation_heights[index]);
+            if let Some(z) = facts.highest_rapid_z_mm(first.first, last.last) {
+                heights["highest_rapid_z_mm"] = json!(z);
+            }
             let tool_number = tools["tools"]
                 .as_array()?
                 .iter()
@@ -255,7 +268,8 @@ fn post_sections(
                 "op":path.op.0, "setup":setup.setup, "file":name,
                 "startLine":first.first, "endLine":last.last, "toolNumbers":[tool_number],
                 "spindleSpeedsRpm":posted.spindle_speeds_rpm[index],
-                "heights":posted.operation_heights[index],
+                "heights":heights,
+                "bottomZMm":facts.bottom_z_mm(first.first, last.last),
                 "pathControl":posted.path_control[index],
             }))
         })
@@ -460,6 +474,11 @@ pub fn setup_sheet(
     libraries: &Value,
 ) -> Result<chipwise_report::SheetModel, serde_json::Error> {
     let program_empty = job["programEmpty"] == true;
+    let skipped_setups = if post.is_none() {
+        skipped_setup_reasons(&job, false)
+    } else {
+        BTreeMap::new()
+    };
     // The editor stores the authored choice. The report describes what ran.
     if let Some(coolant) = job
         .pointer("/settings/coolantStatus/value")
@@ -529,17 +548,63 @@ pub fn setup_sheet(
     let input = json!({
         "job":job, "verify":verification, "post":post.map(|post| &post.response), "tools":tools,
         "machines":libraries["machines"], "materials":libraries["materials"],
-        "generatedAt":generated_at,
+        "generatedAt":generated_at, "skippedSetups":skipped_setups,
     });
-    let mut input: chipwise_report::ReportInput = serde_json::from_value(input)?;
-    if let Some(post) = post {
-        input.programs = post.files.iter().cloned().collect();
-    }
+    let input: chipwise_report::ReportInput = serde_json::from_value(input)?;
     let mut sheet = chipwise_report::build_model(&input);
     if program_empty {
         sheet.status.sentences.insert(0, NO_TOOLPATHS.to_owned());
     }
     Ok(sheet)
+}
+
+fn skipped_setup_reasons(snapshot: &Value, post_attempted: bool) -> BTreeMap<String, String> {
+    let blockers = || {
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+    };
+    let global = blockers().find_map(|issue| {
+        (issue["target"]["setup"].is_null() && issue["target"]["op"].is_null())
+            .then(|| issue["text"].as_str().or_else(|| issue.as_str()))
+            .flatten()
+            .filter(|text| !text.trim().is_empty())
+    });
+    snapshot["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|setup| {
+            let id = setup["id"].as_str()?;
+            let blocker = blockers().find_map(|issue| {
+                let target = &issue["target"];
+                let scoped = target["setup"].as_str().map_or_else(
+                    || {
+                        target["op"].is_string()
+                            && setup["ops"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|op| op["id"] == target["op"])
+                    },
+                    |target_setup| target_setup == id,
+                );
+                let text = issue["text"].as_str()?;
+                (scoped && !text.trim().is_empty()).then_some(text)
+            });
+            let reason = blocker.or(global).unwrap_or_else(|| {
+                if post_attempted || snapshot["programEmpty"] == true {
+                    "No toolpaths are available for this setup"
+                } else if snapshot["readiness"]["state"] == "working" {
+                    "Planning or verification is still pending"
+                } else {
+                    "No program has been posted for this revision"
+                }
+            });
+            Some((id.to_owned(), reason.to_owned()))
+        })
+        .collect()
 }
 
 fn omit_null(value: &mut Value, key: &str) {
@@ -596,14 +661,13 @@ mod tests {
             "setups":[{"id":"top", "ops":[{"id":"rough", "name":"Rough"}]}],
         });
         let post = Posted {
-            response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top"}],
+            response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top",
+                    "approachZMm":12.0, "toolNumbers":[7]}],
                 "cutterWear":{"registers":[7], "maxDiameterMm":0.2},
                 "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5,
-                    "heights":{"clearance_z_mm":8.0, "retract_z_mm":8.0}}]}),
-            files: vec![(
-                "part-setup1.ngc".into(),
-                "(Program O1001)\nG90 G0\nZ8\nG1 Z-3\nG0 Z8\nZ99\n".into(),
-            )],
+                    "bottomZMm":-3.0,
+                    "heights":{"clearance_z_mm":8.0, "retract_z_mm":8.0, "highest_rapid_z_mm":12.0}}]}),
+            files: Vec::new(),
         };
         let sheet = setup_sheet(job, None, Some(&post), "2026-11-27 14:02", &json!({})).unwrap();
         assert_eq!(sheet.generated_at, "2026-11-27 14:02");
@@ -611,9 +675,11 @@ mod tests {
         assert!(sheet.tools[0].note.contains("For D7 wear"));
         assert!(sheet.tools[0].note.contains("within ±0.2 mm"));
         let setup = &sheet.setups[0];
+        assert_eq!(setup.approach_z_mm, Some(12.0));
         assert_eq!(setup.ops[0].z.text, "−3.0");
         assert_eq!(setup.ops[0].heights.clearance_z_mm, Some(8.0));
         assert_eq!(setup.ops[0].heights.retract_z_mm, Some(8.0));
+        assert_eq!(setup.ops[0].heights.highest_rapid_z_mm, Some(12.0));
         assert!(
             setup.ops[0]
                 .notes
@@ -626,5 +692,24 @@ mod tests {
                 .iter()
                 .any(|note| note.text == "Hold-down limits side cutting.")
         );
+    }
+
+    #[test]
+    fn skipped_setup_reasons_use_the_setup_or_operation_blocker() {
+        let snapshot = json!({
+            "setups":[{"id":"top"}, {"id":"side","ops":[{"id":"side-holes"}]}, {"id":"bottom"}],
+            "readiness":{"state":"blocked", "blockers":[
+                {"target":{"op":"side-holes"}, "text":"The side clamp blocks the drill"},
+                {"target":{"setup":"bottom"}, "text":"Bottom setup needs predecessor stock"}
+            ]}
+        });
+        let reasons = skipped_setup_reasons(&snapshot, true);
+        assert_eq!(reasons["top"], "No toolpaths are available for this setup");
+        assert_eq!(reasons["side"], "The side clamp blocks the drill");
+        assert_eq!(reasons["bottom"], "Bottom setup needs predecessor stock");
+        let sheet = setup_sheet(snapshot, None, None, "", &json!({})).unwrap();
+        assert!(sheet.setups[1].hold.iter().any(|fact| {
+            fact.label == "Program" && fact.value == "Not posted: The side clamp blocks the drill."
+        }));
     }
 }

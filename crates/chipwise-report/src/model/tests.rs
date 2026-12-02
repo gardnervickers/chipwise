@@ -77,7 +77,7 @@ fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
     value["post"]["sections"] = json!([
         {"op":"drill","setup":"top","file":"bracket.ngc","startLine":2,"endLine":2}
     ]);
-    value["programs"] = json!({"bracket.ngc":"G90 G21\nG83 X32 Y17 Z-30.7039 R1 Q9\nG80\n"});
+    value["programs"] = json!({"bracket.ngc":"G90 G21\nG83 X32 Y17 Z-30.7039 R1 Q9 F100\nG80\n"});
     let sheet = build(value);
     let notes = &sheet.setups[0].ops[0].notes;
     assert!(notes.iter().any(|note| note.text.contains(
@@ -96,18 +96,19 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
         {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"}
     ]);
     value["post"]["sections"] = json!([
-        {"op":"rough","setup":"top","file":"top.ngc","startLine":4,"endLine":14,
+        {"op":"rough","setup":"top","file":"top.ngc","startLine":4,"endLine":13,
             "heights":{"safe_z_after_tool_change_mm":25.25,"clearance_z_mm":7,"retract_z_mm":3.1279}},
         {"op":"finish","setup":"top","file":"top.ngc","startLine":15,"endLine":15},
         {"op":"rough","setup":"bottom","startLine":2,"endLine":2}
     ]);
     value["programs"] = json!({
         "top.ngc": concat!(
-            "G90 G0\n", "Z999\n", "T2 M6\n", "n40g00z25.25 (Z999) ; Z998\n", "Z7\n",
-            "G43 H2 Z100\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G91 Z200\n",
-            "G90 G1 Z-1.5\n", "Z-3.512345678\n", "Z3.1279\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
+            "G90 G0\n", "(OP 1: Drill coupon)\n", "T2 M6\n",
+            "n40g00z25.25 (Z999) ; Z998\n", "X1 Y2\n", "Z7\n",
+            "G43 H2\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G90 G0 Z7\n",
+            "G1 Z-1.5 F100\n", "Z-3.512345678\n", "Z3.1279\n", "(OP 2: Finish)\n", "Z-8\n"
         ),
-        "bottom.ngc":"G90 G1\nZ-6\n"
+        "bottom.ngc":"G90 G1 F100\nZ-6\n"
     });
     let sheet = build(value.clone());
     assert_eq!(sheet.setups[0].ops[0].z.text, "−3.512345678");
@@ -119,7 +120,8 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let heights = sheet.setups[0].ops[0].heights;
     assert_eq!(heights.safe_z_after_tool_change_mm, Some(25.25));
     assert_eq!(heights.clearance_z_mm, Some(7.0));
-    assert_eq!(heights.retract_z_mm, Some(25.25));
+    assert_eq!(heights.retract_z_mm, Some(3.1279));
+    assert_eq!(heights.highest_rapid_z_mm, Some(25.25));
     assert_eq!(sheet.setups[0].approach_z_mm, Some(25.25));
     assert_eq!(sheet.setups[1].approach_z_mm, None);
     assert!(sheet.setups[0].ops[0].notes.iter().any(|note| {
@@ -130,7 +132,8 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     for expected in [
         "Safe Z after tool change 25.25 mm",
         "Highest clearance Z 7 mm",
-        "Highest retract Z 25.25 mm",
+        "Highest retract Z 3.1279 mm",
+        "Highest rapid Z (program) 25.25 mm",
         "First positioning traverse after the tool change.",
     ] {
         assert!(html.contains(expected));
@@ -155,9 +158,7 @@ fn uses_only_posted_t_words_for_each_setup_and_displays_missing_program_reason()
     value["post"]["files"] = json!([
         {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"},
     ]);
-    value["post"]["checks"] = json!([
-        {"setup":"side","status":"fail","text":"The side clamp blocks the drill"},
-    ]);
+    value["post"]["skippedSetups"] = json!({"side":"The side clamp blocks the drill"});
     value["post"]["setupTools"] = json!([
         {"setup":"side","assignments":[{"number":90,"lengthRegister":90,"changesTool":true}]},
     ]);

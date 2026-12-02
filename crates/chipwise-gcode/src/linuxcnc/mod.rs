@@ -13,7 +13,7 @@ pub use wear::wear_guard_blocks;
 use crate::contract::*;
 use crate::geometry::{ArcPath, plane_axes};
 use lex::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_EXPANDED_SUB_BLOCKS: usize = 100_000;
 const MILLIMETERS_PER_INCH: f64 = 25.4;
@@ -47,7 +47,33 @@ pub fn source_lines(source: &str) -> impl Iterator<Item = &str> {
 /// to model signed tool-table diameter corrections. An invalid or unsupported
 /// block ends the usable prefix.
 pub fn interpret(source: &str, machine: &MachineConfig) -> InterpretedProgram {
-    interpret_impl(source, machine, None, None)
+    interpret_impl(source, machine, None, None, None)
+}
+
+/// Executed source details that are not represented by motion segments.
+#[derive(Debug, Default)]
+pub struct BlockTrace {
+    /// T words executed by the interpreter, including tool preselection.
+    pub tool_words: BTreeSet<u32>,
+    /// One-based source lines for G28, G30 and G53.
+    pub machine_motion_lines: BTreeSet<usize>,
+    /// One-based source line and work Z for work-coordinate G0 with X or Y
+    /// words, including commands that leave the tool at its current position.
+    pub xy_rapids: Vec<(usize, f64)>,
+}
+
+/// Interpreter output and source block details from the same readback.
+#[derive(Debug, Default)]
+pub struct TracedProgram {
+    pub program: InterpretedProgram,
+    pub trace: BlockTrace,
+}
+
+/// Interpret with source details for consumers that need commanded blocks.
+pub fn interpret_with_block_trace(source: &str, machine: &MachineConfig) -> TracedProgram {
+    let mut trace = BlockTrace::default();
+    let program = interpret_impl(source, machine, None, None, Some(&mut trace));
+    TracedProgram { program, trace }
 }
 
 /// Supply the geometric frame conversion for a TCP mode switch. The callback
@@ -60,7 +86,7 @@ pub fn interpret_with_tcp_frames(
     machine: &MachineConfig,
     reframe: impl Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String>,
 ) -> InterpretedProgram {
-    interpret_impl(source, machine, Some(&reframe), None)
+    interpret_impl(source, machine, Some(&reframe), None, None)
 }
 
 /// Supply TCP frame conversion and endpoint orientation inverse kinematics.
@@ -74,7 +100,25 @@ pub fn interpret_with_tcp_kinematics(
     reframe: impl Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String>,
     orient: impl Fn(Xyz, Xyz, Xyz, Xyz, Xyz, Option<u32>) -> Result<Xyz, String>,
 ) -> InterpretedProgram {
-    interpret_impl(source, machine, Some(&reframe), Some(&orient))
+    interpret_impl(source, machine, Some(&reframe), Some(&orient), None)
+}
+
+/// Interpret with TCP frame conversions and retain source block details.
+pub fn interpret_with_tcp_block_trace(
+    source: &str,
+    machine: &MachineConfig,
+    reframe: impl Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String>,
+    orient: impl Fn(Xyz, Xyz, Xyz, Xyz, Xyz, Option<u32>) -> Result<Xyz, String>,
+) -> TracedProgram {
+    let mut trace = BlockTrace::default();
+    let program = interpret_impl(
+        source,
+        machine,
+        Some(&reframe),
+        Some(&orient),
+        Some(&mut trace),
+    );
+    TracedProgram { program, trace }
 }
 
 type Reframe<'a> = dyn Fn(Xyz, Xyz, bool, Option<u32>) -> Result<Xyz, String> + 'a;
@@ -85,8 +129,9 @@ fn interpret_impl(
     machine: &MachineConfig,
     reframe: Option<&Reframe<'_>>,
     orient: Option<&Orient<'_>>,
+    trace: Option<&mut BlockTrace>,
 ) -> InterpretedProgram {
-    let mut interpreter = Interpreter::new(machine, reframe, orient);
+    let mut interpreter = Interpreter::new(machine, reframe, orient, trace);
     if let Some(message) = machine.validation_error().or_else(|| {
         machine
             .tcp
@@ -122,6 +167,7 @@ struct Interpreter<'a> {
     machine: &'a MachineConfig,
     reframe: Option<&'a Reframe<'a>>,
     orient: Option<&'a Orient<'a>>,
+    trace: Option<&'a mut BlockTrace>,
     report: InterpretedProgram,
     xyz: Xyz,
     rotary: Xyz,
@@ -163,11 +209,13 @@ impl<'a> Interpreter<'a> {
         machine: &'a MachineConfig,
         reframe: Option<&'a Reframe<'a>>,
         orient: Option<&'a Orient<'a>>,
+        trace: Option<&'a mut BlockTrace>,
     ) -> Self {
         Self {
             machine,
             reframe,
             orient,
+            trace,
             report: InterpretedProgram::default(),
             xyz: machine.initial_machine_xyz,
             rotary: machine
@@ -638,6 +686,11 @@ impl<'a> Interpreter<'a> {
         if let Some(mode) = block.g(CENTER_DISTANCE) {
             self.absolute_center = mode == 901;
         }
+        if matches!(block.g(NONMODAL), Some(280 | 300 | 530))
+            && let Some(trace) = &mut self.trace
+        {
+            trace.machine_motion_lines.insert(line);
+        }
         if let Some(mode) = block.g(RETRACT) {
             self.retract_to_initial = mode == 980;
         }
@@ -833,6 +886,9 @@ impl<'a> Interpreter<'a> {
             let tool = whole_number(tool, "Tool T")?;
             self.tool_record(tool)?;
             self.selected_tool = Some(tool);
+            if let Some(trace) = &mut self.trace {
+                trace.tool_words.insert(tool);
+            }
         }
         if block.m(TOOL_CHANGE).is_some() {
             let tool = required(self.selected_tool, "M6 requires a selected T number")?;
@@ -1166,6 +1222,16 @@ impl<'a> Interpreter<'a> {
                 };
                 let before = self.report.segments.len();
                 self.linear_with_rotary(target, rotary, feed, None, line)?;
+                if self.trace.is_some()
+                    && motion == 0
+                    && !g53
+                    && (block.word(b'X').is_some() || block.word(b'Y').is_some())
+                {
+                    let z = self.work(target)?[2];
+                    if let Some(trace) = &mut self.trace {
+                        trace.xy_rapids.push((line, z));
+                    }
+                }
                 if let Some(axis) = axis
                     && let Some(segment) = self.report.segments.get_mut(before)
                 {
