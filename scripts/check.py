@@ -44,6 +44,8 @@ def check_distributions():
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
                 "cam/web-next/index.html", "cam/web-next/vendor/three.module.min.js",
                 "cam/web-next/vendor/LICENSE",
+                "cam/workbench/index.html", "cam/workbench/vendor/three.module.min.js",
+                "cam/workbench/vendor/LICENSE",
                 "cam/tools/default-library.json",
                 "crates/chipwise-cam/Cargo.toml", "crates/chipwise-post/Cargo.toml",
                 "crates/chipwise-cam-server/Cargo.toml"}
@@ -69,8 +71,12 @@ def dashboard_command():
     return ("node", "--test", *dashboards)
 
 
+WORKBENCH_DIRS = ("cam/web-next/", "cam/workbench/")
+WORKBENCH_TESTS = tuple(f"{d}tests/*.test.mjs" for d in WORKBENCH_DIRS)
+
+
 def workbench_command():
-    tests = sorted(str(path.relative_to(ROOT)) for path in ROOT.glob("cam/web-next/tests/*.test.mjs"))
+    tests = sorted(str(path.relative_to(ROOT)) for pattern in WORKBENCH_TESTS for path in ROOT.glob(pattern))
     if not tests:
         raise SystemExit("No Workbench unit tests were found")
     return ("node", "--test", *tests)
@@ -163,6 +169,7 @@ RUST_ASSETS = (
     ("cam/gcode-fixtures/", ("chipwise-gcode", "chipwise-gcode-cli")),
     ("cam/report/", ("chipwise-report",)),
     ("cam/web-next/", (CAM_SERVER,)),
+    ("cam/workbench/", (CAM_SERVER,)),
 )
 
 
@@ -280,7 +287,7 @@ def fast_plan(changes, metadata, all_checks=False):
         plan.append(Step("Python tests", PYTEST, "Python tests or their inputs changed"))
     if dashboards:
         plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed"))
-    if all_checks or any(path.startswith("cam/web-next/") for path in changes):
+    if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
         plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs"))
     if fixtures:
         plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed"))

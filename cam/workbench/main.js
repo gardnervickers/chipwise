@@ -1,0 +1,643 @@
+// The viewport workbench. Wires the six contracts (manifest, document,
+// proposals, scene, timeline, status) to the panes around one 3D viewport.
+import { api, ApiError } from './api.js';
+import { $, $$, h, set, template } from './format.js';
+import { Manifest } from './contracts/manifest.js';
+import { buildDocument, findEntity } from './contracts/document.js';
+import { Timeline, loadSimulations } from './contracts/timeline.js';
+import { pill, rechecking, subscribe } from './contracts/status.js';
+import { machineFeature, machinedBy } from './contracts/proposals.js';
+import { Viewport } from './view/viewport.js';
+import { Tree } from './ui/tree.js';
+import { Inspector, featureLabel } from './ui/inspector.js';
+import { Scrubber } from './ui/scrubber.js';
+import { Card, optionButton } from './ui/card.js';
+import { postMenu, setSheetUrl } from './ui/menus.js';
+
+const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
+const STORE = 'chipwise.workbench.job';
+
+const S = {
+  manifest:null, jobId:null, job:null, doc:null,
+  features:new Map(), sims:new Map(), volumes:new Map(),
+  timeline:new Timeline(), t:0, playing:false,
+  selected:null, current:null, hover:null, card:null,
+  sceneKey:null, planKey:null, controller:null,
+  phase:null, offline:null, post:{}, firstPlan:true,
+};
+
+const viewport = new Viewport($('#gl'), $('#cube'));
+const tree = new Tree($('#left'), {onSelect:select});
+const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
+const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
+const card = new Card($('#card'), viewport, {onPick:cardPick});
+setSheetUrl((job) => api.sheetUrl(job.jobId, 'html'));
+
+// ---------- toast ----------
+
+function toast(text, bad = false, ms = 4500) {
+  const el = $('#toast');
+  el.className = 'pane' + (bad ? ' bad' : '');
+  el.innerHTML = h(text);
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ---------- opening jobs ----------
+
+async function boot() {
+  try {
+    S.manifest = await Manifest.load();
+  } catch (error) {
+    S.offline = error.message;
+    renderStatus();
+    return;
+  }
+  renderLayers();
+  $('#samples').innerHTML = SAMPLES.map(([id, label]) => `<button class="btn" data-sample="${id}">${label}</button>`).join('');
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get('job');
+  let stored = null;
+  try { stored = sessionStorage.getItem(STORE); } catch { /* storage unavailable */ }
+  const id = fromHash || stored;
+  if (id) {
+    try { await attach(id); return; } catch { /* fall through to the start screen */ }
+  }
+  showStart();
+}
+
+function showStart(note = '') {
+  $('#start').hidden = false;
+  $('#start-note').textContent = note;
+  $('#progress').hidden = true;
+}
+
+async function create(input) {
+  $('#progress').hidden = false;
+  $('#progress i').style.width = '15%';
+  $('#start-note').textContent = typeof input === 'string' ? 'Opening the sample…' : `Reading ${input.name}…`;
+  try {
+    const created = await api.create(input);
+    await attach(created.jobId);
+  } catch (error) {
+    showStart(error.message);
+  }
+}
+
+async function attach(id) {
+  const job = await api.job(id);
+  S.unsubscribe?.();
+  Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{}});
+  S.features.clear(); S.sims.clear(); S.volumes.clear();
+  viewport.clearSetups();
+  try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
+  history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
+  $('#start').hidden = true;
+  S.unsubscribe = subscribe(api.events(id), onEvent);
+  apply(job);
+}
+
+let refreshTimer = 0;
+function refreshSoon(ms = 120) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, ms);
+}
+
+async function refresh() {
+  if (!S.jobId) return;
+  try {
+    apply(await api.job(S.jobId));
+    S.offline = null;
+  } catch (error) {
+    S.offline = error.status ? null : error.message;
+    renderStatus();
+  }
+}
+
+function onEvent(event) {
+  if (event.type === 'phase') { S.phase = event; renderStatus(); }
+  if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
+  if (event.type === 'verify') renderStatus();
+}
+
+// ---------- applying a snapshot ----------
+
+function apply(job) {
+  if (!job || (S.job && job.jobId === S.job.jobId && job.rev < S.job.rev)) return;
+  S.job = job;
+  api.setRevision(job.jobId, job.rev);
+  S.doc = buildDocument(S.manifest, job);
+  $('#file').textContent = job.file?.name ?? 'Chipwise';
+  document.title = `${job.file?.name ?? 'Chipwise'} · Chipwise`;
+  $('#undo').disabled = !job.history?.undo;
+  $('#redo').disabled = !job.history?.redo;
+  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : 'Undo';
+  $('#redo').title = job.history?.redo ? `Redo ${job.history.redo}` : 'Redo';
+  if (!S.sims.size) rebuildTimeline();
+  renderTree();
+  renderInspector();
+  renderStatus();
+  if (!$('#menu').hidden && S.menu === 'post') renderMenu();
+  loadGeometry(job);
+  const planned = job.planRevision === job.rev && !job.planning;
+  if (planned) loadPlan(job);
+}
+
+// Part, fixtures and features only change when setups do.
+async function loadGeometry(job) {
+  const key = JSON.stringify(job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures]));
+  if (key === S.sceneKey) return;
+  S.sceneKey = key;
+  viewport.clearSetups(job.setups.map((s) => s.id));
+  for (const setup of job.setups) viewport.placeSetup(setup.id, setup);
+  const rev = job.rev;
+  await Promise.all(job.setups.map(async (setup) => {
+    try {
+      const [part, fixtures, features] = await Promise.all([
+        api.mesh(job.jobId, 'part', setup.id), api.mesh(job.jobId, 'fixtures', setup.id).catch(() => null),
+        api.features(job.jobId, setup.id)]);
+      if (S.job?.jobId !== job.jobId) return;
+      await viewport.setPart(setup.id, part);
+      if (fixtures) await viewport.setFixtures(setup.id, fixtures);
+      S.features.set(setup.id, features);
+    } catch (error) {
+      if (error.status !== 409 && error.status !== 425) console.warn('geometry', setup.id, error);
+    }
+  }));
+  if (S.firstView !== job.jobId) { S.firstView = job.jobId; viewport.home(false); }
+  viewport.layoutMachine();
+  if (S.job?.rev === rev) renderInspector();
+}
+
+async function loadPlan(job) {
+  const key = `${job.jobId}:${job.rev}`;
+  if (key === S.planKey) return;
+  S.planKey = key;
+  S.controller?.abort();
+  const controller = S.controller = new AbortController();
+  const {signal} = controller;
+  const setups = job.setups.map((s) => s.id);
+  await Promise.all(setups.map(async (id) => {
+    try {
+      const ops = await api.toolpaths(job.jobId, id, job.rev, signal);
+      if (!signal.aborted) viewport.setPaths(id, ops);
+    } catch (error) { if (!signal.aborted && error.status !== 409) console.warn('toolpaths', id, error); }
+  }));
+  if (signal.aborted) return;
+  rebuildTimeline();
+  const volumes = new Map();
+  await loadSimulations(api.simUrl.bind(null, job.jobId), job.rev, setups,
+    (id, timeline) => {
+      if (signal.aborted) return;
+      S.sims.set(id, {timeline, rev:job.rev});
+      viewport.setTimeline(id, timeline);
+      rebuildTimeline();
+    },
+    async (id, metadata, decoded) => {
+      if (signal.aborted || !viewport.canRenderVolume) return;
+      await viewport.setVolume(id, metadata, decoded, signal);
+      volumes.set(id, viewport.setups.get(id).volume);
+      S.volumes = volumes;
+      rebuildTimeline();
+    }, signal);
+}
+
+function rebuildTimeline() {
+  const doc = S.doc;
+  if (!doc) return;
+  const sims = new Map([...S.sims].filter(([, v]) => v.rev === S.job.rev));
+  const timeline = Timeline.fromDocument(doc, sims);
+  if (S.volumes.size) timeline.measure(S.volumes);
+  S.timeline = timeline;
+  for (const setup of timeline.setups) {
+    const layer = viewport.setups.get(setup.id)?.paths;
+    layer?.setTimes(new Map(timeline.spans.filter((s) => s.setup === setup.id).map((s) => [s.op, {t0:s.local0, t1:s.local1}])));
+  }
+  scrubber.build(timeline, doc.ops);
+  if (S.firstPlan && timeline.total > 0 && sims.size) {
+    // Open mid-job, so the first view shows stock, part and a toolpath at once.
+    S.firstPlan = false;
+    const span = timeline.spans[Math.min(timeline.spans.length-1, Math.floor(timeline.spans.length*.35))];
+    S.selected ??= span.op;
+    seek(span.t0 + (span.t1-span.t0)*.45);
+    renderInspector();
+    return;
+  }
+  seek(Math.min(S.t, timeline.total));
+}
+
+// ---------- the clock ----------
+
+function seek(t) {
+  const tl = S.timeline;
+  S.t = Math.max(0, Math.min(tl.total, t));
+  const at = tl.at(S.t);
+  const previous = S.current;
+  if (at) {
+    S.current = at.span.op;
+    viewport.setPlayhead(at.setup, at.local, at.span.op);
+  }
+  const op = S.doc?.ops.get(S.current);
+  scrubber.sync(S.t, {label:op ? `${op.n} · ${op.name}` : '', playing:S.playing});
+  if (S.current !== previous) {
+    const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
+    if (selectedIsOp && S.selected) S.selected = S.current;
+    renderTree();
+    if (selectedIsOp && S.selected) renderInspector();
+  }
+}
+
+function togglePlay() {
+  const tl = S.timeline;
+  if (!tl.total) return;
+  if (!S.playing && S.t >= tl.total-1e-6) seek(0);
+  S.playing = !S.playing;
+  closeCard();
+  viewport.undive();
+  seek(S.t);
+}
+
+viewport.addEventListener('tick', ({detail:{dt}}) => {
+  if (!S.playing) return;
+  const at = S.timeline.at(S.t);
+  if (!at) { S.playing = false; return; }
+  const span = at.span, dur = span.t1-span.t0;
+  // Each toolpath plays in a few seconds, longer ones a little longer.
+  const rate = dur/(2.2+Math.sqrt(dur)/6);
+  let t = S.t + dt*rate;
+  if (t >= span.t1 && at.index < S.timeline.spans.length-1) t = Math.max(t, S.timeline.spans[at.index+1].t0);
+  if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
+  seek(t);
+});
+
+// ---------- selection ----------
+
+function select(id) {
+  closeCard();
+  S.selected = id;
+  const op = S.doc.ops.get(id);
+  if (op) {
+    S.playing = false;
+    const span = S.timeline.span(id);
+    if (span) seek(span.t0);
+    else {
+      const setup = S.doc.opSetup.get(id);
+      if (setup !== viewport.active) viewport.activate(setup, true);
+    }
+    const faces = targetFaces(op);
+    viewport.dive(faces);
+  } else {
+    viewport.undive();
+    const entity = findEntity(S.doc, id);
+    if (entity?.type === 'fixture' || entity?.type === 'setup') {
+      const setupId = id.split(':')[1];
+      const span = S.timeline.spans.find((s) => s.setup === setupId);
+      if (span && viewport.active !== setupId) seek(span.t0);
+      else if (viewport.active !== setupId) viewport.activate(setupId, true);
+    }
+  }
+  renderTree();
+  renderInspector();
+}
+
+function targetFaces(op) {
+  const setup = S.doc.opSetup.get(op.id);
+  const features = S.features.get(setup) ?? [];
+  const byId = new Map(features.map((f) => [f.id, f]));
+  const faces = new Set(op.targets?.faces ?? []);
+  for (const id of op.targets?.features ?? []) for (const f of byId.get(id)?.faces ?? []) faces.add(f);
+  return [...faces];
+}
+
+function renderTree() {
+  if (!S.doc) return;
+  const done = new Set();
+  for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
+  tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total});
+}
+
+function renderInspector() {
+  if (!S.doc || !S.selected) { inspector.close(); return; }
+  const op = S.doc.ops.get(S.selected);
+  const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+  if (op) return inspector.showOp(ctx, op);
+  const entity = findEntity(S.doc, S.selected);
+  if (entity) inspector.showEntity(ctx, entity);
+  else inspector.close();
+}
+
+// ---------- status ----------
+
+function renderStatus() {
+  const p = pill(S.job, {offline:S.offline});
+  const el = $('#status');
+  el.className = p.tone;
+  let text = p.text;
+  if (p.tone === 'busy' && S.phase?.rev === S.job?.rev && S.phase.pct != null) text += ` · ${Math.round(S.phase.pct)}%`;
+  el.lastElementChild.textContent = text;
+  S.pill = p;
+  $('#recheck').hidden = !rechecking(S.job);
+}
+
+$('#status').addEventListener('click', () => {
+  const p = S.pill;
+  if (!p) return;
+  if (p.retry) { void api.verify(S.jobId).then(refreshSoon); return; }
+  if (p.post) { openMenu('post'); return; }
+  const target = p.target;
+  if (target?.op) select(target.op);
+  else if (!S.job) showStart();
+});
+
+// ---------- edits ----------
+
+let queue = Promise.resolve();
+function enqueue(label, run) {
+  queue = queue.then(async () => {
+    try {
+      const result = await run(S.jobId);
+      if (result?.job) apply(result.job);
+      else refreshSoon(0);
+      return result;
+    } catch (error) {
+      if (error.status === 409) { await refresh(); toast('The job changed. Showing the latest version.'); }
+      else if (error.status === 425) { refreshSoon(400); toast('Still planning. Try again in a moment.'); }
+      else { toast(error.message || `${label} failed`, true); refreshSoon(0); }
+    }
+  });
+  return queue;
+}
+
+function edit(target, field, value, reset) {
+  if (!field) return;
+  if (target.type === 'toolpath') {
+    const op = target.op;
+    let body;
+    if (field.native === 'tool' || field.widget === 'tool') body = {toolId:value};
+    else if (reset || value?.source === 'calc') body = {reset:[field.key]};
+    else body = {params:{[field.key]:value}};
+    enqueue(`Change ${field.label}`, (id) => api.editOp(id, op.id, body));
+    return;
+  }
+  const write = field.write;
+  if (!write) return;
+  const clear = reset || value?.source === 'calc';
+  if (write.route === 'settings') {
+    enqueue(`Change ${field.label}`, (id) => api.settings(id, set({}, write.path, clear ? null : value)));
+  } else if (write.route === 'fixtures') {
+    const body = structuredClone(S.job.fixtures ?? {items:[]});
+    if (clear) {
+      const keys = write.path.split('.');
+      const parent = keys.slice(0,-1).reduce((o, k) => o?.[k], body);
+      if (parent) delete parent[keys.at(-1)];
+    } else set(body, write.path, value);
+    enqueue(`Change ${field.label}`, (id) => api.fixtures(id, body));
+  }
+}
+
+function action(target, name, data) {
+  if (target.type !== 'toolpath') return;
+  const op = target.op;
+  if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
+  else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
+    const result = await api.duplicateOp(id, op.id);
+    if (result?.op) S.selected = result.op.id ?? result.op;
+    return result;
+  });
+  else if (name === 'delete') {
+    S.selected = null;
+    enqueue('Delete', (id) => api.deleteOp(id, op.id));
+  } else if (name === 'patch') {
+    const patch = op.refusal?.actions?.[Number(data.index)]?.patch;
+    if (patch) enqueue(op.refusal.actions[Number(data.index)].label, (id) => api.editOp(id, op.id, patch));
+  }
+}
+
+$('#undo').addEventListener('click', () => enqueue('Undo', (id) => api.history(id, 'undo')));
+$('#redo').addEventListener('click', () => enqueue('Redo', (id) => api.history(id, 'redo')));
+$('#rfold').addEventListener('click', () => {
+  const folded = $('#right').classList.toggle('fold');
+  $('#rfold').setAttribute('aria-expanded', String(!folded));
+});
+
+// ---------- the part: hover, lens and the feature card ----------
+
+function featureAt(hit) {
+  const features = S.features.get(viewport.active) ?? [];
+  if (!hit?.face) return null;
+  const owners = features.filter((f) => f.faces?.includes(hit.face));
+  const generic = (f) => S.manifest.feature(f.kind)?.generic ? 1 : 0;
+  owners.sort((a, b) => generic(a) - generic(b) || (a.faces.length - b.faces.length));
+  return owners[0] ?? null;
+}
+
+function featureById(id) {
+  for (const list of S.features.values()) {
+    const f = list.find((x) => x.id === id);
+    if (f) return f;
+  }
+  return null;
+}
+
+viewport.addEventListener('hover', ({detail}) => {
+  const lens = $('#lens');
+  if (!detail || card.open) {
+    lens.hidden = true;
+    if (S.hover) { S.hover = null; viewport.setHighlight(S.card?.faces ?? []); }
+    return;
+  }
+  const hit = viewport.pick(detail.x, detail.y);
+  const feature = featureAt(hit);
+  if (feature?.id !== S.hover?.id) {
+    S.hover = feature;
+    viewport.setHighlight(S.card?.faces ?? [], viewport.layers.lens ? [] : feature?.faces ?? []);
+    viewport.canvas.style.cursor = feature ? 'pointer' : 'grab';
+  }
+  const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
+  if (left == null) { lens.hidden = true; return; }
+  const r = viewport.canvas.getBoundingClientRect();
+  lens.hidden = false;
+  lens.className = left > .05 ? 'left' : '';
+  lens.innerHTML = left > .05 ? `<b>${left.toFixed(1)} mm</b> of stock left` : 'Finished surface';
+  lens.style.left = `${detail.x - r.left + 16}px`;
+  lens.style.top = `${detail.y - r.top + 14}px`;
+});
+
+viewport.addEventListener('click', ({detail}) => {
+  const hit = viewport.pick(detail.x, detail.y);
+  const feature = featureAt(hit);
+  if (feature) openFeature(feature, hit.point);
+  else { closeCard(); viewport.undive(); }
+});
+
+function featureCentre(feature) {
+  const s = viewport.setups.get(viewport.active);
+  const box = {min:null, max:null};
+  for (const id of feature.faces ?? []) {
+    const m = viewport.faceMesh(s, id);
+    if (!m) continue;
+    m.geometry.computeBoundingBox();
+    const b = m.geometry.boundingBox;
+    box.min = box.min ? box.min.min(b.min.clone()) : b.min.clone();
+    box.max = box.max ? box.max.max(b.max.clone()) : b.max.clone();
+  }
+  return box.min ? box.min.clone().add(box.max).multiplyScalar(.5) : null;
+}
+
+function openFeature(feature, point) {
+  if (!feature) return;
+  const setupId = [...S.features].find(([, list]) => list.includes(feature))?.[0] ?? viewport.active;
+  if (setupId !== viewport.active) viewport.activate(setupId, true);
+  const anchor = point ?? featureCentre(feature);
+  if (!anchor) return;
+  const {name, dims} = featureLabel(S.manifest, feature);
+  const by = machinedBy(S.job, feature);
+  const options = machineFeature(S.manifest, S.job, S.features.get(setupId) ?? [], feature, setupId);
+  S.card = {feature, faces:feature.faces ?? [], options, setup:setupId};
+  let html = `<h3>${h(name)}</h3><div class="dim">${h(dims || ' ')}</div>`;
+  if (by.length) {
+    html += `<span class="label">Machined by</span>` + by.map(({op}) => `<button class="opt" data-pick="go" data-op="${h(op.id)}">
+      <span class="n">${h(op.n)}</span><span><b>${h(op.name)}</b><small>${h(op.toolDescription ?? '')}</small></span></button>`).join('');
+  } else html += `<div class="none">Not machined yet. Pick a way to cut it:</div>`;
+  const {suggested, others} = options;
+  if (suggested.length) html += (by.length ? '<span class="label">Add a toolpath</span>' : '') + suggested.map(optionButton).join('');
+  if (others.length) html += `<details${suggested.length || by.length ? '' : ' open'}><summary>${suggested.length ? 'Other toolpaths' : 'Choose a toolpath'}</summary>${others.map(optionButton).join('')}</details>`;
+  html += `<div class="foot">Adding plans it right away. Undo takes it back.</div>`;
+  card.show(anchor, html);
+  viewport.setHighlight(S.card.faces);
+  $('#lens').hidden = true;
+}
+
+function closeCard() {
+  if (card.close()) { S.card = null; viewport.setHighlight([]); }
+}
+
+function cardPick(kind, data) {
+  if (kind === 'go') { closeCard(); select(data.op); return; }
+  if (kind === 'add') {
+    const all = [...S.card.options.suggested, ...S.card.options.others];
+    const proposal = all.find((p) => p.id === data.id);
+    if (!proposal) return;
+    closeCard();
+    for (const command of proposal.commands) {
+      enqueue(`Add ${proposal.label}`, async (id) => {
+        const result = await api.addOp(id, command.body);
+        const added = result?.op?.id ?? result?.op;
+        if (added) { S.selected = added; S.fresh = added; }
+        return result;
+      });
+    }
+  }
+}
+
+// ---------- layers, views, keys ----------
+
+function renderLayers() {
+  $('#layers').innerHTML = S.manifest.layers.filter((l) => l.id !== 'part').map((l) =>
+    `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>`).join('');
+}
+
+$('#layers').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const on = b.getAttribute('aria-pressed') !== 'true';
+  b.setAttribute('aria-pressed', String(on));
+  viewport.setLayer(b.dataset.layer, on);
+  if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
+});
+
+$('#viewsw').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  $$('#viewsw button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  viewport.undive();
+  viewport.setView(b.dataset.view);
+});
+
+$('#locksw').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  $$('#locksw button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  viewport.setLock(b.dataset.lock);
+});
+
+$('#home').addEventListener('click', () => viewport.home());
+$('#fit').addEventListener('click', () => viewport.fit());
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input,select,textarea,#track')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
+  if (e.target.closest('button')) return;
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'Escape') { if (!closeCard()) closeMenu(); }
+  else if (e.key === 'f') viewport.fit();
+});
+
+// ---------- menus ----------
+
+function openMenu(name) {
+  S.menu = name;
+  $('#menu').hidden = false;
+  renderMenu();
+}
+function closeMenu() { $('#menu').hidden = true; S.menu = null; }
+
+function renderMenu() {
+  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post});
+}
+
+$('#postbtn').addEventListener('click', () => S.menu === 'post' ? closeMenu() : openMenu('post'));
+$('#openbtn').addEventListener('click', () => { closeMenu(); showStart(); });
+$('#menu').addEventListener('change', (e) => {
+  if (e.target.dataset.menu === 'post') enqueue('Change post', (id) => api.settings(id, {post:e.target.value}));
+});
+$('#menu').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-menu]');
+  if (!b) return;
+  if (b.dataset.menu === 'run-post') {
+    const job = S.job;
+    const entry = S.manifest.library('posts').find((p) => p.id === job.settings.post);
+    const defaults = Object.fromEntries(Object.entries(entry?.optionsSchema?.properties ?? {})
+      .filter(([, p]) => p.default !== undefined).map(([k, p]) => [k, p.default]));
+    S.post = {busy:true};
+    renderMenu();
+    try {
+      const result = await api.post(job.jobId, {programNumber:'O1001', fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
+        split:'perSetup', post:job.settings.post, options:defaults});
+      S.post = {result};
+    } catch (error) {
+      S.post = {error:error.message};
+    }
+    renderMenu();
+  } else if (b.dataset.menu === 'save') {
+    const text = await api.saveFile(S.jobId);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
+    a.download = `${S.job.file.name.replace(/\.(step|stp)$/i, '')}.chipwise.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+});
+
+// ---------- start screen ----------
+
+$('#samples').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sample]');
+  if (b) create(b.dataset.sample);
+});
+$('#pick').addEventListener('click', () => $('#file-input').click());
+$('#file-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) create(f); });
+const drop = $('#drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  const f = e.dataTransfer.files?.[0];
+  if (f) create(f);
+});
+$('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
+
+if (innerWidth < 760) { $('#left').classList.add('fold'); $('#lfold').setAttribute('aria-expanded','false'); }
+window.__workbench = {S, viewport, select, seek, openFeature, featureById};
+boot();

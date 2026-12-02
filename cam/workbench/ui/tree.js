@@ -1,0 +1,63 @@
+// The left pane: job-level rows (stock, machine), then each setup with its
+// own workholding row and its toolpaths. Setups collapse.
+import { $, clock, h } from '../format.js';
+
+export class Tree {
+  constructor(pane, {onSelect, onSetup}) {
+    this.pane = pane;
+    this.list = $('#tree', pane);
+    this.shut = new Set();
+    this.list.addEventListener('click', (e) => {
+      const setup = e.target.closest('.setup');
+      if (setup) {
+        const id = setup.dataset.setup;
+        if (this.shut.has(id)) this.shut.delete(id); else this.shut.add(id);
+        setup.setAttribute('aria-expanded', String(!this.shut.has(id)));
+        setup.nextElementSibling.classList.toggle('shut', this.shut.has(id));
+        onSetup?.(id);
+        return;
+      }
+      const row = e.target.closest('[data-select]');
+      if (row) onSelect(row.dataset.select, row.dataset.type);
+    });
+    $('#lfold').addEventListener('click', () => {
+      const folded = pane.classList.toggle('fold');
+      $('#lfold').setAttribute('aria-expanded', String(!folded));
+    });
+  }
+
+  render(doc, {selected, current, done, total}) {
+    const ent = (e, amber) => `<button class="ent${selected === e.id ? ' on' : ''}" data-select="${h(e.id)}" data-type="${h(e.type)}">
+      <i${amber ? ' class="amber"' : ''}></i><span class="fade"><b>${h(e.label)}</b><small>${h(e.summary || '')}</small></span></button>`;
+    let out = ent(doc.stock, true) + ent(doc.machine);
+    for (const setup of doc.setups) {
+      const shut = this.shut.has(setup.id);
+      out += `<button class="setup" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
+        <span class="sq">S${setup.index+1}</span><span class="label t fade">Setup ${setup.index+1} · ${h(setup.name)}</span>
+        <span class="num fade">${clock(setup.time)}</span>
+        <svg class="fade" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+        <div class="kids${shut ? ' shut' : ''}"><div>${ent(setup.fixture)}${setup.ops.map((op) => opRow(op, {selected, current, done})).join('')}</div></div>`;
+    }
+    this.list.innerHTML = out;
+    $('#total').textContent = total ? clock(total) : '';
+    // Follow the playhead only when the current row changes, so a re-render
+    // never pulls the job rows out of view under the reader.
+    const on = current ?? selected;
+    if (on !== this.followed) {
+      this.followed = on;
+      this.list.querySelector('.op.on')?.scrollIntoView({block:'nearest'});
+    }
+  }
+}
+
+function opRow(op, {selected, current, done}) {
+  const off = op.enabled === false;
+  const refused = !off && (op.refusal || op.status === 'refused' || op.status === 'unavailable');
+  const cls = ['op', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : ''];
+  const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
+  const sub = refused ? `<small class="why">${h(op.refusal?.title ?? op.reason ?? 'No toolpath')}</small>`
+    : `<small>${op.toolNumber != null ? `T${h(op.toolNumber)} · ` : ''}${h(op.toolDescription ?? '')}</small>`;
+  return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}">
+    <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>
+    <span class="num fade">${off ? 'off' : time ? clock(time) : ''}</span></button>`;
+}

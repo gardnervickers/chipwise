@@ -41,6 +41,8 @@ use crate::{
 mod auto_index;
 #[path = "next.rs"]
 mod next;
+#[path = "workbench.rs"]
+mod workbench;
 
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
@@ -120,6 +122,7 @@ fn router_for(app: Arc<App>) -> Router {
         .route("/api/posts", get(|| async { library("posts") }))
         .merge(crate::lab::router()) // WP-07 Lab
         .merge(next::router())
+        .merge(workbench::router())
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), log_api_errors))

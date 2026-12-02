@@ -1,0 +1,161 @@
+// Contracts: the document, job clock, status and proposals read only what
+// the manifest and the snapshot carry.
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { Manifest } from '../contracts/manifest.js';
+import { buildDocument, findEntity } from '../contracts/document.js';
+import { Timeline } from '../contracts/timeline.js';
+import { issues, pill, rechecking } from '../contracts/status.js';
+import { featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
+import { clock, template } from '../format.js';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+const manifest = new Manifest({
+  toolpathKinds: [
+    {id:'k1', name:'Spiral', schema:{fields:[{key:'a', tier:'essential'}, {key:'b', tier:'hidden'}]}},
+    {id:'k2', name:'Contour', schema:{fields:[]}},
+    {id:'k3', name:'Wrapped', available:false, reason:'Needs a rotary axis.'},
+  ],
+  featureKinds: [
+    {id:'f1', label:'Bore', dimensions:'Ø{dia} · {depth} deep', address:'features', generic:false},
+    {id:'f2', label:'Flat', dimensions:'', address:'faces', generic:true},
+    {id:'f3', label:'Corner', dimensions:'', address:'edges', generic:true},
+  ],
+  entityKinds: {
+    stock: {label:'Stock', summary:'{size.0} × {size.1} mm · {material}', fields:[
+      {key:'material', read:'material', library:'materials'},
+    ]},
+    machine: {label:'Machine', summary:'{profile}', fields:[{key:'profile', read:'machine.profileId', choices:[{value:'m1', label:'Mill one'}]}]},
+    fixture: {label:'Fixture', summary:'{kind}', fields:[{key:'kind', read:'workholding.value', choices:[{value:'vise', label:'Vise'}]}]},
+    setup: {label:'Setup', fields:[]},
+  },
+  libraries: {materials:[{id:'al', name:'Aluminium 6061'}]},
+});
+
+function job(extra = {}) {
+  return {
+    rev: 4, planRevision: 4, planning: false, programEmpty: false,
+    settings: {material:'al', machine:{profileId:'m1'}},
+    setups: [
+      {id:'s1', name:'Top', stockSize:[50, 40, 20], workholding:{value:'vise'}, playbackTime:30, ops:[
+        {id:'a', kind:'k1', name:'Spiral', playbackTime:10, targets:{features:['h1']}},
+        {id:'b', kind:'k2', name:'Contour', enabled:false, playbackTime:5, targets:{faces:[7]}},
+        {id:'c', kind:'k2', name:'Contour', playbackTime:20, targets:{faces:[3]}},
+      ]},
+      {id:'s2', name:'Bottom', workholding:{value:'vise'}, ops:[
+        {id:'d', kind:'k2', name:'Contour', playbackTime:6, refusal:{title:'Tool too long'}},
+      ]},
+    ],
+    readiness: {state:'ready', blockers:[], notes:[]},
+    verification: {pct:100, current:true},
+    ...extra,
+  };
+}
+
+test('format helpers', () => {
+  assert.equal(clock(65), '1:05');
+  assert.equal(clock(3725), '1:02:05');
+  assert.equal(template('Ø{dia} · {depth} deep', {dia:6}), 'Ø6');
+  assert.equal(template('{a.0} × {a.1}', {a:[1.25, 2]}), '1.3 × 2');
+});
+
+test('manifest hides hidden fields and explains unavailable kinds', () => {
+  assert.deepEqual(manifest.fields('k1').map((f) => f.key), ['a']);
+  assert.equal(manifest.availability('k3').available, false);
+  assert.match(manifest.availability('k3').why, /rotary/);
+  assert.equal(manifest.availability('nope').available, false);
+  assert.equal(manifest.feature('unknown_kind').label, 'Unknown kind');
+});
+
+test('document builds entities with labelled summaries', () => {
+  const doc = buildDocument(manifest, job());
+  assert.equal(doc.stock.summary, '50 × 40 mm · Aluminium 6061');
+  assert.equal(doc.machine.summary, 'Mill one');
+  assert.equal(doc.setups.length, 2);
+  assert.equal(doc.setups[0].fixture.summary, 'Vise');
+  assert.equal(doc.opSetup.get('d'), 's2');
+  assert.equal(findEntity(doc, 'fixture:s2'), doc.setups[1].fixture);
+  assert.equal(findEntity(doc, 'stock'), doc.stock);
+});
+
+test('job clock lays setups end to end and skips switched-off ops', () => {
+  const clock = Timeline.fromDocument(buildDocument(manifest, job()));
+  assert.deepEqual(clock.spans.map((s) => [s.op, s.t0, s.t1]), [['a', 0, 10], ['c', 10, 30], ['d', 30, 36]]);
+  assert.equal(clock.total, 36);
+  assert.equal(clock.at(31).setup, 's2');
+  assert.equal(clock.at(31).local, 1);
+  assert.equal(clock.index(-5), 0);
+  assert.equal(clock.stillToGo(0), null);
+});
+
+test('job clock prefers simulation timing and measures removal', () => {
+  const sims = new Map([['s1', {timeline:{total:40, ops:[{id:'a', t0:0, t1:15}, {id:'c', t0:15, t1:40}]}}]]);
+  const clock = Timeline.fromDocument(buildDocument(manifest, job()), sims);
+  assert.equal(clock.total, 46);
+  const volume = (amounts, left) => ({removedBetween: (iv) => iv.map((_, k) => amounts[k]), remaining: () => left});
+  clock.measure(new Map([['s1', volume([300, 100], 50)], ['s2', volume([100], 10)]]));
+  assert.equal(clock.measured, true);
+  assert.equal(clock.toRemove, 500);
+  assert.equal(clock.stillToGo(0), 1);
+  assert.equal(clock.stillToGo(40), 0.2);
+  assert.equal(clock.stillToGo(46), 0);
+});
+
+test('status pill shows the worst open issue without gating on verification', () => {
+  assert.equal(pill(job()).text, 'Ready to post');
+  assert.equal(pill(job({planRevision:3})).tone, 'busy');
+  const blocked = job({readiness:{state:'blocked', blockers:[{text:'Stock too small', target:{entity:'stock'}}, {text:'x'}]}});
+  assert.equal(pill(blocked).text, 'Stock too small (+1 more)');
+  assert.equal(pill(job({verification:{error:'boom'}})).retry, true);
+  assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
+  assert.equal(rechecking(job()), false);
+  assert.deepEqual(issues(job()).map((i) => i.target), [{op:'d'}]);
+});
+
+test('proposals address features the way the manifest says', () => {
+  assert.deepEqual(featureTargets(manifest, {id:'h1', kind:'f1', faces:[1]}), {features:['h1']});
+  assert.deepEqual(featureTargets(manifest, {id:'x', kind:'f2', faces:[3, 4]}), {faces:[3, 4]});
+  assert.deepEqual(featureTargets(manifest, {id:'e9', kind:'f3', faces:[5]}), {edges:['e9']});
+  assert.deepEqual(machinedBy(job(), {id:'x', kind:'f2', faces:[3]}).map((m) => m.op.id), ['c']);
+  const features = [{id:'h1', kind:'f1', faces:[1]}, {id:'h2', kind:'f1', faces:[2]}];
+  const {suggested, others} = machineFeature(manifest, job(), features, features[1], 's1');
+  assert.deepEqual(suggested.map((p) => p.kind), ['k1']);
+  assert.deepEqual(suggested[0].commands, [{route:'addOp', body:{kind:'k1', setup:'s1', targets:{features:['h2']}}}]);
+  const off = others.find((p) => p.kind === 'k3');
+  assert.equal(off.available, false);
+});
+
+// The hard rule: the workbench draws whatever the manifest describes and
+// never branches on a toolpath, feature or fixture kind id.
+test('workbench code names no kind ids', () => {
+  const kindsFile = join(root, '../web-next/tests/fixtures/operation-kinds.json');
+  const ids = new Set(['face', 'edge', 'hole', 'pocket', 'slot', 'boss', 'chamfer', 'fillet', 'vise', 'clamps', 'plate']);
+  try {
+    const kinds = JSON.parse(readFileSync(kindsFile, 'utf8'));
+    for (const k of kinds.kinds ?? kinds) if (k?.id) ids.add(k.id);
+  } catch { /* the fixture moves with the old UI */ }
+  const files = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (['vendor', 'tests'].includes(name)) continue;
+      if (statSync(path).isDirectory()) walk(path);
+      else if (name.endsWith('.js')) files.push(path);
+    }
+  };
+  walk(root);
+  const offenders = [];
+  for (const file of files) {
+    if (file.endsWith('sim.js')) continue; // tool shapes, not kinds
+    const text = readFileSync(file, 'utf8');
+    for (const [, id] of text.matchAll(/['"`]([a-z_]+)['"`]/g)) {
+      if (ids.has(id)) offenders.push(`${relative(root, file)}: '${id}'`);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});

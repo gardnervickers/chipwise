@@ -1,0 +1,88 @@
+// One control per field, drawn from its schema. A field with a widget uses
+// that widget; every other field renders from its type.
+import { h, num } from '../format.js';
+
+// Until the spec ships `widget`, the tool picker is the one field whose schema
+// type ("panel") cannot render on its own.
+export function widgetOf(field) {
+  if (field.widget) return field.widget;
+  if (field.type === 'panel' && field.native === 'tool') return 'tool';
+  return null;
+}
+
+export function stateOf(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && ('value' in raw || 'source' in raw)) return raw;
+  return {value:raw};
+}
+
+function options(field, manifest, current) {
+  const list = field.library ? manifest.library(field.library).map((r) => ({value:r.id, label:r.name})) : field.choices ?? [];
+  if (current != null && current !== '' && !list.some((o) => o.value === current)) list.unshift({value:current, label:String(current)});
+  return list;
+}
+
+const visible = (field, values) => !field.visibleWhen || [field.visibleWhen.in].flat().includes(values[field.visibleWhen.key]);
+
+export function renderFields(fields, values, ctx) {
+  const shown = fields.filter((f) => visible(f, Object.fromEntries(Object.entries(values).map(([k,v]) => [k, stateOf(v).value]))));
+  return shown.map((f) => renderField(f, stateOf(values[f.key]), ctx)).join('');
+}
+
+export function renderField(field, state, ctx) {
+  const id = `f-${ctx.scope}-${field.key}`;
+  const value = state.value;
+  const editable = field.editable !== false && !ctx.readOnly;
+  const unit = field.unit || state.unit || '';
+  const override = state.source === 'override';
+  const invalid = state.valid === false;
+  const widget = widgetOf(field);
+  const cls = ['fld', field.wide || widget || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18 ? 'wide' : '',
+    override ? 'override' : '', invalid ? 'invalid' : ''].filter(Boolean).join(' ');
+  let control;
+  if (widget && ctx.widgets?.[widget]) control = ctx.widgets[widget](field, state, {id, editable});
+  else if (field.type === 'bool') {
+    return `<div class="${cls} wide"><label class="check"><input type="checkbox" id="${id}" data-field="${h(field.key)}" ${value ? 'checked' : ''} ${editable ? '' : 'disabled'}> ${h(field.label)}</label>${extras(field, state, unit)}</div>`;
+  } else if (field.type === 'choice' || field.library) {
+    const list = options(field, ctx.manifest, value);
+    control = `<select id="${id}" data-field="${h(field.key)}" ${editable ? '' : 'disabled'}>${list.map((o) =>
+      `<option value="${h(o.value)}" ${o.value === value ? 'selected' : ''}>${h(o.label)}</option>`).join('')}</select>`;
+  } else if (field.type === 'number') {
+    const shown = value == null ? '' : num(value, 3);
+    const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
+    control = `<div class="box${unit ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
+      value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${unit ? `<span class="u">${h(unit)}</span>` : ''}</div>`;
+  } else {
+    const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    control = `<input type="text" id="${id}" data-field="${h(field.key)}" data-kind="${field.type === 'compound' ? 'json' : 'text'}"
+      value="${h(text)}" ${editable ? '' : 'disabled'}>`;
+  }
+  return `<div class="${cls}"><label for="${id}" title="${h(field.label)}">${h(field.label)}${field.scope === 'job' && ctx.setupScoped ? ' <span class="note">· all setups</span>' : ''}</label>${control}${extras(field, state, unit)}</div>`;
+}
+
+function extras(field, state, unit) {
+  let out = '';
+  if (state.valid === false) {
+    out += `<div class="msg">${h(state.message || 'This value is not valid.')}${state.suggested != null
+      ? ` <button class="link" data-suggest="${h(field.key)}" data-value="${h(state.suggested)}">Use ${h(num(state.suggested,3))}</button>` : ''}</div>`;
+  }
+  if (state.source === 'override') {
+    out += `<button class="reset link" data-reset="${h(field.key)}">${state.calc != null ? `Reset to ${h(num(state.calc,3))}${unit ? ' '+h(unit) : ''}` : 'Reset'}</button>`;
+  }
+  return out;
+}
+
+// Reads a control back into a typed value for its field.
+export function readField(field, element) {
+  if (element.type === 'checkbox') return element.checked;
+  const raw = element.value.trim();
+  if (field.type === 'number') {
+    if (raw === '') return {source:'calc'};
+    const n = Number(raw.replace(',', '.'));
+    return Number.isFinite(n) ? n : raw;
+  }
+  if (element.dataset.kind === 'json') {
+    if (raw === '') return null;
+    try { return JSON.parse(raw); } catch { return raw; }
+  }
+  return raw;
+}

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chipwise</title>
+  <link rel="stylesheet" href="./workbench.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+<div id="app">
+  <canvas id="gl" tabindex="0" aria-label="3D view of the part, stock and workholding. Drag to rotate, right-drag to pan, scroll to zoom, click a feature to machine it."></canvas>
+  <svg id="tether" aria-hidden="true"><line id="tl" x1="0" y1="0" x2="0" y2="0" visibility="hidden"/><circle id="tc" r="5" visibility="hidden"/></svg>
+
+  <header id="top" class="pane">
+    <svg id="mark" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="#dff0ff"/><path d="M7 18.5 12 7.5h3l-2.2 5h4.4l-1.3 3h-4.4l-1.3 3z" fill="#0f2647"/></svg>
+    <span id="file">Chipwise</span>
+    <button id="status" aria-live="polite"><i></i><span>Open a part</span></button>
+    <span id="recheck" hidden><i></i>Re-checking</span>
+    <span id="topacts">
+      <button class="ico" id="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M2.5 7h7a4 4 0 0 1 0 8H8"/></svg></button>
+      <button class="ico" id="redo" aria-label="Redo" title="Redo"><svg viewBox="0 0 16 16"><path d="M10.5 4l3 3-3 3M13.5 7h-7a4 4 0 0 0 0 8H8"/></svg></button>
+      <button class="ico" id="postbtn" aria-label="Post G-code" title="Post G-code"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg></button>
+      <button class="ico" id="openbtn" aria-label="Open another part" title="Open another part"><svg viewBox="0 0 16 16"><path d="M2.5 5V3.5h4l1.5 1.5h5.5v8h-11zM2.5 7h11"/></svg></button>
+    </span>
+  </header>
+  <div id="menu" class="pane menu" hidden></div>
+
+  <aside id="left" class="pane" aria-label="Setups and toolpaths">
+    <div class="inner">
+      <div class="phead">
+        <button class="ico" id="lfold" aria-label="Collapse setups and toolpaths" aria-expanded="true"><svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
+        <h2 class="fade">Setups and toolpaths</h2>
+        <span class="num fade" id="total"></span>
+      </div>
+      <div id="tree"></div>
+      <div id="hint" class="fade"><span>Click any feature on the part to machine it.</span></div>
+    </div>
+  </aside>
+
+  <aside id="right" class="pane shut" aria-label="Settings">
+    <div class="inner">
+      <div class="phead">
+        <button class="ico" id="rfold" aria-label="Collapse settings" aria-expanded="true"><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
+        <h2 class="fade" id="rtitle"></h2>
+        <span class="num fade" id="rtime"></span>
+      </div>
+      <div id="rbody" class="fade"></div>
+    </div>
+    <div id="rside"></div>
+  </aside>
+
+  <div id="nav">
+    <div id="cube" aria-label="View cube">
+      <button data-v="top">TOP</button><button data-v="front">FRONT</button><button data-v="right">RIGHT</button>
+      <button data-v="back">BACK</button><button data-v="left">LEFT</button><button data-v="bottom">BOTTOM</button>
+    </div>
+    <div id="viewsw" class="seg" role="group" aria-label="View"><button data-view="part" aria-pressed="true">Part</button><button data-view="machine" aria-pressed="false">Machine</button></div>
+    <div id="locksw" class="seg" role="group" aria-label="Camera locked on" title="Camera locked on"><button data-lock="work" aria-pressed="true">Workpiece</button><button data-lock="tool" aria-pressed="false">Tool</button></div>
+    <div id="navbtn">
+      <button class="ico" id="home" aria-label="Home view" title="Home view"><svg viewBox="0 0 16 16"><path d="M2.5 8 8 3l5.5 5M4 7v6h8V7"/></svg></button>
+      <button class="ico" id="fit" aria-label="Fit part to view" title="Fit to view"><svg viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
+    </div>
+  </div>
+
+  <div id="lens" hidden></div>
+  <div id="card" class="pane" role="dialog" aria-label="How to machine this feature" hidden></div>
+  <div id="layers" class="pane" aria-label="Show or hide"></div>
+
+  <footer id="bar" class="pane">
+    <button id="play" aria-label="Play the job"><svg viewBox="0 0 16 16"><path id="playp" d="M4 2.5v11l9-5.5z"/></svg></button>
+    <div id="barhead"><span id="now"></span><span class="num" id="clock"></span><span class="num" id="togo"></span></div>
+    <div id="track" role="slider" tabindex="0" aria-label="Position in the job" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <svg viewBox="0 0 1000 50" preserveAspectRatio="none" aria-hidden="true"><g id="segs"></g><path id="burn" fill="rgba(245,165,36,.30)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
+      <div id="ticks"></div><div id="head"></div>
+    </div>
+  </footer>
+
+  <div id="toast" class="pane" role="status" hidden></div>
+
+  <div id="start" hidden>
+    <div class="pane">
+      <h1>Open a part</h1>
+      <p>Drop a STEP file or a saved job, or try a sample.</p>
+      <label id="drop">Drop a .step here, or <button class="link" id="pick" type="button">choose a file</button>
+        <input type="file" id="file-input" accept=".step,.stp,.json" hidden></label>
+      <div class="samples" id="samples"></div>
+      <div id="progress" hidden><i></i></div>
+      <p class="note" id="start-note"></p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

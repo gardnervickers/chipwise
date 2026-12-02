@@ -1,0 +1,107 @@
+// Transport. Every route the workbench calls is named here and nowhere else.
+const base = new URL(globalThis.document?.querySelector('meta[name="chipwise-api"]')?.content ||
+  globalThis.location?.origin || 'http://127.0.0.1/');
+export const url = (path) => new URL(path, base).href;
+const job = (id, tail = '') => `/api/jobs/${encodeURIComponent(id)}${tail}`;
+const op = (id, opId, tail = '') => job(id, `/ops/${encodeURIComponent(opId)}${tail}`);
+const query = (path, params) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null) q.set(k, v);
+  return q.size ? `${path}${path.includes('?') ? '&' : '?'}${q}` : path;
+};
+
+export class ApiError extends Error {
+  constructor(message, status = 0, details) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+const revisions = new Map();
+
+export async function request(path, { method = 'GET', body, format = 'json', signal, rev } = {}) {
+  const multipart = body instanceof FormData;
+  const headers = {};
+  if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
+  const jobId = path.match(/^\/api\/jobs\/([^/?]+)/)?.[1] || body?.jobId;
+  if (method !== 'GET' && jobId) {
+    const expected = rev ?? revisions.get(decodeURIComponent(jobId));
+    if (expected != null) headers['If-Match'] = String(expected);
+    // Edits are answered before their plan, so the next edit can replace that plan.
+    headers.Prefer = 'respond-async';
+  }
+  let response;
+  try {
+    response = await fetch(url(path), {
+      method, signal, cache: 'no-store', headers,
+      body: body === undefined || multipart ? body : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw new ApiError(`The Chipwise server is not reachable at ${base.host}`);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text, details;
+    try {
+      const payload = JSON.parse(text);
+      message = payload.message || payload.error?.message || payload.error || text;
+      details = payload.details;
+    } catch { /* plain-text error */ }
+    throw new ApiError(message || response.statusText, response.status, details);
+  }
+  if (response.status === 204) return undefined;
+  if (format === 'json') {
+    const text = await response.text();
+    return text ? JSON.parse(text) : undefined;
+  }
+  return response[format]();
+}
+
+export function decodeToolpaths({ ops }) {
+  return ops.map(({ id, segments, kinds, motions, toolAxis }) => {
+    const bytes = Uint8Array.from(atob(segments), (c) => c.charCodeAt(0));
+    return { id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis };
+  });
+}
+
+export const api = {
+  setRevision(id, rev) { if (id && rev != null) revisions.set(id, rev); },
+  create(input, saved) {
+    if (typeof input === 'string') return request('/api/jobs', { method: 'POST', body: { sample: input } });
+    if (!input) return request('/api/jobs', { method: 'POST', body: { saved } });
+    const form = new FormData();
+    form.append('file', input);
+    if (saved) form.append('saved', JSON.stringify(saved));
+    return request('/api/jobs', { method: 'POST', body: form });
+  },
+  events: (id) => new EventSource(url(job(id, '/events'))),
+  job: (id) => request(job(id)),
+  mesh: (id, what, setup, rev, signal) => request(query(job(id, '/mesh'), { what, setup, rev }), { format: 'arrayBuffer', signal }),
+  features: (id, setup, rev, signal) => request(query(job(id, '/features'), { setup, rev }), { signal }),
+  async toolpaths(id, setup, rev, signal) {
+    return decodeToolpaths(await request(query(job(id, '/toolpaths'), { setup, rev }), { signal }));
+  },
+  simUrl: (id, rev, setup, resolution) => url(query(job(id, '/sim'), { rev, setup, resolution })),
+  settings: (id, body) => request(job(id, '/settings'), { method: 'PATCH', body }),
+  fixtures: (id, body) => request(job(id, '/fixtures'), { method: 'PUT', body }),
+  addOp: (id, body) => request(job(id, '/ops'), { method: 'POST', body }),
+  editOp: (id, opId, body) => request(op(id, opId), { method: 'PATCH', body }),
+  deleteOp: (id, opId) => request(op(id, opId), { method: 'DELETE' }),
+  duplicateOp: (id, opId) => request(op(id, opId, '/duplicate'), { method: 'POST', body: {} }),
+  reorder: (id, body) => request(job(id, '/ops/reorder'), { method: 'POST', body }),
+  suggest: (id, body) => request(job(id, '/suggest'), { method: 'POST', body }),
+  addSetup: (id, body) => request(job(id, '/setups'), { method: 'POST', body }),
+  verify: (id) => request(job(id, '/verify'), { method: 'POST', body: {} }),
+  verification: (id) => request(job(id, '/verify')),
+  post: (id, body) => request(job(id, '/post'), { method: 'POST', body }),
+  sheetUrl: (id, ext, params = {}) => url(query(job(id, `/setup-sheet.${ext}`), params)),
+  saveFile: (id) => request(job(id, '/file'), { format: 'text' }),
+  restoreFile: (id, body) => request(job(id, '/file'), { method: 'PUT', body }),
+  history: (id, action) => request(`/api/${action}`, { method: 'POST', body: { jobId: id } }),
+  library: (name) => request(`/api/${name}`),
+  // Contracts served by the workbench adapters. Each returns 404 on a server
+  // that predates it, and the client falls back to building it locally.
+  manifest: () => request('/api/manifest'),
+};

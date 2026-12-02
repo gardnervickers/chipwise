@@ -1,0 +1,51 @@
+// Proposals: ranked, applicable suggestions for a selection. A proposal's
+// commands are exactly the edit the workbench would make itself.
+//
+// machine-feature runs here until the server provider exists. It ranks kinds
+// by the spec's declared targets when the manifest carries them, otherwise by
+// what this job already uses on features of the same kind. No kind id is named.
+
+// How a toolpath addresses a feature comes from the manifest: by its id, by
+// its faces, or by the edge id.
+export function featureTargets(manifest, feature) {
+  const address = manifest.feature(feature.kind)?.address ?? 'features';
+  return address === 'faces' ? {faces:feature.faces} : {[address]:[feature.id]};
+}
+
+export function machinedBy(job, feature) {
+  const out = [];
+  const faces = new Set(feature.faces ?? []);
+  for (const setup of job.setups) for (const op of setup.ops) {
+    const t = op.targets ?? {};
+    const hit = t.features?.includes(feature.id) || t.faces?.some((f) => faces.has(f)) ||
+      t.edges?.includes(feature.id);
+    if (hit) out.push({op, setup:setup.id});
+  }
+  return out;
+}
+
+export function machineFeature(manifest, job, features, feature, setupId) {
+  const kindOf = new Map(features.map((f) => [f.id, f.kind]));
+  const usage = new Map();
+  for (const setup of job.setups) for (const op of setup.ops) {
+    for (const id of op.targets?.features ?? []) {
+      if (kindOf.get(id) !== feature.kind) continue;
+      usage.set(op.kind, (usage.get(op.kind) ?? 0)+1);
+    }
+  }
+  const options = [];
+  for (const kind of manifest.kinds.values()) {
+    const {available, why} = manifest.availability(kind.id);
+    const declared = Array.isArray(kind.targets) ? kind.targets.includes(feature.kind) : null;
+    if (declared === false) continue;
+    const score = declared ? 100 : usage.get(kind.id) ?? 0;
+    options.push({
+      id:`${kind.id}:${feature.id}`, kind:kind.id, label:kind.name, available, why, score,
+      commands:[{route:'addOp', body:{kind:kind.id, setup:setupId, targets:featureTargets(manifest, feature)}}],
+    });
+  }
+  options.sort((a, b) => (b.available-a.available) || (b.score-a.score) || a.label.localeCompare(b.label));
+  const suggested = options.filter((o) => o.score > 0 && o.available);
+  const others = options.filter((o) => !suggested.includes(o));
+  return {suggested, others};
+}

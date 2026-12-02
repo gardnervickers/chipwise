@@ -1,0 +1,104 @@
+// The bottom bar: the job clock as a stock burn-down. Each toolpath gets a
+// segment (width grows with the square root of its time so short ones stay
+// visible); the amber line is material still to remove.
+import { $, $$, clock, h } from '../format.js';
+
+const W = 1000;
+
+export class Scrubber {
+  constructor(bar, {onSeek, onPlay}) {
+    this.bar = bar;
+    this.track = $('#track', bar);
+    this.layout = [];
+    $('#play', bar).addEventListener('click', onPlay);
+    let dragging = false;
+    const at = (e) => {
+      const r = this.track.getBoundingClientRect();
+      onSeek(this.timeAt(Math.max(0, Math.min(W, (e.clientX-r.left)/r.width*W))), true);
+    };
+    this.track.addEventListener('pointerdown', (e) => { dragging = true; this.track.setPointerCapture(e.pointerId); at(e); });
+    this.track.addEventListener('pointermove', (e) => { if (dragging) at(e); });
+    const stop = () => { dragging = false; };
+    this.track.addEventListener('pointerup', stop);
+    this.track.addEventListener('pointercancel', stop);
+    this.track.addEventListener('keydown', (e) => {
+      const s = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (!s || !this.timeline) return;
+      e.preventDefault();
+      onSeek(Math.max(0, Math.min(this.timeline.total, this.t + s*Math.max(1, this.timeline.total/200))), true);
+    });
+  }
+
+  build(timeline, names) {
+    this.timeline = timeline;
+    const spans = timeline.spans;
+    const empty = !spans.length;
+    $('#segs', this.bar).innerHTML = '';
+    $('#burn', this.bar).setAttribute('d', '');
+    $('#ticks', this.bar).innerHTML = '';
+    this.track.querySelector('.empty')?.remove();
+    if (empty) {
+      this.layout = [];
+      this.track.insertAdjacentHTML('beforeend', '<div class="empty">No toolpath time yet</div>');
+      return;
+    }
+    const gaps = spans.map((s, k) => k === 0 ? 0 : s.setup !== spans[k-1].setup ? 16 : 3);
+    const weights = spans.map((s) => Math.sqrt(Math.max(.5, s.t1-s.t0)));
+    const room = W - gaps.reduce((a, b) => a+b, 0), sum = weights.reduce((a, b) => a+b, 0);
+    let x = 0;
+    this.layout = spans.map((s, k) => { x += gaps[k]; const x0 = x; x += weights[k]/sum*room; return [x0, x]; });
+    const L = this.layout;
+    $('#segs', this.bar).innerHTML = spans.map((s, k) => `<rect x="${L[k][0].toFixed(1)}" y="0" width="${(L[k][1]-L[k][0]).toFixed(1)}" height="36" rx="2" fill="rgba(190,220,255,.08)"/>
+      <rect class="pf" x="${L[k][0].toFixed(1)}" y="34" width="0" height="2" fill="#dff0ff"/>`).join('');
+    if (timeline.measured && timeline.toRemove > 0) {
+      const total = timeline.toRemove;
+      let rem = total;
+      const y = (v) => (36-32*v/total).toFixed(1);
+      let d = `M${L[0][0]} 36 L${L[0][0]} ${y(rem)}`;
+      spans.forEach((s, k) => { d += ` L${L[k][0].toFixed(1)} ${y(rem)}`; rem -= s.removed ?? 0; d += ` L${L[k][1].toFixed(1)} ${y(Math.max(0, rem))}`; });
+      d += ` L${L.at(-1)[1]} 36 Z`;
+      $('#burn', this.bar).setAttribute('d', d);
+    }
+    // Label every op when they fit, otherwise every few.
+    const every = Math.max(1, Math.ceil(spans.length/28));
+    $('#ticks', this.bar).innerHTML = spans.map((s, k) => k % every ? '' :
+      `<span style="left:${((L[k][0]+L[k][1])/2/W*100).toFixed(2)}%">${h(names.get(s.op)?.n ?? k+1)}</span>`).join('');
+  }
+
+  xAt(t) {
+    const tl = this.timeline;
+    const k = tl?.index(t) ?? -1;
+    if (k < 0 || !this.layout.length) return 0;
+    const s = tl.spans[k], [x0, x1] = this.layout[k];
+    return x0 + (x1-x0)*Math.max(0, Math.min(1, (t-s.t0)/Math.max(1e-9, s.t1-s.t0)));
+  }
+
+  timeAt(x) {
+    const L = this.layout, spans = this.timeline?.spans ?? [];
+    if (!L.length) return 0;
+    let k = L.length-1;
+    for (let j = 0; j < L.length; j++) if (x < L[j][1] + (j < L.length-1 ? (L[j+1][0]-L[j][1])/2 : 1)) { k = j; break; }
+    const f = Math.max(0, Math.min(1, (x-L[k][0])/(L[k][1]-L[k][0])));
+    return spans[k].t0 + f*(spans[k].t1-spans[k].t0);
+  }
+
+  sync(t, {label, playing}) {
+    this.t = t;
+    const tl = this.timeline;
+    const x = this.xAt(t);
+    $('#head', this.bar).style.left = (x/W*100)+'%';
+    const k = tl?.index(t) ?? -1;
+    $$('#segs .pf', this.bar).forEach((r, j) => {
+      const [x0, x1] = this.layout[j];
+      r.setAttribute('width', j < k ? (x1-x0).toFixed(1) : j === k ? Math.max(0, x-x0).toFixed(1) : 0);
+    });
+    $$('#ticks span', this.bar).forEach((s) => s.classList.remove('on'));
+    $('#now', this.bar).textContent = label ?? '';
+    $('#clock', this.bar).textContent = tl?.total ? `${clock(t)} / ${clock(tl.total)}` : '';
+    const left = tl?.stillToGo(t);
+    $('#togo', this.bar).textContent = left == null ? '' : left < .004 ? 'Nothing left to remove' : `${Math.round(left*100)}% of the cut still to go`;
+    this.track.setAttribute('aria-valuenow', String(Math.round(x/10)));
+    $('#playp', this.bar).setAttribute('d', playing ? 'M4 2.5h3v11H4zM9 2.5h3v11H9z' : 'M4 2.5v11l9-5.5z');
+    $('#play', this.bar).setAttribute('aria-label', playing ? 'Pause' : 'Play the job');
+  }
+}
