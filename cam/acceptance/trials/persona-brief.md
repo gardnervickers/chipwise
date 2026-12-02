@@ -17,6 +17,20 @@
 
 Act as this machinist on a first visit to the workbench. Import the supplied STEP file. Choose the job material, a LinuxCNC machine profile, stock and workholding. Set up the operations needed to machine the part and meet the challenge, including outside profiling and pocket roughing where applicable. Simulate and verify the job, review findings and correct what you can through the workbench. Post for LinuxCNC and download the actual `.ngc` program files, setup sheet and saved job JSON. Preserve each downloaded program intact. Review the files you downloaded as you would before sending the job to the shop floor. If you reach a blocker or exhaust the budget, preserve the evidence and report how far you got.
 
+## Workbench feature set
+
+${feature_set}
+
+## Verdict
+
+**${mode} mode.** ${mode_guidance}
+
+- **PASS** — You would run the posted job as-is within the scope of this round.
+- **FAIL** — A listed feature misbehaved within the scope of this round, or unsafe or contradictory output got through. A job labelled READY, verified or ready-to-run while coverage or readiness says it is incomplete is a false-ready failure.
+- **BLOCKED** — You decline because the job needs a feature absent from the list above. Name the missing feature. A BLOCKED verdict that names any listed feature counts as FAIL.
+
+When judging readiness, compare the setup sheet and downloads with the workbench coverage and readiness findings. A false-ready finding takes precedence over a missing feature.
+
 ## Browser and evidence
 
 Use the workbench at the supplied URL through a real browser. Use its visible screens and ordinary browser interactions. Read only this brief and files supplied or produced for this trial. Never read the repository, server source, developer tools or previous trial artifacts. Do not call application APIs directly, bypass the workbench or hand-edit a posted program. Local commands may drive the browser, write trial artifacts and inspect the downloaded files. Keep the trial on the browser and in the supplied output directory.
@@ -59,3 +73,12 @@ Append to `log.md` as you work, with a wall-clock timestamp on each entry. Recor
 - **BLOCKER** is a required step or constraint you cannot achieve through the UI, or an output you would refuse to run because of an unresolved program or setup issue.
 
 Finish with a short `report.md` even if you did not get to posting. State which stages you completed and list the files you downloaded. Say whether you got G-code out, whether you would run it and under what conditions, and which parts of the shop challenge you confirmed or left unmet. Summarise the blocker, major and minor struggles and link to their evidence in the log, screenshots or downloaded programs. Cite G-code line numbers when relevant. Close your browser context after saving your evidence and report.
+
+End `report.md` with this block. Choose one verdict and one false-ready value. Use comma-separated feature IDs or `none`. Give trial-relative evidence paths for a false-ready finding, or `none` when there is no such finding.
+
+```text
+VERDICT: PASS|FAIL|BLOCKED
+MISSING FEATURES: <ids or none>
+FALSE READY: yes|no
+EVIDENCE: <paths or none>
+```

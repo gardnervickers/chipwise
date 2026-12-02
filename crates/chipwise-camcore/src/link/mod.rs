@@ -337,6 +337,7 @@ impl<'a> StandardLinker<'a> {
         let finish_stock = self
             .options
             .finish_stock
+            .filter(|_| !rolling)
             .map(|limits| {
                 finish_stock::Check::new(
                     job,
@@ -453,7 +454,10 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        let batch_size = if rolling && local_scope.is_some() && self.options.prefer_local_link {
+        let rolling_limits = self.options.finish_stock.filter(|_| rolling);
+        let batch_size = if rolling_limits.is_some() {
+            1
+        } else if rolling && local_scope.is_some() && self.options.prefer_local_link {
             // A scoped stock checker can retry as soon as the available
             // snapshot blocks an entry. Amortize commits while it stays useful.
             LOCAL_BATCH_PIECES
@@ -479,6 +483,20 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     local_incoming.as_ref()
                 };
+                let layer_check = rolling_limits
+                    .map(|limits| {
+                        finish_stock::Check::new(
+                            job,
+                            env,
+                            successor.or(self.stock),
+                            scoped,
+                            limits,
+                            self.options.finish_wall_stock,
+                            witness,
+                        )
+                    })
+                    .transpose()?;
+                let finish_stock = layer_check.as_ref().or(finish_stock.as_ref());
                 let local_view = successor
                     .or(self.stock)
                     .filter(|_| self.local_stock || scoped.is_some());
@@ -525,7 +543,7 @@ impl<'a> StandardLinker<'a> {
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
-                    finish_stock: finish_stock.as_ref(),
+                    finish_stock,
                     count: &count,
                     radius,
                 };
@@ -625,6 +643,9 @@ impl<'a> StandardLinker<'a> {
                 if cursor == schedule.len() {
                     state.finish(&checks, surface)?;
                 }
+                if let Some(check) = &layer_check {
+                    check.entries(&state.spans[from..])?;
+                }
                 if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
                     add_local_stats(total, stock);
                 }
@@ -672,7 +693,9 @@ impl<'a> StandardLinker<'a> {
                             snapshot = Some(next);
                             stock_commits += 1;
                         }
-                        Err(StockError::AnalyticCommit) => simulate = false,
+                        Err(StockError::AnalyticCommit) if rolling_limits.is_none() => {
+                            simulate = false;
+                        }
                         Err(err) => return Err(error(err)),
                     }
                 }

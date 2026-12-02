@@ -171,6 +171,36 @@ fn assert_posted_sheet_heights(nc: &str, setup: &Value, text: &str, label: &str)
                 .iter()
                 .filter(|move_| (start..=end).contains(&move_.line))
         };
+        if matches!(
+            op["name"].as_str(),
+            Some("Mill 6 mm slot" | "Mill 12 mm slot")
+        ) {
+            for motion in motions() {
+                let mode = program
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|event| event.kind == EventKind::PathControl && event.line <= motion.line)
+                    .expect("posted slot path control");
+                if motion.is_rapid()
+                    || motion.arc.is_some()
+                    || (motion.end_work[2] - motion.start_work[2]).abs() > EPSILON
+                {
+                    assert_eq!(
+                        mode.code.as_deref(),
+                        Some("G61"),
+                        "{label}: line {}",
+                        motion.line
+                    );
+                } else if mode.code.as_deref() == Some("G64") {
+                    assert!(
+                        mode.path_tolerance_mm
+                            .is_some_and(|p| p > 0.0 && p <= 0.005)
+                    );
+                    assert_eq!(mode.naive_cam_tolerance_mm, Some(0.0));
+                }
+            }
+        }
         let clearance = motions()
             .filter(|move_| {
                 move_.is_rapid()
@@ -972,7 +1002,7 @@ fn cli_post_refuses_operations_without_a_strategy() {
     job.operations.push(chipwise_cam::Operation {
         id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
         setup: job.setups[0].id.clone(),
-        kind: "slot".into(),
+        kind: "test_unknown_operation".into(),
         targets: Some(Default::default()),
         ..Default::default()
     });

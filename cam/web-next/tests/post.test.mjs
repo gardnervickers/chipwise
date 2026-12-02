@@ -64,7 +64,7 @@ test('jobs with no strategies retain authoring and setup sheets without waiting 
 
 test('a ready job names the operations the planner switched off', () => {
   const ops = [{...makeOp(1,'contour'),status:'generated'},
-    {...makeOp(2,'slot'),enabled:false,status:'disabled',switchedOff:'No strategy available yet.'},
+    {...makeOp(2,'testUnknownOperation'),enabled:false,status:'disabled',switchedOff:'No strategy available yet.'},
     {...makeOp(3,'facing'),enabled:false,status:'disabled'}];
   const state = {step:'paths',selected:{},verified:true,blocked:false,verification:{rev:2,problems:[]},
     job:{rev:2,settings:{},file:{},setups:[{id:'top',ops}],
