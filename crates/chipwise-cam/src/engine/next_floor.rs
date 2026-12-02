@@ -3,19 +3,17 @@
 use std::collections::BTreeSet;
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanErrorKind, Projection},
     select::Target,
 };
 use chipwise_geom::FaceId;
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
-use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    environment, input_error, next_surface::selection_for_target,
+    input_error, next_surface::selection_for_target,
 };
 
 pub(super) struct Planner;
@@ -123,8 +121,8 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(error)?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(error)?;
+        let chart = resolved.chart();
         let faces = target_faces(input.geometry).map_err(error)?;
         let detect_z = if faces.is_empty() {
             Some(
@@ -179,7 +177,7 @@ impl NextPlanner for Planner {
             chart: &chart,
             region: None,
             pattern: &pattern,
-            policy: &Fixed(axis),
+            policy: &resolved.policy(),
             projection: Projection::CheckOnlyAnalytic,
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,
@@ -200,14 +198,8 @@ impl NextPlanner for Planner {
         let selected = job.with_selection(&selection);
         let mut planned = chain(&selected.as_input(), links)
             .map_err(|error| floor_link_error(error, input.resolved_setup))?;
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
+        planned.spindle_rpm = Some(rpm);
+        if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
                 readouts: json!({"floorFinish": {"faces": faces}}),
                 notes: Vec::new(),

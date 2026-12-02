@@ -26,6 +26,8 @@ pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
+mod frame;
+pub use frame::OperationFrame;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
@@ -38,6 +40,7 @@ pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 mod rest;
 mod roughing;
+mod spindle;
 pub(crate) mod stock;
 mod trace;
 
@@ -60,6 +63,9 @@ pub struct NextPlanInput<'a> {
     pub resolved_setup: &'a Value,
     /// Operation-local stock bounds and rotation. Fixtures use resolved_setup.
     pub operation_setup: &'a Value,
+    /// Planning chart and fixed tool axis, resolved once for this operation.
+    /// A failure carries the message the strategy reports in its own terms.
+    pub frame: Result<OperationFrame, String>,
     pub part: &'a Part,
     chain_geometry: &'a ChainGeometry,
     pub stock: &'a Stock,
@@ -210,6 +216,9 @@ pub struct PlannedOperation {
     pub(crate) execution: Option<OperationExecution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
+    /// Spindle speed the strategy chose. Dispatch emits the start events.
+    #[serde(skip)]
+    pub(crate) spindle_rpm: Option<f64>,
 }
 
 /// Readouts and notes that depend on the generated path and incoming stock.
@@ -275,17 +284,9 @@ impl NextRegistry {
             registry.register("rest_rough", rest::RestPlanner);
             registry.register("rest", rest::RestPlanner);
             registry.register("pencil", rest::RestPlanner);
-            registry.register("spot_drill", holes::Planner);
-            registry.register("drilling", holes::Planner);
-            registry.register("reaming", holes::Planner);
-            registry.register("tapping", holes::Planner);
-            registry.register("thread_mill", holes::Planner);
-            registry.register("thread", holes::Planner);
-            registry.register("counterbore", holes::Planner);
-            registry.register("bore", holes::Planner);
-            registry.register("spot", holes::Planner);
-            registry.register("holes", holes::Planner);
-            registry.register("tap", holes::Planner);
+            for kind in holes::KINDS {
+                registry.register(kind, holes::Planner);
+            }
             registry.register("trace", trace::Planner);
             // The production registry is versioned by the server build.
             registry.revision = 0;
@@ -481,13 +482,24 @@ pub(crate) fn run(
         job_stock: stock,
         stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
     };
+    let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
+    let frame = frame::resolve(&frame::FrameSources {
+        kind: &operation.kind,
+        operation_setup,
+        resolved_setup,
+        setup,
+        job,
+        part: part.bbox,
+        stock: &job.stock,
+    });
     let input = NextPlanInput {
         job,
         operation,
         geometry,
         setup,
         resolved_setup,
-        operation_setup: inputs.operation_setup.unwrap_or(resolved_setup),
+        operation_setup,
+        frame,
         part,
         chain_geometry: inputs.chain_geometry,
         stock: &job.stock,
@@ -499,7 +511,7 @@ pub(crate) fn run(
         chain: &operation_chain,
         contact_backend: inputs.contact_backend,
     };
-    planner.plan(input, &|op, link_options| {
+    let mut planned = planner.plan(input, &|op, link_options| {
         operation_chain.with_input(op, link_options, |input| {
             #[cfg(test)]
             if tests::stock_timing::measure_rest(operation) {
@@ -529,7 +541,9 @@ pub(crate) fn run(
                 })
             }
         })
-    })
+    })?;
+    spindle::emit(operation, &mut planned);
+    Ok(planned)
 }
 
 struct OperationChain<'a> {

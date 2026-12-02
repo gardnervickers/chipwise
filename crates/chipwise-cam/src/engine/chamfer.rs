@@ -13,8 +13,6 @@
 use std::collections::BTreeSet;
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     link::StandardLinker,
     pipeline::{
         self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection,
@@ -22,9 +20,9 @@ use chipwise_camcore::{
     },
     select::{AvoidGeometry, Selection, Target},
 };
-use chipwise_geom::{FaceId, Point2, Point3, Rigid, Unit3, Vec3, plane2d::Seg2};
+use chipwise_geom::{FaceId, Point2, plane2d::Seg2};
 use chipwise_ops_prismatic::chamfer::{Bevel, Chamfer, Edge, Settings, SkipNote, SkipReason};
-use chipwise_toolpath::{MachineEvent, MoveKind, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -42,16 +40,8 @@ impl NextPlanner for Planner {
         let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
             .map_err(|error| config(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| config(&input, Some(origin), message);
-        let mount = super::environment::setup_mount(input.resolved_setup).map_err(invalid)?;
-        let [x, y, z] = [0, 4, 8].map(|i| {
-            let r = mount.work_from_part;
-            Unit3::new(Vec3::new(r[i], r[i + 1], r[i + 2]))
-                .ok_or_else(|| invalid("Invalid setup axes".into()))
-        });
-        let chart = PlaneChart::new(
-            Rigid::from_axes(Point3::from_array(origin), x?, y?, 1e-9)
-                .map_err(|error| invalid(error.to_string()))?,
-        );
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let chart = resolved.chart();
         let operation = input.operation;
         let overrides = Value::Object(operation.overrides.clone());
         let selection = selection(&input, &overrides).map_err(invalid)?;
@@ -146,7 +136,7 @@ impl NextPlanner for Planner {
             // error. This also keeps the sweeps off exact cone tangency.
             stock_to_leave: stock_to_leave + mesh_reserve,
         };
-        let policy = Fixed(z?);
+        let policy = resolved.policy();
         let run = |pattern: &Chamfer| -> Result<PlannedOperation, NextPlanError> {
             let mut planned = chain(
                 &OpInput {
@@ -232,15 +222,7 @@ impl NextPlanner for Planner {
                 planned = alternate;
             }
         }
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
-        }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }
