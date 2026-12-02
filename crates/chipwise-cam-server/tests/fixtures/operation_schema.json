@@ -377,7 +377,22 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [],
+        "holeKinds": [],
+        "faces": [
+          "planarUp"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces"
+        ],
+        "picksTargetFaces": true,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -714,7 +729,26 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "pocket",
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "planarUp",
+          "boreWall"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -1090,7 +1124,26 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "pocket",
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "planarUp",
+          "boreWall"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -1466,7 +1519,26 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "pocket",
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "planarUp",
+          "boreWall"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -1889,7 +1961,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "upwardSurface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -2312,7 +2406,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "upwardSurface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -2636,7 +2752,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "surface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 1,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -3044,7 +3182,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "upwardSurface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -3448,7 +3608,25 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "pocket"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "planarUp",
+          "floor"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": true
+      }
     }
   },
   {
@@ -4173,7 +4351,26 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [],
+        "holeKinds": [],
+        "faces": [
+          "outerContourWall"
+        ],
+        "edges": [
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allOuterTopEdges"
+        ],
+        "picksTargetFaces": true,
+        "contourEdgeTargets": [
+          "wall_finish"
+        ],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -4592,7 +4789,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -4994,7 +5208,27 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "threaded"
+        ],
+        "nominalHoles": {
+          "pilotSetting": "tap_drill_mm"
+        },
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -5296,7 +5530,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -5559,7 +5810,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -6062,7 +6330,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -6565,7 +6850,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -6934,7 +7236,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -7245,7 +7564,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "stepped"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -7508,7 +7844,22 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "pocket"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "floor"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -7854,7 +8205,24 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole"
+        ],
+        "holeKinds": [
+          "threaded"
+        ],
+        "faces": [
+          "hole"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -8161,7 +8529,20 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [],
+        "holeKinds": [],
+        "faces": [
+          "wall"
+        ],
+        "edges": [],
+        "minCount": 0,
+        "filters": [],
+        "picksTargetFaces": true,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -8424,7 +8805,31 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "hole",
+          "chamfer"
+        ],
+        "holeKinds": [
+          "any"
+        ],
+        "faces": [
+          "adjacentToChamferEdge"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -8923,7 +9328,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "surface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -9345,7 +9772,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "surface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   },
   {
@@ -9762,7 +10211,29 @@
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
-      ]
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "surface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      }
     }
   }
 ]

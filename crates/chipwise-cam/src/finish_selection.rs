@@ -1,6 +1,6 @@
 //! Workbench finishing selection, expressed using stable STEP picks.
 
-use crate::{Operation, Part, spec::targets};
+use crate::{Operation, Part, spec};
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::Deserialize;
@@ -49,7 +49,8 @@ pub(crate) fn assign_flat_faces(
         .iter()
         .filter(|(operation, geometry)| {
             operation.enabled
-                && targets::owns_flat_faces(&operation.kind)
+                && spec::native_targets(&operation.kind)
+                    .is_some_and(|targets| targets.owns_flat_faces)
                 && geometry.get("refusal").is_none()
         })
         .filter_map(|(operation, geometry)| {
@@ -456,10 +457,14 @@ mod tests {
 
     #[test]
     fn only_enabled_flat_faces_in_the_operation_frame_are_assigned() {
+        let owner = spec::specs()
+            .iter()
+            .find(|strategy| strategy.targets.owns_flat_faces)
+            .unwrap();
         let floor = |id, orientation, enabled| {
             (
                 Operation {
-                    kind: targets::FLAT_FACE_OWNERS[0].into(),
+                    kind: owner.native_kind.into(),
                     orientation,
                     enabled,
                     ..Operation::default()
