@@ -70,7 +70,7 @@ enum Check {
     ApproachZ(u64, u64),
     SetupApproachZ(u64),
     ClearanceZ(u64, u64),
-    RetractZ(u64, u64),
+    HighestRapidZ(u64, u64),
     ToolList,
     SetupToolList(u64),
 }
@@ -303,7 +303,7 @@ async fn check_case(case: Case) {
         unfinished,
         &mut gaps,
     );
-    compare_programs(case, &sheet, &post, &mut gaps).await;
+    compare_programs(case, &snapshot, &sheet, &post, &mut gaps).await;
     let fixture_coverage = unfinished.or_else(|| blocked_material_summary(&sheet));
     check_fixture(
         case,
@@ -487,6 +487,7 @@ fn op_header(line: &str) -> Option<u64> {
 
 async fn compare_programs(
     case: Case,
+    snapshot: &Value,
     sheet: &Value,
     post: &Value,
     gaps: &mut Vec<Disagreement<'_>>,
@@ -504,13 +505,21 @@ async fn compare_programs(
                 "{case:?} eligible setup {} has no NC file",
                 setup["n"]
             );
+            let skipped = post["skippedSetups"].as_object().unwrap();
+            let setup_id = snapshot["setups"][setup_n as usize - 1]["id"]
+                .as_str()
+                .unwrap();
+            let reason = skipped[setup_id].as_str().unwrap();
             assert!(
                 rows(&setup["hold"]).any(|fact| {
                     fact["label"] == "Program"
                         && fact["value"]
                             .as_str()
                             .and_then(|value| value.strip_prefix("Not posted: "))
-                            .is_some_and(|reason| !reason.trim().is_empty())
+                            .is_some_and(|shown| {
+                                !reason.is_empty()
+                                    && shown.trim_end_matches('.') == reason.trim_end_matches('.')
+                            })
                 }),
                 "{case:?}: missing reason for unposted setup {setup_n}"
             );
@@ -538,6 +547,7 @@ async fn compare_programs(
             .filter(|word| word.starts_with('T'))
             .map(tool_number)
             .collect();
+        assert_eq!(file["toolNumbers"], json!(program_tools), "{case:?}");
         tools.extend(program_tools.iter().copied());
         compare_tools(
             case,
@@ -644,11 +654,18 @@ async fn compare_programs(
                 .reduce(f64::max);
             // The sheet contract is the highest posted rapid endpoint in the
             // entire OP block, including entry and expanded canned-cycle rapids.
-            let retract = motions
+            let highest_rapid = motions
                 .filter(|segment| segment.is_rapid())
                 .map(|segment| segment.end_work[2])
                 .chain(approach)
                 .reduce(f64::max);
+            let section = rows(&post["sections"])
+                .find(|section| section["file"] == file["name"] && section["startLine"] == start)
+                .expect("post section for the setup sheet's operation");
+            assert_eq!(
+                section["heights"]["highest_rapid_z_mm"], row["highest_rapid_z_mm"],
+                "{case:?}: OP {post_op}"
+            );
             for (field, check, program_z) in [
                 (
                     "safe_z_after_tool_change_mm",
@@ -660,7 +677,11 @@ async fn compare_programs(
                     Check::ClearanceZ(setup_n, op_n),
                     clearance,
                 ),
-                ("retract_z_mm", Check::RetractZ(setup_n, op_n), retract),
+                (
+                    "highest_rapid_z_mm",
+                    Check::HighestRapidZ(setup_n, op_n),
+                    highest_rapid,
+                ),
             ] {
                 compare_z(case, check, row[field].as_f64(), program_z, gaps);
             }
@@ -672,6 +693,7 @@ async fn compare_programs(
             first_approach.map(|(_, z)| z),
             gaps,
         );
+        assert_eq!(file["approachZMm"], setup["approach_z_mm"], "{case:?}");
         assert_eq!(
             matched.len(),
             headers.len(),

@@ -209,12 +209,12 @@
           },
           "lines": "25–42",
           "time": "0:44",
-          "retract_z_mm": 10.0,
+          "highest_rapid_z_mm": 10.0,
           "notes": [
             {
               "class": "info",
               "tag": "Work Z",
-              "text": "Highest retract Z 10 mm."
+              "text": "Highest rapid Z (program) 10 mm."
             },
             {
               "class": "note",
@@ -255,12 +255,12 @@
           },
           "lines": "49–1877",
           "time": "10:47",
-          "retract_z_mm": 10.0,
+          "highest_rapid_z_mm": 10.0,
           "notes": [
             {
               "class": "info",
               "tag": "Work Z",
-              "text": "Highest retract Z 10 mm."
+              "text": "Highest rapid Z (program) 10 mm."
             },
             {
               "class": "note",
@@ -321,12 +321,12 @@
           },
           "lines": "1884–10112",
           "time": "9:15",
-          "retract_z_mm": 10.0,
+          "highest_rapid_z_mm": 10.0,
           "notes": [
             {
               "class": "info",
               "tag": "Work Z",
-              "text": "Highest retract Z 10 mm."
+              "text": "Highest rapid Z (program) 10 mm."
             },
             {
               "class": "note",

@@ -318,7 +318,10 @@ fn server_cli_skips_optional_404s_and_posts_only_on_request() {
     let job = fs::read_to_string(fixture("draft").join("job.json")).unwrap();
     let post = json!({
         "rev": 2,
-        "files": [{"name": "draft_setup1.nc", "lines": 42}],
+        "files": [{"name": "draft_setup1.nc", "setup": "top", "lines": 42,
+            "approachZMm": 14.5, "toolNumbers": [4]}],
+        "sections": [{"setup": "top", "op": "op-1", "startLine": 10, "endLine": 20,
+            "bottomZMm": -1.25, "heights": {"retract_z_mm": 3, "highest_rapid_z_mm": 15}}],
         "export": {"eligible": true}
     })
     .to_string();
@@ -395,6 +398,13 @@ fn server_cli_skips_optional_404s_and_posts_only_on_request() {
         );
         let text = fs::read_to_string(output_dir.0.join("draft-setup-sheet.txt")).unwrap();
         assert!(text.contains(status), "server run with post_now={post_now}");
+        if post_now {
+            assert!(text.contains("Approach Z") && text.contains("14.5 mm"));
+            assert!(text.contains("Highest retract Z 3 mm"));
+            assert!(text.contains("Highest rapid Z (program) 15 mm"));
+            assert!(text.contains("-1.25"));
+            assert!(text.contains("Load T4"));
+        }
     }
 
     let requests = application.join().unwrap();

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use chipwise_gcode::linuxcnc::interpret_with_block_trace;
 use chrono::Local;
 use serde::Serialize;
 use serde_json::Value;
@@ -15,11 +16,9 @@ use crate::input::{
     self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
     Stock, Tool,
 };
+use crate::program_facts::{extract_program_facts, ProgramFacts};
 
-mod program;
 mod readiness;
-
-use program::ProgramZ;
 
 #[derive(Debug, Serialize)]
 pub struct SheetModel {
@@ -1503,6 +1502,13 @@ fn setup_file<'a>(
 }
 
 fn unposted_reason<'a>(input: &'a ReportInput, setup: &Setup, index: usize) -> &'a str {
+    if let Some(reason) = input
+        .skipped_setups
+        .get(&setup.id)
+        .or_else(|| current_post(input)?.skipped_setups.get(&setup.id))
+    {
+        return reason;
+    }
     if let Some(check) = current_post(input).and_then(|post| {
         post.checks.iter().find(|check| {
             check.status == "fail"
@@ -1658,7 +1664,7 @@ fn sentence_run(program: &str, coolant_step: &str, safe: bool) -> String {
 
 fn setup_page(
     input: &ReportInput,
-    programs: &BTreeMap<&str, ProgramZ>,
+    programs: &BTreeMap<&str, ProgramFacts>,
     index: usize,
     stem: &str,
     safe: bool,
@@ -1762,8 +1768,10 @@ fn setup_page(
             !file.setup.is_empty() || post_split(input) != "single" || job.setups.len() == 1
         })
         .and_then(|file| programs.get(file.name.as_str()));
-    let tools = if let Some(program) = setup_nc {
-        program.tools.clone()
+    let tools = if let Some(numbers) = posted_file.and_then(|file| file.tool_numbers.as_ref()) {
+        numbers.iter().copied().collect()
+    } else if let Some(program) = setup_nc {
+        program.tool_numbers.clone()
     } else if let Some(posted) = assignments {
         posted.assignments.iter().map(|tool| tool.number).collect()
     } else if posted_file.is_some() {
@@ -1777,7 +1785,6 @@ fn setup_page(
     } else {
         BTreeSet::new()
     };
-    let mut first_approach = None::<(u64, f64)>;
     let mut cut = None::<(f64, u32, &Op, String)>;
     let mut posted_cut = None;
     let mut changes = 0;
@@ -1814,38 +1821,35 @@ fn setup_page(
         }
         let section = op_section(input, setup, index, op);
         let lines = section.and_then(|s| s.start_line.zip(s.end_line));
-        let posted_z = section
-            .zip(lines)
-            .and_then(|(section, (start, end))| {
-                let program = programs.get(first(&section.file, &file))?;
-                Some(program.section(start, end))
-            })
-            .unwrap_or_default();
-        let z_param = op.z_bottom_param().filter(|_| posted_z.bottom.is_none());
-        let z = posted_z
-            .bottom
+        let raw_heights = section.zip(lines).and_then(|(section, (start, end))| {
+            let program = programs.get(first(&section.file, &file))?;
+            Some((
+                program,
+                usize::try_from(start).ok()?,
+                usize::try_from(end).ok()?,
+            ))
+        });
+        let bottom = section.and_then(|section| section.bottom_z_mm).or_else(|| {
+            raw_heights.and_then(|(program, start, end)| program.bottom_z_mm(start, end))
+        });
+        let z_param = op.z_bottom_param().filter(|_| bottom.is_none());
+        let z = bottom
             .or_else(|| z_param.and_then(|p| input::number(p.value())))
             .or_else(|| op.snapshot_z_bottom());
-        let z_cell = posted_z.bottom.map_or_else(
+        let z_cell = bottom.map_or_else(
             || cell(z_param, z, length),
             |bottom| Cell {
-                text: posted_length(bottom, posted_z.bottom_decimals),
+                text: posted_length(bottom, 10),
                 overridden: false,
                 invalid: false,
             },
         );
         let mut row = op_row(input, index, op, j, lines, z_cell, &tools);
         if let Some(section) = section {
-            row.heights = OperationHeights {
-                retract_z_mm: posted_z.rapid,
-                ..section.heights
-            };
-            if let Some(z) = row.heights.safe_z_after_tool_change_mm {
-                let line = section.start_line.unwrap_or(u64::MAX);
-                if first_approach.is_none_or(|(first_line, _)| line < first_line) {
-                    first_approach = Some((line, z));
-                }
-            }
+            row.heights = section.heights;
+            row.heights.highest_rapid_z_mm = row.heights.highest_rapid_z_mm.or_else(|| {
+                raw_heights.and_then(|(program, start, end)| program.highest_rapid_z_mm(start, end))
+            });
             let heights = join(
                 [
                     (
@@ -1854,6 +1858,7 @@ fn setup_page(
                     ),
                     ("Highest clearance Z", row.heights.clearance_z_mm),
                     ("Highest retract Z", row.heights.retract_z_mm),
+                    ("Highest rapid Z (program)", row.heights.highest_rapid_z_mm),
                 ]
                 .into_iter()
                 .filter_map(|(label, z)| z.map(|z| format!("{label} {z} mm"))),
@@ -1864,7 +1869,7 @@ fn setup_page(
             }
         }
         if let Some(z) = z.filter(|_| !row.z.invalid) {
-            let lowest_cut = if posted_z.bottom.is_some() {
+            let lowest_cut = if bottom.is_some() {
                 &mut posted_cut
             } else {
                 &mut cut
@@ -1891,7 +1896,7 @@ fn setup_page(
                     "drill" | "drilling" | "peck" | "holes" | "tap" | "tapping"
                 )
             })
-            .zip(posted_z.bottom.or_else(|| op.snapshot_z_bottom()))
+            .zip(bottom.or_else(|| op.snapshot_z_bottom()))
             .map(|(bottom, tip)| bottom - tip)
             .filter(|depth| *depth > 1e-6);
         if let Some(breakthrough) = breakthrough {
@@ -2049,9 +2054,9 @@ fn setup_page(
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
         Fact::new("Deepest cut", deepest, ""),
     ];
-    let approach_z_mm = setup_nc
-        .and_then(|program| program.first_approach)
-        .or_else(|| first_approach.map(|(_, z)| z));
+    let approach_z_mm = posted_file
+        .and_then(|file| file.approach_z_mm)
+        .or_else(|| setup_nc.and_then(|program| program.approach_z_mm));
     if let Some(z) = approach_z_mm {
         hold.push(Fact::new(
             "Approach Z",
@@ -2444,7 +2449,10 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
     let programs = input
         .programs
         .iter()
-        .map(|(name, text)| (name.as_str(), ProgramZ::scan(text)))
+        .map(|(name, text)| {
+            let readback = interpret_with_block_trace(text, &Default::default());
+            (name.as_str(), extract_program_facts(text, &readback))
+        })
         .collect();
     let (setups, times): (Vec<_>, Vec<_>) = (0..job.setups.len())
         .map(|i| setup_page(input, &programs, i, stem, status.runs()))

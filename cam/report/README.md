@@ -26,10 +26,11 @@ Supply `--machines` and `--materials` to resolve profiles by ID. The default
 formats are `html,txt,json`. Select a subset with `--format html,txt`, for
 example. Outputs are named `STEM-setup-sheet.EXT`, with `job` as the stem
 when the snapshot has no part filename. Omit `--generated-at` to use the
-current local time to the minute. Pass `--program FILE` for each posted NC
-file to use its programmed cutting depths. Each filename must match its name
-in the post result. Older post results produce draft pages with predicted
-filenames and empty line and size fields unless the job has a blocker.
+current local time to the minute. Current post results include the program
+facts used by the sheet. For post results that lack those fields, pass
+`--program FILE` for each posted NC file to read the facts from the program.
+Each filename must match its name in the post result. Without a current post
+the sheet uses predicted filenames and leaves posted line and size fields empty.
 
 For an HTTP CAM server, replace the local job, post, verification and tool
 arguments with the server options.
@@ -52,17 +53,14 @@ snapshot. The Post step's **Setup sheet** link opens the printable HTML.
 **Download setup sheet (text)** downloads the text twin. See the
 [CAM API](../API.md#verify-post-and-report).
 
-To report programmed cutting depths on those endpoints, read the response
-metadata and the `output::Posted.files` text from the same current post under
-the job lock.
-Pass the files to `ReportInput.programs` as a map from post filename to
-complete NC text, keeping `sections[].file`, `startLine` and `endLine` in the
-post metadata. The ranges are one-based physical file lines, inclusive at
-both ends. Preserve the header so the scan can pick up G90 and the motion
-mode before the first section. Pass the post's per-operation
-`sections[].heights` through with the corresponding line ranges. Pass
-readiness notes and their `count` and `targets` through without concatenating
-target detail into the note title.
+The post response carries `files[].approachZMm` and `files[].toolNumbers` for
+each setup file. Each operation section carries `bottomZMm` and its checked
+`heights`, including `highest_rapid_z_mm` when the operation block contains
+a work-coordinate rapid endpoint. `retract_z_mm` is the checked operation
+withdrawal. Section ranges are one-based physical file lines, inclusive at
+both ends. `skippedSetups` maps setup IDs to the reason each was left out.
+Pass readiness notes and their `count` and `targets` through without
+concatenating target detail into the note title.
 Pass `generatedAt` with the report timestamp. The job supplies effective
 workholding dimensions and setup origins, and each setup's `stockBounds`
 and `partBounds` give the exact envelopes in its work coordinates.
@@ -134,15 +132,16 @@ These conventions cover details its sketch leaves open.
   operation. Supply a signed Z coordinate in the operation's work coordinates.
   Positive `params.depth` is a cut length in native drilling and boring ops.
   Use `zBottom` or `zMin` for a positive coordinate in params.
-  Current posted sections supply the lowest absolute motion Z, including canned
-  cycles, at the precision in the program. The scan uses literal coordinates,
-  respects G90/G91, and skips G43, G28 and machine-coordinate moves. The
-  Work Z note for a posted XYZ operation shows the positioning Z after M6,
-  the highest Z held during other lateral rapids, and the highest retract
-  endpoint in the operation's path, including cycle returns. The JSON operation row exposes these
-  work-coordinate values in millimetres as `safe_z_after_tool_change_mm`,
-  `clearance_z_mm` and `retract_z_mm`. Drafts and post exports without recorded
-  heights omit these fields. Readouts can also carry `powerPct`,
+  Current posted sections supply the lowest interpreted motion endpoint Z,
+  including canned cycles, in work coordinates. The setup's Approach Z is
+  the Z at the first XY positioning traverse after a tool change. The Work Z
+  note shows the checked positioning, clearance and withdrawal heights when
+  available, plus the highest rapid endpoint across the operation's NC block,
+  including entry and canned-cycle rapids. Home and machine-coordinate moves
+  do not contribute to the interpreted heights. The JSON operation row
+  exposes those values in millimetres as `safe_z_after_tool_change_mm`,
+  `clearance_z_mm`, `retract_z_mm` and `highest_rapid_z_mm`.
+  Readouts can also carry `powerPct`,
   `feedReductionPct`, `notes`, and `rotaryIndex` as a map of physical joint
   letters to angles in degrees.
   Indexed positions appear on the operation row and in its `rotary_index`

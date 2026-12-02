@@ -403,6 +403,7 @@ pub(super) fn emit<'a>(
                 decoded_moves: Vec::new(),
                 spindle_speeds_rpm: Vec::new(),
                 operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
+                readback: Default::default(),
                 path_control: Vec::new(),
                 cycle_time_jerk_s: None,
                 machine_config: config,

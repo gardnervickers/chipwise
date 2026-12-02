@@ -10,6 +10,7 @@ use serde_json::Value;
 pub struct ReportInput {
     pub job: Job,
     pub post: Option<PostResult>,
+    pub skipped_setups: BTreeMap<String, String>,
     pub verify: Option<Verification>,
     pub tools: Library<Tool>,
     pub machines: Library<Machine>,
@@ -679,6 +680,8 @@ pub struct PostResult {
     pub rev: Option<u64>,
     pub files: Vec<ProgramFile>,
     pub sections: Vec<Section>,
+    #[serde(rename = "skippedSetups")]
+    pub skipped_setups: BTreeMap<String, String>,
     #[serde(rename = "setupTools")]
     pub setup_tools: Option<Vec<SetupTools>>,
     #[serde(rename = "cutterWear")]
@@ -721,6 +724,10 @@ pub struct ProgramFile {
     pub setup: String,
     #[serde(alias = "programNumber")]
     pub program: String,
+    #[serde(rename = "approachZMm")]
+    pub approach_z_mm: Option<f64>,
+    #[serde(rename = "toolNumbers")]
+    pub tool_numbers: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -735,6 +742,7 @@ pub struct Section {
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
     pub spindle_speeds_rpm: Option<Vec<f64>>,
+    pub bottom_z_mm: Option<f64>,
     /// Checked work-coordinate heights from the post for this operation.
     pub heights: OperationHeights,
     pub path_control: Option<PathControl>,
@@ -756,6 +764,8 @@ pub struct OperationHeights {
     pub clearance_z_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retract_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highest_rapid_z_mm: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
