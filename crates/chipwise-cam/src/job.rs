@@ -1683,3 +1683,7 @@ mod bore_tools {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/cutting_capture.rs"]
+mod cutting_capture;
